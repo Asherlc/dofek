@@ -66,7 +66,9 @@ export class ActivitySensorRepository extends BaseRepository {
   }
 
   async getHardware(window: ActivitySensorWindow) {
-    return listActivityHardware(this.db, window);
+    return measureActivityMetricSourcesStage("hardwareMs", () =>
+      listActivityHardware(this.db, window),
+    );
   }
 
   async getMetricSources(
@@ -103,7 +105,7 @@ export class ActivitySensorRepository extends BaseRepository {
       ).getActivityLogSessions([window.activityId]),
     );
     const timing = activeProcedure.getStore();
-    const treeStartedAt = timing?.path === "activity.metricSources" ? performance.now() : undefined;
+    const treeStartedAt = performance.now();
     let sourceTree: ReturnType<typeof buildActivitySourceTree>;
     try {
       sourceTree = buildActivitySourceTree(
@@ -116,7 +118,7 @@ export class ActivitySensorRepository extends BaseRepository {
         sessions.get(window.activityId) ?? [],
       );
     } finally {
-      if (treeStartedAt !== undefined && timing?.path === "activity.metricSources") {
+      if (timing?.path === "activity.metricSources") {
         timing.activityMetricSources ??= {};
         timing.activityMetricSources.sourceTreeMs = Math.round(performance.now() - treeStartedAt);
       }

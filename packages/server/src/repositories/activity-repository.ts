@@ -9,11 +9,6 @@ import type { RangeDays } from "../lib/date-window.ts";
 import { timestampStringSchema } from "../lib/typed-sql.ts";
 import { logger } from "../logger.ts";
 import type { ActivityRow } from "../models/activity.ts";
-import {
-  type ActivitySensorWindowTiming,
-  activeProcedure,
-  measureActivityMetricSourcesStage,
-} from "../trpc-timing.ts";
 import type {
   ActivityListItem,
   ActivitySearchTiming,
@@ -43,6 +38,10 @@ import {
 import type { StreamPoint } from "./activity-sensor-repository.ts";
 import { ActivitySensorRepository } from "./activity-sensor-repository.ts";
 import type { ActivitySensorReadStore, ActivitySensorWindow } from "./activity-sensor-types.ts";
+import {
+  type ActivitySensorWindowRequest,
+  findSharedActivitySensorWindow,
+} from "./activity-sensor-window-request.ts";
 import { withActivitySummaries } from "./activity-summary-enrichment.ts";
 import { ActivityVisibilityRepository } from "./activity-visibility-repository.ts";
 
@@ -59,13 +58,6 @@ export interface ActivityMergePreview {
   readonly sourceName: string;
   readonly activityType: string;
 }
-
-type ActivitySensorWindowRequest = {
-  resolution: Promise<ActivityIdResolution | null>;
-  window?: Promise<ActivitySensorWindow | null>;
-  windowStartedAt?: number;
-  members?: Promise<string[] | null>;
-};
 
 /** In-flight activity lookups shared by identical reads within one request. */
 export type ActivitySensorWindowRequests = Map<string, ActivitySensorWindowRequest>;
@@ -519,9 +511,7 @@ export class ActivityRepository extends BaseRepository {
   async getMetricSources(activityId: string, responseVersion: 1 | 2 = 1) {
     const window = await this.findSensorWindow(activityId);
     if (!window) throw activityNotFoundError();
-    const hardware = await measureActivityMetricSourcesStage("hardwareMs", () =>
-      this.#sensorRepository.getHardware(window),
-    );
+    const hardware = await this.#sensorRepository.getHardware(window);
     const store = this.#requireSensorStore("metric sources");
     return this.#sensorRepository.getMetricSources(store, window, hardware, responseVersion);
   }
@@ -566,48 +556,9 @@ export class ActivityRepository extends BaseRepository {
   async findSensorWindow(activityId: string): Promise<ActivitySensorWindow | null> {
     const callerStartedAt = performance.now();
     const { entry, cleanup } = this.#activityRequest(activityId);
-    const joinedWindow = entry.window !== undefined;
-    const joinedDuringWindowRead = joinedWindow && entry.windowStartedAt !== undefined;
-    if (!entry.window) {
-      entry.windowStartedAt = undefined;
-      entry.window = entry.resolution
-        .then((resolution) => {
-          if (!resolution) return null;
-          entry.windowStartedAt = performance.now();
-          return this.#findSensorWindow(resolution);
-        })
-        .finally(() => cleanup("window"));
-    }
-    try {
-      return await entry.window;
-    } finally {
-      const timing = activeProcedure.getStore();
-      let activityWindowTiming: ActivitySensorWindowTiming | undefined;
-      if (timing?.path === "activity.route") {
-        timing.activityRoute ??= {};
-        activityWindowTiming = timing.activityRoute;
-      } else if (timing?.path === "activity.metricSources") {
-        timing.activityMetricSources ??= {};
-        activityWindowTiming = timing.activityMetricSources;
-      }
-      if (activityWindowTiming) {
-        const finishedAt = performance.now();
-        const windowStartedAt = entry.windowStartedAt;
-        if (windowStartedAt === undefined) {
-          activityWindowTiming.identityResolutionMs = Math.round(finishedAt - callerStartedAt);
-        } else {
-          if (!joinedDuringWindowRead) {
-            activityWindowTiming.identityResolutionMs = Math.round(
-              windowStartedAt - callerStartedAt,
-            );
-          }
-          activityWindowTiming.sensorWindowMs = Math.round(
-            finishedAt - Math.max(callerStartedAt, windowStartedAt),
-          );
-        }
-        if (joinedWindow) activityWindowTiming.joinedWindow = true;
-      }
-    }
+    return findSharedActivitySensorWindow(entry, cleanup, callerStartedAt, (resolution) =>
+      this.#findSensorWindow(resolution),
+    );
   }
 
   #activityRequest(activityId: string) {

@@ -1,7 +1,7 @@
 import { PgDialect } from "drizzle-orm/pg-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AccessWindow } from "../billing/entitlement.ts";
-import { activeProcedure, type ProcedureTiming, TrpcTiming } from "../trpc-timing.ts";
+import { activeProcedure, type ProcedureTiming } from "../trpc-timing.ts";
 import { ActivityRepository, type ActivitySensorWindowRequests } from "./activity-repository.ts";
 import { getActivityMapReadiness } from "./activity-route-preview.ts";
 import { ActivitySensorRepository } from "./activity-sensor-repository.ts";
@@ -25,7 +25,6 @@ vi.mock("./activity-route-preview.ts", async (importOriginal) => ({
 describe("ActivityRepository", () => {
   afterEach(() => {
     vi.useRealTimers();
-    vi.restoreAllMocks();
   });
   const dialect = new PgDialect();
 
@@ -221,6 +220,7 @@ describe("ActivityRepository", () => {
       "ClickHouse activity analytics store is required for metric sources",
     );
     expect(hardware).toHaveBeenCalledExactlyOnceWith(window);
+    hardware.mockRestore();
   });
 
   describe("findById", () => {
@@ -618,7 +618,6 @@ describe("ActivityRepository", () => {
       { label: "present", rows: [windowRow], expected: windowRow.member_activity_ids },
       { label: "missing", rows: [], expected: null },
     ] as const;
-    const windowTimingPaths = ["activity.route", "activity.metricSources"] as const;
 
     function makeDelayedWindow(resolutionDelay: number, windowDelay: number) {
       return vi
@@ -633,159 +632,103 @@ describe("ActivityRepository", () => {
         });
     }
 
-    it.each(windowTimingPaths)(
-      "measures resolution and owned window separately for %s",
-      async (path) => {
-        vi.useFakeTimers();
-        const execute = makeDelayedWindow(6, 20);
-        const requests: ActivitySensorWindowRequests = new Map();
-        const state: ProcedureTiming = {
-          path,
-          startedAt: Date.now(),
-          isQuery: true,
-        };
-        const pending = activeProcedure.run(state, () =>
-          makeSharedRepository(execute, requests).findSensorWindow("member-id"),
-        );
-
-        await vi.advanceTimersByTimeAsync(6);
-        await vi.advanceTimersByTimeAsync(20);
-        await pending;
-
-        expect(
-          path === "activity.route" ? state.activityRoute : state.activityMetricSources,
-        ).toEqual({
-          identityResolutionMs: 6,
-          sensorWindowMs: 20,
-        });
-        expect(execute).toHaveBeenCalledTimes(2);
-      },
-    );
-
-    it("does not serialize the requested activity ID into metric-source timing", async () => {
-      loggerMocks.info.mockClear();
-      const requestedActivityId = "synthetic-private-activity-id";
-      const timing = new TrpcTiming();
+    it("measures resolution and the owned window as separate waits", async () => {
+      vi.useFakeTimers();
+      const execute = makeDelayedWindow(6, 20);
+      const requests: ActivitySensorWindowRequests = new Map();
       const state: ProcedureTiming = {
-        path: "activity.metricSources",
+        path: "activity.route",
         startedAt: Date.now(),
         isQuery: true,
-        timing,
       };
-      const execute = vi
-        .fn()
-        .mockResolvedValueOnce([resolution])
-        .mockResolvedValueOnce([windowRow]);
-      timing.procedureStarted(state);
-      await activeProcedure.run(state, () =>
-        makeSharedRepository(execute, new Map()).findSensorWindow(requestedActivityId),
+      const pending = activeProcedure.run(state, () =>
+        makeSharedRepository(execute, requests).findSensorWindow("member-id"),
       );
-      timing.recordProcedure(state, true);
-      timing.finish(state.startedAt, 150);
 
-      const event = loggerMocks.info.mock.calls.find(([name]) => name === "trpc.slow_request")?.[1];
-      expect(event).toBeDefined();
-      const procedures = JSON.parse(String(event?.procedures));
-      expect(procedures[0].activityMetricSources).toMatchObject({
+      await vi.advanceTimersByTimeAsync(6);
+      await vi.advanceTimersByTimeAsync(20);
+      await pending;
+
+      expect(state.activityRoute).toEqual({ identityResolutionMs: 6, sensorWindowMs: 20 });
+      expect(execute).toHaveBeenCalledTimes(2);
+    });
+
+    it("measures only the remaining wait when a route joins an in-flight window", async () => {
+      vi.useFakeTimers();
+      const execute = makeDelayedWindow(6, 20);
+      const requests: ActivitySensorWindowRequests = new Map();
+      const repository = makeSharedRepository(execute, requests);
+      const ownerState: ProcedureTiming = {
+        path: "activity.route",
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+      const owner = activeProcedure.run(ownerState, () => repository.findSensorWindow("member-id"));
+      await vi.advanceTimersByTimeAsync(6);
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(4);
+      const joinedState: ProcedureTiming = {
+        path: "activity.route",
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+      const joined = activeProcedure.run(joinedState, () =>
+        repository.findSensorWindow("member-id"),
+      );
+      await vi.advanceTimersByTimeAsync(16);
+      await Promise.all([owner, joined]);
+
+      expect(ownerState.activityRoute).toEqual({ identityResolutionMs: 6, sensorWindowMs: 20 });
+      expect(joinedState.activityRoute).toEqual({ sensorWindowMs: 16, joinedWindow: true });
+      expect(execute).toHaveBeenCalledTimes(2);
+    });
+
+    it("records remaining identity and window waits when joining before the window starts", async () => {
+      vi.useFakeTimers();
+      const execute = makeDelayedWindow(6, 20);
+      const requests: ActivitySensorWindowRequests = new Map();
+      const repository = makeSharedRepository(execute, requests);
+      const owner = repository.findSensorWindow("member-id");
+      await vi.advanceTimersByTimeAsync(2);
+      const state: ProcedureTiming = {
+        path: "activity.route",
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+      const joined = activeProcedure.run(state, () => repository.findSensorWindow("member-id"));
+      await vi.advanceTimersByTimeAsync(24);
+      await Promise.all([owner, joined]);
+
+      expect(state.activityRoute).toEqual({
+        identityResolutionMs: 4,
+        sensorWindowMs: 20,
+        joinedWindow: true,
+      });
+      expect(execute).toHaveBeenCalledTimes(2);
+    });
+
+    it("preserves window errors and clears the shared request after timing", async () => {
+      vi.useFakeTimers();
+      const failure = new Error("synthetic window failure");
+      const execute = vi.fn().mockResolvedValueOnce([resolution]).mockRejectedValueOnce(failure);
+      const requests: ActivitySensorWindowRequests = new Map();
+      const state: ProcedureTiming = {
+        path: "activity.route",
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+      await expect(
+        activeProcedure.run(state, () =>
+          makeSharedRepository(execute, requests).findSensorWindow("member-id"),
+        ),
+      ).rejects.toBe(failure);
+      expect(state.activityRoute).toEqual({
         identityResolutionMs: expect.any(Number),
         sensorWindowMs: expect.any(Number),
       });
-      expect(JSON.stringify(procedures)).not.toContain(requestedActivityId);
+      expect(requests.size).toBe(0);
+      expect(execute).toHaveBeenCalledTimes(2);
     });
-
-    it.each(windowTimingPaths)(
-      "measures remaining caller-relative wait when %s joins an in-flight window",
-      async (path) => {
-        vi.useFakeTimers();
-        const execute = makeDelayedWindow(6, 20);
-        const requests: ActivitySensorWindowRequests = new Map();
-        const repository = makeSharedRepository(execute, requests);
-        const ownerState: ProcedureTiming = {
-          path: "activity.route",
-          startedAt: Date.now(),
-          isQuery: true,
-        };
-        const owner = activeProcedure.run(ownerState, () =>
-          repository.findSensorWindow("member-id"),
-        );
-        await vi.advanceTimersByTimeAsync(6);
-        await Promise.resolve();
-        await vi.advanceTimersByTimeAsync(4);
-        const joinedState: ProcedureTiming = {
-          path,
-          startedAt: Date.now(),
-          isQuery: true,
-        };
-        const joined = activeProcedure.run(joinedState, () =>
-          repository.findSensorWindow("member-id"),
-        );
-        await vi.advanceTimersByTimeAsync(16);
-        await Promise.all([owner, joined]);
-
-        expect(ownerState.activityRoute).toEqual({ identityResolutionMs: 6, sensorWindowMs: 20 });
-        expect(
-          path === "activity.route" ? joinedState.activityRoute : joinedState.activityMetricSources,
-        ).toEqual({ sensorWindowMs: 16, joinedWindow: true });
-        expect(execute).toHaveBeenCalledTimes(2);
-      },
-    );
-
-    it.each(windowTimingPaths)(
-      "records remaining identity and window waits when %s joins before window read",
-      async (path) => {
-        vi.useFakeTimers();
-        const execute = makeDelayedWindow(6, 20);
-        const requests: ActivitySensorWindowRequests = new Map();
-        const repository = makeSharedRepository(execute, requests);
-        const owner = repository.findSensorWindow("member-id");
-        await vi.advanceTimersByTimeAsync(2);
-        const state: ProcedureTiming = {
-          path,
-          startedAt: Date.now(),
-          isQuery: true,
-        };
-        const joined = activeProcedure.run(state, () => repository.findSensorWindow("member-id"));
-        await vi.advanceTimersByTimeAsync(24);
-        await Promise.all([owner, joined]);
-
-        expect(
-          path === "activity.route" ? state.activityRoute : state.activityMetricSources,
-        ).toEqual({
-          identityResolutionMs: 4,
-          sensorWindowMs: 20,
-          joinedWindow: true,
-        });
-        expect(execute).toHaveBeenCalledTimes(2);
-      },
-    );
-
-    it.each(windowTimingPaths)(
-      "preserves %s window errors and clears shared request after timing",
-      async (path) => {
-        vi.useFakeTimers();
-        const failure = new Error("synthetic window failure");
-        const execute = vi.fn().mockResolvedValueOnce([resolution]).mockRejectedValueOnce(failure);
-        const requests: ActivitySensorWindowRequests = new Map();
-        const state: ProcedureTiming = {
-          path,
-          startedAt: Date.now(),
-          isQuery: true,
-        };
-        await expect(
-          activeProcedure.run(state, () =>
-            makeSharedRepository(execute, requests).findSensorWindow("member-id"),
-          ),
-        ).rejects.toBe(failure);
-        expect(
-          path === "activity.route" ? state.activityRoute : state.activityMetricSources,
-        ).toEqual({
-          identityResolutionMs: expect.any(Number),
-          sensorWindowMs: expect.any(Number),
-        });
-        expect(requests.size).toBe(0);
-        expect(execute).toHaveBeenCalledTimes(2);
-      },
-    );
 
     it("records only identity wait for absent and failed resolutions", async () => {
       vi.useFakeTimers();
@@ -1094,61 +1037,8 @@ describe("ActivityRepository", () => {
 
       expect(hardware).toHaveBeenCalledExactlyOnceWith(window);
       expect(metricSources).toHaveBeenCalledExactlyOnceWith(sensorStore, window, hardwareResult, 2);
-    });
-
-    it.each([1, 2] as const)(
-      "measures V%d hardware wait but not later metric-source work",
-      async (version) => {
-        vi.useFakeTimers();
-        const { repo } = makeRepositoryWithSensorStore([row]);
-        const hardwareResult = { items: [], power: [] };
-        vi.spyOn(ActivitySensorRepository.prototype, "getHardware").mockImplementation(async () => {
-          vi.advanceTimersByTime(11);
-          return hardwareResult;
-        });
-        vi.spyOn(ActivitySensorRepository.prototype, "getMetricSources").mockImplementation(
-          async () => {
-            vi.advanceTimersByTime(47);
-            return [];
-          },
-        );
-        const state: ProcedureTiming = {
-          path: "activity.metricSources",
-          startedAt: Date.now(),
-          isQuery: true,
-        };
-        const pending = activeProcedure.run(state, () =>
-          repo.getMetricSources("member-id", version),
-        );
-        await pending;
-        expect(state.activityMetricSources).toEqual({
-          identityResolutionMs: 0,
-          sensorWindowMs: 0,
-          hardwareMs: 11,
-        });
-      },
-    );
-
-    it("records failed hardware wait and propagates its original error", async () => {
-      vi.useFakeTimers();
-      const { repo } = makeRepositoryWithSensorStore([row]);
-      const failure = new Error("synthetic private hardware error");
-      vi.spyOn(ActivitySensorRepository.prototype, "getHardware").mockImplementation(async () => {
-        vi.advanceTimersByTime(11);
-        throw failure;
-      });
-      const state: ProcedureTiming = {
-        path: "activity.metricSources",
-        startedAt: Date.now(),
-        isQuery: true,
-      };
-      const pending = activeProcedure.run(state, () => repo.getMetricSources("member-id", 2));
-      await expect(pending).rejects.toBe(failure);
-      expect(state.activityMetricSources).toEqual({
-        identityResolutionMs: 0,
-        sensorWindowMs: 0,
-        hardwareMs: 11,
-      });
+      metricSources.mockRestore();
+      hardware.mockRestore();
     });
 
     it("rejects a missing metric-source window before sensor-source reads", async () => {
@@ -1171,6 +1061,7 @@ describe("ActivityRepository", () => {
       await repo.getHardware("member-id");
 
       expect(hardware).toHaveBeenCalledExactlyOnceWith(window);
+      hardware.mockRestore();
     });
 
     it("forwards selected HR source IDs with the resolved window", async () => {
@@ -1182,6 +1073,7 @@ describe("ActivityRepository", () => {
       await repo.getHrZones("member-id", "whoop");
 
       expect(getZones).toHaveBeenCalledExactlyOnceWith(sensorStore, window, "whoop");
+      getZones.mockRestore();
     });
 
     it("forwards power FTP and source ID with the resolved window", async () => {
@@ -1193,6 +1085,7 @@ describe("ActivityRepository", () => {
       await repo.getPowerZones("member-id", 275, "garmin");
 
       expect(getZones).toHaveBeenCalledExactlyOnceWith(sensorStore, window, 275, "garmin");
+      getZones.mockRestore();
     });
   });
   describe("delete", () => {

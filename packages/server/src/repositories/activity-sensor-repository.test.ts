@@ -194,6 +194,45 @@ describe("ActivitySensorRepository", () => {
     expect(listHardware).toHaveBeenCalledExactlyOnceWith(expect.anything(), window);
   });
 
+  it.each([
+    { path: "activity.metricSources", measured: true },
+    { path: "activity.route", measured: false },
+  ] as const)("times hardware only for $path", async ({ path, measured }) => {
+    vi.useFakeTimers();
+    const { repository } = makeSensorRepository();
+    const hardware = { items: [], power: [] };
+    vi.spyOn(hardwareRepository, "listActivityHardware").mockImplementation(async () => {
+      vi.advanceTimersByTime(11);
+      return hardware;
+    });
+    const state: ProcedureTiming = { path, startedAt: Date.now(), isQuery: true };
+
+    await expect(activeProcedure.run(state, () => repository.getHardware(window))).resolves.toBe(
+      hardware,
+    );
+    expect(state.activityMetricSources).toEqual(measured ? { hardwareMs: 11 } : undefined);
+  });
+
+  it("records failed hardware timing and preserves the original error", async () => {
+    vi.useFakeTimers();
+    const { repository } = makeSensorRepository();
+    const failure = new Error("synthetic hardware failure");
+    vi.spyOn(hardwareRepository, "listActivityHardware").mockImplementation(async () => {
+      vi.advanceTimersByTime(11);
+      throw failure;
+    });
+    const state: ProcedureTiming = {
+      path: "activity.metricSources",
+      startedAt: Date.now(),
+      isQuery: true,
+    };
+
+    await expect(activeProcedure.run(state, () => repository.getHardware(window))).rejects.toBe(
+      failure,
+    );
+    expect(state.activityMetricSources).toEqual({ hardwareMs: 11 });
+  });
+
   it("reads V1 metric sources directly for the resolved window", async () => {
     const { repository } = makeSensorRepository();
     const sensorStore = makeSensorStore();
@@ -407,44 +446,47 @@ describe("ActivitySensorRepository", () => {
     expect(state.activityMetricSources).toBeUndefined();
   });
 
-  it("records exact V2 ancestry, session, and synchronous tree durations without catalog time", async () => {
-    vi.useFakeTimers();
-    const execute = vi.fn().mockImplementation(() => {
-      vi.advanceTimersByTime(5);
-      return [emptyAncestry];
-    });
-    const { repository } = makeSensorRepository(execute);
-    const sensorStore = makeSensorStore();
-    sensorStore.query = vi.fn().mockImplementation(async () => {
-      vi.advanceTimersByTime(40);
-      return [];
-    });
-    vi.spyOn(
-      ClimbingActivityLogEntryRepository.prototype,
-      "getActivityLogSessions",
-    ).mockImplementation(async () => {
-      vi.advanceTimersByTime(7);
-      return new Map();
-    });
-    const fromEntries = ActivitySourceAttribution.fromEntries;
-    vi.spyOn(ActivitySourceAttribution, "fromEntries").mockImplementation((active, absent) => {
-      vi.advanceTimersByTime(9);
-      return fromEntries(active, absent);
-    });
-    const state: ProcedureTiming = {
-      path: "activity.metricSources",
-      startedAt: Date.now(),
-      isQuery: true,
-    };
-    await activeProcedure.run(state, () =>
-      repository.getMetricSources(sensorStore, window, { items: [], power: [] }, 2),
-    );
-    expect(state.activityMetricSources).toMatchObject({
-      ancestryMs: 5,
-      logSessionsMs: 7,
-      sourceTreeMs: 9,
-    });
-  });
+  it.each(["activity.metricSources", "activity.stream"] as const)(
+    "records V2 setup durations only for %s without catalog time",
+    async (path) => {
+      vi.useFakeTimers();
+      const execute = vi.fn().mockImplementation(() => {
+        vi.advanceTimersByTime(5);
+        return [emptyAncestry];
+      });
+      const { repository } = makeSensorRepository(execute);
+      const sensorStore = makeSensorStore();
+      sensorStore.query = vi.fn().mockImplementation(async () => {
+        vi.advanceTimersByTime(40);
+        return [];
+      });
+      vi.spyOn(
+        ClimbingActivityLogEntryRepository.prototype,
+        "getActivityLogSessions",
+      ).mockImplementation(async () => {
+        vi.advanceTimersByTime(7);
+        return new Map();
+      });
+      const fromEntries = ActivitySourceAttribution.fromEntries;
+      vi.spyOn(ActivitySourceAttribution, "fromEntries").mockImplementation((active, absent) => {
+        vi.advanceTimersByTime(9);
+        return fromEntries(active, absent);
+      });
+      const state: ProcedureTiming = {
+        path,
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+      await activeProcedure.run(state, () =>
+        repository.getMetricSources(sensorStore, window, { items: [], power: [] }, 2),
+      );
+      expect(state.activityMetricSources).toEqual(
+        path === "activity.metricSources"
+          ? { ancestryMs: 5, logSessionsMs: 7, sourceTreeMs: 9 }
+          : undefined,
+      );
+    },
+  );
 
   it("records a failed V2 ancestry wait and preserves the original error", async () => {
     vi.useFakeTimers();
