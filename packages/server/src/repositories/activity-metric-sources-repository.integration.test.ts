@@ -364,15 +364,15 @@ describe("activity metric source selection", () => {
         client.query({ ...options, query: scope(options.query), query_id: queryId }),
       command: (options) => client.command({ ...options, query: scope(options.query) }),
     });
-  it("keeps daily_health_sensor reads under 4 MiB", async () => {
+  it("keeps daily_health_sensor reads under 1.5 MiB", async () => {
     const randomQueryId = randomUUID();
     const owner = randomUUID();
     await seedDailyHealthReadBudget(owner);
     const budgetStore = measuredStore(randomQueryId);
     const result = await getActivityMetricSources(budgetStore, { ...window, userId: owner });
     expect(result).toEqual([]);
-    // Two timestamp passes fit this budget; reading full tuples exceeds it.
-    expect(await readQueryBytes(randomQueryId)).toBeLessThan(4 * 1024 * 1024);
+    // One timestamp pass is about 1 MiB; repeated scans exceed this budget.
+    expect(await readQueryBytes(randomQueryId)).toBeLessThan(1.5 * 1024 * 1024);
   });
   it("does not read daily temperature history for a non-temperature stream", async () => {
     const randomQueryId = randomUUID();

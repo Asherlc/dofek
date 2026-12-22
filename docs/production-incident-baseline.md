@@ -171,6 +171,13 @@
 - **Cause and fix.** The query expanded full historical samples before filtering by measurement time. It now reads measurement timestamps first, expands only matching account/provider/receipt-day groups, and checks exact times so late uploads remain covered.
 - **Follow-up.** Timestamp arrays are still scanned. After release, compare production query bytes and durations for similar uncached requests.
 
+## 2026-12-22 (UTC) — Activity source catalog repeated temperature timestamp scans
+
+- **Evidence.** At 17:22:26.582 UTC on December 21, a request took 2,238 ms in `activity.metricSources`. The matching ClickHouse query took 1,825 ms and read 67,070,847 bytes. Uncached charts wait for the source lookup. About 462 ms elapsed before enqueue, while enqueue-to-admission was about 0.038 ms. CPU contention was present, so the database read is not the sole established cause. The exact client-visible wait remains unknown.
+- **Cause and fix.** The catalog query reused `temperature_candidates` in two CTE consumers, while ClickHouse normally inlines common table expressions. The [catalog query](../packages/server/src/repositories/activity-metric-sources-repository.ts) now uses a materialized CTE with `enable_materialized_cte = 1`. The exported stream query keeps its prior SQL. ClickHouse documents this behavior in [WITH clause](https://clickhouse.com/docs/reference/statements/select/with).
+- **Local validation.** The synthetic 64 × 2,048 timestamp regression in [the integration test](../packages/server/src/repositories/activity-metric-sources-repository.integration.test.ts) read 2,103,420 bytes before the fix and 1,051,392 bytes after it. The complete file passed all 21 tests after the change.
+- **Follow-up.** After release, compare bytes and elapsed query time for similar uncached catalog requests. The 462 ms before enqueue remains unexplained and needs separate post-release timing. No production improvement is claimed.
+
 ## 2026-12-16 (UTC) — Provider pages had overlapping request durations without client wait attribution
 
 - **Evidence.** At 18:09:26.927 UTC, `sync.providerStats` took 168 ms within a 205 ms request. ClickHouse took 30 ms after admission. At 18:09:28.008 UTC, `processing.status` took 1,275 ms, `providerDetail.logs` 1,170 ms, `sync.logs` 1,095 ms, and `sync.activeSyncs` 1,090 ms within a 1,286 ms request. A single nearby mobile list sample recorded a provider-logo wait. It does not directly correlate to these requests. The list also requests `providerDetail.logs`.
