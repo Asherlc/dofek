@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { AccessWindow } from "../billing/entitlement.ts";
 import type { CyclingThresholdEvidence } from "../contracts/cycling-threshold.ts";
 import { dateStringSchema, executeWithSchema, timestampStringSchema } from "../lib/typed-sql.ts";
+import { measurePowerZonePhase } from "../trpc-timing.ts";
 import { postgresActivityLocalDate } from "./activity-local-date.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
 import { SportSettingsRepository } from "./sport-settings-repository.ts";
@@ -122,10 +123,11 @@ export class CyclingThresholdRepository {
     );
     const canonicalLocalDate = postgresActivityLocalDate(sql`canonical_activity`, this.#timezone);
     const absentLocalDate = postgresActivityLocalDate(sql`absent_activity`, this.#timezone);
-    const activities = await executeWithSchema(
-      this.#db,
-      activitySchema,
-      sql`
+    const activities = await measurePowerZonePhase("thresholdActivityMs", () =>
+      executeWithSchema(
+        this.#db,
+        activitySchema,
+        sql`
         WITH requested AS (SELECT ARRAY[${requestedIds}]::uuid[] AS ids),
         visible_activity AS (
           SELECT requested_input.requested_id, canonical_activity.id, canonical_activity.user_id,
@@ -175,21 +177,24 @@ export class CyclingThresholdRepository {
         WHERE activity.user_id = ${this.#userId}::uuid
           ${activityAccessPredicate(this.#accessWindow, sql`activity.started_at`, this.#timezone)}
       `,
+      ),
     );
     if (activities.length === 0) return new Map();
 
-    const normalizedPower = await this.#store.query(
-      npSchema,
-      `SELECT toString(metrics.activity_id) AS activity_id, metrics.normalized_power,
+    const normalizedPower = await measurePowerZonePhase("normalizedPowerMs", () =>
+      this.#store.query(
+        npSchema,
+        `SELECT toString(metrics.activity_id) AS activity_id, metrics.normalized_power,
           metrics.power_sample_count
         FROM analytics.cycling_activity_power_metrics AS metrics
         WHERE metrics.user_id = {userId:UUID}
           AND metrics.activity_id IN {activityIds:Array(UUID)}
       `,
-      {
-        userId: this.#userId,
-        activityIds: activities.map((activity) => activity.activity_id),
-      },
+        {
+          userId: this.#userId,
+          activityIds: activities.map((activity) => activity.activity_id),
+        },
+      ),
     );
     const npById = new Map(normalizedPower.map((row) => [row.activity_id, row]));
     const cyclingTypes = new Set<string>(CYCLING_ACTIVITY_TYPES);
