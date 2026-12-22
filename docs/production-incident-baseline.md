@@ -44991,6 +44991,14 @@ for details on reading a single snapshot.
 - **Cause and mitigation.** Cause remains unknown. The [Insights repository](../packages/server/src/repositories/insights-repository.ts) now reports `databaseDurationMs` from the standalone nutrition query alongside the existing `durationMs`. This timing-only change does not claim a speedup. PostgreSQL's [`transaction_timestamp()` and `clock_timestamp()`](https://www.postgresql.org/docs/18/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT) measure from transaction start through the latest row projection.
 - **Follow-up.** After release, compare `databaseDurationMs` with `durationMs` in Axiom `insights.nutrition_read`. The difference includes checkout, transport, and validation. It cannot isolate pool wait.
 
+## 2026-12-21 (UTC) — Overview and Training nutrition reads spent seconds in PostgreSQL
+
+- **Symptoms and impact.** `insights.nutrition_read` recorded database/total durations of 4,097/4,871 ms at 17:22:20.715 UTC, 3,914/4,082 ms at 20:56:12.977 UTC, and 3,592/3,700 ms at 20:56:13.050 UTC. A mobile Overview wait was interrupted after roughly 1–2 seconds. Web Overview and Training stream the results of `insights.compute`. Mobile Overview batches that query. Request-level correlation to these reads and exact user impact were not established.
+- **Proven local cause.** The classification view's unconditional effective-nutrient count reached `fitness.food_entry_nutrient` for explicit-grain rows. The pre-fix synthetic classification plan counted 14 scan loops. The full plan also showed repeated human-record ledger traversal. These local plans do not establish the exact share of production latency.
+- **Correction.** Migration 0212 computes known grain once and gates the existing lateral count to rows requiring inferred grain. It keeps the exact projected nutrient count in a separate scalar subquery that grain-only projections can prune.
+- **Synthetic validation.** With 240 owned entries and 72 nutrient decisions, the 20-day full query fell from 174.943 to 90.708 ms. The 160-day query fell from 206.871 to 94.826 ms. Recursive rows×loops fell from 8,400 to 6,960 in both windows. The explicit-grain projection went from 14 `food_entry_nutrient` scan loops to zero. These are local synthetic measurements, not production timings.
+- **Follow-up.** After release, compare `insights.nutrition_read` database and total durations. Production improvement remains pending.
+
 ## 2026-12-20 (UTC) — Password login latency phases were unmeasured
 
 - **Evidence and impact.** At 07:50:20 UTC, one successful password login took 105 ms. No phase timings were retained. No wider impact was established, and the latency cause remains unresolved.
