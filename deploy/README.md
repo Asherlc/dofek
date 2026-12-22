@@ -534,11 +534,19 @@ Verify neither plan destroys or replaces resources. Never use `terraform state r
 force a state push, or run a live apply for this transfer. Stop and fail closed
 if snapshots, lineage, serials, resource inventory, ownership, or rollback
 evidence are uncertain. Before merge, review the exact source and destination
-address inventories and a no-destroy plan. Keep the legacy root frozen. For
-rollback, retain the release freeze and restore only from the verified encrypted
-source snapshot into an isolated review copy, then reconcile lineage, serial,
+address inventories and a no-destroy plan. Keep the legacy root frozen. Before
+unfreezing releases, provide operator evidence that historical pre-split
+workflows and reruns, including queued runs, are cancelled or drained and cannot
+regain primary write or import access. Prove obsolete access is permanently
+denied or revoked, and that search management uses separate least-privilege
+credentials. Hold the freeze if any proof is unclear. For rollback, retain the
+release freeze and restore only from the verified encrypted source snapshot
+into an isolated review copy, then reconcile lineage, serial,
 and the complete address inventory again. Never force-push a state or use a live
 workspace as a rollback experiment.
+
+Historical application-only checks may validate an old image checkout; they do
+not authorize an infrastructure apply or state operation.
 
 Before setting `ACTIVITY_SEARCH_ENABLED=true` in Infisical production, verify
 the scoped credentials with synthetic activity documents. Check ranked search,

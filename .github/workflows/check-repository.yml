@@ -283,7 +283,12 @@ jobs:
         run: tflint --init
       - name: Run tflint
         run: |
-          for root in . activity-search-legacy; do
+          set -euo pipefail
+          roots=(. activity-search-legacy)
+          if [ -f activity-search.tf ] && [ ! -d activity-search-legacy ]; then
+            roots=(.)
+          fi
+          for root in "${roots[@]}"; do
             (cd "$root" && tflint --config "$GITHUB_WORKSPACE/deploy/.tflint.hcl" --format compact)
           done
 
@@ -381,8 +386,13 @@ jobs:
           key: terraform-provider-v1-${{ runner.os }}-${{ hashFiles('deploy/.terraform.lock.hcl', 'deploy/activity-search-legacy/.terraform.lock.hcl') }}
           restore-keys: terraform-provider-v1-${{ runner.os }}-
       - run: |
+          set -euo pipefail
           mkdir -p "$TF_PLUGIN_CACHE_DIR"
-          for root in deploy deploy/activity-search-legacy; do
+          roots=(deploy deploy/activity-search-legacy)
+          if [ -f deploy/activity-search.tf ] && [ ! -d deploy/activity-search-legacy ]; then
+            roots=(deploy)
+          fi
+          for root in "${roots[@]}"; do
             cd "$GITHUB_WORKSPACE/$root"
             terraform init -backend=false -lockfile=readonly
             terraform validate
