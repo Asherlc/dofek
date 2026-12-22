@@ -3,7 +3,7 @@ import { TRPCError } from "@trpc/server";
 import { queryCache } from "dofek/lib/cache";
 import { DrizzleQueryError } from "drizzle-orm/errors";
 import { PgDialect } from "drizzle-orm/pg-core";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ActivityRow } from "../models/activity.ts";
 import { Activity } from "../models/activity.ts";
 import { ActivityRepository } from "../repositories/activity-repository.ts";
@@ -12,6 +12,7 @@ import {
   cyclingThresholdEvidenceFromMetrics,
 } from "../repositories/cycling-threshold-repository.ts";
 import { ExerciseWithSets, StrengthRepository } from "../repositories/strength-repository.ts";
+import { activeProcedure, type ProcedureTiming } from "../trpc-timing.ts";
 import { createTestCallerFactory, makeTestCaller } from "./test-helpers.ts";
 
 const { mockInvalidateUserQueryDomains } = vi.hoisted(() => ({
@@ -2556,6 +2557,110 @@ describe("activityRouter", () => {
   });
 
   describe("powerZones", () => {
+    it("measures all real power-zone phases through the caller", async () => {
+      onTestFinished(() => {
+        vi.restoreAllMocks();
+      });
+      let now = 0;
+      vi.spyOn(performance, "now").mockImplementation(() => now);
+      const activity = makeActivityRow({
+        canonical_type: "cycling",
+        avg_power: 210,
+        max_power: 360,
+      });
+      vi.spyOn(ActivityRepository.prototype, "findById").mockImplementation(async () => {
+        now += 11;
+        return activity;
+      });
+      vi.spyOn(ActivityRepository.prototype, "findSensorWindow").mockImplementation(async () => {
+        now += 40;
+        return {
+          activityId: activity.id,
+          userId: "user-1",
+          startedAt: activity.started_at,
+          endedAt: activity.ended_at,
+          memberActivityIds: [activity.id],
+          providerType: null,
+        };
+      });
+      const metricsRow = {
+        requested_id: activity.id,
+        activity_id: activity.id,
+        started_at: activity.started_at,
+        ended_at: activity.ended_at,
+        activity_date: activity.displayed_date,
+        canonical_type: "cycling",
+        ftp: 265,
+        threshold_effective_from: "2025-12-01",
+        threshold_source_record_id: "00000000-0000-4000-8000-000000000002",
+      };
+      const execute = vi.fn(async () => {
+        now += 20;
+        return [metricsRow];
+      });
+      const sensorStore = makeSensorStoreStub({
+        query: vi.fn(async () => {
+          now += 30;
+          return [{ activity_id: activity.id, normalized_power: 240, power_sample_count: 60 }];
+        }),
+        getPowerZoneSeconds: vi.fn().mockImplementation(async () => {
+          now += 50;
+          return [];
+        }),
+      });
+      const caller = createCaller({
+        db: { execute, transaction: vi.fn() },
+        sensorStore,
+        userId: "user-1",
+        timezone: "UTC",
+      });
+      const state: ProcedureTiming = {
+        path: "activity.powerZones",
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+
+      await activeProcedure.run(state, () => caller.powerZones({ id: activity.id }));
+
+      expect(state.activityPowerZones).toEqual({
+        activityLookupMs: 11,
+        thresholdActivityMs: 20,
+        normalizedPowerMs: 30,
+        activityWindowMs: 40,
+        zoneReadMs: 50,
+      });
+      expect(execute).toHaveBeenCalledOnce();
+      expect(sensorStore.query).toHaveBeenCalledOnce();
+      expect(sensorStore.getPowerZoneSeconds).toHaveBeenCalledOnce();
+
+      vi.mocked(sensorStore.getPowerZoneSeconds).mockImplementationOnce(async () => {
+        now += 17;
+        throw new Error("synthetic zone read failure");
+      });
+      const failedState: ProcedureTiming = { ...state, activityPowerZones: undefined };
+      await expect(
+        activeProcedure.run(failedState, () => caller.powerZones({ id: activity.id })),
+      ).rejects.toThrow("synthetic zone read failure");
+      expect(failedState.activityPowerZones).toMatchObject({
+        activityLookupMs: 11,
+        thresholdActivityMs: 20,
+        normalizedPowerMs: 30,
+        activityWindowMs: 40,
+        zoneReadMs: 17,
+      });
+
+      execute.mockImplementationOnce(async () => {
+        now += 20;
+        return [];
+      });
+      const skippedState: ProcedureTiming = { ...state, activityPowerZones: undefined };
+      await activeProcedure.run(skippedState, () => caller.powerZones({ id: activity.id }));
+      expect(skippedState.activityPowerZones).toEqual({
+        activityLookupMs: 11,
+        thresholdActivityMs: 20,
+      });
+    });
+
     it("returns null for non-cycling activities even when analytics store is missing", async () => {
       const findByIdSpy = vi
         .spyOn(ActivityRepository.prototype, "findById")

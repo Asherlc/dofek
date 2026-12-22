@@ -15,6 +15,7 @@ import type { ClimbingMapLocation } from "@dofek/training/climbing-map";
 import { recordedClimbingTags } from "dofek/climbing-tags";
 import { type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
+import { loadClimbingGradePreference } from "../climbing-grade-preferences.ts";
 import {
   type ClimbingLogActivitySession,
   type ClimbingLogEntryDetail,
@@ -473,10 +474,21 @@ export class ClimbingActivityLogEntryRepository extends BaseRepository {
       candidates: logsForMembers(candidates ?? [], row.memberActivityIds),
     }));
     // Location inference can use peers from other groups in the request.
-    const details =
-      candidates === null || groups.some((group) => mapPinsNeedDetails(group.candidates))
-        ? await this.#load(memberPredicate, "active", true, { membersAlreadySelected: true })
-        : null;
+    const needsDetails =
+      candidates === null || groups.some((group) => mapPinsNeedDetails(group.candidates));
+    let details: HydratedLogEntry[] | null = null;
+    if (needsDetails) {
+      const detailsRepository = new ClimbingActivityLogEntryRepository(
+        this.db,
+        this.userId,
+        this.timezone,
+        this.accessWindow,
+        await loadClimbingGradePreference(this.db, this.userId),
+      );
+      details = await detailsRepository.#load(memberPredicate, "active", true, {
+        membersAlreadySelected: true,
+      });
+    }
     const grouped = new Map<string, ClimbingMapLocation[]>();
     for (const group of groups) {
       const selected = details

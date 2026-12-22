@@ -19,6 +19,12 @@
   and actual Terraform/Swarm state as required by the [deployment runbook](../deploy/README.md#infrastructure-and-application-releases)
   before recovery. Publication remains pending.
 
+## 2026-12-21 (UTC) — Activity power-zone latency attribution unresolved
+
+- **Evidence and impact.** Axiom recorded `activity.powerZones` at 17:22:32.482 UTC with `trpc.slow_request` total 3,844 ms and procedure duration 3,838 ms. Its four ClickHouse read enqueue offsets were 111, 111, 156, and 3,802 ms from procedure start. The third read included 1,272 ms queued and 91 ms after admission. The fourth read took 32 ms. No sampled span explains the gap from about 1,519 ms to 3,802 ms. The web client streams results and the mobile client batches them, but the client responsible for this request is unknown. Signal `b1a7471a9` was present at 17:19:56 UTC. Builds `b1a7471a9` and `44ffe219d` did not establish request attribution.
+- **Cause and fix.** The contribution of activity lookup/enrichment, the Postgres dated threshold query, normalized power, activity-window resolution, and zone read was not established. `activity.powerZones` now records only fixed-name elapsed durations at those existing await boundaries in the existing slow-request record. Query and response semantics are unchanged.
+- **Validation and follow-up.** Focused deterministic regression tests verify real phase measurement, skipped phase omission, procedure isolation, and privacy. After release, inspect a new slow `activity.powerZones` record to locate the elapsed phase contribution. These measurements do not establish that the same phase caused the earlier sample or that production latency improved. See the [Axiom slow tRPC request guide](axiom-observability-runbook.md#slow-trpc-requests) and [instrumentation](../packages/server/src/trpc-timing.ts).
+
 ## 2026-12-20 (UTC) — Sleep analysis repeated episode joins
 
 - **Symptoms and impact.** Axiom mobile Sleep visible waits on Dec 19 at 19:12:50 UTC were 2–5 seconds. On Dec 20 at 07:51:16 UTC they were 1–2 seconds. `recovery.sleepAnalytics` took 2,474/1,613 ms and 2,469/1,606 ms after admission. `recovery.sleepConsistency` took 2,359/1,622 ms. Five `sleep.stagesByDate` procedures took 732–4,780 ms.
@@ -45013,6 +45019,14 @@ for details on reading a single snapshot.
 - **Cause and mitigation.** Cause remains unknown. The [Insights repository](../packages/server/src/repositories/insights-repository.ts) now reports `databaseDurationMs` from the standalone nutrition query alongside the existing `durationMs`. This timing-only change does not claim a speedup. PostgreSQL's [`transaction_timestamp()` and `clock_timestamp()`](https://www.postgresql.org/docs/18/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT) measure from transaction start through the latest row projection.
 - **Follow-up.** After release, compare `databaseDurationMs` with `durationMs` in Axiom `insights.nutrition_read`. The difference includes checkout, transport, and validation. It cannot isolate pool wait.
 
+## 2026-12-21 (UTC) — Overview and Training nutrition reads spent seconds in PostgreSQL
+
+- **Symptoms and impact.** `insights.nutrition_read` recorded database/total durations of 4,097/4,871 ms at 17:22:20.715 UTC, 3,914/4,082 ms at 20:56:12.977 UTC, and 3,592/3,700 ms at 20:56:13.050 UTC. A mobile Overview wait was interrupted after roughly 1–2 seconds. Web Overview and Training stream the results of `insights.compute`. Mobile Overview batches that query. Request-level correlation to these reads and exact user impact were not established.
+- **Proven local cause.** The classification view's unconditional effective-nutrient count reached `fitness.food_entry_nutrient` for explicit-grain rows. The pre-fix synthetic classification plan counted 14 scan loops. The full plan also showed repeated human-record ledger traversal. These local plans do not establish the exact share of production latency.
+- **Correction.** Migration 0212 computes known grain once and gates the existing lateral count to rows requiring inferred grain. It keeps the exact projected nutrient count in a separate scalar subquery that grain-only projections can prune.
+- **Synthetic validation.** With 240 owned entries and 72 nutrient decisions, the 20-day full query fell from 174.943 to 90.708 ms. The 160-day query fell from 206.871 to 94.826 ms. Recursive rows×loops fell from 8,400 to 6,960 in both windows. The explicit-grain projection went from 14 `food_entry_nutrient` scan loops to zero. These are local synthetic measurements, not production timings.
+- **Follow-up.** After release, compare `insights.nutrition_read` database and total durations. Production improvement remains pending.
+
 ## 2026-12-20 (UTC) — Password login latency phases were unmeasured
 
 - **Evidence and impact.** At 07:50:20 UTC, one successful password login took 105 ms. No phase timings were retained. No wider impact was established, and the latency cause remains unresolved.
@@ -45213,6 +45227,12 @@ on recurrence. The cause and frequency remain open.
 - **Cause.** The pinned pod required a noninteractive Git clone. The runner received a credential challenge during ref discovery. The exact upstream trigger is unknown. An anonymous checkout of v5.2.4 resolved to the pinned commit, and its files matched the extracted archive.
 - **Fix and follow-up.** The [local podspec](../packages/mobile/plugins/ReachabilitySwift.podspec) selects the same source through [CocoaPods HTTP download and SHA-256 verification](https://guides.cocoapods.org/syntax/podspec.html#source). Archive availability remains an external dependency. Compare any changed archive with the pinned source before updating the checksum.
 
+## 2026-12-21 17:22:17.139 UTC — Session lookup delay cause unresolved
+
+- **Evidence and impact.** A `trpc.slow_request` took 2,160 ms. Its unsampled `session.slow_lookup` took 807 ms with three waiting pool clients, no idle clients at lookup start, and 329 ms event-loop active time. PostgreSQL timing was 0.802 ms before the latest statement and 0.028 ms through row projection. No saved trace was available. A specific user impact was not established.
+- **Cause.** Unknown. The available event did not attribute the unexplained interval.
+- **Fix and follow-up.** Unsampled slow lookups now record request checkout duration, acquire-to-continuation scheduling delay, and fresh-versus-reused client. `durationMs - checkoutMs` is the remaining lookup time. These timings distinguish intervals only. Inspect a matching trace and pool gauges before attributing a future delay.
+
 ## 2026-12-20 01:06:25 UTC — Climbing findings timing lacked repository split
 
 - **Evidence and impact.** A standalone `insights.findings` event on `dofek-web` recorded 376 ms HTTP time, 370 ms procedure time, and 366 ms aggregate `climbingMs`, with no matching sampled span. The available record did not show how the parallel climbing volume and attempt reads split that time. Client impact and database attribution remain unknown. A nearby batch record was excluded because it could not be attributed to this standalone request.
@@ -45225,11 +45245,23 @@ on recurrence. The cause and frequency remain open.
 - **Cause.** Startup and a prior test can schedule an asynchronous `allTasks` scan. Its orphan error capture may run before this test disables uploads, so the test observes ordinary attribution alongside the expected cleanup event.
 - **Fix and follow-up.** Wait for uploader reconciliation to become idle before swapping the body directory used by the failure fixture. Verify the isolation fix in the next simulator run.
 
+## 2026-12-21 17:22:18 UTC — Weekly activity map preference read
+
+- **Evidence and impact.** Axiom on Dec 21 at 17:22:18.482 UTC recorded a 2,160 ms `calendar.weekListV2` batch, of which the handler took 1,325 ms. The handler recorded 618 ms groups, 516 ms source, 383 ms parallel sessions, 98 ms previews, and 90 ms readiness. These overlapping timings do not establish the production query split or user impact. Revisions `b1a7471a9` and `44ffe219d` still loaded the saved climbing grade preference before simple map pins were known.
+- **Change and validation.** Defer the preference read until map-pin details are needed. Simple map pins keep the same selected sources and ordering while eliminating the settings query (one fewer DB call on that branch); details continue using the same database, user, timezone, access window, and saved grade preference. Focused calendar unit suite passed 48/48.
+- **Remaining uncertainty and follow-up.** Production attribution and the end-to-end latency effect remain unknown. After release, compare `sourceLocationsMs` for `calendar.weekListV2`; the stage includes source-location work and any detail-only preference lookup, and does not independently identify database time.
+
 ## 2026-12-21 (UTC) — WHOOP queue-save storage pressure remains unresolved
 
 - **Evidence and impact.** [DOFEK-MOBILE-2Q](https://east-bay-software.sentry.io/issues/7852012407/) reported an iPhone storage warning during queue saves on Dec 20 at 21:31 UTC on build `d0a95e6c5`. A separate anonymous Dec 21 snapshot cannot be attributed to that warning. User impact, frequency, and cause remain unknown.
 - **Measurement.** The anonymous queue-write window now includes compressed payload bytes inserted into `sample_chunks` by append transactions with successful SQLite page measurements. The synthetic controlled comparison retained the same chunk count and compressed payload total while measuring fewer SQLite pages with one notification transaction. This is diagnostic evidence only. It does not change batching or durability. See the [WHOOP queue-write diagnostics](../packages/mobile/modules/whoop-ble/README.md#testflight-queue-write-diagnostics).
 - **Follow-up and limitation.** After release, compare compressed bytes per measured append transaction with WAL pages per measured append transaction in one report. These values do not include checkpoint or main-database writes. They do not establish physical device bytes or the warning's cause.
+
+## 2026-12-21 (UTC) — Activity stream read scanned unselected daily temperature history
+
+- **Evidence and impact.** Axiom recorded an Activity Detail batch at 17:22:32 UTC lasting 3,844 ms on Dec 21. `activity.stream` took 2,081 ms, including 16 ms of queue time, with 1,877 ms from query execution to response headers. The matching ClickHouse query log recorded 1,913 ms and 87,136,364 bytes read. Processor records showed two unnecessary daily-history timestamp scans despite the outer SQL filter being false. The controlled synthetic fixture measured 2,102,852 bytes before the fix and 132 bytes after it, with the expected power point returned.
+- **Cause and fix.** `getStream` included the daily temperature history SQL arm when skin temperature was not selected. It now adds that arm only when skin temperature is selected. See the [implementation](../packages/server/src/repositories/clickhouse-activity-sensor-store.ts) and [integration regression](../packages/server/src/repositories/activity-metric-sources-repository.integration.test.ts).
+- **Validation and follow-up.** The focused integration suite passed 22 tests and the unit/client suites passed 77 tests. This does not establish that the full Activity Detail delay is eliminated or that the change has been released. After release, compare `activity.chart_read` `queryMs` with matching ClickHouse query logs.
 
 ## 2026-12-22 (UTC) — WHOOP cleanup fixture blocked the npm workflow PR
 
