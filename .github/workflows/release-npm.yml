@@ -134,7 +134,7 @@ jobs:
               exit 0
             else
               STATUS=$?
-              if ! grep -q 'E404' <<< "$OUTPUT"; then
+              if ! grep -Fq "[ERR_PNPM_PACKAGE_NOT_FOUND] No matching version found for $NAME@>$VERSION" <<< "$OUTPUT"; then
                 echo "Unable to check published versions for $NAME:" >&2
                 echo "$OUTPUT" >&2
                 exit "$STATUS"

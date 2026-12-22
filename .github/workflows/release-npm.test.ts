@@ -185,13 +185,27 @@ describe("release-npm publication gates", () => {
   });
 
   it("continues when the registry has no higher matching version", () => {
-    const directory = makePnpmViewStub('echo E404 >&2; exit 1');
+    const directory = makePnpmViewStub('echo "[ERR_PNPM_PACKAGE_NOT_FOUND] No matching version found for example@>1.2.3" >&2; exit 1');
     try {
       const result = run(versionsStep, [
         `export PATH='${directory}':"$PATH"`,
         'pnpm() { printf \'[{"name":"example","version":"1.2.3"}]\\n\'; }',
       ].join("\n"));
       expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stdout).not.toContain("superseded=true");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("fails when an unrelated E404 is returned", () => {
+    const directory = makePnpmViewStub('echo "E404 unrelated registry failure" >&2; exit 1');
+    try {
+      const result = run(versionsStep, [
+        `export PATH='${directory}':"$PATH"`,
+        'pnpm() { printf \'[{"name":"example","version":"1.2.3"}]\\n\'; }',
+      ].join("\n"));
+      expect(result.status, result.stdout + result.stderr).not.toBe(0);
       expect(result.stdout).not.toContain("superseded=true");
     } finally {
       rmSync(directory, { recursive: true, force: true });
