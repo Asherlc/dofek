@@ -6,6 +6,7 @@ import type {
   CatalogueProviderId,
   ClimbingCatalogueAdapter,
 } from "./contracts.ts";
+import { boyScout, separateAreasCases } from "./fixtures/boy-scout.ts";
 import type { ClimbTick, TickProvider } from "./ticks.ts";
 
 const openBetaId = "00000000-0000-4000-8000-000000000021";
@@ -87,6 +88,22 @@ function required<T>(value: T | undefined): T {
 }
 
 describe("ClimbingCatalogue", () => {
+  it("groups Alaska and California sources and pairs direct children", async () => {
+    const catalogue = new ClimbingCatalogue({ adapters: boyScout.adapters });
+    const { areas } = await catalogue.searchAreas("Boy Scout");
+    expect(areas.map((item) => item.sources.map((source) => source.area))).toEqual(
+      boyScout.expectedAreas,
+    );
+    const { childAreas } = await catalogue.getAreaRoutes(required(areas[0]));
+    expect(childAreas.map((item) => item.sources.map((source) => source.area))).toEqual(
+      boyScout.expectedChildren,
+    );
+  });
+  it.each(separateAreasCases)("keeps areas separate for $reason", async ({ adapters, count }) => {
+    const { areas } = await new ClimbingCatalogue({ adapters }).searchAreas("Boy Scout");
+    expect(areas).toHaveLength(count);
+  });
+
   it("groups areas only when shared ancestry or coordinates support the match", async () => {
     const openBetaArea = area("openbeta", openBetaId, "Cragmont Park", ["California", "Berkeley"], {
       latitude: 37.89,

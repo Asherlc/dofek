@@ -139,7 +139,11 @@ function gymsAgree(firstArea: LocatedArea, secondArea: LocatedArea): boolean {
   );
 }
 
-function outdoorAreasAgree(firstArea: LocatedArea, secondArea: LocatedArea): boolean {
+function outdoorAreasAgree(
+  firstArea: LocatedArea,
+  secondArea: LocatedArea,
+  context?: "search" | "children",
+): boolean {
   const firstName = normalizeCatalogueName(firstArea.area.name);
   if (!firstName || firstName !== normalizeCatalogueName(secondArea.area.name)) return false;
   const nearby = catalogueAreasAreNearby(firstArea.area, secondArea.area);
@@ -149,6 +153,13 @@ function outdoorAreasAgree(firstArea: LocatedArea, secondArea: LocatedArea): boo
   if (
     firstParents.length === secondParents.length &&
     firstParents.every((name, index) => name !== "" && name === secondParents[index])
+  )
+    return true;
+  const parent = firstParents.at(-1);
+  if (
+    (context === "children" || (context === "search" && nearby)) &&
+    parent &&
+    parent === secondParents.at(-1)
   )
     return true;
   const sharedDepth = Math.min(firstParents.length, secondParents.length);
@@ -163,7 +174,11 @@ function outdoorAreasAgree(firstArea: LocatedArea, secondArea: LocatedArea): boo
   );
 }
 
-function areasAgree(firstArea: LocatedArea, secondArea: LocatedArea): boolean {
+function areasAgree(
+  firstArea: LocatedArea,
+  secondArea: LocatedArea,
+  context?: "search" | "children",
+): boolean {
   if (
     firstArea.owner !== secondArea.owner ||
     firstArea.area.providerId === secondArea.area.providerId ||
@@ -175,15 +190,18 @@ function areasAgree(firstArea: LocatedArea, secondArea: LocatedArea): boolean {
   if (firstIsIndoor !== (secondArea.setting === "indoor")) return false;
   return firstIsIndoor
     ? gymsAgree(firstArea, secondArea)
-    : outdoorAreasAgree(firstArea, secondArea);
+    : outdoorAreasAgree(firstArea, secondArea, context);
 }
 
-export function groupCatalogueAreas(areas: ReadonlyMap<string, LocatedArea>): Map<string, string> {
+export function groupCatalogueAreas(
+  areas: ReadonlyMap<string, LocatedArea>,
+  context?: "search" | "children",
+): Map<string, string> {
   const nodes = [...areas.entries()];
   const neighbors = new Map(nodes.map(([key]) => [key, new Set<string>()]));
   nodes.forEach(([leftKey, left], index) => {
     for (const [rightKey, right] of nodes.slice(index + 1)) {
-      if (!areasAgree(left, right)) continue;
+      if (!areasAgree(left, right, context)) continue;
       neighbors.get(leftKey)?.add(rightKey);
       neighbors.get(rightKey)?.add(leftKey);
     }
