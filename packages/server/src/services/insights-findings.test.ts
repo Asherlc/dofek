@@ -871,43 +871,49 @@ describe("loadInsightsFindings", () => {
       });
     }
 
-    it("logs one timing record per successful evaluation with all branches", async () => {
-      mocks.processingDelayMs = 7;
-      mocks.listRange.mockImplementationOnce(() => delayed([], 11));
-      mocks.fetchRhrRows.mockImplementation(() => delayed([], 100));
-      mocks.getTrends.mockImplementation(() =>
-        delayed({ ...baseTrends(), latest_steps: 8000 }, 20),
-      );
-      mocks.getStrengthProgression.mockImplementation(() => delayed([], 150));
-      mocks.loadSleepChangeFindings.mockImplementation(() => delayed([], 40));
+    it.each([
+      { baselineMs: 11, trendsMs: 20 },
+      { baselineMs: 20, trendsMs: 11 },
+    ])(
+      "logs parallel health-status reads ($baselineMs, $trendsMs)",
+      async ({ baselineMs, trendsMs }) => {
+        mocks.processingDelayMs = 7;
+        mocks.listRange.mockImplementationOnce(() => delayed([], baselineMs));
+        mocks.fetchRhrRows.mockImplementation(() => delayed([], 100));
+        mocks.getTrends.mockImplementation(() =>
+          delayed({ ...baseTrends(), latest_steps: 8000 }, trendsMs),
+        );
+        mocks.getStrengthProgression.mockImplementation(() => delayed([], 150));
+        mocks.loadSleepChangeFindings.mockImplementation(() => delayed([], 40));
 
-      vi.advanceTimersByTime(1000);
-      const pendingResult = loadInsightsFindings(baseInput());
-      await vi.runAllTimersAsync();
-      const result = await pendingResult;
+        vi.advanceTimersByTime(1000);
+        const pendingResult = loadInsightsFindings(baseInput());
+        await vi.runAllTimersAsync();
+        const result = await pendingResult;
 
-      expect(result.findings).toEqual([]);
-      expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
-        [
-          "insights.findings.timing",
-          {
-            sharedInputMs: 100,
-            sleepChangeMs: 40,
-            climbingMs: 0,
-            climbingVolumeMs: 0,
-            climbingAttemptsMs: 0,
-            anomalyMs: 100,
-            healthStatusMs: 138,
-            healthStatusInputMs: 100,
-            healthStatusBaselineMs: 11,
-            healthStatusTrendsMs: 20,
-            healthStatusProcessingMs: 7,
-            bodyMs: 0,
-            strengthMs: 150,
-          },
-        ],
-      ]);
-    });
+        expect(result.findings).toEqual([]);
+        expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
+          [
+            "insights.findings.timing",
+            {
+              sharedInputMs: 100,
+              sleepChangeMs: 40,
+              climbingMs: 0,
+              climbingVolumeMs: 0,
+              climbingAttemptsMs: 0,
+              anomalyMs: 100,
+              healthStatusMs: 100 + Math.max(baselineMs, trendsMs) + 7,
+              healthStatusInputMs: 100,
+              healthStatusBaselineMs: baselineMs,
+              healthStatusTrendsMs: trendsMs,
+              healthStatusProcessingMs: 7,
+              bodyMs: 0,
+              strengthMs: 150,
+            },
+          ],
+        ]);
+      },
+    );
 
     it.each([
       { volumeMs: 30, attemptsMs: 70 },
