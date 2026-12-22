@@ -94,6 +94,7 @@ describe("ClickHouseActivitySensorStore", () => {
       }),
     );
     const queryText = query.mock.calls[0]?.[0]?.query;
+    expect(queryText).not.toContain("analytics.daily_health_sensor");
     expect(queryText).not.toContain("analytics.activity_sensor_sample");
     expect(queryText).not.toContain("analytics.activity_location_sample");
     expect(queryText).not.toContain("fitness.metric_stream");
@@ -112,6 +113,7 @@ describe("ClickHouseActivitySensorStore", () => {
       memberActivityIds: window.memberActivityIds,
     });
     expect(options.query).toContain("analytics.sensor_scalar_sample FINAL");
+    expect(options.query).not.toContain("analytics.daily_health_sensor");
   });
 
   it("retains decoded skin-temperature sample time independently of the shared point time", async () => {
