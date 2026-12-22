@@ -29,14 +29,17 @@ The automatic path is:
    version is absent from the npm registry (a release is already in flight).
    The guard queries exact package versions with `npm view`, which is the npm
    CLI's registry-inspection command ([npm view](https://docs.npmjs.com/cli/v11/commands/npm-view)).
-3. `lerna version patch --yes --no-git-tag-version --no-push` independently
-   patch-bumps only changed packages and updates internal package references
-   without creating a local version commit or tag. The workflow stages and
-   commits those changes, then pushes the resulting commit on a `release/npm-*`
-   branch; it opens a squash pull request and enables auto-merge so required
-   checks run before the bump lands on `main`. Tags are not created here, so an
-   abandoned pull request or a stale remote tag cannot block version-PR
-   preparation ([Lerna version and publish](https://lerna.js.org/docs/features/version-and-publish)).
+3. The workflow [compares each package directory](https://git-scm.com/docs/git-diff)
+   with its own `<name>@<version>` tag. It includes a package if its files
+   changed or the tag is missing or outside the current commit's history.
+   This catches changes that landed before another package's more recent
+   release, which [Lerna's shared comparison point](https://github.com/lerna/lerna/blob/v10.1.3/libs/core/src/lib/collect-updates/collect-project-updates.ts)
+   can miss. The workflow passes those names to
+   [`lerna version patch --force-publish`](https://github.com/lerna/lerna/blob/v10.1.3/libs/commands/version/README.md#--force-publish).
+   Lerna includes dependent packages and updates internal references. The
+   workflow pushes the manifest changes to a `release/npm-*` branch and
+   enables squash auto-merge after required checks pass. Publication and
+   tagging happen separately.
 4. After the version pull request merges and `CI` succeeds again,
    `.github/workflows/release-npm.yml` builds every package in `lerna.json`,
    runs the public-package unit suite, and publishes with

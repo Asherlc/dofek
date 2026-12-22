@@ -113,14 +113,17 @@ jobs:
         id: changed
         run: |
           set -eo pipefail
+          # Capture the workspace package inventory once. `--since` silently misses
+          # a package whose edits are older than another package's newer release
+          # tag, so every candidate is compared against its own tag instead.
+          PACKAGES_JSON=$(pnpm exec lerna list --json --loglevel silent)
           # A merged version bump reaches main before "Release npm Packages" has
           # published it. Both workflows start from the same CI run, so without
-          # this guard `lerna changed` could open a second bump on top of the first.
+          # this guard versioning could open a second bump on top of the first.
           # The registry is the publication source of truth: a tag can exist while
           # pointing at an unmerged commit or while its version is absent from npm.
           PENDING=$(
-            pnpm exec lerna list --json --loglevel silent |
-              jq -r '.[] | "\(.name)@\(.version)"' |
+            jq -r '.[]|[.name,.version]|join("@")' <<< "$PACKAGES_JSON" |
               while read -r PACKAGE_VERSION; do
                 if NPM_OUTPUT=$(npm view "$PACKAGE_VERSION" version --registry=https://registry.npmjs.org/ 2>&1); then
                   continue
@@ -139,16 +142,31 @@ jobs:
             echo "$PENDING"
             exit 0
           fi
-          # `lerna list --since` is equivalent to `lerna changed` here, but exits
-          # zero with an empty array when nothing changed, so a real failure must
-          # not be swallowed by a catch-all.
-          CHANGED_PACKAGES=$(pnpm exec lerna list --since --json --loglevel silent)
-          if [ "$(jq 'length' <<< "$CHANGED_PACKAGES")" -eq 0 ]; then
+          PACKAGES_TSV=$(jq -r '.[]|[.name,.version,.location]|@tsv' <<< "$PACKAGES_JSON")
+          CHANGED_NAMES=()
+          while IFS=$'\t' read -r NAME VERSION LOCATION; do
+            if [ -z "$NAME" ]; then
+              continue
+            fi
+            TAG="refs/tags/$NAME@$VERSION"
+            # Check if tag exists, is ancestor of HEAD, and has no diffs.
+            if git show-ref --verify --quiet "$TAG" &&
+              git merge-base --is-ancestor "$TAG" HEAD &&
+              git diff --quiet "$TAG" HEAD -- "$LOCATION"; then
+              continue
+            else
+              STATUS=$?
+              if [ "$STATUS" -ne 1 ]; then exit "$STATUS"; fi
+              CHANGED_NAMES+=("$NAME")
+            fi
+          done <<< "$PACKAGES_TSV"
+          if [ "${#CHANGED_NAMES[@]}" -eq 0 ]; then
             echo "has_changes=false" >> "$GITHUB_OUTPUT"
             echo "No package changes since the last release."
           else
             echo "has_changes=true" >> "$GITHUB_OUTPUT"
-            jq -r '.[].name' <<< "$CHANGED_PACKAGES"
+            JOINED_NAMES=$(IFS=,; echo "${CHANGED_NAMES[*]}")
+            echo "packages=$JOINED_NAMES" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Check version branch
@@ -173,7 +191,14 @@ jobs:
           steps.changed.outputs.has_changes == 'true' &&
           steps.open_pr.outputs.exists != 'true' &&
           steps.branch.outputs.exists != 'true'
-        run: pnpm exec lerna version patch --yes --no-git-tag-version --no-push
+        env:
+          CHANGED_PACKAGES: ${{ steps.changed.outputs.packages }}
+        run: |
+          if [ -z "$CHANGED_PACKAGES" ]; then
+            echo "Missing changed package names" >&2
+            exit 1
+          fi
+          pnpm exec lerna version patch --yes --no-git-tag-version --no-push --force-publish="$CHANGED_PACKAGES"
 
       - name: Commit version manifests
         if: >
