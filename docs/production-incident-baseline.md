@@ -45242,3 +45242,14 @@ on recurrence. The cause and frequency remain open.
 - **Evidence and impact.** [CI on #3842](https://github.com/Asherlc/dofek/actions/runs/50980470802/job/157390317600) failed in Test WHOOP Expo bridge in Simulator. The Xcode report for the ExpoWhoopBle-Unit-BridgeTests scheme first reported “Uploader reconciliation did not become idle before body removal failure setup”. The next test threw a missing Sentry app.state error and left cleanup expectations unwaited. No app impact is known.
 - **Cause and fix.** Both tests depended on a timed idle check and replacing the shared upload directory to force a cleanup error. The check could expire before cleanup even began. The source of the missing app.state error remains unconfirmed. Each bridge test supplies a failing body-removal operation on its own module. Restore normal file removal before checking that configuration stays blocked until cleanup succeeds.
 - **Follow-up.** Check both tests in Simulator and monitor subsequent runs for independent Sentry cache failures.
+
+## 2026-12-22 (UTC) — npm release skipped after a concurrent merge
+
+- **Evidence and impact.** [CI for #3842](https://github.com/Asherlc/dofek/actions/runs/51108198399) passed. In [the npm release](https://github.com/Asherlc/dofek/actions/runs/51116014828), “Confirm the tested commit is current” logged “A newer commit is on main” after #3846 merged. Publication and tagging were skipped despite a green workflow. The [version job](https://github.com/Asherlc/dofek/actions/runs/51116015247) deferred further bumps while packages remained unpublished.
+- **Cause and fix.** Independent checkouts of main required a quiet branch through CI and the native build. Pin versioning, native preparation and publishing to the successful push commit and verify ancestry and artifact identity. Defer stale manifest changes to the newer version run.
+- **Follow-up.** Verify the publish and tag steps individually, then check npm and the next version PR. Registry access and trusted publisher validation remain separate prerequisites.
+
+## 2026-12-22 (UTC) — Knip misidentified the npm registry query
+
+- **Evidence and impact.** [Check the full project](https://github.com/Asherlc/dofek/actions/runs/51128866774/job/157894205012) ran pnpm knip and reported “Unlisted binaries (1)” for view in release-npm.yml, blocking #3855.
+- **Cause and fix.** The installed Knip pnpm resolver treats unrecognized subcommands as external binaries. Scope the public registry setting to the pnpm lookup process. Verify the live range lookup plus full and production Knip checks. No dependency or lint exemption is required.
