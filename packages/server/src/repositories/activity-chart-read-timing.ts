@@ -4,6 +4,7 @@ import { logger } from "../logger.ts";
 import { activeProcedure } from "../trpc-timing.ts";
 
 interface ActivityChartReadTiming {
+  zoneReadKind?: "default" | "sourceSpecific";
   queryMs?: number;
   bodyAndJsonMs?: number;
   mapRowsMs?: number;
@@ -32,7 +33,10 @@ export function readClickHouseElapsedMs(header: string | string[] | undefined): 
  * Times only the final chart store read of the three Activity Detail chart
  * procedures. Unscoped callers and reads outside those procedures are not logged.
  */
-export async function measureActivityChartRead<T>(operation: () => Promise<T>): Promise<T> {
+export async function measureActivityChartRead<T>(
+  operation: () => Promise<T>,
+  zoneReadKind?: ActivityChartReadTiming["zoneReadKind"],
+): Promise<T> {
   const procedure = activeProcedure.getStore()?.path;
   if (
     procedure !== "activity.stream" &&
@@ -42,7 +46,8 @@ export async function measureActivityChartRead<T>(operation: () => Promise<T>): 
     return operation();
   }
   const start = performance.now();
-  const timing: ActivityChartReadTiming = {};
+  const timing: ActivityChartReadTiming =
+    procedure === "activity.hrZones" && zoneReadKind ? { zoneReadKind } : {};
   try {
     return await activityChartReadTiming.run(timing, operation);
   } finally {

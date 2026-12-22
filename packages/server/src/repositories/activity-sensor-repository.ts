@@ -115,11 +115,15 @@ export class ActivitySensorRepository extends BaseRepository {
     heartRateSourceId?: string,
   ): Promise<import("@dofek/zones/zones").ActivityHrZone[]> {
     if (heartRateSourceId) {
-      return measureActivityChartRead(() =>
-        getActivitySourceHrZones(store, window, heartRateSourceId),
+      return measureActivityChartRead(
+        () => getActivitySourceHrZones(store, window, heartRateSourceId),
+        "sourceSpecific",
       );
     }
-    const rows = await measureActivityChartRead(() => store.getHeartRateZoneSeconds(window));
+    const rows = await measureActivityChartRead(
+      () => store.getHeartRateZoneSeconds(window),
+      "default",
+    );
     return mapHrZones(rows);
   }
 

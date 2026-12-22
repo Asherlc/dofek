@@ -571,7 +571,9 @@ still rejects unchanged. Source discovery runs outside the timer. No source mean
 
 The `activity.stream` and `activity.heartRateContext` reads share `getStream`, which adds optional
 numeric `queryMs`, `bodyAndJsonMs`, `mapRowsMs`, and `clickHouseElapsedMs` fields. `activity.hrZones`
-keeps only `procedure` and `durationMs`. `queryMs` runs from the client query call until response
+also reports the bounded `zoneReadKind` (`default` or `sourceSpecific`) and the same optional timing
+fields. `sourceSpecific` means a source ID was supplied; either client may send the catalogue's
+preselected source by default, so it does not identify a manual user choice. `queryMs` runs from the client query call until response
 headers arrive, so it includes driver, server, and transport time. `bodyAndJsonMs` measures waiting
 for and decoding the JSON body. `mapRowsMs` covers row validation and timestamp normalization.
 `clickHouseElapsedMs` comes from the `elapsed_ns` value in ClickHouse's `X-ClickHouse-Summary`
@@ -592,7 +594,8 @@ interface](https://clickhouse.com/docs/interfaces/http), [stream implementation]
     query_ms = todouble(['attributes.custom']['queryMs']),
     body_and_json_ms = todouble(['attributes.custom']['bodyAndJsonMs']),
     map_rows_ms = todouble(['attributes.custom']['mapRowsMs']),
-    clickhouse_elapsed_ms = todouble(['attributes.custom']['clickHouseElapsedMs'])
+    clickhouse_elapsed_ms = todouble(['attributes.custom']['clickHouseElapsedMs']),
+    zone_read_kind = tostring(['attributes.custom']['zoneReadKind'])
 | sort by _time asc
 ```
 
