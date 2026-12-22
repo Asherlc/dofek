@@ -37,6 +37,11 @@ if (selected) {
 shape. `getAreaRoutes` asks each source represented by the selected area for
 direct child areas and direct routes. Child areas are returned as selectable
 area items; following one does not recursively load its descendants.
+
+When upper hierarchies differ, matching names and immediate parents can identify
+one area if both pins are within 100 metres. Direct children of a unified area can
+match without both pins. Each entry in `sources` retains its provider ID, external ID,
+URL, and original ancestry.
 `searchClimbs(name)` returns grouped suggestions with each candidate's original
 provider result, match evidence, URL, provider ID, and external ID. Check
 `complete` and `issues` on every result: unsupported operations, partial lists,

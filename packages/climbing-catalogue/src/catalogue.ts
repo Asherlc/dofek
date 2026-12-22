@@ -132,7 +132,10 @@ function issue(
   return { sourceLabel: providerLabels[providerId], providerId, status, message };
 }
 
-function groupAreas(members: readonly AreaMember[]): ClimbingCatalogueArea[] {
+function groupAreas(
+  members: readonly AreaMember[],
+  context: "search" | "children" = "search",
+): ClimbingCatalogueArea[] {
   const unique = new Map<string, AreaMember>();
   const located = new Map<string, LocatedArea>();
   for (const member of members) {
@@ -153,7 +156,7 @@ function groupAreas(members: readonly AreaMember[]): ClimbingCatalogueArea[] {
         conflictingSettings: false,
       });
   }
-  const anchors = groupCatalogueAreas(located);
+  const anchors = groupCatalogueAreas(located, context);
   const grouped = new Map<string, AreaMember[]>();
   for (const [key, member] of unique) {
     const anchor = anchors.get(key) ?? key;
@@ -601,7 +604,7 @@ export class ClimbingCatalogue {
     }
     return {
       climbs: groupClimbMembers(results.flatMap(routeMembers)),
-      childAreas: groupAreas(children),
+      childAreas: groupAreas(children, "children"),
       complete:
         results.length > 0 &&
         results.every(
