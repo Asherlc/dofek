@@ -45275,6 +45275,12 @@ on recurrence. The cause and frequency remain open.
 - **Cause and fix.** Both tests depended on a timed idle check and replacing the shared upload directory to force a cleanup error. The check could expire before cleanup even began. The source of the missing app.state error remains unconfirmed. Each bridge test supplies a failing body-removal operation on its own module. Restore normal file removal before checking that configuration stays blocked until cleanup succeeds.
 - **Follow-up.** Check both tests in Simulator and monitor subsequent runs for independent Sentry cache failures.
 
+## 2026-12-22 (UTC) — Mobile Overview insights delayed metric cards
+
+- **Evidence and impact.** The Dec 21 Axiom slow-request summary recorded a 4,259 ms request. Baseline, trends and insights started 41 ms in and finished at 2,032, 2,793 and 4,254 ms. The server wrote headers only after insights finished. The visible waits were interrupted after 1–2 seconds, before those completions, so no faster actual visit or exact paint time is established. There is no client/server request join.
+- **Change and synthetic validation.** `insights.compute` now uses the existing individual-query link. The deferred synthetic test failed before the route change because only one request was made instead of two. After the change, it confirmed trends, baseline and status arrived while insights was pending, then confirmed the synthetic insights server error propagated after release. The focused mobile link suite passed. See the [mobile tRPC link](../packages/mobile/lib/trpc-links.ts) and [link regression test](../packages/mobile/lib/trpc-links.test.ts).
+- **Limitation and follow-up.** The synthetic result proves request independence, not a production latency saving. After release, compare mobile Overview section-wait aggregates with server timing windows in Axiom, treating them as approximate.
+
 ## 2026-12-22 (UTC) — npm release skipped after a concurrent merge
 
 - **Evidence and impact.** [CI for #3842](https://github.com/Asherlc/dofek/actions/runs/51108198399) passed. In [the npm release](https://github.com/Asherlc/dofek/actions/runs/51116014828), “Confirm the tested commit is current” logged “A newer commit is on main” after #3846 merged. Publication and tagging were skipped despite a green workflow. The [version job](https://github.com/Asherlc/dofek/actions/runs/51116015247) deferred further bumps while packages remained unpublished.
