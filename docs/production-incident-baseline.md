@@ -44719,6 +44719,12 @@ Check the next iOS build for recurrence and confirm genuine failures remain visi
 - **Follow-up.** After release, correlate `activity.chart_read` by `trace_id` and `procedure` against
   `trpc.slow_request` totals and `clickhouse.queue_wait` on the same trace, following the runbook.
 
+## 2026-12-21 (UTC) — Activity Detail heart-rate zone read timing
+
+- **Evidence and impact.** At 17:22:32 UTC, an `activity.hrZones` procedure took 1,239 ms, including 27 ms of queue wait and 1,081 ms after the queue. No sampled spans, zone read mode, or per-phase timing were available. The cause and actual client-visible wait remain unknown.
+- **Measurement.** The existing `activity.chart_read` event now distinguishes `default` from `sourceSpecific` and measures query, JSON body, and row mapping phases with an optional safe ClickHouse elapsed snapshot. `sourceSpecific` may be the catalogue default sent by either client and does not establish a manual choice.
+- **Follow-up.** After release, inspect sanitized HR-zone event fields and compare retained phases with the existing request timing. The evidence does not establish a production latency improvement. See the [Axiom chart-read guidance](axiom-observability-runbook.md#activity-detail-chart-reads).
+
 ## 2026-12-13 (UTC) — iPhone provider counts rejected before the count read
 
 - **Impact and evidence.** DOFEK-MOBILE-38. Two standalone mobile

@@ -3,6 +3,7 @@ import { logger } from "../logger.ts";
 import { activeProcedure } from "../trpc-timing.ts";
 import { measureActivityChartRead } from "./activity-chart-read-timing.ts";
 import { getActivityHeartRateContext } from "./activity-heart-rate-context.ts";
+import { ActivitySensorRepository } from "./activity-sensor-repository.ts";
 import type { ActivitySensorWindow } from "./activity-sensor-types.ts";
 import { ClickHouseActivitySensorStore } from "./clickhouse-activity-sensor-store.ts";
 
@@ -29,7 +30,7 @@ const row = {
 
 function store(
   summary: string | string[] | undefined,
-  rows = [row],
+  rows: object[] = [row],
   bodyGate?: Promise<void>,
   bodyStarted?: () => void,
 ) {
@@ -57,6 +58,14 @@ function info() {
   return vi.spyOn(logger, "info").mockReturnValue(logger);
 }
 
+function makeZoneRepository() {
+  return new ActivitySensorRepository({ execute: vi.fn() }, window.userId, "UTC", {
+    kind: "full",
+    paid: true,
+    reason: "paid_grant",
+  });
+}
+
 beforeEach(() => {
   vi.useFakeTimers();
 });
@@ -67,6 +76,150 @@ afterEach(() => {
 });
 
 describe("activity chart ClickHouse timing", () => {
+  it("times the default zone path through the ClickHouse store", async () => {
+    const log = info();
+    const zoneRow = {
+      get zone() {
+        vi.advanceTimersByTime(3);
+        return 2;
+      },
+      get seconds() {
+        vi.advanceTimersByTime(2);
+        return 90;
+      },
+    };
+    const { store: sensorStore, query: clientQuery } = store(
+      JSON.stringify({ elapsed_ns: "5000000" }),
+      [zoneRow],
+    );
+    const repository = makeZoneRepository();
+    const result = await run("activity.hrZones", () => repository.getHrZones(sensorStore, window));
+    expect(result.find((zone) => zone.zone === 2)?.seconds).toBe(90);
+    expect(clientQuery).toHaveBeenCalledOnce();
+    expect(log.mock.calls).toStrictEqual([
+      [
+        "activity.chart_read",
+        {
+          procedure: "activity.hrZones",
+          durationMs: 23,
+          zoneReadKind: "default",
+          queryMs: 11,
+          bodyAndJsonMs: 7,
+          mapRowsMs: 5,
+          clickHouseElapsedMs: 5,
+        },
+      ],
+    ]);
+  });
+
+  it("times the source-specific zone path through the ClickHouse store", async () => {
+    const log = info();
+    const zoneRow = {
+      get zone0() {
+        vi.advanceTimersByTime(1);
+        return 0;
+      },
+      get zone1() {
+        vi.advanceTimersByTime(1);
+        return 0;
+      },
+      get zone2() {
+        vi.advanceTimersByTime(2);
+        return 90;
+      },
+      get zone3() {
+        vi.advanceTimersByTime(1);
+        return 0;
+      },
+      get zone4() {
+        vi.advanceTimersByTime(1);
+        return 0;
+      },
+      get zone5() {
+        vi.advanceTimersByTime(1);
+        return 0;
+      },
+    };
+    const { store: sensorStore, query: clientQuery } = store(
+      JSON.stringify({ elapsed_ns: "5000000" }),
+      [zoneRow],
+    );
+    const repository = makeZoneRepository();
+    const result = await run("activity.hrZones", () =>
+      repository.getHrZones(sensorStore, window, "synthetic-source"),
+    );
+    expect(result.find((zone) => zone.zone === 2)?.seconds).toBe(90);
+    expect(clientQuery).toHaveBeenCalledOnce();
+    expect(log.mock.calls).toStrictEqual([
+      [
+        "activity.chart_read",
+        {
+          procedure: "activity.hrZones",
+          durationMs: 25,
+          zoneReadKind: "sourceSpecific",
+          queryMs: 11,
+          bodyAndJsonMs: 7,
+          mapRowsMs: 7,
+          clickHouseElapsedMs: 5,
+        },
+      ],
+    ]);
+  });
+
+  it.each([undefined, "synthetic-source"])(
+    "logs completed phases and preserves the zone query failure for %s",
+    async (sourceId) => {
+      const log = info();
+      const failure = new Error("synthetic zone body failure");
+      const { store: sensorStore, query: clientQuery } = store(
+        JSON.stringify({ elapsed_ns: "5000000" }),
+      );
+      vi.mocked(clientQuery).mockImplementation(async () => {
+        vi.advanceTimersByTime(11);
+        return {
+          json: async () => {
+            vi.advanceTimersByTime(7);
+            throw failure;
+          },
+          response_headers: { "x-clickhouse-summary": JSON.stringify({ elapsed_ns: "5000000" }) },
+        };
+      });
+      const repository = makeZoneRepository();
+      const operation = () => repository.getHrZones(sensorStore, window, sourceId);
+      await expect(run("activity.hrZones", operation)).rejects.toBe(failure);
+      expect(log.mock.calls[0]?.[1]).toMatchObject({
+        procedure: "activity.hrZones",
+        zoneReadKind: sourceId ? "sourceSpecific" : "default",
+        queryMs: 11,
+        clickHouseElapsedMs: 5,
+      });
+      expect(log.mock.calls[0]?.[1]).not.toHaveProperty("bodyAndJsonMs");
+      expect(log.mock.calls[0]?.[1]).not.toHaveProperty("mapRowsMs");
+      expect(JSON.stringify(log.mock.calls)).not.toContain("synthetic-source");
+      expect(JSON.stringify(log.mock.calls)).not.toContain(window.activityId);
+      expect(JSON.stringify(log.mock.calls)).not.toContain(window.userId);
+    },
+  );
+
+  it("omits an unsafe ClickHouse summary for a source-specific zone read", async () => {
+    const log = info();
+    const zoneRow = {
+      zone0: 0,
+      zone1: 0,
+      zone2: 90,
+      zone3: 0,
+      zone4: 0,
+      zone5: 0,
+    };
+    const { store: sensorStore } = store("not-json", [zoneRow]);
+    const result = await run("activity.hrZones", () =>
+      makeZoneRepository().getHrZones(sensorStore, window, "synthetic-source"),
+    );
+    expect(result.find((zone) => zone.zone === 2)?.seconds).toBe(90);
+    expect(log.mock.calls[0]?.[1]).not.toHaveProperty("clickHouseElapsedMs");
+    expect(JSON.stringify(log.mock.calls)).not.toContain("synthetic-source");
+  });
+
   it("records safe stream timings without changing rows", async () => {
     const log = info();
     const getRecordedAt = vi.fn(() => {

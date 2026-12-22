@@ -489,7 +489,14 @@ describe("ActivitySensorRepository chart read telemetry", () => {
     vi.advanceTimersByTime(20);
     await pending;
     expect(loggerInfo.mock.calls).toEqual([
-      ["activity.chart_read", { procedure: "activity.hrZones", durationMs: 20 }],
+      [
+        "activity.chart_read",
+        {
+          procedure: "activity.hrZones",
+          durationMs: 20,
+          zoneReadKind: sourceId ? "sourceSpecific" : "default",
+        },
+      ],
     ]);
   });
 

@@ -181,6 +181,9 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
     params: Record<string, unknown> = {},
     options: ActivitySensorQueryOptions = {},
   ): Promise<z.infer<TSchema>[]> {
+    const context = activityChartReadTiming.getStore();
+    const timing = context?.zoneReadKind ? context : undefined;
+    const startedAt = timing ? performance.now() : 0;
     const result = await this.#client.query<Record<string, unknown>>({
       query,
       format: "JSONEachRow",
@@ -188,8 +191,18 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
       ...(options.abortSignal ? { abort_signal: options.abortSignal } : {}),
       ...(options.useMultipartParams ? { use_multipart_params: true } : {}),
     });
+    if (timing) {
+      timing.queryMs = performance.now() - startedAt;
+      const elapsed = readClickHouseElapsedMs(result.response_headers?.["x-clickhouse-summary"]);
+      if (elapsed !== undefined) timing.clickHouseElapsedMs = elapsed;
+    }
+    const bodyStartedAt = timing ? performance.now() : 0;
     const rows = await result.json();
-    return rows.map((row) => schema.parse(row));
+    if (timing) timing.bodyAndJsonMs = performance.now() - bodyStartedAt;
+    const mapStartedAt = timing ? performance.now() : 0;
+    const mapped = rows.map((row) => schema.parse(row));
+    if (timing) timing.mapRowsMs = performance.now() - mapStartedAt;
+    return mapped;
   }
 
   async getActivitySummaries(
@@ -688,8 +701,9 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
 
   async getHeartRateZoneSeconds(window: ActivitySensorWindow): Promise<HeartRateZoneSecondRow[]> {
     if (window.providerType === "climbing_log") return [];
-    const result = await this.#client.query<Record<string, unknown>>({
-      query: `
+    return this.query(
+      heartRateZoneSecondRowSchema,
+      `
         SELECT
           zone_tuple.1 AS zone,
           sum(zone_tuple.2) AS seconds
@@ -701,11 +715,8 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
         GROUP BY zone_tuple.1
         ORDER BY zone_tuple.1
       `,
-      format: "JSONEachRow",
-      query_params: queryParams(window, {}),
-    });
-    const rows = await result.json();
-    return rows.map((row) => heartRateZoneSecondRowSchema.parse(row));
+      queryParams(window, {}),
+    );
   }
 
   async getPowerZoneSeconds(
