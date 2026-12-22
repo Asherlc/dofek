@@ -45,6 +45,7 @@ import {
 import { HangboardingRepository } from "../repositories/hangboarding-repository.ts";
 import { StrengthRepository } from "../repositories/strength-repository.ts";
 import { CacheTTL, cachedProtectedQuery, protectedProcedure, router } from "../trpc.ts";
+import { measurePowerZonePhase } from "../trpc-timing.ts";
 import { ensureProvidersRegistered } from "./sync-helpers.ts";
 
 type MergeTimingStage = ActivityMergeStage | "transactionEntryMs" | "fenceMs" | "completionMs";
@@ -452,7 +453,9 @@ export const activityRouter = router({
         ctx.sensorStore,
         ctx.sensorWindowRequests,
       );
-      const activity = await activityRepo.findById(input.id);
+      const activity = await measurePowerZonePhase("activityLookupMs", () =>
+        activityRepo.findById(input.id),
+      );
       if (!activity) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Activity not found" });
       }

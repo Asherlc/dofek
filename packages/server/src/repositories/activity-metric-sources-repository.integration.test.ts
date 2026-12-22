@@ -329,9 +329,7 @@ describe("activity metric source selection", () => {
       metrics.find((metric) => metric.key === "power")?.sources.map((source) => source.id),
     ).toEqual(["garmin", "wahoo"]);
   });
-  it("keeps daily_health_sensor reads under 4 MiB", async () => {
-    const randomQueryId = randomUUID();
-    const owner = randomUUID();
+  const seedDailyHealthReadBudget = async (owner: string) => {
     await executeCommand(
       `INSERT INTO analytics.daily_health_sensor (user_id, provider_id, recorded_date, samples, source_changed_at, refresh_version, refreshed_at)
        SELECT toUUID('${owner}'), 'fixture', toDate('2020-01-01') + number,
@@ -348,27 +346,58 @@ describe("activity metric source selection", () => {
          now64(9), 1, now64(9)
        FROM numbers(64)`,
     );
-    const budgetStore = new ClickHouseActivitySensorStore({
-      query: (options) =>
-        client.query({
-          ...options,
-          query: scope(options.query),
-          query_id: randomQueryId,
-        }),
-      command: (options) => client.command({ ...options, query: scope(options.query) }),
-    });
-    const result = await getActivityMetricSources(budgetStore, { ...window, userId: owner });
-    expect(result).toEqual([]);
+  };
+  const readQueryBytes = async (queryId: string) => {
     await client.command({ query: "SYSTEM FLUSH LOGS" });
     const logRows = await client.query({
       query:
         "SELECT read_bytes FROM system.query_log WHERE query_id = {queryId:String} AND type = 'QueryFinish'",
-      query_params: { queryId: randomQueryId },
+      query_params: { queryId },
       format: "JSONEachRow",
     });
     const logged = (await logRows.json<{ read_bytes: string }>())[0];
+    return Number(logged?.read_bytes);
+  };
+  const measuredStore = (queryId: string) =>
+    new ClickHouseActivitySensorStore({
+      query: (options) =>
+        client.query({ ...options, query: scope(options.query), query_id: queryId }),
+      command: (options) => client.command({ ...options, query: scope(options.query) }),
+    });
+  it("keeps daily_health_sensor reads under 4 MiB", async () => {
+    const randomQueryId = randomUUID();
+    const owner = randomUUID();
+    await seedDailyHealthReadBudget(owner);
+    const budgetStore = measuredStore(randomQueryId);
+    const result = await getActivityMetricSources(budgetStore, { ...window, userId: owner });
+    expect(result).toEqual([]);
     // Two timestamp passes fit this budget; reading full tuples exceeds it.
-    expect(Number(logged?.read_bytes)).toBeLessThan(4 * 1024 * 1024);
+    expect(await readQueryBytes(randomQueryId)).toBeLessThan(4 * 1024 * 1024);
+  });
+  it("does not read daily temperature history for a non-temperature stream", async () => {
+    const randomQueryId = randomUUID();
+    const owner = randomUUID();
+    const streamActivityId = randomUUID();
+    await seedDailyHealthReadBudget(owner);
+    await executeCommand(
+      `INSERT INTO analytics.sensor_scalar_sample
+       (id, activity_id, user_id, recorded_at, recorded_date, channel, provider_id, scalar, provider_priority, _peerdb_is_deleted, _peerdb_version)
+       VALUES (generateUUIDv4(), '${streamActivityId}', '${owner}', '2026-10-20 12:00:00', '2026-10-20', 'power', 'fixture', 175, 1, 0, 1)`,
+    );
+    const budgetStore = measuredStore(randomQueryId);
+    const points = await budgetStore.getStream(
+      {
+        activityId: streamActivityId,
+        userId: owner,
+        startedAt: "2026-10-20T12:00:00.000Z",
+        endedAt: "2026-10-20T12:00:01.000Z",
+        memberActivityIds: [streamActivityId],
+      },
+      500,
+      { power: "fixture" },
+    );
+    expect(points.map((point) => point.power)).toEqual([175]);
+    expect(await readQueryBytes(randomQueryId)).toBeLessThan(1 * 1024 * 1024);
   });
   it("inherits an upstream source tree while keeping Garmin delivery from real rows", async () => {
     const upstreamId = randomUUID();

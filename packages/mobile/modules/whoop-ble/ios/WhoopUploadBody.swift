@@ -1,6 +1,12 @@
 import Foundation
 
 enum WhoopUploadBody {
+    static func removeAll(in directory: URL) throws {
+        for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+            try FileManager.default.removeItem(at: file)
+        }
+    }
+
     static func write(
         _ body: Data, to path: URL, gzipSupported: Bool, writeIntervalBegin: WhoopQueueWriteBegin?,
         reportCompressionError: (Error) -> Void

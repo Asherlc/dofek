@@ -195,6 +195,60 @@ describe("TrpcTiming", () => {
     ]);
   });
 
+  it("serializes activity power-zone phase timings without unrelated procedure data", () => {
+    let now = 1000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timing = new TrpcTiming();
+    timing.finishContext();
+    const state: ProcedureTiming = {
+      path: "activity.powerZones",
+      startedAt: 1000,
+      isQuery: true,
+      timing,
+      activityPowerZones: {
+        activityLookupMs: 11,
+        thresholdActivityMs: 22,
+        normalizedPowerMs: 33,
+        activityWindowMs: 44,
+        zoneReadMs: 55,
+      },
+    };
+    timing.recordProcedure(state, true);
+    timing.recordProcedure(
+      {
+        path: "activity.detail",
+        startedAt: 1000,
+        isQuery: true,
+        activityPowerZones: { activityLookupMs: 999 },
+      },
+      true,
+    );
+    now = 1150;
+    timing.finish(1000, 150);
+
+    expect(JSON.parse(String(vi.mocked(logger.info).mock.calls[0]?.[1].procedures))).toEqual([
+      {
+        procedure: "activity.powerZones",
+        offsetMs: 0,
+        durationMs: 0,
+        outcome: "ok",
+        activityPowerZones: {
+          activityLookupMs: 11,
+          thresholdActivityMs: 22,
+          normalizedPowerMs: 33,
+          activityWindowMs: 44,
+          zoneReadMs: 55,
+        },
+      },
+      {
+        procedure: "activity.detail",
+        offsetMs: 0,
+        durationMs: 0,
+        outcome: "ok",
+      },
+    ]);
+  });
+
   it("omits skipped activity route phases and keeps joined window waits separate", () => {
     let now = 2000;
     vi.spyOn(Date, "now").mockImplementation(() => now);

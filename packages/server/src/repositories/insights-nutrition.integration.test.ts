@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { type SQL, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { TEST_USER_ID } from "../../../../src/db/schema/core.ts";
@@ -22,6 +22,7 @@ const MAX_PROCESSED_SCAN_ROWS = 12_000;
 
 interface ExplainNode {
   "Node Type": string;
+  "Relation Name"?: string;
   "Actual Rows": number;
   "Actual Loops": number;
   "Rows Removed by Filter"?: number;
@@ -31,6 +32,7 @@ interface ExplainNode {
 const explainNodeSchema: z.ZodType<ExplainNode> = z.lazy(() =>
   z.object({
     "Node Type": z.string(),
+    "Relation Name": z.string().optional(),
     "Actual Rows": z.number(),
     "Actual Loops": z.number(),
     "Rows Removed by Filter": z.number().optional(),
@@ -38,24 +40,26 @@ const explainNodeSchema: z.ZodType<ExplainNode> = z.lazy(() =>
   }),
 );
 
-async function explainNutritionDaily(db: TestContext["db"], userId: string): Promise<ExplainNode> {
+async function explain(db: TestContext["db"], query: SQL): Promise<ExplainNode> {
   const [result] = z
     .array(z.object({ "QUERY PLAN": z.array(z.object({ Plan: explainNodeSchema })) }))
-    .parse(
-      await db.execute(
-        sql`EXPLAIN (ANALYZE, FORMAT JSON)
-          SELECT date, calories, protein_g, carbs_g, fat_g, fiber_g, water_ml
-          FROM fitness.v_nutrition_daily
-          WHERE user_id = ${userId}
-            AND resolution_status = 'available'
-            AND date > ${endDate}::date - ${days}::int
-            AND date <= ${endDate}::date
-          ORDER BY date ASC`,
-      ),
-    );
+    .parse(await db.execute(sql`EXPLAIN (ANALYZE, FORMAT JSON) ${query}`));
   const plan = result?.["QUERY PLAN"][0]?.Plan;
   if (!plan) throw new Error("PostgreSQL did not return an execution plan");
   return plan;
+}
+
+async function explainNutritionDaily(db: TestContext["db"], userId: string): Promise<ExplainNode> {
+  return explain(
+    db,
+    sql`SELECT date, calories, protein_g, carbs_g, fat_g, fiber_g, water_ml
+      FROM fitness.v_nutrition_daily
+      WHERE user_id = ${userId}
+        AND resolution_status = 'available'
+        AND date > ${endDate}::date - ${days}::int
+        AND date <= ${endDate}::date
+      ORDER BY date ASC`,
+  );
 }
 
 describe("InsightsRepository nutrition read", () => {
@@ -205,6 +209,40 @@ describe("InsightsRepository nutrition read", () => {
         contributing_source_keys: [],
       },
     ]);
+  });
+
+  it("prunes effective nutrient scans when projecting explicit nutrition grain", async () => {
+    const plan = await explain(
+      context.db,
+      sql`
+        SELECT effective_grain
+        FROM fitness.v_nutrition_entry_classification
+        WHERE user_id = ${TEST_USER_ID} AND confirmed
+      `,
+    );
+    expect(plan["Actual Rows"]).toBeGreaterThan(0);
+
+    let nutrientScanLoops = 0;
+    const visit = (node: ExplainNode): void => {
+      if (node["Relation Name"] === "food_entry_nutrient") {
+        nutrientScanLoops += node["Actual Loops"];
+      }
+      for (const child of node.Plans ?? []) visit(child);
+    };
+    visit(plan);
+    expect(nutrientScanLoops).toBe(0);
+  });
+
+  it("preserves exact nutrient counts for explicit-grain entries", async () => {
+    const explicitCounts = z.array(z.object({ nutrient_count: z.number() })).parse(
+      await context.db.execute(sql`
+        SELECT nutrient_count
+        FROM fitness.v_nutrition_entry_classification
+        WHERE user_id = ${TEST_USER_ID} AND provider_id = 'insights-itemized'
+        ORDER BY date
+      `),
+    );
+    expect(explicitCounts.map(({ nutrient_count }) => nutrient_count)).toEqual([2, 2, 2]);
   });
 
   it.each([

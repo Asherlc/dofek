@@ -1485,6 +1485,13 @@
       "when": 1797523200000,
       "tag": "0211_activity_group_window",
       "breakpoints": true
+    },
+    {
+      "idx": 212,
+      "version": "7",
+      "when": 1797964800000,
+      "tag": "0212_prune_nutrition_classification_nutrient_count",
+      "breakpoints": true
     }
   ]
 }

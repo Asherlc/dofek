@@ -22,15 +22,19 @@ jobs:
       contents: read
       id-token: write
     if: >
-      github.event_name == 'workflow_dispatch' ||
-      github.event.workflow_run.conclusion == 'success'
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-24.04
     steps:
       - name: Check out the Infisical action
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: main
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - name: Load credentials through Infisical OIDC
         uses: ./.github/actions/load-infisical-secrets
@@ -51,21 +55,31 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          ref: main
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           token: ${{ steps.release_token.outputs.token }}
 
-      - name: Confirm the tested commit is current
+      - name: Verify the versioning base
         id: current
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
         run: |
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$(git rev-parse HEAD)" = "$TESTED_SHA" ]; then
-            echo "should_version=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "should_version=false" >> "$GITHUB_OUTPUT"
-            echo "A newer commit is on main; its CI run will version instead."
+          set -euo pipefail
+          if [ "$(git rev-parse HEAD)" != "$TESTED_SHA" ]; then
+            echo "Checked out commit does not match TESTED_SHA" >&2
+            exit 1
           fi
+          git merge-base --is-ancestor HEAD origin/main
+          if git diff --quiet HEAD origin/main -- ':(glob)packages/**/package.json' lerna.json; then
+            :
+          else
+            STATUS=$?
+            if [ "$STATUS" -ne 1 ]; then exit "$STATUS"; fi
+            echo "should_version=false" >> "$GITHUB_OUTPUT"
+            echo "A newer package manifest version is on main; deferring versioning."
+            exit 0
+          fi
+          git switch -C main "$TESTED_SHA"
+          echo "should_version=true" >> "$GITHUB_OUTPUT"
 
       - name: Check for an open version pull request
         if: steps.current.outputs.should_version == 'true'
@@ -112,14 +126,18 @@ jobs:
           steps.open_pr.outputs.exists != 'true'
         id: changed
         run: |
+          set -eo pipefail
+          # Capture the workspace package inventory once. `--since` silently misses
+          # a package whose edits are older than another package's newer release
+          # tag, so every candidate is compared against its own tag instead.
+          PACKAGES_JSON=$(pnpm exec lerna list --json --loglevel silent)
           # A merged version bump reaches main before "Release npm Packages" has
           # published it. Both workflows start from the same CI run, so without
-          # this guard `lerna changed` could open a second bump on top of the first.
+          # this guard versioning could open a second bump on top of the first.
           # The registry is the publication source of truth: a tag can exist while
           # pointing at an unmerged commit or while its version is absent from npm.
           PENDING=$(
-            pnpm exec lerna list --json --loglevel silent |
-              jq -r '.[] | "\(.name)@\(.version)"' |
+            jq -r '.[]|[.name,.version]|join("@")' <<< "$PACKAGES_JSON" |
               while read -r PACKAGE_VERSION; do
                 if NPM_OUTPUT=$(npm view "$PACKAGE_VERSION" version --registry=https://registry.npmjs.org/ 2>&1); then
                   continue
@@ -138,15 +156,41 @@ jobs:
             echo "$PENDING"
             exit 0
           fi
-          # `lerna changed` exits non-zero to mean "nothing changed", which is a
-          # normal outcome here rather than a failure.
-          CHANGED_PACKAGES=$(pnpm exec lerna changed --json --loglevel silent) || CHANGED_PACKAGES='[]'
-          if [ "$(jq 'length' <<< "$CHANGED_PACKAGES")" -eq 0 ]; then
+          PACKAGES_TSV=$(jq -r '.[]|[.name,.version,.location]|@tsv' <<< "$PACKAGES_JSON")
+          CHANGED_NAMES=()
+          while IFS=$'\t' read -r NAME VERSION LOCATION; do
+            if [ -z "$NAME" ]; then
+              continue
+            fi
+            TAG="refs/tags/$NAME@$VERSION"
+            if git show-ref --verify --quiet "$TAG"; then
+              :
+            else
+              STATUS=$?
+              if [ "$STATUS" -eq 1 ]; then
+                echo "has_changes=false" >> "$GITHUB_OUTPUT"
+                echo "Waiting for published package tag $TAG to become visible."
+                exit 0
+              fi
+              exit "$STATUS"
+            fi
+            # Existing tags must be ancestors; compare each package path to its tag.
+            if git merge-base --is-ancestor "$TAG" HEAD &&
+              git diff --quiet "$TAG" HEAD -- "$LOCATION"; then
+              continue
+            else
+              STATUS=$?
+              if [ "$STATUS" -ne 1 ]; then exit "$STATUS"; fi
+              CHANGED_NAMES+=("$NAME")
+            fi
+          done <<< "$PACKAGES_TSV"
+          if [ "${#CHANGED_NAMES[@]}" -eq 0 ]; then
             echo "has_changes=false" >> "$GITHUB_OUTPUT"
             echo "No package changes since the last release."
           else
             echo "has_changes=true" >> "$GITHUB_OUTPUT"
-            jq -r '.[].name' <<< "$CHANGED_PACKAGES"
+            JOINED_NAMES=$(IFS=,; echo "${CHANGED_NAMES[*]}")
+            echo "packages=$JOINED_NAMES" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Check version branch
@@ -171,7 +215,14 @@ jobs:
           steps.changed.outputs.has_changes == 'true' &&
           steps.open_pr.outputs.exists != 'true' &&
           steps.branch.outputs.exists != 'true'
-        run: pnpm exec lerna version patch --yes --no-git-tag-version --no-push
+        env:
+          CHANGED_PACKAGES: ${{ steps.changed.outputs.packages }}
+        run: |
+          if [ -z "$CHANGED_PACKAGES" ]; then
+            echo "Missing changed package names" >&2
+            exit 1
+          fi
+          pnpm exec lerna version patch --yes --no-git-tag-version --no-push --force-publish="$CHANGED_PACKAGES"
 
       - name: Commit version manifests
         if: >
