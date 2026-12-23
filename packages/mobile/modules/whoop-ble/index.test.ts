@@ -272,10 +272,20 @@ describe("WhoopBle native bridge", () => {
     expect(parsed.buffers.queueWriteSummary?.appendCheckpointEmptyReads).toBeUndefined();
     expect(parsed.buffers.queueWriteSummary?.reservationCheckpointInvalidReads).toBeUndefined();
     expect(parsed.buffers.queueWriteSummary?.appendCompressedInboxBytes).toBeUndefined();
+    expect(parsed.buffers.queueWriteSummary?.appendSingleSmallChunkCount).toBeUndefined();
 
     const bodySummary = {
       ...legacySummary,
       appendCompressedInboxBytes: 54321,
+      appendSingleSmallChunkCount: 2,
+      appendSingleSmallChunkWalPagesWritten: 14,
+      appendSingleSmallChunkCompressedBytes: 800,
+      appendSingleLargeChunkCount: 1,
+      appendSingleLargeChunkWalPagesWritten: 9,
+      appendSingleLargeChunkCompressedBytes: 700,
+      appendMultipleChunksCount: 3,
+      appendMultipleChunksWalPagesWritten: 31,
+      appendMultipleChunksCompressedBytes: 2400,
       newReservationBodyWriteCount: 2,
       newReservationBodyBytes: 900,
       existingReservationBodyWriteCount: 1,
@@ -304,6 +314,17 @@ describe("WhoopBle native bridge", () => {
       },
     });
     await expect(getDataPathStats()).rejects.toThrow();
+
+    for (const invalidCount of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      nativeModule.getDataPathStats.mockResolvedValue({
+        ...stats,
+        buffers: {
+          ...stats.buffers,
+          queueWriteSummary: { ...bodySummary, appendMultipleChunksCount: invalidCount },
+        },
+      });
+      await expect(getDataPathStats()).rejects.toThrow();
+    }
   });
 
   it("accepts a native history reconnect summary with bounded metadata", async () => {

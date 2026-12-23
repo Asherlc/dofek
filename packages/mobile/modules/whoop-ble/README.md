@@ -560,6 +560,15 @@ for that uploader lifetime and a restart resets it.
   includes transactions whose page measurement failed, so it is not a matched
   denominator. Compressed column payload bytes are not WAL bytes, checkpoint
   writes, database growth, or physical device writes.
+- The measured append shape counters separate committed transactions with one
+  inserted chunk of at most 512 compressed bytes, one chunk above 512 bytes,
+  or multiple inserted chunks. Each group reports transaction count, measured
+  WAL pages written, and compressed payload bytes. Transactions with no
+  inserted chunk (including fully erased input) are implicit in the existing
+  append totals and have no shape counter. Failed page measurements contribute
+  to none of these groups. The split describes correlation with SQLite cache
+  writes; it does not identify a device, establish physical writes, or explain
+  the storage warning.
 - `append`, `acknowledge` and `reservation` each carry
   `TransactionCount`, `WalPagesWritten`, `WalPagesSpilled`,
   `MeasurementFailureCount`, `CheckpointFullObservations`,
