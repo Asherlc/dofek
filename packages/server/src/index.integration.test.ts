@@ -181,7 +181,7 @@ describe("tRPC API", () => {
         headers: { Cookie: sessionCookie },
       });
       expect(result.status).toBe(404);
-      await result.body?.cancel();
+      await result.text();
       const accessLogs = log.mock.calls
         .flat()
         .filter(

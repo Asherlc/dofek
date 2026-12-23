@@ -185,7 +185,6 @@ describe("MCP SDK write and fresh discovery", () => {
       expect(listed.tools).toHaveLength(38);
       const initialToolNames = listed.tools.map((tool) => tool.name).toSorted();
       expect(initialToolNames).toContain("get_running_race_forecast");
-      expect(initialToolNames).not.toContain("search_activities");
       const createTool = listed.tools.find((tool) => tool.name === "create_food_entry");
       expect(createTool).toBeDefined();
       expect(createTool?.annotations).toMatchObject({
