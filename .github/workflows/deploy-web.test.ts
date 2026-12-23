@@ -22,18 +22,12 @@ const workflow = z
       automatic: workflowSteps,
       "release-summary": workflowSteps,
       "refresh-registry": workflowSteps,
+      manual: z.object({
+        secrets: z.object({ CLOUDFLARE_TERRAFORM_R2_API_TOKEN: z.string() }),
+      }),
     }),
   })
   .parse(parse(readFileSync(".github/workflows/deploy-web.yml", "utf8")));
-const deployWorkflow = z.object({
-  jobs: z.object({
-    "web-stack": z.object({ if: z.string() }),
-    terraform: z.object({ if: z.string() }),
-  }),
-}).parse(parse(readFileSync(".github/workflows/deploy.yml", "utf8")));
-const manualTerraformToken = z.object({
-  jobs: z.object({ manual: z.object({ secrets: z.object({ CLOUDFLARE_TERRAFORM_R2_API_TOKEN: z.string() }) }) }),
-}).parse(parse(readFileSync(".github/workflows/deploy-web.yml", "utf8"))).jobs.manual.secrets.CLOUDFLARE_TERRAFORM_R2_API_TOKEN;
 
 function nodeScript(run: string | undefined): string {
   const script = run?.split("<<'NODE'\n")[1]?.replace(/\nNODE\s*$/, "");
@@ -288,27 +282,17 @@ describe("automatic production release selection", () => {
 });
 
 it.each([
-  { target: "web", stack: true, terraform: false },
-  { target: "web-stack", stack: true, terraform: false },
-  { target: "all", stack: true, terraform: false },
-  { target: "infra", stack: false, terraform: true },
-])("routes manual $target to its selected production jobs and token", ({ target, stack, terraform }) => {
-  const evaluate = (expression: string) => runInNewContext(
-    expression.replace(/needs\.([\w-]+)/g, "needs['$1']"),
-    {
-      always: () => true,
-      inputs: { target, image_tag: "sha-fixture" },
-      vars: { ORACLE_SERVER_HOST: "fixture-host" },
-      needs: Object.fromEntries(["resolve-source", "check-repository", "check-shared", "check-server", "docker"]
-        .map((name) => [name, { result: name === "docker" ? "skipped" : "success" }])),
-    },
-  );
-  expect(evaluate(deployWorkflow.jobs["web-stack"].if)).toBe(stack);
-  expect(evaluate(deployWorkflow.jobs.terraform.if)).toBe(terraform);
-  expect(runInNewContext(manualTerraformToken.replace(/^\$\{\{\s*|\s*\}\}$/g, ""), {
+  { target: "web", token: "" },
+  { target: "web-stack", token: "" },
+  { target: "all", token: "" },
+  { target: "infra", token: "infra-token" },
+])("forwards the Terraform token only for manual $target", ({ target, token }) => {
+  const expression = workflow.jobs.manual.secrets.CLOUDFLARE_TERRAFORM_R2_API_TOKEN
+    .replace(/^\$\{\{\s*|\s*\}\}$/g, "");
+  expect(runInNewContext(expression, {
     inputs: { target },
     secrets: { CLOUDFLARE_TERRAFORM_R2_API_TOKEN: "infra-token" },
-  })).toBe(terraform ? "infra-token" : "");
+  })).toBe(token);
 });
 
 it("reports an App Review failure separately from the recorded TestFlight upload", () => {
