@@ -32,6 +32,15 @@ failures also fail installation under [pnpm v11](https://pnpm.io/cli/patch#allow
 When adopting published upstream fixes, verify the regressions against those
 releases and remove the corresponding patch and advisory exception together.
 
+## domutils compatibility and security fix
+
+[domutils 4.0.0](https://github.com/fb55/domutils/releases/tag/v4.0.0) removed deprecated exports including `isTag`. [Version 4.1.0](https://github.com/fb55/domutils/releases/tag/v4.1.0) fixed security issues in `removeSubsets` and `getFeed`. Version 4.1.2 includes both fixes. Installed versions of `cheerio-select` (2.1.0) and `css-select` (5.2.2) still rely on `domutils.isTag`. The compatibility change in [cheerio-select PR #1210](https://github.com/cheeriojs/cheerio-select/pull/1210) is unreleased.
+
+The version-scoped override selects 4.1.2. This patch re-exports
+upstream `domhandler.isTag` from the JavaScript and declaration entry points.
+Remove the override and patch when installed consumers no longer need
+`domutils.isTag`.
+
 ## Accepted picomatch advisory exception
 
 On November 17, 2026, the user explicitly accepted
