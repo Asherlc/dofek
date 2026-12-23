@@ -319,19 +319,28 @@ and applies use the triggering main SHA. A server release can select its validat
 first-parent ancestor for the deploy tree. Credential loaders and the SSH pin come
 from the workflow revision.
 
-The first release requires a successful apply. Subsequent routine
-releases reuse the newest `terraform-apply`
+Application releases publish the validated image through one Docker Swarm
+stack deployment. They do not run Terraform or load Terraform provider
+credentials. Before creating a pending server publication, admission compares
+the candidate's cumulative primary `deploy/` Terraform declarations with the
+source of the latest verified successful server receipt. An unchanged root
+needs no Terraform lookup. Additive `h1:` and `zh:` package hashes in the
+lockfile are accepted; removals and other declaration changes require matching
+apply evidence. This check compares source declarations only: it excludes
+external inputs and cannot detect a later partial infrastructure mutation or
+prove that an apply or publication completed.
+
+A changed root or server bootstrap requires the latest `terraform-apply`
 [deployment record](https://docs.github.com/en/rest/deployments/deployments)
-only when that record is successful and the root Terraform files,
-lockfile, input files, workflow, server address, Cloudflare account
-and Expo app ID match. Never search back for an older successful
-record. Use **Operations / Terraform** on main for drift checks,
-credential rotations or an explicit apply. If a new root module
-reads additional files or external inputs, include them in the comparison.
-A failed prerequisite independently rechecks the pending server record against
-the source, task, environment, run and attempt before marking it inactive.
-If GitHub cannot confirm ownership or pending status, the record stays in
-place. Once apply starts, inspect Terraform and Swarm state before recovery.
+to have a successful status and declarations matching the candidate. Lookup
+errors, a missing record, or a non-success status block admission; the release
+does not search back to an older apply. Use **Operations / Terraform** on main
+for drift checks, credential rotations or an explicit apply. Infrastructure
+only releases use the `infra` target. If a new root module reads additional
+files or external inputs, include them in the declaration comparison. Before
+an explicit infrastructure operation, prevent overlapping application
+publication; recheck the affected host, account and non-secret inputs; reconcile
+any interrupted operation; and verify current state before resuming releases.
 
 #### PeerDB credentials
 
@@ -489,40 +498,16 @@ and deployment workflows:
 
 ### Activities search
 
-`activity-search.tf` adopts the existing `dofek/dofek-opensearch` service.
-The index receives canonical activity titles from the analytics worker. The web
-service ranks matches in OpenSearch and checks current ownership, visibility,
-and history access before returning activity cards.
-
-Set a current Aiven management credential in Infisical production as
-`AIVEN_TOKEN` for Terraform. Grant its application user provisioning permissions
-in the `dofek` project and the `read_only` role required by the service plan
-metadata endpoint. Terraform creates separate index credentials and
-writes `ACTIVITY_SEARCH_READ_URL`, `ACTIVITY_SEARCH_WRITE_URL`, and
-`ACTIVITY_SEARCH_ERASE_URL` to Infisical. Supply
-`ACTIVITY_SEARCH_RETENTION_TOKEN` from a separate Aiven application user granted
-only `read_only` in the `dofek` project. The deploy renderer sends each runtime
-credential only to its owning service. The erasure worker requires its index URL
-and retention token together.
-[Aiven roles and permissions](https://aiven.io/docs/platform/concepts/permissions)
-and [OpenSearch index ACLs](https://aiven.io/docs/products/opensearch/concepts/access_control).
-The [Aiven Go client](https://pkg.go.dev/github.com/aiven/go-client-codegen/handler/project#ProjectHandler.ProjectServicePlanSpecsGet)
-lists the roles accepted by the service plan endpoint.
-
-Before setting `ACTIVITY_SEARCH_ENABLED=true` in Infisical production, verify
-the scoped credentials with synthetic activity documents. Check ranked search,
-replayed updates, account erasure through the index's segment statistics, and
-the backup-list API through the runtime retention token. Verify that the service
-is covered by the [account erasure runbook](../docs/account-erasure-runbook.md#activities-search).
-The scheduled analytics worker starts the history backfill on its next
-publication. Search becomes available after the initial backfill completes.
-Keep both erasure credentials configured while the service holds activity data,
-including periods when search and publishing are paused.
-
-Public place lookup on Activities uses `GEOAPIFY_API_KEY` in Infisical
-production. The environment renderer passes it to the web service. Verify
-setup by looking up a qualified place such as Oakland, California and selecting
-the matching result. [Geoapify API key setup](https://apidocs.geoapify.com/docs/geocoding/#getting-an-api-key)
+Activity title search was retired in [#3867](https://github.com/Asherlc/dofek/pull/3867). The separate [Activities place lookup removal](https://github.com/Asherlc/dofek/pull/3870) covers location search. Builds without that change still use public place lookup. Keep `GEOAPIFY_API_KEY`
+for other map features, including worker map labels when enabled
+([environment mapping](../scripts/deploy-service-environment.ts#L284),
+[worker rendering](../scripts/deploy-service-environment.ts#L507)).
+While legacy activity-search data remains in OpenSearch, keep
+`ACTIVITY_SEARCH_ERASE_URL` and `ACTIVITY_SEARCH_RETENTION_TOKEN` paired for the
+worker. The renderer sends these paired credentials only to the worker; both
+are required there while search-index data remains. Follow the
+[account-erasure runbook](../docs/account-erasure-runbook.md#activities-search)
+for erasure and retention verification.
 
 ### Flow Diagram
 
@@ -536,7 +521,7 @@ CI main push -> resolve exact pushed SHA -> detect changes
              -> upload attempt-scoped job results and immutable build identifiers
              -> CI completes -> Release / Production validates the exact source and attempt
                 |-> server: repository + shared + server checks + immutable image
-                |   -> deploy-server-production lock -> Terraform -> one web/worker Swarm release
+                |   -> deploy-server-production lock -> declaration admission -> one web/worker Swarm release
                 |      -> verify image, schema/CDC, backups and Sentry receipt
                 |-> OTA: repository + shared + mobile checks + OTA build
                 |   -> deploy-ota lock -> publish -> verify manifest/assets -> finalize same receipt
@@ -555,8 +540,9 @@ Production server deployments are serialized and never cancel an in-progress
 deployment. Automatic and manual release jobs route server mutations through the same
 environment workflow and target lock, held from admission through receipt
 finalization. Admission verifies live web and worker identity and writes a
-pending GitHub deployment before Terraform, asset upload, migration, or stack
-mutation. The stack workflow does not acquire a nested copy of that lock. OTA
+pending GitHub deployment only after any required Terraform apply evidence is
+verified, and before asset upload, migration, or stack mutation. Application
+releases never run Terraform. The stack workflow does not acquire a nested copy of that lock. OTA
 and TestFlight publication use their independent `deploy-ota` and `deploy-ios`
 groups. A queued or slow mobile job cannot hold the server lock. GitHub's
 default single pending job means new requests replace pending work while the
@@ -583,7 +569,8 @@ still aggregate all selected checks. Inspect `Deploy Server Production`,
 `Publish Matching OTA`, and `Publish Matching iOS` individually: skipped or
 cancelled publisher jobs do not establish that a target changed. A successful
 server job deploys one immutable image to web and worker after the target lock,
-Terraform, migrations, and existing convergence/receipt checks. GitHub displays
+Terraform declaration admission, migrations, and existing convergence/receipt
+checks. GitHub displays
 the graph through the [Actions visualization](https://docs.github.com/en/actions/how-tos/monitor-workflows/use-the-visualization-graph).
 
 For a reported stale page, compare the live HTML's `web/<tag>/` asset prefix
@@ -704,7 +691,8 @@ run the selected mobile checks and publisher without server checks, server-image
 builds, or server deployment. Target `all` runs the server release first, then
 the selected mobile publishers. The OTA, signed iOS, and stack workflows are
 reusable only. For a server-only manual rollout, dispatch **Release / Production** with target
-`web` (including infrastructure) or `web-stack` (stack only).
+`web` or `web-stack`; both publish the application stack. Use the `infra`
+target for an explicit Terraform operation.
 Automatic and manual server jobs share the production concurrency group only
 until server deployment completes. Mobile publication uses the independent
 `deploy-ota` and `deploy-ios` groups, using GitHub's
@@ -877,7 +865,7 @@ publication. A successful workflow conclusion alone is not target evidence.
 If the full stack job completed and only receipt finalization failed, rerun only
 the **Finalize verified server receipt** job from that run. It reruns the live
 web and worker image/source checks, then finalizes the same deployment record;
-it does not repeat Terraform or stack mutation. If any existing stack
+it does not repeat stack mutation. If any existing stack
 verification failed, keep the intent unresolved until the target is reconciled
 and all required verification gates pass. Do not mark it inactive while either
 service may be running the candidate.
@@ -1091,8 +1079,7 @@ and [status reporting](https://docs.github.com/en/rest/deployments/statuses#crea
    `ios` and `ota` do not run server checks, build a server image, or deploy the
    server; only target `all` sequences the server release before both mobile
    publishers.
-2. **Terraform apply** (if infra changed): updates Cloudflare-managed production DNS and storage. `ORACLE_SERVER_HOST` is required for production DNS and deploy targeting.
-3. **Deploy Web Stack** (`deploy-web-stack.yml`):
+2. **Deploy Web Stack** (`deploy-web-stack.yml`):
    1. Install the Infisical CLI, login with OIDC machine identity (`identity-id=46b66f72-0c77-4cfe-be1b-a43395e77be7`), and render `${{ github.workspace }}/.env.<env>` from `.github/templates/infisical-dotenv.tmpl`.
       The template escapes embedded newlines only when `secret.IsMultilineEncodingEnabled` is true.
       After validating the complete export, CI uses
