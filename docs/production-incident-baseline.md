@@ -183,6 +183,13 @@
 - **Local validation.** The first nine successful synthetic duration reads in the integration suite had median ClickHouse query time of 215 ms before and 65 ms after, and median analysis time of 183 ms before and 45 ms after. All 11 duration tests passed, including priority, provenance, and local wake date.
 - **Follow-up.** Production effect is unverified. After release, compare uncached Axiom and ClickHouse timings.
 
+## 2026-12-23 (UTC) — Overview duration query removed redundant priority work
+
+- **Impact and evidence.** On Dec 22, two Axiom `trpc.slow_request` batches took 512 and 400 ms. `dailyMetrics.trends` accounted for 498 and 378 ms. One recorded mobile display wait was 0.1–1 s, but cache visibility and exact user wait are unknown. Matching ClickHouse reads took 413 and 181 ms, including 214 and 131 ms of analysis. Queue wait was 3 ms. The second read retained about 110 ms of unexplained delay.
+- **Diagnosis and change.** Both reads used the same duration-only projection and did not scan sleep stages. Analysis dominated ClickHouse execution. The duration path also materialized `active_sleep` and joined the same sessions again to apply device priorities. It now joins matching device priorities directly in `ranked`, keeps only the longest pattern with `QUALIFY`, and leaves shared `ranked` and island materialization intact.
+- **Matched local validation.** On unchanged SQL, 12 synthetic reads had median query time 61 ms and analysis 43.030 ms. After the change, 12 reads had medians of 46 ms and 28.464 ms. Temporary-table counts were 3 before and 2 after. The focused real-engine suite passed 12 tests, including overlapping patterns and both providers in provenance. These local results do not establish production improvement.
+- **Follow-up.** Most residual delay in the production samples occurred before ClickHouse query start; its cause remains unknown. After release, compare matching production query analysis with Axiom trends and mobile display-wait measurements. Do not assume the query change removes the full delay.
+
 ## 2026-12-18 (UTC) — Processing status and visible loading
 
 - **Evidence.** At 14:34:48.722 UTC on release `d0e37365a`, Axiom recorded a 190 ms mobile batch. `processing.status` finished last at 142 ms. The next longest handler took 91 ms in the same batch. No child spans were saved. The cause and effect on other content remain unknown. A separate 162 ms request may have been a poll and is excluded.

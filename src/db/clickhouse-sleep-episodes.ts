@@ -92,7 +92,7 @@ function buildSleepSelectSql(
 `
       : "";
   const prefix = `WITH ${episodeAnalysis ? "" : "RECURSIVE"}
-${chartBounds}active_sleep AS ${materialized}(
+${chartBounds}active_sleep AS ${durationOnly ? "" : materialized}(
   SELECT *
   FROM postgres_fitness.sleep_session FINAL
   WHERE _peerdb_is_deleted = 0
@@ -141,7 +141,10 @@ active_device_priority AS (
   FROM postgres_fitness.device_priority FINAL
   WHERE _peerdb_is_deleted = 0
 ),
-device_priority_match AS (
+${
+  durationOnly
+    ? ""
+    : `device_priority_match AS (
   SELECT sleep_id, sleep_priority, priority
   FROM (
     SELECT
@@ -158,7 +161,8 @@ device_priority_match AS (
      AND active_sleep.source_name LIKE active_device_priority.source_name_pattern
   )
   WHERE row_number = 1
-),
+),`
+}
 ranked AS ${materialized}(
   SELECT
     active_sleep.id AS id,
@@ -203,8 +207,18 @@ ranked AS ${materialized}(
   FROM active_sleep
   LEFT JOIN active_provider_priority
     ON active_provider_priority.provider_id = active_sleep.provider_id
-  LEFT JOIN device_priority_match
-    ON device_priority_match.sleep_id = active_sleep.id
+  ${
+    durationOnly
+      ? `LEFT JOIN active_device_priority AS device_priority_match
+    ON device_priority_match.provider_id = active_sleep.provider_id
+   AND active_sleep.source_name LIKE device_priority_match.source_name_pattern
+  QUALIFY row_number() OVER (
+    PARTITION BY active_sleep.id
+    ORDER BY length(device_priority_match.source_name_pattern) DESC
+  ) = 1`
+      : `LEFT JOIN device_priority_match
+    ON device_priority_match.sleep_id = active_sleep.id`
+  }
 ),
 ${
   episodeAnalysis
