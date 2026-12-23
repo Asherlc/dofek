@@ -7,6 +7,11 @@ on:
         description: Full commit SHA to check; the caller validates it before dispatch.
         required: true
         type: string
+      historical_single_root:
+        description: Selected historical checkout predates the activity-search root split.
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   # ── Security & supply chain ────────────────────────────────────────────
@@ -282,10 +287,12 @@ jobs:
       - name: Initialize tflint plugins
         run: tflint --init
       - name: Run tflint
+        env:
+          HISTORICAL_SINGLE_ROOT: ${{ inputs.historical_single_root }}
         run: |
           set -euo pipefail
           roots=(. activity-search-legacy)
-          if [ -f activity-search.tf ] && [ ! -d activity-search-legacy ]; then
+          if [ "$HISTORICAL_SINGLE_ROOT" = true ] && [ ! -d activity-search-legacy ]; then
             roots=(.)
           fi
           for root in "${roots[@]}"; do
@@ -385,11 +392,13 @@ jobs:
           path: ${{ env.TF_PLUGIN_CACHE_DIR }}
           key: terraform-provider-v1-${{ runner.os }}-${{ hashFiles('deploy/.terraform.lock.hcl', 'deploy/activity-search-legacy/.terraform.lock.hcl') }}
           restore-keys: terraform-provider-v1-${{ runner.os }}-
-      - run: |
+      - env:
+          HISTORICAL_SINGLE_ROOT: ${{ inputs.historical_single_root }}
+        run: |
           set -euo pipefail
           mkdir -p "$TF_PLUGIN_CACHE_DIR"
           roots=(deploy deploy/activity-search-legacy)
-          if [ -f deploy/activity-search.tf ] && [ ! -d deploy/activity-search-legacy ]; then
+          if [ "$HISTORICAL_SINGLE_ROOT" = true ] && [ ! -d deploy/activity-search-legacy ]; then
             roots=(deploy)
           fi
           for root in "${roots[@]}"; do

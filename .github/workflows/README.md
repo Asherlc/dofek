@@ -43,6 +43,12 @@ the [deployment runbook](../../deploy/README.md#state-handoff-gate). Keep the
 legacy root frozen and do not merge the transition until its authorized
 operator handoff is proven.
 
+For a manual `web-stack` recovery using a selected historical image, the
+release workflow checks full Git history to prove whether that source predates
+the legacy root split. Only a proven pre-split checkout may omit that root from
+repository validation. This is application-only recovery validation and never
+authorizes an infrastructure apply or state operation.
+
 The [repository check](check-repository.yml) builds Actionlint from the
 pinned commit of [upstream PR 654](https://github.com/rhysd/actionlint/pull/654).
 The [1.7.12 release rejects the concurrency queue field](https://github.com/rhysd/actionlint/issues/657).

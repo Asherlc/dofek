@@ -511,9 +511,13 @@ from runtime credentials.
 
 #### State handoff gate
 
-Do not merge PR #3859 until the authorized operator handoff is complete and
-reviewed.
-Freeze releases and all activity-search writers, including old release reruns.
+Do not merge PR #3859 until an authorized operator handoff is complete and
+reviewed. Before the first live write, require separate explicit authorization,
+proof that every historical writer is excluded, both no-destroy/no-replace
+plans, and rehearsed forward and reverse recovery from each interruption point
+using verified offline copies. If an outage prevents either plan or proof, do
+not transfer. Freeze releases and all activity-search writers, including old
+release reruns, and cancel or drain queued historical runs.
 Capture encrypted snapshots and lineage/serial metadata for source workspace
 `dofek` and planned destination `dofek-activity-search-legacy`. Work only from
 verified offline copies. Using same-address `terraform state mv`, transfer and
@@ -529,18 +533,31 @@ persisted before updating the source, and preserve unrelated source resources.
 Verify neither workspace plan destroys or replaces any resource. Never use
 `terraform state rm`, force a state push, or run a live apply for this transfer.
 Stop and fail closed if snapshots, lineage, serials, resource inventory,
-ownership, or rollback evidence are uncertain. Before merge, review both
-no-destroy/no-replace plans and the exact source and destination address
-inventories. Keep the legacy root frozen. Before unfreezing releases, provide
-operator evidence that historical pre-split workflows and reruns, including
-queued runs, are cancelled or drained and cannot regain primary write or import
-access. Prove obsolete access is
-permanently denied or revoked, and that search management uses separate
-least-privilege credentials. Hold the freeze if any proof is unclear. For
-rollback, retain the release freeze and restore only from the verified
-encrypted source snapshot into an isolated review copy, then reconcile lineage, serial,
-and the complete address inventory again. Never force-push a state or use a live
-workspace as a rollback experiment.
+ownership, or recovery evidence are uncertain. Before merge, review both
+no-destroy/no-replace plans and the exact source and destination inventories.
+Keep the legacy root frozen. Before unfreezing releases, provide
+evidence that historical pre-split workflows and reruns, including queued runs,
+are cancelled or drained and cannot regain primary write or import access.
+Prove obsolete access is permanently denied or revoked, and that search
+management uses separate least-privilege credentials. Hold the freeze if any
+proof is unclear. For rollback, retain the release freeze and restore only from
+the verified encrypted source snapshot into an isolated review copy, then
+reconcile lineage, serial, and the complete address inventory again. Never
+force-push a state or use a live workspace as a rollback experiment.
+
+After any interruption, keep the freeze in place. Independently re-read both
+live state versions, lineage, and serials, then compare complete resource
+inventories and identities with the reviewed checkpoints. Obtain separate
+authorization before reconciling from reviewed fresh versions with concurrency
+checks. Never push a stale snapshot. If only the destination was written and
+both workspaces claim ownership, verify the destination before completing the
+source update, or verify the source remains intact before restoring the
+destination to its prior inventory. If both were written, verify both states.
+Reverse only by restoring source ownership first, verifying it, then restoring
+the destination's prior inventory. Before resuming, verify matched
+configuration and ownership, unrelated resources, and both plans. There is no
+automatic rollback. Never force state, run a live apply, or use `terraform state
+rm`. If anything is uncertain, remain frozen.
 
 Historical application-only checks may validate an old image checkout; they do
 not authorize an infrastructure apply or state operation.
