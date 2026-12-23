@@ -82,6 +82,15 @@ describe("WhoopBleDiagnostics", () => {
       ...legacySummary,
       appendTransactionCount: 52,
       appendCompressedInboxBytes: 19001,
+      appendSingleSmallChunkCount: 10,
+      appendSingleSmallChunkWalPagesWritten: 70,
+      appendSingleSmallChunkCompressedBytes: 1800,
+      appendSingleLargeChunkCount: 3,
+      appendSingleLargeChunkWalPagesWritten: 25,
+      appendSingleLargeChunkCompressedBytes: 2200,
+      appendMultipleChunksCount: 2,
+      appendMultipleChunksWalPagesWritten: 21,
+      appendMultipleChunksCompressedBytes: 3000,
       appendCheckpointUnavailableReads: 50,
       appendCheckpointUnsupportedReads: 11,
       appendCheckpointEmptyReads: 12,
@@ -111,6 +120,7 @@ describe("WhoopBleDiagnostics", () => {
       queueWriteSummary: {
         ...queueWriteSummary,
         syntheticUnrecognizedAttribute: "synthetic-private-value",
+        samplePayload: "must-not-be-logged",
       },
     });
     new WhoopBleDiagnostics().snapshot(stats, "foreground", "active");
@@ -121,6 +131,8 @@ describe("WhoopBleDiagnostics", () => {
       anonymous: true,
       windowDurationMs: 3_600_000,
     });
+    expect(calls()[0]?.[2]).not.toHaveProperty("samplePayload");
+    expect(calls()[0]?.[2]).not.toHaveProperty("syntheticUnrecognizedAttribute");
 
     vi.mocked(logger.info).mockClear();
     const { nativeBuild: _nativeBuild, ...withoutBuild } = queueWriteSummary;
@@ -157,6 +169,15 @@ describe("WhoopBleDiagnostics", () => {
     expect(calls()).toHaveLength(1);
     expect(calls()[0]?.[2]).toEqual({
       ...legacyWithBuild,
+      appendSingleSmallChunkCount: undefined,
+      appendSingleSmallChunkWalPagesWritten: undefined,
+      appendSingleSmallChunkCompressedBytes: undefined,
+      appendSingleLargeChunkCount: undefined,
+      appendSingleLargeChunkWalPagesWritten: undefined,
+      appendSingleLargeChunkCompressedBytes: undefined,
+      appendMultipleChunksCount: undefined,
+      appendMultipleChunksWalPagesWritten: undefined,
+      appendMultipleChunksCompressedBytes: undefined,
       event: "whoop_queue_write_window",
       anonymous: true,
       windowDurationMs: 3_600_000,

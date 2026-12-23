@@ -122,10 +122,10 @@ final class WhoopBleBackgroundUploader: NSObject {
                 try store.append(
                     deviceId: deviceId, samplesByStream: samplesByStream,
                     sensorRecords: sensorRecords, historicalImuIndices: historicalImuIndices,
-                    reportWrites: { measurement, compressedInboxBytes in
+                    reportWrites: { measurement, compressedInboxBytes, insertedChunkCount in
                         self.queueWriteSummary.recordAppend(measurement: measurement, sampleCount: sampleCount,
                             checkpointObservation: self.store.checkpointObservation(for: measurement),
-                            compressedInboxBytes: compressedInboxBytes) }
+                            compressedInboxBytes: compressedInboxBytes, insertedChunkCount: insertedChunkCount) }
                 )
             }
             for (stream, samples) in samplesByStream where !samples.isEmpty && firstArrival[stream] == nil {
