@@ -422,6 +422,17 @@ describe("ActivityListRepository", () => {
   });
 
   describe("listRange", () => {
+    it("returns empty when authorization finds no activity rows", async () => {
+      const { repo, execute, sensorStore } = makeRepository([]);
+      execute.mockResolvedValueOnce([]);
+
+      await expect(repo.listRange("2024-01-01", "2024-01-31")).resolves.toEqual([]);
+
+      expect(execute).toHaveBeenCalledOnce();
+      expect(sensorStore.query).not.toHaveBeenCalled();
+      expect(sensorStore.getActivitySummaries).not.toHaveBeenCalled();
+    });
+
     it("listRange preserves a recorded zero and emits an available distance state", async () => {
       const { repo, sensorStore } = makeRepository([
         {
