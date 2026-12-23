@@ -12,7 +12,6 @@ export interface ActivityControlsProps {
   activityTypes: string[];
   activityType: string;
   preset: ActivityAgendaPreset;
-  searching: boolean;
   canSelect: boolean;
   selectMode: boolean;
   selectedCount: number;
@@ -38,7 +37,6 @@ export function ActivityControls({
   activityTypes,
   activityType,
   preset,
-  searching,
   canSelect,
   selectMode,
   selectedCount,
@@ -181,17 +179,15 @@ export function ActivityControls({
         </>
       ) : null}
       <View style={styles.filterRow}>
-        {!searching ? (
-          <TouchableOpacity
-            style={[styles.filterChip, styles.filterButton]}
-            onPress={() => toggleFilter("range")}
-            accessibilityRole="button"
-            accessibilityLabel={`Date range, ${selectedRange?.label ?? preset}`}
-            accessibilityState={{ expanded: openFilter === "range" }}
-          >
-            <Text style={styles.filterChipText}>{selectedRange?.label} ⌄</Text>
-          </TouchableOpacity>
-        ) : null}
+        <TouchableOpacity
+          style={[styles.filterChip, styles.filterButton]}
+          onPress={() => toggleFilter("range")}
+          accessibilityRole="button"
+          accessibilityLabel={`Date range, ${selectedRange?.label ?? preset}`}
+          accessibilityState={{ expanded: openFilter === "range" }}
+        >
+          <Text style={styles.filterChipText}>{selectedRange?.label} ⌄</Text>
+        </TouchableOpacity>
         <TouchableOpacity
           style={[styles.filterChip, styles.filterButton]}
           onPress={() => toggleFilter("sport")}
@@ -202,7 +198,7 @@ export function ActivityControls({
           <Text style={styles.filterChipText}>{selectedSport} ⌄</Text>
         </TouchableOpacity>
       </View>
-      {!searching && openFilter === "range" ? (
+      {openFilter === "range" ? (
         <View style={styles.chipRow}>
           {ACTIVITY_AGENDA_RANGES.map(({ preset: value, label }) => (
             <TouchableOpacity

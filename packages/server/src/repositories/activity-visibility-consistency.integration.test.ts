@@ -797,7 +797,7 @@ WHERE location.activity_id = '${AUTHORIZED_WALK_ID}'`,
     });
   });
 
-  it("serves canonical ClickHouse display facts for list, search, and range", async () => {
+  it("serves canonical ClickHouse display facts for list and range", async () => {
     const repository = new ActivityRepository(
       testContext.db,
       CANONICAL_USER_ID,
@@ -814,19 +814,16 @@ WHERE location.activity_id = '${AUTHORIZED_WALK_ID}'`,
     ];
     const expectedIdNames = expectedRows.map(([id, name]) => [id, name]);
 
-    const search = await repository.search({ ...exactRange, limit: 10 });
-    expect(search.items.map(({ id, name, canonical_type }) => [id, name, canonical_type])).toEqual(
-      expectedRows,
-    );
-    expect(search.totalCount).toBe(4);
-    expect(search.nextCursor).toBeNull();
-    // Rows without a summary must stay visible with null metrics, not be dropped.
-    expect(search.items[0]).toMatchObject({ avg_hr: null, distance_meters: null, location: null });
-
     const range = await repository.listRange(exactRange.startDate, exactRange.endDate);
     expect(range.map(({ id, name, canonical_type }) => [id, name, canonical_type])).toEqual(
       expectedRows,
     );
+    // Rows without a summary must stay visible with null metrics, not be dropped.
+    expect(range.find(({ id }) => id === CH_ACTIVE_ID)).toMatchObject({
+      avg_hr: null,
+      distance_meters: null,
+      location: null,
+    });
 
     const list = await repository.list({ days: 5, endDate: "2026-04-06", limit: 2, offset: 0 });
     expect(list.totalCount).toBe(4);
@@ -838,38 +835,6 @@ WHERE location.activity_id = '${AUTHORIZED_WALK_ID}'`,
       offset: 2,
     });
     expect(secondPage.items.map(({ id, name }) => [id, name])).toEqual(expectedIdNames.slice(2));
-
-    await expect(
-      repository
-        .search({ ...exactRange, query: "100%_", limit: 10 })
-        .then(({ items }) => items.map(({ id }) => id)),
-    ).resolves.toEqual([CH_RUN_ID]);
-    await expect(
-      repository
-        .search({ ...exactRange, query: "%", limit: 10 })
-        .then(({ items }) => items.map(({ id }) => id)),
-    ).resolves.toEqual([CH_RUN_ID]);
-    await expect(
-      repository
-        .search({ ...exactRange, provider: CANONICAL_PROVIDER_ID, limit: 10 })
-        .then(({ items }) => items.map(({ id }) => id)),
-    ).resolves.toEqual([CH_ACTIVE_ID, CH_TIED_ID, CH_RUN_ID]);
-
-    const firstPage = await repository.search({ ...exactRange, limit: 1 });
-    expect(firstPage.items.map(({ id }) => id)).toEqual([CH_ACTIVE_ID]);
-    expect(firstPage.nextCursor).toBe(CH_ACTIVE_ID);
-    await expect(
-      repository
-        .search({ ...exactRange, limit: 1, cursor: firstPage.nextCursor ?? undefined })
-        .then(({ items }) => items.map(({ id }) => id)),
-    ).resolves.toEqual([CH_ALT_PROVIDER_ID]);
-    await expect(
-      repository.search({
-        ...exactRange,
-        limit: 1,
-        cursor: "01010101-0101-4101-8101-010101010101",
-      }),
-    ).rejects.toThrow("The cursor does not match this activity search");
 
     await expect(repository.countVisibleInWindow({ days: null })).resolves.toBe(4);
     await expect(
@@ -946,19 +911,6 @@ WHERE location.activity_id = '${AUTHORIZED_WALK_ID}'`,
       "ClickHouse Large Run 3996",
     ]);
 
-    const search = await repository.search({
-      startDate: "2026-05-01",
-      endDate: "2026-06-01",
-      limit: 3,
-      compact: true,
-    });
-    expect(search.totalCount).toBe(LARGE_ACTIVITY_COUNT);
-    expect(search.items.map(({ name }) => name)).toEqual([
-      "ClickHouse Large Run 4000",
-      "ClickHouse Large Run 3999",
-      "ClickHouse Large Run 3998",
-    ]);
-
     await expect(repository.countVisibleInWindow({ days: null })).resolves.toBe(
       LARGE_ACTIVITY_COUNT,
     );
@@ -1018,14 +970,8 @@ WHERE location.activity_id = '${AUTHORIZED_WALK_ID}'`,
       FULL_ACCESS_WINDOW,
       sensorStore,
     );
-    const range = { startDate: "2026-04-01", endDate: "2026-04-05", limit: 10 };
-    await expect(repository.search({ ...range, query: "Stale" })).resolves.toMatchObject({
-      totalCount: 0,
-      items: [],
-    });
-    await expect(
-      repository.search({ ...range, provider: FENCE_SECONDARY_PROVIDER_ID }),
-    ).resolves.toMatchObject({ totalCount: 0, items: [] });
+    const range = { startDate: "2026-04-01", endDate: "2026-04-05" };
+    await expect(repository.listRange(range.startDate, range.endDate)).resolves.toEqual([]);
 
     // Refresh the projection to the current membership and the remaining source.
     await executeClickHouseTestCommand(
@@ -1041,17 +987,12 @@ WHERE location.activity_id = '${AUTHORIZED_WALK_ID}'`,
         [toUUID('${FENCE_PRIMARY_MEMBER_ID}')], [toUUID('${FENCE_PRIMARY_MEMBER_ID}')],
         2, 0, now64(9))`,
     );
-    await expect(
-      repository.search({ ...range, provider: FENCE_PRIMARY_PROVIDER_ID }),
-    ).resolves.toMatchObject({
-      totalCount: 1,
-      items: [
-        expect.objectContaining({
-          id: FENCE_GROUP_ID,
-          name: "Current Primary Run",
-        }),
-      ],
-    });
+    await expect(repository.listRange(range.startDate, range.endDate)).resolves.toEqual([
+      expect.objectContaining({
+        id: FENCE_GROUP_ID,
+        name: "Current Primary Run",
+      }),
+    ]);
   }, 60_000);
 
   it("applies exact account-local date ranges only to canonical facts", async () => {
@@ -1093,13 +1034,8 @@ WHERE location.activity_id = '${AUTHORIZED_WALK_ID}'`,
       FULL_ACCESS_WINDOW,
       sensorStore,
     );
-    const result = await repository.search({
-      startDate: "2026-04-03",
-      endDate: "2026-04-03",
-      limit: 10,
-    });
-    expect(result.totalCount).toBe(1);
-    expect(result.items.map(({ id }) => id)).toEqual([LOCAL_RANGE_INSIDE_ID]);
+    const result = await repository.listRange("2026-04-03", "2026-04-03");
+    expect(result.map(({ id }) => id)).toEqual([LOCAL_RANGE_INSIDE_ID]);
 
     // The PostgreSQL source timestamp is just outside the requested local day,
     // while the canonical ClickHouse timestamp is just inside. Full entitlement
@@ -1124,19 +1060,11 @@ WHERE location.activity_id = '${AUTHORIZED_WALK_ID}'`,
         [toUUID('${LOCAL_RANGE_MISMATCH_ID}')], [toUUID('${LOCAL_RANGE_MISMATCH_ID}')], 1, 0, now64(9))`,
     );
 
-    const mismatched = await repository.search({
-      startDate: "2026-04-03",
-      endDate: "2026-04-03",
-      limit: 10,
-    });
-    expect(mismatched.items.map(({ id }) => id).sort()).toEqual(
+    const mismatched = await repository.listRange("2026-04-03", "2026-04-03");
+    expect(mismatched.map(({ id }) => id).sort()).toEqual(
       [LOCAL_RANGE_INSIDE_ID, LOCAL_RANGE_MISMATCH_ID].sort(),
     );
-    const previousDay = await repository.search({
-      startDate: "2026-04-02",
-      endDate: "2026-04-02",
-      limit: 10,
-    });
-    expect(previousDay.items.map(({ id }) => id)).not.toContain(LOCAL_RANGE_MISMATCH_ID);
+    const previousDay = await repository.listRange("2026-04-02", "2026-04-02");
+    expect(previousDay.map(({ id }) => id)).not.toContain(LOCAL_RANGE_MISMATCH_ID);
   }, 60_000);
 });

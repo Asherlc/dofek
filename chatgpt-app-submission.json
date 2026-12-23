@@ -309,18 +309,6 @@
         "destructive_justification": "Does not delete, overwrite, revoke access, or perform irreversible actions."
       }
     },
-    "search_activities": {
-      "annotations": {
-        "readOnlyHint": true,
-        "openWorldHint": false,
-        "destructiveHint": false
-      },
-      "justifications": {
-        "read_only_justification": "Only searches the authenticated user's activity records.",
-        "open_world_justification": "Does not write to public internet state or third-party systems.",
-        "destructive_justification": "Does not delete, overwrite, revoke access, or perform irreversible actions."
-      }
-    },
     "get_activity_summary": {
       "annotations": {
         "readOnlyHint": true,
@@ -489,14 +477,6 @@
       "file_attachment_urls": null,
       "tools_triggered": "get_sleep_summary",
       "expected_output": "Returns nightly sleep duration, efficiency, timing, stages, and source for the requested dates.",
-      "expected_output_url": null
-    },
-    {
-      "description": "List activities within an exact date range.",
-      "user_prompt": "Show my activities from August 18 through August 31, 2026.",
-      "file_attachment_urls": null,
-      "tools_triggered": "search_activities",
-      "expected_output": "Returns matching activities with date, type, local time, duration, and available details.",
       "expected_output_url": null
     },
     {

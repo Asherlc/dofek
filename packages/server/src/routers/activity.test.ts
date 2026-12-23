@@ -598,6 +598,21 @@ describe("activityRouter", () => {
       expect(execute).toHaveBeenCalledTimes(1);
     });
 
+    it.each([
+      { query: "hill" },
+      { title: "hill" },
+      { location: { kind: "name", name: "Boulder" } },
+    ])("rejects retired search filters on activity.list: %j", async (legacyFilter) => {
+      const caller = createCaller({
+        db: { execute: vi.fn() },
+        sensorStore: makeSensorStoreStub(),
+        userId: "user-1",
+        timezone: "UTC",
+      });
+      const legacyInput = { days: 30, ...legacyFilter };
+      await expect(caller.list(legacyInput)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    });
+
     it("returns empty when the activity read model has no data", async () => {
       const execute = vi.fn().mockResolvedValueOnce([]);
       const caller = createCaller({

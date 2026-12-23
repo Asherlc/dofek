@@ -12,10 +12,8 @@ import type { ActivityRow } from "../models/activity.ts";
 import { measurePowerZonePhase } from "../trpc-timing.ts";
 import type {
   ActivityListItem,
-  ActivitySearchTiming,
   CountVisibleInWindowInput,
   ListInput,
-  SearchInput,
 } from "./activity-list-repository.ts";
 import { ActivityListRepository } from "./activity-list-repository.ts";
 import {
@@ -192,11 +190,6 @@ export class ActivityRepository extends BaseRepository {
   /** Paginated activity list with summary metrics. */
   async list(input: ListInput): Promise<{ items: ActivityListItem[]; totalCount: number }> {
     return this.#listRepository.list(input);
-  }
-
-  /** Activities inside an exact inclusive local-date range, optionally filtered before paging. */
-  async search(input: SearchInput, timing?: ActivitySearchTiming) {
-    return this.#listRepository.search(input, timing);
   }
 
   /** All activities inside an exact inclusive local-date range for server-side aggregation. */

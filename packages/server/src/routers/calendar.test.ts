@@ -219,47 +219,6 @@ describe("calendarRouter", () => {
     });
   });
 
-  describe("retired searchActivities contract", () => {
-    const context = {
-      db: {},
-      userId: "user-1",
-      timezone: "America/Los_Angeles",
-      sensorStore: { query: vi.fn() },
-      accessWindow: { kind: "limited", startDate: "2026-11-11", endDateExclusive: "2026-11-18" },
-    };
-
-    it("keeps the protected wire contract and always returns the existing precondition", async () => {
-      vi.stubEnv("ACTIVITY_SEARCH_ENABLED", "true");
-      vi.stubEnv("ACTIVITY_SEARCH_READ_URL", "");
-      await expect(
-        createCaller(context).searchActivities({
-          title: "hill",
-          activityType: "running",
-          cursor: null,
-          pageSize: 5,
-        }),
-      ).rejects.toMatchObject({
-        code: "PRECONDITION_FAILED",
-        message: "Activity search is unavailable in this environment.",
-      });
-      expect(calendarConstructorMock).not.toHaveBeenCalled();
-      expect(context.sensorStore.query).not.toHaveBeenCalled();
-    });
-
-    it.each([
-      { title: "   " },
-      { title: "a".repeat(201) },
-      { title: "hill", activityType: "" },
-      { title: "hill", pageSize: 0 },
-      { title: "hill", pageSize: 51 },
-      { title: "hill", pageSize: 1.5 },
-    ])("rejects invalid search inputs before the retired query runs", async (input) => {
-      await expect(createCaller(context).searchActivities(input)).rejects.toMatchObject({
-        code: "BAD_REQUEST",
-      });
-    });
-  });
-
   it("keeps the released unpaged API and returns a page envelope from V2", async () => {
     const caller = createCaller({
       db: {},
@@ -281,6 +240,26 @@ describe("calendarRouter", () => {
       pageSize: 10,
     });
   });
+
+  it.each([{ query: "hill" }, { title: "hill" }, { location: { kind: "name", name: "Boulder" } }])(
+    "rejects retired search filters on the activity feed: %j",
+    async (legacyFilter) => {
+      const caller = createCaller({
+        db: {},
+        userId: "user-1",
+        timezone: "UTC",
+        sensorStore: { query: vi.fn() },
+      });
+      repositoryResultMock.mockResolvedValue([]);
+      const legacyInput = {
+        weeks: 4,
+        endDate: "2026-03-20",
+        ...legacyFilter,
+      };
+      await expect(caller.weekListV2(legacyInput)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      expect(repositoryInputMock).not.toHaveBeenCalled();
+    },
+  );
 
   it("forwards startDate and returns plannedWindow only for explicit ranges", async () => {
     const caller = createCaller({
@@ -412,16 +391,16 @@ describe("calendarRouter", () => {
   it("versions the activity state cache contract", () => {
     expect(cachedQueryOptions).toHaveBeenCalledWith({
       maxAge: 600_000,
-      keyVersion: "activity-calendar-list-v15",
+      keyVersion: "activity-calendar-list-v16",
     });
     expect(cachedQueryOptions).toHaveBeenCalledWith({
       maxAge: 600_000,
-      keyVersion: "activity-calendar-page-v7",
+      keyVersion: "activity-calendar-page-v8",
       scopeByAccessWindow: true,
     });
     expect(cachedQueryOptions).toHaveBeenCalledWith({
       maxAge: 600_000,
-      keyVersion: "activity-calendar-overview-v5",
+      keyVersion: "activity-calendar-overview-v6",
       scopeByAccessWindow: true,
     });
     expect(cachedQueryOptions).toHaveBeenCalledWith({
