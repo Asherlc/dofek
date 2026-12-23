@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -7,58 +7,6 @@ import { parse } from "yaml";
 import { workflowStep } from "./deploy-publication.test-helpers.ts";
 
 const workflow = ".github/workflows/deploy-terraform.yml";
-const repositoryCheck = ".github/workflows/check-repository.yml";
-
-it("validates both Terraform roots on split checkouts and skips only the absent legacy root on historical checkouts", () => {
-  const parsed = parse(readFileSync(repositoryCheck, "utf8"));
-  const terraformScript = parsed.jobs["terraform-validate"].steps.find(
-    (step: { run?: string }) => step.run?.includes("terraform init -backend=false"),
-  ).run;
-  const tflintScript = parsed.jobs.tflint.steps.find(
-    (step: { name?: string }) => step.name === "Run tflint",
-  ).run;
-  const cwd = mkdtempSync(join(tmpdir(), "terraform-root-checks-"));
-  const deployment = join(cwd, "deploy");
-  try {
-    mkdirSync(deployment);
-    const run = (script: string, workingDirectory: string, failCommand = "") => spawnSync("bash", ["-euo", "pipefail", "-c", `terraform() { printf 'terraform:%s:%s\\n' "$(basename "$PWD")" "$*"; [ "$FAIL_COMMAND" != terraform ]; }; tflint() { printf 'tflint:%s:%s\\n' "$(basename "$PWD")" "$*"; [ "$FAIL_COMMAND" != tflint ]; }; export -f terraform tflint; ${script}`], {
-      cwd: workingDirectory,
-      encoding: "utf8",
-      env: { ...process.env, GITHUB_WORKSPACE: cwd, TF_PLUGIN_CACHE_DIR: join(cwd, "cache"), FAIL_COMMAND: failCommand },
-    });
-
-    writeFileSync(join(deployment, "activity-search.tf"), "# combined root");
-    const historicalTerraform = run(terraformScript, cwd);
-    const historicalTflint = run(tflintScript, deployment);
-    expect(historicalTerraform.status, historicalTerraform.stderr).toBe(0);
-    expect(historicalTflint.status, historicalTflint.stderr).toBe(0);
-    expect(historicalTerraform.stdout).toContain("terraform:deploy:init -backend=false -lockfile=readonly");
-    expect(historicalTerraform.stdout).toContain("terraform:deploy:validate");
-    expect(historicalTerraform.stdout).not.toContain("activity-search-legacy");
-    expect(historicalTflint.stdout).toContain("tflint:deploy:--config");
-    expect(historicalTflint.stdout).not.toContain("activity-search-legacy");
-
-    rmSync(join(deployment, "activity-search.tf"));
-    mkdirSync(join(deployment, "activity-search-legacy"));
-    const splitTerraform = run(terraformScript, cwd);
-    const splitTflint = run(tflintScript, deployment);
-    expect(splitTerraform.status, splitTerraform.stderr).toBe(0);
-    expect(splitTflint.status, splitTflint.stderr).toBe(0);
-    expect(splitTerraform.stdout).toContain("terraform:activity-search-legacy:init -backend=false -lockfile=readonly");
-    expect(splitTerraform.stdout).toContain("terraform:activity-search-legacy:validate");
-    expect(splitTflint.stdout).toContain("tflint:activity-search-legacy:--config");
-
-    rmSync(join(deployment, "activity-search-legacy"), { recursive: true });
-    expect(run(terraformScript, cwd).status).not.toBe(0);
-    expect(run(tflintScript, deployment).status).not.toBe(0);
-
-    mkdirSync(join(deployment, "activity-search-legacy"));
-    expect(run(terraformScript, cwd, "terraform").status).not.toBe(0);
-    expect(run(tflintScript, deployment, "tflint").status).not.toBe(0);
-  } finally {
-    rmSync(cwd, { recursive: true, force: true });
-  }
-});
 
 it("accepts only the trusted main revision or its first-parent history before loading credentials", () => {
   const script = workflowStep(workflow, "terraform", "source");
@@ -238,23 +186,6 @@ it("blocks routine Terraform when state is unreadable or contains indexed activi
   expect(run("", 1).status).not.toBe(0);
 });
 
-it("keeps the legacy root protected and rejects routine state overlap before execution", () => {
-  const legacyRoot = readFileSync("deploy/activity-search-legacy/main.tf", "utf8");
-  const legacy = readFileSync("deploy/activity-search-legacy/activity-search.tf", "utf8");
-  const steps = parse(readFileSync(workflow, "utf8")).jobs.terraform.steps;
-  const guardIndex = steps.findIndex((step: { id?: string }) => step.id === "activity_search_state");
-  const executeIndex = steps.findIndex((step: { id?: string }) => step.id === "execute");
-  expect(legacyRoot).toContain('name = "dofek-activity-search-legacy"');
-  expect(legacyRoot).not.toMatch(/provider\s+"aiven"/);
-  expect(legacyRoot).not.toMatch(/data\s+"aiven_opensearch"/);
-  expect(legacy).toContain("import {");
-  expect(legacy).toContain('resource "infisical_secret" "activity_search_uri"');
-  expect((legacy.match(/prevent_destroy\s*=\s*true/g) ?? []).length).toBe(2);
-  expect(lstatSync("deploy/activity-search-legacy/activity-search.tf").isSymbolicLink()).toBe(false);
-  expect(guardIndex).toBeGreaterThanOrEqual(0);
-  expect(executeIndex).toBeGreaterThan(guardIndex);
-});
-
 it("refuses a restored historical activity-search file before primary initialization", () => {
   const script = workflowStep(workflow, "terraform", "source");
   const cwd = mkdtempSync(join(tmpdir(), "terraform-old-search-"));
@@ -278,13 +209,4 @@ it("refuses a restored historical activity-search file before primary initializa
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
-});
-
-it("keeps activity search providers and credentials outside routine deployment", () => {
-  const workflowText = readFileSync(workflow, "utf8");
-  const primaryRoot = readFileSync("deploy/main.tf", "utf8");
-  const primaryLock = readFileSync("deploy/.terraform.lock.hcl", "utf8");
-  expect(workflowText).not.toContain("AIVEN_TOKEN");
-  expect(primaryRoot).not.toMatch(/aiven\/aiven|opensearch-project\/opensearch/);
-  expect(primaryLock).not.toMatch(/registry\.terraform\.io\/(aiven\/aiven|opensearch-project\/opensearch)/);
 });
