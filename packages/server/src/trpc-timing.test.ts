@@ -245,6 +245,47 @@ describe("TrpcTiming", () => {
     ]);
   });
 
+  it("serializes active sync queue and progress timings as numeric fields only", () => {
+    let now = 1000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timing = new TrpcTiming();
+    timing.finishContext();
+    const activeSyncs = { queueMs: 12, progressMs: 34, privateValue: "synthetic-secret" };
+    const state: ProcedureTiming = {
+      path: "sync.activeSyncs",
+      startedAt: 1000,
+      isQuery: true,
+      timing,
+      activeSyncs,
+    };
+    const siblingState: ProcedureTiming = {
+      path: "sync.syncStatus",
+      startedAt: 1000,
+      isQuery: true,
+      activeSyncs: { queueMs: 99, progressMs: 99 },
+    };
+    now = 1150;
+    timing.recordProcedure(state, true);
+    timing.recordProcedure(siblingState, true);
+    timing.finish(1000, 150);
+
+    expect(JSON.parse(String(vi.mocked(logger.info).mock.calls[0]?.[1].procedures))).toEqual([
+      {
+        procedure: "sync.activeSyncs",
+        offsetMs: 0,
+        durationMs: 150,
+        outcome: "ok",
+        activeSyncs: { queueMs: 12, progressMs: 34 },
+      },
+      {
+        procedure: "sync.syncStatus",
+        offsetMs: 0,
+        durationMs: 150,
+        outcome: "ok",
+      },
+    ]);
+  });
+
   it("serializes activity power-zone phase timings without unrelated procedure data", () => {
     let now = 1000;
     vi.spyOn(Date, "now").mockImplementation(() => now);

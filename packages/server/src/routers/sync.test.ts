@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SyncStatusTiming } from "../trpc-timing.ts";
+import { activeProcedure, type ProcedureTiming, type SyncStatusTiming } from "../trpc-timing.ts";
 import { createTestCallerFactory } from "./test-helpers.ts";
 
 const {
@@ -2716,14 +2716,26 @@ describe("syncRouter", () => {
         userId: "user-1",
         timezone: "UTC",
       });
-
-      await expect(caller.activeSyncs()).rejects.toMatchObject({
-        code: "BAD_GATEWAY",
-        message: "Active syncs are temporarily unavailable. Please try again.",
-      });
-      expect(mockCaptureException).toHaveBeenCalledWith(redisError, {
-        tags: { procedure: "sync.activeSyncs" },
-      });
+      const clock = vi.spyOn(performance, "now").mockReturnValueOnce(10).mockReturnValueOnce(20);
+      const timing: ProcedureTiming = {
+        path: "sync.activeSyncs",
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+      try {
+        await expect(activeProcedure.run(timing, () => caller.activeSyncs())).rejects.toMatchObject(
+          {
+            code: "BAD_GATEWAY",
+            message: "Active syncs are temporarily unavailable. Please try again.",
+          },
+        );
+        expect(timing.activeSyncs).toEqual({ queueMs: 10 });
+        expect(mockCaptureException).toHaveBeenCalledWith(redisError, {
+          tags: { procedure: "sync.activeSyncs" },
+        });
+      } finally {
+        clock.mockRestore();
+      }
     });
 
     it("reports Redis failures when reading an active job state", async () => {
@@ -2743,14 +2755,109 @@ describe("syncRouter", () => {
         timezone: "UTC",
       });
 
-      await expect(caller.activeSyncs()).rejects.toMatchObject({
-        code: "BAD_GATEWAY",
-        message: "Active syncs are temporarily unavailable. Please try again.",
+      const clock = vi
+        .spyOn(performance, "now")
+        .mockReturnValueOnce(10)
+        .mockReturnValueOnce(20)
+        .mockReturnValueOnce(30)
+        .mockReturnValueOnce(45);
+      const timing: ProcedureTiming = {
+        path: "sync.activeSyncs",
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+      try {
+        await expect(activeProcedure.run(timing, () => caller.activeSyncs())).rejects.toMatchObject(
+          {
+            code: "BAD_GATEWAY",
+            message: "Active syncs are temporarily unavailable. Please try again.",
+          },
+        );
+        expect(timing.activeSyncs).toEqual({ queueMs: 10, progressMs: 15 });
+        expect(mockCaptureException).toHaveBeenCalledWith(redisError, {
+          tags: { procedure: "sync.activeSyncs" },
+        });
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    it("records queue and progress phases for active sync requests", async () => {
+      mockGetJobs.mockResolvedValueOnce([]);
+      const clock = vi.spyOn(performance, "now").mockReturnValueOnce(10).mockReturnValueOnce(42);
+      const caller = createCaller({
+        db: { execute: vi.fn().mockResolvedValue([]) },
+        userId: "user-1",
+        timezone: "UTC",
       });
-      expect(mockCaptureException).toHaveBeenCalledWith(redisError, {
-        tags: { procedure: "sync.activeSyncs" },
-        extra: { jobId: "wahoo:job-1" },
+      const timing: ProcedureTiming = {
+        path: "sync.activeSyncs",
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+
+      try {
+        await activeProcedure.run(timing, () => caller.activeSyncs());
+        expect(timing.activeSyncs).toEqual({ queueMs: 32 });
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    it("sums owned progress reads across provider and legacy queues", async () => {
+      const ownedFirst = {
+        id: "owned-1",
+        data: { userId: "user-1" },
+        getState: vi.fn().mockResolvedValue("active"),
+        progress: {},
+      };
+      const otherUser = {
+        id: "other",
+        data: { userId: "other-user" },
+        getState: vi.fn(),
+        progress: {},
+      };
+      const ownedSecond = {
+        id: "owned-2",
+        data: { userId: "user-1" },
+        getState: vi.fn().mockResolvedValue("waiting"),
+        progress: {},
+      };
+      mockGetJobs
+        .mockResolvedValueOnce([ownedFirst, otherUser])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([ownedSecond]);
+      const clock = vi
+        .spyOn(performance, "now")
+        .mockReturnValueOnce(0)
+        .mockReturnValueOnce(10)
+        .mockReturnValueOnce(20)
+        .mockReturnValueOnce(40)
+        .mockReturnValueOnce(50)
+        .mockReturnValueOnce(90);
+      const caller = createCaller({
+        db: { execute: vi.fn().mockResolvedValue([]) },
+        userId: "user-1",
+        timezone: "UTC",
       });
+      const timing: ProcedureTiming = {
+        path: "sync.activeSyncs",
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+
+      try {
+        await activeProcedure.run(timing, () => caller.activeSyncs());
+        expect(timing.activeSyncs).toEqual({ queueMs: 10, progressMs: 60 });
+        expect(ownedFirst.getState).toHaveBeenCalledTimes(1);
+        expect(ownedSecond.getState).toHaveBeenCalledTimes(1);
+        expect(otherUser.getState).not.toHaveBeenCalled();
+        expect(mockGetJobs).toHaveBeenCalledTimes(5);
+      } finally {
+        clock.mockRestore();
+      }
     });
 
     it("handles jobs with no progress data", async () => {

@@ -40,6 +40,7 @@ import {
   publicProcedure,
   router,
 } from "../trpc.ts";
+import { activeProcedure } from "../trpc-timing.ts";
 import {
   CUSTOM_AUTH_PROVIDERS,
   ensureProvidersRegistered,
@@ -606,8 +607,11 @@ const syncRouterProcedures = {
 
   /** Check for active sync jobs belonging to the current user */
   activeSyncs: protectedProcedure.query(async ({ ctx }) => {
+    const timing = activeProcedure.getStore();
+    let progressMs = 0;
     // Collect jobs from all per-provider queues + legacy queue
     let jobs: Job<SyncJobData>[];
+    const queueStartedAt = performance.now();
     try {
       const states: Array<"active" | "waiting" | "delayed"> = ["active", "waiting", "delayed"];
       const providerIds = new Set([
@@ -628,6 +632,11 @@ const syncRouterProcedures = {
         message: "Active syncs are temporarily unavailable. Please try again.",
         cause: error,
       });
+    } finally {
+      if (timing?.path === "sync.activeSyncs") {
+        timing.activeSyncs ??= {};
+        timing.activeSyncs.queueMs = Math.round(performance.now() - queueStartedAt);
+      }
     }
 
     const progressSchema = z.object({
@@ -658,18 +667,24 @@ const syncRouterProcedures = {
       if (!jobData.success || jobData.data.userId !== ctx.userId) continue;
       const jobId = toJobId(job.id, jobData.data.providerId ?? "unknown");
       let operationProgress: Awaited<ReturnType<typeof readOperationProgress>>;
+      const progressStartedAt = performance.now();
       try {
         operationProgress = await readOperationProgress(job);
       } catch (error: unknown) {
         captureException(error, {
           tags: { procedure: "sync.activeSyncs" },
-          extra: { jobId },
         });
         throw new TRPCError({
           code: "BAD_GATEWAY",
           message: "Active syncs are temporarily unavailable. Please try again.",
           cause: error,
         });
+      } finally {
+        progressMs += performance.now() - progressStartedAt;
+        if (timing?.path === "sync.activeSyncs") {
+          timing.activeSyncs ??= {};
+          timing.activeSyncs.progressMs = Math.round(progressMs);
+        }
       }
       if (operationProgress.status !== "queued" && operationProgress.status !== "running") {
         continue;

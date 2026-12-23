@@ -428,6 +428,13 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   have a successful status check. The [timing serializer](../packages/server/src/trpc-timing.ts)
   places these fields under `syncStatus` and omits skipped steps.
   No identifiers, progress values or messages are added.
+- `sync.activeSyncs` summaries may include a numeric `activeSyncs` object with
+  `queueMs` and `progressMs`. `queueMs` covers parallel queue enumeration
+  through completion. `progressMs` sums progress reads for owned jobs and is
+  absent when there are no reads. Failed phases are measured too. Compare the
+  sum of `queueMs` and `progressMs` with the procedure's `durationMs`. The
+  remainder is other work, subject to rounding. These fields contain no job
+  identifiers or progress data.
 - Slow `calendar.weekListV2` summaries may include a `weekListV2` JSON object
   in `procedures`, with numeric stage durations from the
   [calendar repository](../packages/server/src/repositories/activities-calendar-repository.ts).
