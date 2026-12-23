@@ -68,16 +68,6 @@ on:
         required: false
         type: string
         default: dofek
-      server_host:
-        description: "Docker SSH host when infrastructure apply is disabled"
-        required: false
-        type: string
-        default: ""
-      apply_infrastructure:
-        description: "Apply Terraform after server publication admission"
-        required: false
-        type: boolean
-        default: true
       public_url:
         description: "Public app URL"
         required: false
@@ -133,10 +123,6 @@ on:
         required: false
         type: string
         default: ""
-    secrets:
-      CLOUDFLARE_TERRAFORM_R2_API_TOKEN:
-        required: false
-
 permissions:
   contents: read
   actions: read
@@ -159,6 +145,17 @@ jobs:
       recovery_run_url: ${{ steps.publication.outputs.recovery_run_url }}
       publication_decision: ${{ steps.publication.outputs.decision }}
     steps:
+      - name: Require the configured production server host
+        id: release-guard
+        env:
+          SERVER_HOST: ${{ vars.ORACLE_SERVER_HOST }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SERVER_HOST" ]; then
+            echo "::error::Production server releases require ORACLE_SERVER_HOST"
+            exit 1
+          fi
+
       - name: Resolve deploy target
         id: resolve
         env:
@@ -193,16 +190,14 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Load credentials through Infisical OIDC
-        if: inputs.apply_infrastructure || inputs.server_host != '' || vars.ORACLE_SERVER_HOST != ''
         uses: ./.github/actions/load-infisical-secrets
         with:
           keys: DEPLOY_SSH_KEY
 
       - name: Setup SSH for live server identity
-        if: inputs.apply_infrastructure || inputs.server_host != '' || vars.ORACLE_SERVER_HOST != ''
         uses: ./.github/actions/setup-ssh-host
         with:
-          host: ${{ inputs.server_host != '' && inputs.server_host || vars.ORACLE_SERVER_HOST }}
+          host: ${{ vars.ORACLE_SERVER_HOST }}
           private_key: ${{ env.DEPLOY_SSH_KEY }}
 
       - name: Resolve and validate immutable server image before production changes
@@ -223,7 +218,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SOURCE_SHA: ${{ inputs.automatic_commit_sha != '' && inputs.automatic_commit_sha || github.sha }}
           STACK_NAME: ${{ inputs.stack_name || 'dofek' }}
-          SERVER_HOST: ${{ inputs.server_host != '' && inputs.server_host || vars.ORACLE_SERVER_HOST }}
+          SERVER_HOST: ${{ vars.ORACLE_SERVER_HOST }}
           SSH_USER: ${{ inputs.ssh_user != '' && inputs.ssh_user || 'ubuntu' }}
           IMAGE_REF: ${{ steps.image.outputs.image_ref }}
           REPOSITORY: ${{ github.repository }}
@@ -462,6 +457,39 @@ jobs:
             process.exit(0);
           }
           if (RECOVER_FAILED_DEPLOYMENT_ID !== '' && !recovery) throw new Error(`selected failed server deployment ${RECOVER_FAILED_DEPLOYMENT_ID} was not eligible for recovery`);
+          const lockfilePath = 'deploy/.terraform.lock.hcl';
+          const declarationsDiffer = (left, right) => {
+            const roots = command('git', ['diff', '--name-only', left, right, '--', ':(glob)deploy/*.tf', ':(glob)deploy/*.tf.json', ':(glob)deploy/*.tfvars*']);
+            if (roots !== '') return true;
+            const lockDiff = command('git', ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--unified=0', left, right, '--', lockfilePath]);
+            if (lockDiff === '') return false;
+            const allowedHeader = (line) =>
+              line === `diff --git a/${lockfilePath} b/${lockfilePath}` ||
+              /^index [a-f0-9]+\.\.[a-f0-9]+(?: [0-7]{6})?$/.test(line) ||
+              line === `--- a/${lockfilePath}` || line === `+++ b/${lockfilePath}` ||
+              /^@@ -[0-9,]+ \+[0-9,]+ @@(?: .*)?$/.test(line);
+            const changes = lockDiff.split('\n').filter((line) => !allowedHeader(line));
+            return changes.length === 0 || changes.some((line) =>
+              !/^\+\s+"(?:h1:[A-Za-z0-9+/]+={0,2}|zh:[a-f0-9]{64})",?$/.test(line)
+            );
+          };
+          if (!baseline || declarationsDiffer(baseline, SOURCE_SHA)) {
+            const terraformDeployments = gh([`repos/${REPOSITORY}/deployments?environment=terraform&task=terraform-apply&per_page=1`]);
+            if (!Array.isArray(terraformDeployments) || terraformDeployments.length !== 1) {
+              throw new Error('a changed Terraform root or unverified server bootstrap requires the latest successful terraform-apply record');
+            }
+            const terraformReceipt = terraformDeployments[0];
+            if (!Number.isSafeInteger(terraformReceipt.id) || terraformReceipt.id <= 0 ||
+                terraformReceipt.task !== 'terraform-apply' || terraformReceipt.environment !== 'terraform') {
+              throw new Error('latest terraform-apply record has invalid identity metadata');
+            }
+            sha(terraformReceipt.sha, 'latest terraform-apply source');
+            const terraformStatus = gh([`repos/${REPOSITORY}/deployments/${terraformReceipt.id}/statuses?per_page=1`]);
+            if (!Array.isArray(terraformStatus) || terraformStatus[0]?.state !== 'success' ||
+                declarationsDiffer(terraformReceipt.sha, SOURCE_SHA)) {
+              throw new Error('the latest terraform-apply record is not successful for the candidate Terraform declarations');
+            }
+          }
           const deploymentId = record(SOURCE_SHA, candidateDigest, 'pending', `Server source ${SOURCE_SHA} awaiting stack verification`, recovery);
           if (recovery) {
             appendFileSync(GITHUB_OUTPUT, `recovery_deployment_id=${recovery.databaseId}\nrecovery_source_sha=${recovery.identity.source_sha}\nrecovery_image_digest=${recovery.identity.image_digest}\nrecovery_run_url=${recovery.identity.run_url}\n`);
@@ -474,28 +502,15 @@ jobs:
         with:
           dispatching_run_id: ${{ inputs.ci_run_id }}
 
-  terraform:
-    name: Deploy Infra
-    needs: [check]
-    if: inputs.apply_infrastructure && needs.check.outputs.publication_decision == 'publish'
-    uses: ./.github/workflows/deploy-terraform.yml
-    with:
-      commit_sha: ${{ needs.check.outputs.source_sha }}
-      server_deployment_id: ${{ needs.check.outputs.deployment_id }}
-      dispatching_run_id: ${{ github.run_id }}
-    secrets:
-      CLOUDFLARE_TERRAFORM_R2_API_TOKEN: ${{ secrets.CLOUDFLARE_TERRAFORM_R2_API_TOKEN }}
-
   deploy-web-stack:
     name: Deploy Web Stack
-    needs: [check, terraform]
-    if: ${{ !cancelled() && needs.check.outputs.publication_decision == 'publish' && (needs.terraform.result == 'success' || needs.terraform.result == 'skipped') }}
+    needs: [check]
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.check.outputs.publication_decision == 'publish' }}
     uses: ./.github/workflows/deploy-web-stack.yml
     with:
       commit_sha: ${{ needs.check.outputs.source_sha }}
       image_tag: ${{ needs.check.outputs.image_tag }}
       image_ref: ${{ needs.check.outputs.image_ref }}
-      server_host: ${{ needs.terraform.outputs.server_host || inputs.server_host || vars.ORACLE_SERVER_HOST }}
       ssh_user: ${{ inputs.ssh_user }}
       stack_override: ${{ inputs.stack_override }}
       infisical_environment: ${{ inputs.infisical_environment }}
@@ -515,12 +530,11 @@ jobs:
 
   finalize-server-receipt:
     name: Finalize verified server receipt
-    needs: [check, terraform, deploy-web-stack]
+    needs: [check, deploy-web-stack]
     if: >-
       !cancelled() &&
       needs.check.outputs.publication_decision == 'publish' &&
-      needs.deploy-web-stack.result == 'success' &&
-      (needs.terraform.result == 'success' || needs.terraform.result == 'skipped')
+      needs.deploy-web-stack.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -536,8 +550,8 @@ jobs:
       RECOVERY_RUN_URL: ${{ needs.check.outputs.recovery_run_url }}
       STACK_NAME: ${{ inputs.stack_name || 'dofek' }}
       SSH_USER: ${{ inputs.ssh_user != '' && inputs.ssh_user || 'ubuntu' }}
-      SERVER_HOST: ${{ needs.terraform.outputs.server_host || inputs.server_host || vars.ORACLE_SERVER_HOST }}
-      DOCKER_HOST: ssh://${{ inputs.ssh_user != '' && inputs.ssh_user || 'ubuntu' }}@${{ needs.terraform.outputs.server_host || inputs.server_host || vars.ORACLE_SERVER_HOST }}
+      SERVER_HOST: ${{ vars.ORACLE_SERVER_HOST }}
+      DOCKER_HOST: ssh://${{ inputs.ssh_user != '' && inputs.ssh_user || 'ubuntu' }}@${{ vars.ORACLE_SERVER_HOST }}
       DOCKER_SSH_COMMAND: ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -552,7 +566,7 @@ jobs:
 
       - uses: ./.github/actions/setup-ssh-host
         with:
-          host: ${{ needs.terraform.outputs.server_host || inputs.server_host || vars.ORACLE_SERVER_HOST }}
+          host: ${{ vars.ORACLE_SERVER_HOST }}
           private_key: ${{ env.DEPLOY_SSH_KEY }}
       - name: Verify live web and worker identity before finalizing
         id: verify-live
@@ -633,7 +647,7 @@ jobs:
 
   publisher-result:
     name: Server publisher result
-    needs: [check, terraform, deploy-web-stack, finalize-server-receipt]
+    needs: [check, deploy-web-stack, finalize-server-receipt]
     if: always()
     runs-on: ubuntu-latest
     permissions:
@@ -644,7 +658,6 @@ jobs:
       DECISION: ${{ needs.check.outputs.publication_decision }}
       DEPLOYMENT_ID: ${{ needs.check.outputs.deployment_id }}
       CHECK_RESULT: ${{ needs.check.result }}
-      TERRAFORM_RESULT: ${{ needs.terraform.result }}
       STACK_RESULT: ${{ needs.deploy-web-stack.result }}
       RECEIPT_RESULT: ${{ needs.finalize-server-receipt.result }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
@@ -664,9 +677,7 @@ jobs:
             unchanged) outcome="Unchanged — requested server candidate is already live and verified; $candidate" ;;
             superseded) outcome="Superseded — requested candidate $candidate is behind the verified live server record #${DEPLOYMENT_ID:-unknown}" ;;
             publish)
-              if [ "$TERRAFORM_RESULT" = "failure" ] || [ "$TERRAFORM_RESULT" = "cancelled" ]; then
-                outcome="Blocked — infrastructure prerequisite $TERRAFORM_RESULT after intent admission; server publication was not verified; $candidate"
-              elif [ "$STACK_RESULT" = "failure" ] || [ "$STACK_RESULT" = "cancelled" ]; then
+              if [ "$STACK_RESULT" = "failure" ] || [ "$STACK_RESULT" = "cancelled" ]; then
                 outcome="Failed — stack deployment $STACK_RESULT after intent admission; deployment receipt is not verified; $candidate"
               elif [ "$STACK_RESULT" = "success" ] && [ "$RECEIPT_RESULT" != "success" ]; then
                 outcome="Incomplete — live stack deployment succeeded, but final server verification or receipt recording is $RECEIPT_RESULT; $candidate"

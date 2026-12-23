@@ -188,7 +188,7 @@ jobs:
 
   web-stack:
     name: Deploy Web Stack
-    needs: [resolve-source, check-repository, check-shared, check-server, docker, terraform]
+    needs: [resolve-source, check-repository, check-shared, check-server, docker]
     concurrency:
       group: deploy-web-stack-dofek-${{ vars.ORACLE_SERVER_HOST }}
       queue: max
@@ -197,7 +197,6 @@ jobs:
       needs.check-repository.result == 'success' && needs.check-shared.result == 'success' &&
       needs.check-server.result == 'success' &&
       (needs.docker.result == 'success' || (inputs.image_tag != '' && needs.docker.result == 'skipped')) &&
-      (needs.terraform.result == 'success' || needs.terraform.result == 'skipped') &&
       vars.ORACLE_SERVER_HOST != '' &&
       (inputs.target == 'web-stack' || inputs.target == 'web' || inputs.target == 'all')
     permissions:
@@ -209,8 +208,6 @@ jobs:
     uses: ./.github/workflows/deploy-web-environment.yml
     with:
       environment_name: production
-      apply_infrastructure: ${{ inputs.target != 'web-stack' }}
-      server_host: ${{ vars.ORACLE_SERVER_HOST }}
       automatic_commit_sha: ${{ needs.resolve-source.outputs.commit_sha }}
       image_tag: ${{ inputs.image_tag }}
       image_ref: ${{ needs.resolve-source.outputs.image_ref || needs.docker.outputs.image_ref }}
@@ -220,8 +217,6 @@ jobs:
       public_url: https://dofek.fit
       web_host_rule: "Host(`dofek.fit`) || Host(`www.dofek.fit`) || Host(`dofek.live`) || Host(`www.dofek.live`) || Host(`dofek.asherlc.com`)"
       ci_run_id: ${{ format('{0}', github.run_id) }}
-    secrets:
-      CLOUDFLARE_TERRAFORM_R2_API_TOKEN: ${{ secrets.CLOUDFLARE_TERRAFORM_R2_API_TOKEN }}
 
   ios-archive:
     name: Build iOS Release

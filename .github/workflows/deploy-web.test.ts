@@ -25,6 +25,15 @@ const workflow = z
     }),
   })
   .parse(parse(readFileSync(".github/workflows/deploy-web.yml", "utf8")));
+const deployWorkflow = z.object({
+  jobs: z.object({
+    "web-stack": z.object({ if: z.string() }),
+    terraform: z.object({ if: z.string() }),
+  }),
+}).parse(parse(readFileSync(".github/workflows/deploy.yml", "utf8")));
+const manualTerraformToken = z.object({
+  jobs: z.object({ manual: z.object({ secrets: z.object({ CLOUDFLARE_TERRAFORM_R2_API_TOKEN: z.string() }) }) }),
+}).parse(parse(readFileSync(".github/workflows/deploy-web.yml", "utf8"))).jobs.manual.secrets.CLOUDFLARE_TERRAFORM_R2_API_TOKEN;
 
 function nodeScript(run: string | undefined): string {
   const script = run?.split("<<'NODE'\n")[1]?.replace(/\nNODE\s*$/, "");
@@ -105,6 +114,17 @@ describe("automatic production release selection", () => {
       ios_build_number: "456",
       ios_marketing_version: "1.2.789",
     });
+  });
+
+  it("keeps a Terraform-flagged stack-only change on the automatic server path", () => {
+    const inputs = releaseInputs();
+    inputs["detect-changes"].outputs.docker_server = "false";
+    inputs["detect-changes"].outputs.web = "false";
+    inputs["detect-changes"].outputs.terraform = "true";
+    inputs["detect-changes"].outputs.docker_ota = "false";
+    inputs["detect-changes"].outputs.mobile = "false";
+    inputs["check-mobile"].result = "skipped";
+    expect(selectRelease(inputs)).toMatchObject({ server_ready: "true", image_ref: imageRef });
   });
 
   it.each([
@@ -265,6 +285,30 @@ describe("automatic production release selection", () => {
       ios_ready: "false",
     });
   });
+});
+
+it.each([
+  { target: "web", stack: true, terraform: false },
+  { target: "web-stack", stack: true, terraform: false },
+  { target: "all", stack: true, terraform: false },
+  { target: "infra", stack: false, terraform: true },
+])("routes manual $target to its selected production jobs and token", ({ target, stack, terraform }) => {
+  const evaluate = (expression: string) => runInNewContext(
+    expression.replace(/needs\.([\w-]+)/g, "needs['$1']"),
+    {
+      always: () => true,
+      inputs: { target, image_tag: "sha-fixture" },
+      vars: { ORACLE_SERVER_HOST: "fixture-host" },
+      needs: Object.fromEntries(["resolve-source", "check-repository", "check-shared", "check-server", "docker"]
+        .map((name) => [name, { result: name === "docker" ? "skipped" : "success" }])),
+    },
+  );
+  expect(evaluate(deployWorkflow.jobs["web-stack"].if)).toBe(stack);
+  expect(evaluate(deployWorkflow.jobs.terraform.if)).toBe(terraform);
+  expect(runInNewContext(manualTerraformToken.replace(/^\$\{\{\s*|\s*\}\}$/g, ""), {
+    inputs: { target },
+    secrets: { CLOUDFLARE_TERRAFORM_R2_API_TOKEN: "infra-token" },
+  })).toBe(terraform ? "infra-token" : "");
 });
 
 it("reports an App Review failure separately from the recorded TestFlight upload", () => {

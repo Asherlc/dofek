@@ -23,7 +23,11 @@ gitFixtureCommand("init", "--initial-branch=main");
 gitFixtureCommand("config", "user.name", "Release fixture");
 gitFixtureCommand("config", "user.email", "release-fixture@example.test");
 writeFileSync(join(gitFixtureRoot, "release.txt"), "verified parent\n");
-gitFixtureCommand("add", "release.txt");
+mkdirSync(join(gitFixtureRoot, "deploy"));
+writeFileSync(join(gitFixtureRoot, "deploy/main.tf"), 'resource "terraform_data" "fixture" {}\n');
+export const terraformFixtureLockfile = 'provider "fixture" {\n  version = "1.0.0"\n  constraints = "~> 1.0"\n  hashes = [\n    "h1:AAAA",\n  ]\n}\n';
+writeFileSync(join(gitFixtureRoot, "deploy/.terraform.lock.hcl"), terraformFixtureLockfile);
+gitFixtureCommand("add", "release.txt", "deploy/main.tf", "deploy/.terraform.lock.hcl");
 gitFixtureCommand("commit", "-m", "verified parent");
 export const baseSha = gitFixtureCommand("rev-parse", "HEAD");
 writeFileSync(join(gitFixtureRoot, "release.txt"), "prior release\n");
@@ -33,6 +37,44 @@ writeFileSync(join(gitFixtureRoot, "release.txt"), "candidate\n");
 gitFixtureCommand("commit", "-am", "candidate");
 export const headSha = gitFixtureCommand("rev-parse", "HEAD");
 afterAll(() => rmSync(gitFixtureRoot, { recursive: true, force: true }));
+
+export function gitFixtureCommit(
+  parent: string,
+  path: string,
+  content: string,
+  message: string,
+  mode = "100644",
+): string {
+  const indexDirectory = mkdtempSync(join(tmpdir(), "release-publication-index-"));
+  const environment = { ...process.env, GIT_INDEX_FILE: join(indexDirectory, "index") };
+  try {
+    execFileSync("git", ["read-tree", parent], { cwd: gitFixtureRoot, env: environment });
+    const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+      cwd: gitFixtureRoot,
+      env: environment,
+      input: content,
+      encoding: "utf8",
+    }).trim();
+    execFileSync("git", ["update-index", "--add", "--cacheinfo", `${mode},${blob},${path}`], {
+      cwd: gitFixtureRoot,
+      env: environment,
+    });
+    const tree = execFileSync("git", ["write-tree"], { cwd: gitFixtureRoot, env: environment, encoding: "utf8" }).trim();
+    return execFileSync("git", ["commit-tree", tree, "-p", parent, "-m", message], {
+      cwd: gitFixtureRoot,
+      env: {
+        ...environment,
+        GIT_AUTHOR_NAME: "Release fixture",
+        GIT_AUTHOR_EMAIL: "release-fixture@example.test",
+        GIT_COMMITTER_NAME: "Release fixture",
+        GIT_COMMITTER_EMAIL: "release-fixture@example.test",
+      },
+      encoding: "utf8",
+    }).trim();
+  } finally {
+    rmSync(indexDirectory, { recursive: true, force: true });
+  }
+}
 export const candidateDigest = `sha256:${"c".repeat(64)}`;
 export const liveDigest = `sha256:${"b".repeat(64)}`;
 export const runtime = "ee28bafccebbd4101e0003e134c554ed38303780";
@@ -83,6 +125,12 @@ fs.appendFileSync(process.env.GH_LOG, JSON.stringify({ args, input }) + '\\n');
 if (args.includes('graphql')) {
   const variables = JSON.parse(input).variables;
   process.stdout.write(variables.after ? process.env.GH_HISTORY_NEXT || process.env.GH_HISTORY : process.env.GH_HISTORY);
+}
+else if (args.some((arg) => arg.includes('/deployments?environment=terraform&task=terraform-apply'))) {
+  process.stdout.write(process.env.GH_TERRAFORM_DEPLOYMENTS || '[]');
+}
+else if (args.some((arg) => arg.includes('/deployments/') && arg.includes('/statuses?per_page=1'))) {
+  process.stdout.write(process.env.GH_TERRAFORM_STATUSES || '[]');
 }
 else if (args.some((arg) => arg.includes('/actions/runs/') && arg.endsWith('/jobs?per_page=100'))) {
   process.stdout.write(process.env.GH_ACTION_JOBS);
@@ -220,6 +268,52 @@ export function runWorkflowStep(
       ...env,
     },
   });
+}
+
+export function runTerraformAdmissionFixture(
+  sourceSha: string,
+  options: { applySha?: string; applyStatus?: string } = {},
+) {
+  const directory = mkdtempSync(join(tmpdir(), "server-terraform-admission-"));
+  const logPath = join(directory, "gh.jsonl");
+  const deployments = options.applySha
+    ? JSON.stringify([{ id: 801, sha: options.applySha, task: "terraform-apply", environment: "terraform" }])
+    : "[]";
+  const result = runWorkflowStep(
+    workflowStep(".github/workflows/deploy-web-environment.yml", "check", "publication"),
+    fixtureBin(directory),
+    join(directory, "output"),
+    {
+      GIT_DIR: join(gitFixtureRoot, ".git"),
+      GIT_WORK_TREE: gitFixtureRoot,
+      GH_TOKEN: "fixture",
+      GH_LOG: logPath,
+      GH_HISTORY: history([
+        record(parentSha, "SUCCESS", graphqlStringPayload({ source_sha: parentSha, image_digest: liveDigest })),
+      ]),
+      GH_TERRAFORM_DEPLOYMENTS: deployments,
+      GH_TERRAFORM_STATUSES: JSON.stringify([{ state: options.applyStatus ?? "success" }]),
+      RUNNER_TEMP: directory,
+      SOURCE_SHA: sourceSha,
+      IMAGE_TAG: "sha-test",
+      STACK_NAME: "dofek",
+      SERVER_HOST: "fixture-host",
+      SSH_USER: "ubuntu",
+      REPOSITORY: "owner/dofek",
+      RUN_ID: "123",
+      RUN_ATTEMPT: "1",
+      RUN_URL: "https://github.com/owner/dofek/actions/runs/123/attempts/1",
+      ENVIRONMENT_URL: "https://dofek.fit",
+      CANDIDATE_DIGEST: candidateDigest,
+      LIVE_SHA: parentSha,
+      LIVE_DIGEST: liveDigest,
+    },
+  );
+  return {
+    directory,
+    result,
+    calls: readFileSync(logPath, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)),
+  };
 }
 
 export function failedServerReceipt(): ReturnType<typeof record> {
