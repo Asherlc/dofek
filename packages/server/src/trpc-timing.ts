@@ -17,6 +17,11 @@ export interface SyncStatusTiming {
   status?: OperationStatus["status"];
 }
 
+interface ActiveSyncsTiming {
+  queueMs?: number;
+  progressMs?: number;
+}
+
 export interface WeekListV2Timing {
   activeRowsMs?: number;
   visibilityMs?: number;
@@ -73,6 +78,7 @@ export interface ProcedureTiming {
   clickhouseReads?: ClickHouseReadTiming[];
   calendarReadMs?: number;
   syncStatus?: SyncStatusTiming;
+  activeSyncs?: ActiveSyncsTiming;
   foodByDate?: { settingsMs?: number; entriesMs?: number; nutritionMs?: number };
   weekListV2?: WeekListV2Timing;
   pmcChart?: PmcChartTiming;
@@ -217,6 +223,10 @@ export class TrpcTiming {
         clickhouseReads: state.clickhouseReads,
         calendarReadMs: state.calendarReadMs,
         syncStatus: state.syncStatus,
+        activeSyncs:
+          state.path === "sync.activeSyncs" && state.activeSyncs
+            ? { queueMs: state.activeSyncs.queueMs, progressMs: state.activeSyncs.progressMs }
+            : undefined,
         foodByDate: state.foodByDate,
         weekListV2: state.weekListV2,
         pmcChart: state.pmcChart,

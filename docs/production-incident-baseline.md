@@ -24,6 +24,35 @@
   counts, first-read offset, stage timings, joins, queue wait, and residual.
   Measurements do not claim a latency improvement.
 
+## 2026-12-22 (UTC) — Active sync progress-read timing unresolved
+
+- **Evidence and impact.** Axiom recorded a 334 ms `trpc.slow_request` at
+  21:33:20.435 UTC. `sync.activeSyncs` took 327 ms. Sibling procedures in the
+  batch also took 250 ms and 226 ms. The Data Sources list and history screens
+  each had a mobile waiting event in the 0.1–1s bucket at 21:33:20.466 UTC.
+  Time correlation alone does not establish that a particular client and
+  request are linked. Run this query in Axiom to check the timings.
+
+  ```apl
+  ['dofek-logs']
+  | where _time between (datetime(2026-12-22T21:33:20.435Z) .. datetime(2026-12-22T21:33:20.467Z))
+  | where body in ('trpc.slow_request', 'client_display_wait')
+  | extend fields = ['attributes.custom']
+  | where body == 'trpc.slow_request' or tostring(fields.surface) in ('data-sources', 'data-sources-history')
+  | project _time, body, totalMs = fields.totalMs, procedures = fields.procedures, surface = fields.surface, duration = fields.duration, state = fields.state
+  ```
+
+  Batching interference still prevents attributing the full visible wait to
+  `sync.activeSyncs`.
+- **Cause.** The record contained no phase timings, so parallel queue
+  enumeration and filtered progress reads could not be separated. No blank
+  screen was inferred.
+- **Measurement.** `sync.activeSyncs` now records only numeric queue and
+  accumulated progress-read durations in the existing slow-request event,
+  including failures. It adds no identifiers or logs and preserves hard errors.
+- **Follow-up.** After release, compare these phases with total duration on a
+  later slow record. No speedup is claimed.
+
 ## 2026-12-21 — Automatic npm releases stalled
 
 - **CI validation.** [Unit Tests on PR #3842](https://github.com/Asherlc/dofek/actions/runs/50960180950/job/157321125684) failed in `pnpm exec vitest run --project unit --coverage` with `bash: line 37: /dev/stdout: No such device or address`. On Linux, Bash could not reopen the Node child process output socket for appending. A local Linux reproduction failed with that path and passed with a regular file. The tests now use a temporary output file, matching [GitHub Actions step outputs](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#setting-an-output-parameter). This blocked validation of the repair and did not affect running applications.
