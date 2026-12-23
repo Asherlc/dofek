@@ -201,7 +201,7 @@ refreshing a token does not expand its permissions.
 | Scope | Allows |
 |-------|--------|
 | `health:read` | Read daily health summaries. |
-| `activity:read` | Search activity summaries. |
+| `activity:read` | Read activity summaries, details, streams, and other activity data. |
 | `nutrition:read` | Read daily nutrition summaries and effective food records. |
 | `nutrition:write` | Create, update, delete, and restore food records; also requires `nutrition:read`. |
 | `providers:read` | List configured providers and connection status. |
@@ -218,7 +218,6 @@ The canonical tool names, schemas, and scope checks are defined in the [MCP tool
 | `get_data_coverage` | `health:read` | Returns first/last observed dates, observed-day counts, and providers for every supported health metric. |
 | `render_health_explorer` | `health:read` | Returns a server-computed analytics snapshot and renders the Dofek Analytics Explorer in MCP clients that support Apps UI resources. |
 | `get_sleep_summary` | `health:read` | Returns reconciled sleep episodes, their UTC and local timing, stages, and source IDs. |
-| `search_activities` | `activity:read` | Pages through canonical activities inside exact date boundaries. |
 | `get_activity_details` | `activity:read` | Returns one activity with its strength, climbing, and finger-loading details. |
 | `get_activity_streams` | `activity:read` | Returns a capped, downsampled activity sensor stream with caller-selected channels. |
 | `get_activity_summary` | `activity:read` | Aggregates activity volume and effort by type, ISO week, modality, or purpose, including unclassified and power coverage. |
@@ -573,14 +572,6 @@ evidence from classification based on the available duration. An explicit IANA `
 both local timestamps across daylight-saving transitions. Otherwise the summary uses the recorded
 zone or offsets where available, then the profile zone. An open episode has a null local wake date
 and uses the local start date for range selection. See the [sleep episode reader](../packages/server/src/repositories/sleep-episode-analysis.ts).
-
-`search_activities` orders results by start time descending, then canonical activity ID descending.
-An optional IANA `timezone` sets the search date boundaries. `provider` matches contributing
-providers and `canonical_type` matches the canonical activity type.
-Pass `next_cursor` as `cursor` with the same date range and filters to continue past the 25-row
-page limit. If the cursor falls outside the current results, restart from the first page.
-`detail: "compact"` returns canonical IDs and types, UTC endpoints, and contributing
-providers without reading sensor or map summaries. See the [activity list repository](../packages/server/src/repositories/activity-list-repository.ts).
 
 `get_recovery_training_series` supports up to 366 inclusive calendar days. Use `fields` for
 `health`, `sleep`, `body_weight`, `training_load`, `previous_day_training_load`,

@@ -44,7 +44,6 @@ import { useTodayQueryDate } from "../hooks/useTodayQueryDate.ts";
 import { trpc } from "../lib/trpc.ts";
 import { useUnitConverter } from "../lib/unitContext.ts";
 import { ActivityControls } from "./ActivityControls.tsx";
-import { ActivitySearchControls, type ActivitySearchSelection } from "./ActivitySearchControls.tsx";
 
 const ACTIVITY_PAGE_SIZE = 20;
 const ALL_ACTIVITY_TYPES = "all";
@@ -61,18 +60,6 @@ export function ActivitiesPage() {
   const [preset, setPreset] = useState<ActivityAgendaPreset>(DEFAULT_COMPLETED_ACTIVITY_PRESET);
   const [activityType, setActivityType] = useState(ALL_ACTIVITY_TYPES);
   const [showHidden, setShowHidden] = useState(false);
-  const [searchSelection, setSearchSelection] = useState<ActivitySearchSelection>();
-  const searchLocation =
-    searchSelection?.kind === "nearby"
-      ? {
-          kind: "nearby" as const,
-          latitude: searchSelection.latitude,
-          longitude: searchSelection.longitude,
-        }
-      : searchSelection?.kind === "name"
-        ? { kind: "name" as const, name: searchSelection.name }
-        : undefined;
-  const searching = view === "completed" && searchSelection !== undefined;
   const [selectMode, setSelectMode] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmMerge, setConfirmMerge] = useState(false);
@@ -105,7 +92,7 @@ export function ActivitiesPage() {
   const agendaRange = useMemo(() => activityAgendaRange(preset, today), [preset, today]);
   const dateOrder = "newest" as const;
   const futureOnly = view === "upcoming";
-  const showOverview = !futureOnly && !searching;
+  const showOverview = !futureOnly;
   const upcomingRange = useMemo(() => upcomingActivityAgendaRange(today), [today]);
   const agendaSpanKey = `${agendaRange.startDate}:${agendaRange.endDate}`;
   const [observedAgendaSpanKey, setObservedAgendaSpanKey] = useState(agendaSpanKey);
@@ -143,25 +130,6 @@ export function ActivitiesPage() {
     [agendaRange, dateOrder, selectedActivityType, showHidden],
   );
   const trpcUtils = trpc.useUtils();
-  const searchQuery = trpc.activityLocation.search.useInfiniteQuery(
-    {
-      location: searchLocation ?? { kind: "name", name: "" },
-      activityType: selectedActivityType,
-      pageSize: ACTIVITY_PAGE_SIZE,
-    },
-    {
-      enabled: !futureOnly && searchLocation !== undefined,
-      getNextPageParam: (page) => page.next ?? undefined,
-      refetchInterval: (query) =>
-        query.state.data?.pages.some((page) =>
-          page.activities.some((activity) => activity.location?.kind === "processing"),
-        )
-          ? processingPollInterval("active")
-          : false,
-      gcTime: 0,
-      meta: { persist: false },
-    },
-  );
   const pageInput = useMemo(
     () => ({ ...queryInput, page: resolvedActivityPage, pageSize: ACTIVITY_PAGE_SIZE }),
     [queryInput, resolvedActivityPage],
@@ -171,7 +139,7 @@ export function ActivitiesPage() {
     undefined,
   );
   const query = trpc.calendar.weekListV2.useQuery(pageInput, {
-    enabled: !searching && !futureOnly,
+    enabled: !futureOnly,
     placeholderData: (previousData) => previousData,
     refetchInterval: (query) =>
       query.state.data?.days.some((day) =>
@@ -228,7 +196,6 @@ export function ActivitiesPage() {
     onSuccess: async () => {
       await Promise.all([
         trpcUtils.calendar.weekListV2.invalidate(),
-        trpcUtils.activityLocation.search.invalidate(),
         trpcUtils.calendar.activityOverview.invalidate(),
         trpcUtils.calendar.upcomingWorkouts.invalidate(),
         trpcUtils.activity.list.invalidate(),
@@ -252,7 +219,6 @@ export function ActivitiesPage() {
     onSuccess: async (data) => {
       await Promise.all([
         trpcUtils.calendar.weekListV2.invalidate(),
-        trpcUtils.activityLocation.search.invalidate(),
         trpcUtils.calendar.activityOverview.invalidate(),
         trpcUtils.calendar.calendarData.invalidate(),
         trpcUtils.calendar.upcomingWorkouts.invalidate(),
@@ -270,7 +236,6 @@ export function ActivitiesPage() {
     onSuccess: async () => {
       await Promise.all([
         trpcUtils.calendar.weekListV2.invalidate(),
-        trpcUtils.activityLocation.search.invalidate(),
         trpcUtils.calendar.activityOverview.invalidate(),
         trpcUtils.calendar.upcomingWorkouts.invalidate(),
         trpcUtils.activity.list.invalidate(),
@@ -283,18 +248,13 @@ export function ActivitiesPage() {
   });
 
   const completedDays = useMemo(() => {
-    const days = searching
-      ? searchQuery.data?.pages.flatMap(({ activities }) =>
-          activities.map(({ date, ...activity }) => ({ date, activities: [activity] })),
-        )
-      : pageData?.days;
+    const days = pageData?.days;
     return days?.map((day) => ({
       ...day,
       activities: day.activities.filter((activity) => !deletedActivityIds.has(activity.id)),
     }));
-  }, [pageData, deletedActivityIds, searching, searchQuery.data]);
-  const listQuery = searching ? searchQuery : query;
-  const hasListData = searching ? !!searchQuery.data : !!pageData;
+  }, [pageData, deletedActivityIds]);
+  const hasListData = !!pageData;
   const upcomingAgenda = useMemo(
     () => filterUpcomingActivityAgenda(upcomingQuery.data, upcomingSport),
     [upcomingQuery.data, upcomingSport],
@@ -309,12 +269,12 @@ export function ActivitiesPage() {
   );
   const hasActivities = agendaDays.some((day) => day.activities.length > 0);
   const sportTypes = overviewQuery.data?.activityTypes ?? lastSportTypes.current;
-  const activeQuery = futureOnly ? upcomingQuery : listQuery;
+  const activeQuery = futureOnly ? upcomingQuery : query;
   useDisplayWait(
     "activities",
     activeQuery,
     futureOnly ? !!upcomingQuery.data : hasListData,
-    futureOnly ? "upcoming" : searching ? searchSelection?.kind : "completed",
+    futureOnly ? "upcoming" : "completed",
   );
   useDisplayWait(
     "activities-overview",
@@ -563,16 +523,6 @@ export function ActivitiesPage() {
           hidden={view !== id}
           className="space-y-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
         >
-          {id === "completed" ? (
-            <ActivitySearchControls
-              active={view === id}
-              selection={searchSelection}
-              onSearch={(selection) => {
-                setSearchSelection(selection);
-                cancelSelection();
-              }}
-            />
-          ) : null}
           {view === id ? (
             <>
               <div className="space-y-4">
@@ -581,8 +531,7 @@ export function ActivitiesPage() {
                     activityTypes={sportTypes}
                     activityType={activityType}
                     preset={preset}
-                    showHidden={showHidden && !searching}
-                    searching={searching}
+                    showHidden={showHidden}
                     canSelect={hasActivities}
                     selectMode={selectMode}
                     confirmDelete={confirmDelete}
@@ -676,34 +625,47 @@ export function ActivitiesPage() {
                   retrying={retryingConnectionFailures}
                 />
               ) : null}
-              {searching ? (
-                listQuery.isLoading && !hasListData ? (
-                  <QueryStatePanel variant="loading" height={400} />
-                ) : listQuery.isError &&
-                  !isSharedConnectionFailure(listQuery.error) &&
-                  (!hasListData || !hasActivities) ? (
-                  <QueryStatePanel
-                    error={listQuery.error}
-                    height={200}
-                    onRetry={() => void listQuery.refetch()}
-                    retrying={listQuery.isFetching}
-                  />
-                ) : !hasActivities &&
-                  !searchQuery.hasNextPage &&
-                  !isSharedConnectionFailure(listQuery.error) ? (
-                  <QueryStatePanel variant="empty" message="No matching activities." height={200} />
-                ) : (
-                  <div className="space-y-7">
-                    {listQuery.isError && !isSharedConnectionFailure(listQuery.error) ? (
-                      <QueryStatePanel
-                        error={listQuery.error}
-                        height={72}
-                        onRetry={() => void listQuery.refetch()}
-                        retrying={listQuery.isFetching}
-                      />
-                    ) : null}
-                    {agendaDays.map((day) => (
-                      <section key={day.activities[0]?.id ?? day.date}>
+              <section aria-labelledby="workout-calendar-heading" className="space-y-4">
+                <header className="space-y-1">
+                  <h2
+                    id="workout-calendar-heading"
+                    className="text-sm font-semibold text-foreground tracking-wide"
+                  >
+                    Workout calendar
+                  </h2>
+                  <p className="text-xs text-muted">{rangeCaption}</p>
+                </header>
+                <div className="space-y-7">
+                  {!futureOnly && query.isError && !isSharedConnectionFailure(query.error) ? (
+                    <QueryStatePanel
+                      error={query.error}
+                      height={72}
+                      onRetry={() => void query.refetch()}
+                      retrying={query.isFetching}
+                    />
+                  ) : null}
+                  {futureOnly &&
+                  upcomingQuery.isError &&
+                  !isSharedConnectionFailure(upcomingQuery.error) ? (
+                    <QueryStatePanel
+                      contextLabel="Planned workouts"
+                      error={upcomingQuery.error}
+                      height={72}
+                      onRetry={() => void upcomingQuery.refetch()}
+                      retrying={upcomingQuery.isFetching}
+                    />
+                  ) : null}
+                  {showAgendaLoading ? (
+                    <QueryStatePanel variant="loading" height={400} />
+                  ) : showRangeEmpty ? (
+                    <QueryStatePanel
+                      variant="empty"
+                      message="No workouts in this date range."
+                      height={200}
+                    />
+                  ) : (
+                    agendaDays.map((day) => (
+                      <section key={day.date}>
                         <div className="mb-2 flex items-center gap-3">
                           <h3 className="text-xs font-semibold text-muted uppercase tracking-wider">
                             {formatDayHeader(day.date)}
@@ -711,6 +673,12 @@ export function ActivitiesPage() {
                           <div className="h-px flex-1 bg-border/60" />
                         </div>
                         <div data-testid="activity-card-grid" className="grid gap-3 lg:grid-cols-2">
+                          {day.workouts.map((workout) => (
+                            <PlannedWorkoutCard
+                              key={`${workout.providerId}:${workout.id}`}
+                              workout={workout}
+                            />
+                          ))}
                           {day.activities.map((activity) => (
                             <ActivityCard
                               key={activity.id}
@@ -723,105 +691,19 @@ export function ActivitiesPage() {
                           ))}
                         </div>
                       </section>
-                    ))}
-                    {searchQuery.hasNextPage ? (
-                      <button
-                        type="button"
-                        disabled={searchQuery.isFetching}
-                        className="rounded-md border border-border px-3 py-2 text-sm"
-                        onClick={() => void searchQuery.fetchNextPage()}
-                      >
-                        {searchQuery.isFetchingNextPage ? "Loading…" : "Load more"}
-                      </button>
-                    ) : null}
-                  </div>
-                )
-              ) : (
-                <section aria-labelledby="workout-calendar-heading" className="space-y-4">
-                  <header className="space-y-1">
-                    <h2
-                      id="workout-calendar-heading"
-                      className="text-sm font-semibold text-foreground tracking-wide"
-                    >
-                      Workout calendar
-                    </h2>
-                    <p className="text-xs text-muted">{rangeCaption}</p>
-                  </header>
-                  <div className="space-y-7">
-                    {!futureOnly &&
-                    listQuery.isError &&
-                    !isSharedConnectionFailure(listQuery.error) ? (
-                      <QueryStatePanel
-                        error={listQuery.error}
-                        height={72}
-                        onRetry={() => void listQuery.refetch()}
-                        retrying={listQuery.isFetching}
-                      />
-                    ) : null}
-                    {futureOnly &&
-                    upcomingQuery.isError &&
-                    !isSharedConnectionFailure(upcomingQuery.error) ? (
-                      <QueryStatePanel
-                        contextLabel="Planned workouts"
-                        error={upcomingQuery.error}
-                        height={72}
-                        onRetry={() => void upcomingQuery.refetch()}
-                        retrying={upcomingQuery.isFetching}
-                      />
-                    ) : null}
-                    {showAgendaLoading ? (
-                      <QueryStatePanel variant="loading" height={400} />
-                    ) : showRangeEmpty ? (
-                      <QueryStatePanel
-                        variant="empty"
-                        message="No workouts in this date range."
-                        height={200}
-                      />
-                    ) : (
-                      agendaDays.map((day) => (
-                        <section key={day.date}>
-                          <div className="mb-2 flex items-center gap-3">
-                            <h3 className="text-xs font-semibold text-muted uppercase tracking-wider">
-                              {formatDayHeader(day.date)}
-                            </h3>
-                            <div className="h-px flex-1 bg-border/60" />
-                          </div>
-                          <div
-                            data-testid="activity-card-grid"
-                            className="grid gap-3 lg:grid-cols-2"
-                          >
-                            {day.workouts.map((workout) => (
-                              <PlannedWorkoutCard
-                                key={`${workout.providerId}:${workout.id}`}
-                                workout={workout}
-                              />
-                            ))}
-                            {day.activities.map((activity) => (
-                              <ActivityCard
-                                key={activity.id}
-                                activity={activity}
-                                units={units}
-                                selectMode={selectMode}
-                                selected={selectedActivityIds.has(activity.id)}
-                                onToggleSelected={() => toggleSelectedActivity(activity)}
-                              />
-                            ))}
-                          </div>
-                        </section>
-                      ))
-                    )}
-                    {!futureOnly ? (
-                      <PaginationControls
-                        page={currentActivityPage}
-                        pageSize={ACTIVITY_PAGE_SIZE}
-                        totalItems={activityCount}
-                        itemLabel="activities"
-                        onPageChange={setActivityPage}
-                      />
-                    ) : null}
-                  </div>
-                </section>
-              )}
+                    ))
+                  )}
+                  {!futureOnly ? (
+                    <PaginationControls
+                      page={currentActivityPage}
+                      pageSize={ACTIVITY_PAGE_SIZE}
+                      totalItems={activityCount}
+                      itemLabel="activities"
+                      onPageChange={setActivityPage}
+                    />
+                  ) : null}
+                </div>
+              </section>
             </>
           ) : null}
         </div>

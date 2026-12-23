@@ -9,16 +9,12 @@ import {
 import { TRPCError } from "@trpc/server";
 import { captureException } from "dofek/lib/error-reporting";
 import { z } from "zod";
-import {
-  calendarActivityEntrySchema,
-  datedCalendarActivityEntrySchema,
-} from "../contracts/calendar-activity-entry.ts";
+import { calendarActivityEntrySchema } from "../contracts/calendar-activity-entry.ts";
 import { selectedChartRangeQuery } from "../lib/chart-range.ts";
 import { endDateSchema } from "../lib/date-window.ts";
 import { dateStringSchema } from "../lib/typed-sql.ts";
 import { ActivitiesCalendarRepository } from "../repositories/activities-calendar-repository.ts";
 import { ActivityOverviewRepository } from "../repositories/activity-overview-repository.ts";
-import { activitySearchCursorSchema } from "../repositories/activity-search-pagination.ts";
 import { CalendarRepository } from "../repositories/calendar-repository.ts";
 import {
   PlannedWorkoutRepository,
@@ -69,7 +65,7 @@ const calendarDayActivitiesSchema = z.object({
   activities: z.array(calendarActivityEntrySchema),
 });
 
-const activityListInputSchema = z.object({
+const activityListInputSchema = z.strictObject({
   weeks: z.number().int().min(1).max(52).default(4),
   endDate: endDateSchema,
   activityType: z.string().min(1).optional(),
@@ -126,7 +122,7 @@ export const calendarRouter = router({
 
   weekList: cachedProtectedQuery({
     maxAge: CacheTTL.MEDIUM,
-    keyVersion: "activity-calendar-list-v15",
+    keyVersion: "activity-calendar-list-v16",
   })
     .input(activityListInputSchema)
     .output(z.array(calendarDayActivitiesSchema))
@@ -150,7 +146,7 @@ export const calendarRouter = router({
 
   weekListV2: cachedProtectedQuery({
     maxAge: CacheTTL.MEDIUM,
-    keyVersion: "activity-calendar-page-v7",
+    keyVersion: "activity-calendar-page-v8",
     scopeByAccessWindow: true,
   })
     .input(
@@ -236,31 +232,9 @@ export const calendarRouter = router({
       });
     }),
 
-  searchActivities: protectedProcedure
-    .input(
-      z.object({
-        title: z.string().trim().min(1).max(200),
-        activityType: z.string().min(1).optional(),
-        cursor: activitySearchCursorSchema.nullish(),
-        pageSize: z.number().int().min(1).max(50).default(20),
-      }),
-    )
-    .output(
-      z.object({
-        activities: z.array(datedCalendarActivityEntrySchema),
-        next: activitySearchCursorSchema.nullable(),
-      }),
-    )
-    .query(() => {
-      throw new TRPCError({
-        code: "PRECONDITION_FAILED",
-        message: "Activity search is unavailable in this environment.",
-      });
-    }),
-
   activityOverview: cachedProtectedQuery({
     maxAge: CacheTTL.MEDIUM,
-    keyVersion: "activity-calendar-overview-v5",
+    keyVersion: "activity-calendar-overview-v6",
     scopeByAccessWindow: true,
   })
     .input(activityListInputSchema)

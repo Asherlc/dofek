@@ -17,17 +17,9 @@ import { isConnectionFailure, userFacingErrorMessage } from "@dofek/format/user-
 import { processingPollInterval } from "@dofek/providers/processing-status";
 import { formatActivityTypeLabel } from "@dofek/training/training";
 import type { AppRouterOutputs } from "dofek-server/router";
-import { Link, useRouter } from "expo-router";
+import { useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Alert,
-  FlatList,
-  RefreshControl,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  View,
-} from "react-native";
+import { Alert, FlatList, RefreshControl, Text, TouchableOpacity, View } from "react-native";
 import { ActivityControls } from "../../components/ActivityControls";
 import { ActivityHeatmap } from "../../components/ActivityHeatmap";
 import { ActivityOverview } from "../../components/ActivityOverview";
@@ -75,10 +67,6 @@ type ActivityRowViewToken = {
   isViewable: boolean;
 };
 
-type ActivitySearchSelection =
-  | { kind: "name"; name: string }
-  | { kind: "nearby"; latitude: number; longitude: number; label: string };
-
 export default function ActivitiesScreen() {
   const router = useRouter();
   const units = useUnitConverter();
@@ -88,22 +76,6 @@ export default function ActivitiesScreen() {
   const [preset, setPreset] = useState<ActivityAgendaPreset>(DEFAULT_COMPLETED_ACTIVITY_PRESET);
   const [activityType, setActivityType] = useState(ALL_ACTIVITY_TYPES);
   const [trainingTimeExpanded, setTrainingTimeExpanded] = useState(false);
-  const [searchDraft, setSearchDraft] = useState("");
-  const [searchSelection, setSearchSelection] = useState<ActivitySearchSelection>();
-  const [placeLookup, setPlaceLookup] = useState<string>();
-  const searchLocation =
-    searchSelection?.kind === "nearby"
-      ? {
-          kind: "nearby" as const,
-          latitude: searchSelection.latitude,
-          longitude: searchSelection.longitude,
-        }
-      : searchSelection?.kind === "name"
-        ? { kind: "name" as const, name: searchSelection.name }
-        : undefined;
-  const searching = view === "completed" && searchSelection !== undefined;
-  const searchName = searchDraft.trim();
-  const searchLabel = "Search activity locations";
   const [selectMode, setSelectMode] = useState(false);
   const [selectedActivities, setSelectedActivities] = useState<Map<string, string>>(new Map());
   const selectedActivityIds = new Set(selectedActivities.keys());
@@ -112,7 +84,7 @@ export default function ActivitiesScreen() {
   const agendaRange = useMemo(() => activityAgendaRange(preset, today), [preset, today]);
   const dateOrder = "newest" as const;
   const futureOnly = view === "upcoming";
-  const showOverview = !futureOnly && !searching;
+  const showOverview = !futureOnly;
   const upcomingRange = useMemo(() => upcomingActivityAgendaRange(today), [today]);
   const agendaSpanKey = `${agendaRange.startDate}:${agendaRange.endDate}`;
   const [observedAgendaSpanKey, setObservedAgendaSpanKey] = useState(agendaSpanKey);
@@ -140,35 +112,6 @@ export default function ActivitiesScreen() {
     [agendaRange, dateOrder, selectedActivityType],
   );
   const trpcUtils = trpc.useUtils();
-  const searchQuery = trpc.activityLocation.search.useInfiniteQuery(
-    {
-      location: searchLocation ?? { kind: "name", name: "" },
-      activityType: selectedActivityType,
-      pageSize: ACTIVITY_PAGE_SIZE,
-    },
-    {
-      enabled: !futureOnly && searchLocation !== undefined,
-      getNextPageParam: (page) => page.next ?? undefined,
-      refetchInterval: (query) =>
-        query.state.data?.pages.some((page) =>
-          page.activities.some((activity) => activity.location?.kind === "processing"),
-        )
-          ? processingPollInterval("active")
-          : false,
-      gcTime: 0,
-      meta: { persist: false },
-    },
-  );
-  const places = trpc.activityLocation.places.useQuery(
-    { query: placeLookup ?? "" },
-    {
-      enabled: !futureOnly && placeLookup !== undefined,
-      staleTime: Number.POSITIVE_INFINITY,
-      retry: false,
-      gcTime: 0,
-      meta: { persist: false },
-    },
-  );
   const pageInput = useMemo(
     () => ({ ...queryInput, page: resolvedActivityPage, pageSize: ACTIVITY_PAGE_SIZE }),
     [queryInput, resolvedActivityPage],
@@ -178,7 +121,7 @@ export default function ActivitiesScreen() {
     undefined,
   );
   const query = trpc.calendar.weekListV2.useQuery(pageInput, {
-    enabled: !searching && !futureOnly,
+    enabled: !futureOnly,
     placeholderData: (previousData) => previousData,
     refetchInterval: (query) =>
       query.state.data?.days.some((day) =>
@@ -241,7 +184,6 @@ export default function ActivitiesScreen() {
   const bulkDelete = trpc.activity.bulkDelete.useMutation({
     onSuccess: async () => {
       await trpcUtils.calendar.weekListV2.invalidate();
-      await trpcUtils.activityLocation.search.invalidate();
       await trpcUtils.calendar.activityOverview.invalidate();
       await trpcUtils.calendar.calendarData.invalidate();
       await trpcUtils.activity.list.invalidate();
@@ -256,7 +198,6 @@ export default function ActivitiesScreen() {
   const mergeActivities = trpc.activity.merge.useMutation({
     onSuccess: async (data) => {
       await trpcUtils.calendar.weekListV2.invalidate();
-      await trpcUtils.activityLocation.search.invalidate();
       await trpcUtils.calendar.activityOverview.invalidate();
       await trpcUtils.calendar.calendarData.invalidate();
       await trpcUtils.activity.list.invalidate();
@@ -285,17 +226,7 @@ export default function ActivitiesScreen() {
   });
   // Memoized on the stable query payloads so viewability state updates do
   // not recreate agendaDays (and therefore listRows) on every render.
-  const completedDays = useMemo(
-    () =>
-      searching
-        ? searchQuery.data?.pages.flatMap(({ activities }) =>
-            activities.map(({ date, ...activity }) => ({ date, activities: [activity] })),
-          )
-        : pageData?.days,
-    [searching, searchQuery.data, pageData?.days],
-  );
-  const listQuery = searching ? searchQuery : query;
-  const hasListData = searching ? !!searchQuery.data : !!pageData;
+  const completedDays = pageData?.days;
   const upcomingAgenda = useMemo(
     () => filterUpcomingActivityAgenda(upcomingQuery.data, upcomingSport),
     [upcomingQuery.data, upcomingSport],
@@ -360,12 +291,12 @@ export default function ActivitiesScreen() {
   const sportTypes = overviewQuery.data?.activityTypes ?? lastSportTypes.current;
   const { startDate, endDate } = futureOnly ? upcomingRange : agendaRange;
   const rangeCaption = formatActivityAgendaCaption(startDate, endDate);
-  const activeQuery = futureOnly ? upcomingQuery : listQuery;
+  const activeQuery = futureOnly ? upcomingQuery : query;
   useDisplayWait(
     "activities",
     activeQuery,
-    futureOnly ? !!upcomingQuery.data : hasListData,
-    futureOnly ? "upcoming" : searching ? searchSelection?.kind : "completed",
+    futureOnly ? !!upcomingQuery.data : !!pageData,
+    futureOnly ? "upcoming" : "completed",
   );
   const visibleOverview = showOverview ? overviewQuery : undefined;
   useDisplayWait("activities-overview", visibleOverview, trainingTotals != null);
@@ -382,7 +313,6 @@ export default function ActivitiesScreen() {
     ...(visibleCalendar ? [visibleCalendar] : []),
     activeQuery,
     processingStatus,
-    ...(!futureOnly && placeLookup ? [places] : []),
   ];
   const connectionFailures = visibleQueries.filter(
     (query) => query.error != null && isConnectionFailure(query.error),
@@ -451,7 +381,6 @@ export default function ActivitiesScreen() {
     invalidate: () =>
       Promise.all([
         trpcUtils.calendar.weekListV2.invalidate(),
-        trpcUtils.activityLocation.search.invalidate(),
         trpcUtils.calendar.activityOverview.invalidate(),
         trpcUtils.calendar.calendarData.invalidate(),
         trpcUtils.calendar.upcomingWorkouts.invalidate(),
@@ -470,18 +399,6 @@ export default function ActivitiesScreen() {
       }
       return next;
     });
-  };
-  const submitSearch = () => {
-    setPlaceLookup(undefined);
-    setSearchSelection(searchName ? { kind: "name", name: searchName } : undefined);
-    cancelSelection();
-  };
-
-  const clearSearch = () => {
-    setSearchDraft("");
-    setSearchSelection(undefined);
-    setPlaceLookup(undefined);
-    cancelSelection();
   };
   const updateActivityType = (nextActivityType: string) => {
     setActivityType(nextActivityType);
@@ -556,34 +473,7 @@ export default function ActivitiesScreen() {
     ]);
   };
 
-  const searchingLoadingOnly = searching && listQuery.isLoading && !hasListData;
-  const searchingErrorOnly =
-    searching &&
-    listQuery.isError &&
-    !isSharedConnectionFailure(listQuery.error) &&
-    (!hasListData || !hasActivities);
-  const searchingEmpty =
-    searching &&
-    !hasActivities &&
-    !searchQuery.hasNextPage &&
-    !isSharedConnectionFailure(listQuery.error);
-  const showSearchingRows =
-    searching && !searchingLoadingOnly && !searchingErrorOnly && !searchingEmpty;
-
-  const listEmptyContent = searching ? (
-    searchingLoadingOnly ? (
-      <QueryStatePanel variant="loading" minHeight={200} />
-    ) : searchingErrorOnly ? (
-      <QueryStatePanel
-        variant="error"
-        message={userFacingErrorMessage(listQuery.error)}
-        onRetry={() => void listQuery.refetch()}
-        retrying={listQuery.isFetching}
-      />
-    ) : searchingEmpty ? (
-      <QueryStatePanel variant="empty" message="No matching activities." minHeight={120} />
-    ) : null
-  ) : showAgendaLoading ? (
+  const listEmptyContent = showAgendaLoading ? (
     <QueryStatePanel variant="loading" minHeight={200} />
   ) : showRangeEmpty ? (
     <QueryStatePanel variant="empty" message="No workouts in this date range." minHeight={120} />
@@ -620,130 +510,32 @@ export default function ActivitiesScreen() {
         }}
       />
       {!futureOnly ? (
-        <>
-          <View style={styles.searchRow}>
-            <TextInput
-              accessibilityLabel={searchLabel}
-              placeholder={searchLabel}
-              placeholderTextColor={colors.textSecondary}
-              value={searchDraft}
-              maxLength={200}
-              onChangeText={(value) => {
-                setSearchDraft(value);
-                setPlaceLookup(undefined);
-              }}
-              onSubmitEditing={submitSearch}
-              returnKeyType="search"
-              style={styles.searchInput}
-            />
-            <TouchableOpacity
-              style={styles.selectButton}
-              accessibilityRole="button"
-              onPress={submitSearch}
-            >
-              <Text style={styles.selectButtonText}>Search</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.selectButton}
-              accessibilityRole="button"
-              accessibilityState={{ disabled: !searchName }}
-              disabled={!searchName}
-              onPress={() => {
-                setSearchSelection({ kind: "name", name: searchName });
-                setPlaceLookup(searchName);
-                cancelSelection();
-              }}
-            >
-              <Text style={styles.selectButtonText}>Look up a place</Text>
-            </TouchableOpacity>
-            {searching ? (
-              <TouchableOpacity
-                style={styles.selectButton}
-                accessibilityRole="button"
-                onPress={clearSearch}
-              >
-                <Text style={styles.selectButtonText}>Clear search</Text>
-              </TouchableOpacity>
-            ) : null}
-          </View>
-          {placeLookup && places.isFetching && !places.data ? (
-            <QueryStatePanel variant="loading" minHeight={44} />
-          ) : placeLookup && places.isError && !isSharedConnectionFailure(places.error) ? (
-            <QueryStatePanel
-              variant="error"
-              message={places.error?.message}
-              minHeight={60}
-              retryLabel="Retry place lookup"
-              onRetry={() => void places.refetch()}
-            />
-          ) : placeLookup && places.data?.length === 0 ? (
-            <Text style={styles.selectionGuidance} accessibilityLiveRegion="polite">
-              No places found.
-            </Text>
-          ) : placeLookup && places.data ? (
-            <View style={styles.controlsPanel}>
-              <Text style={styles.selectionGuidance}>
-                Choose a place to find nearby GPS activities.
-              </Text>
-              {places.data.map(({ id, label, latitude, longitude }) => (
-                <TouchableOpacity
-                  key={id}
-                  style={styles.selectButton}
-                  accessibilityRole="button"
-                  onPress={() => {
-                    setPlaceLookup(undefined);
-                    setSearchSelection({ kind: "nearby", latitude, longitude, label });
-                    cancelSelection();
-                  }}
-                >
-                  <Text style={styles.selectButtonText}>{label}</Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-          ) : null}
-          {searchSelection?.kind === "nearby" ? (
-            <Text style={styles.selectionGuidance} accessibilityLiveRegion="polite">
-              Near {searchSelection.label}
-            </Text>
-          ) : null}
-          {(placeLookup && !!places.data?.length) || searchSelection?.kind === "nearby" ? (
-            <Text style={styles.selectionGuidance}>
-              Place lookup by <Link href="https://www.geoapify.com/">Geoapify</Link>
-              {" · "}
-              <Link href="https://www.openstreetmap.org/copyright">
-                © OpenStreetMap contributors
-              </Link>
-            </Text>
-          ) : null}
-
-          <ActivityControls
-            activityTypes={sportTypes}
-            activityType={activityType}
-            preset={preset}
-            searching={searching}
-            canSelect={hasActivities}
-            selectMode={selectMode}
-            selectedCount={selectedCount}
-            deletePending={bulkDelete.isPending}
-            mergePending={mergeActivities.isPending}
-            mergeEligible={mergeEligible}
-            mergePreview={mergePreviewForControls}
-            mergePreviewChecking={mergePreviewChecking}
-            mergePreviewError={isYogaStretchingPair ? mergePreviewQuery.error : null}
-            mergePreviewRetrying={mergePreviewQuery.isFetching}
-            isYogaStretchingPair={isYogaStretchingPair}
-            mixedTypes={selectedTypes.size > 1}
-            onActivityTypeChange={updateActivityType}
-            onPresetChange={updatePreset}
-            onSelect={() => setSelectMode(true)}
-            onCancelSelection={cancelSelection}
-            onDeleteSelected={confirmBulkDelete}
-            onMergeSelected={confirmMerge}
-            onRetryMergePreview={() => void mergePreviewQuery.refetch()}
-          />
-        </>
+        <ActivityControls
+          activityTypes={sportTypes}
+          activityType={activityType}
+          preset={preset}
+          canSelect={hasActivities}
+          selectMode={selectMode}
+          selectedCount={selectedCount}
+          deletePending={bulkDelete.isPending}
+          mergePending={mergeActivities.isPending}
+          mergeEligible={mergeEligible}
+          mergePreview={mergePreviewForControls}
+          mergePreviewChecking={mergePreviewChecking}
+          mergePreviewError={isYogaStretchingPair ? mergePreviewQuery.error : null}
+          mergePreviewRetrying={mergePreviewQuery.isFetching}
+          isYogaStretchingPair={isYogaStretchingPair}
+          mixedTypes={selectedTypes.size > 1}
+          onActivityTypeChange={updateActivityType}
+          onPresetChange={updatePreset}
+          onSelect={() => setSelectMode(true)}
+          onCancelSelection={cancelSelection}
+          onDeleteSelected={confirmBulkDelete}
+          onMergeSelected={confirmMerge}
+          onRetryMergePreview={() => void mergePreviewQuery.refetch()}
+        />
       ) : upcomingAgenda.sports.length > 0 ? (
-        <View style={styles.searchRow}>
+        <View style={styles.sportRow}>
           {[undefined, ...upcomingAgenda.sports].map((type) => (
             <TouchableOpacity
               key={type === undefined ? "all" : `sport:${type}`}
@@ -826,64 +618,36 @@ export default function ActivitiesScreen() {
         </>
       ) : null}
 
-      {showSearchingRows && listQuery.isError && !isSharedConnectionFailure(listQuery.error) ? (
-        <QueryStatePanel
-          variant="error"
-          message={userFacingErrorMessage(listQuery.error)}
-          minHeight={72}
-          style={styles.backgroundErrorPanel}
-          onRetry={() => void listQuery.refetch()}
-          retrying={listQuery.isFetching}
-        />
-      ) : null}
-
-      {!searching ? (
-        <View style={styles.daySection}>
-          <Text accessibilityRole="header" style={styles.dayHeader}>
-            Workout calendar
-          </Text>
-          <Text style={styles.activityMeta}>{rangeCaption}</Text>
-          {!futureOnly && listQuery.isError && !isSharedConnectionFailure(listQuery.error) ? (
-            <QueryStatePanel
-              variant="error"
-              message={userFacingErrorMessage(listQuery.error)}
-              minHeight={72}
-              style={styles.backgroundErrorPanel}
-              onRetry={() => void listQuery.refetch()}
-              retrying={listQuery.isFetching}
-            />
-          ) : null}
-          {futureOnly &&
-          upcomingQuery.isError &&
-          !isSharedConnectionFailure(upcomingQuery.error) ? (
-            <QueryStatePanel
-              variant="error"
-              title="Planned workouts: Could not load this section"
-              message={userFacingErrorMessage(upcomingQuery.error)}
-              minHeight={72}
-              onRetry={() => void upcomingQuery.refetch()}
-              retrying={upcomingQuery.isFetching}
-            />
-          ) : null}
-        </View>
-      ) : null}
+      <View style={styles.daySection}>
+        <Text accessibilityRole="header" style={styles.dayHeader}>
+          Workout calendar
+        </Text>
+        <Text style={styles.activityMeta}>{rangeCaption}</Text>
+        {!futureOnly && query.isError && !isSharedConnectionFailure(query.error) ? (
+          <QueryStatePanel
+            variant="error"
+            message={userFacingErrorMessage(query.error)}
+            minHeight={72}
+            style={styles.backgroundErrorPanel}
+            onRetry={() => void query.refetch()}
+            retrying={query.isFetching}
+          />
+        ) : null}
+        {futureOnly && upcomingQuery.isError && !isSharedConnectionFailure(upcomingQuery.error) ? (
+          <QueryStatePanel
+            variant="error"
+            title="Planned workouts: Could not load this section"
+            message={userFacingErrorMessage(upcomingQuery.error)}
+            minHeight={72}
+            onRetry={() => void upcomingQuery.refetch()}
+            retrying={upcomingQuery.isFetching}
+          />
+        ) : null}
+      </View>
     </>
   );
 
-  const listFooter = searching ? (
-    showSearchingRows && searchQuery.hasNextPage ? (
-      <TouchableOpacity
-        style={styles.selectButton}
-        accessibilityRole="button"
-        disabled={searchQuery.isFetching}
-        onPress={() => void searchQuery.fetchNextPage()}
-      >
-        <Text style={styles.selectButtonText}>
-          {searchQuery.isFetchingNextPage ? "Loading…" : "Load more"}
-        </Text>
-      </TouchableOpacity>
-    ) : null
-  ) : !futureOnly ? (
+  const listFooter = !futureOnly ? (
     <PaginationControls
       page={currentActivityPage}
       pageSize={ACTIVITY_PAGE_SIZE}
@@ -911,7 +675,7 @@ export default function ActivitiesScreen() {
       renderItem={({ item }) => {
         if (item.kind === "day-header") {
           return (
-            <View style={[styles.daySection, searching && styles.searchDayHeader]}>
+            <View style={styles.daySection}>
               <View style={styles.dayHeaderRow}>
                 <Text style={styles.dayHeader}>{formatDayHeader(item.date)}</Text>
                 <View style={styles.dayHeaderRule} />

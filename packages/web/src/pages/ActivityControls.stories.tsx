@@ -11,7 +11,6 @@ const meta = {
     activityType: "all",
     preset: DEFAULT_COMPLETED_ACTIVITY_PRESET,
     showHidden: false,
-    searching: false,
     canSelect: true,
     selectMode: false,
     confirmDelete: false,

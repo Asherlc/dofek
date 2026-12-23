@@ -68,15 +68,6 @@ export class ActivitiesCalendarRepository extends BaseRepository {
     return mergeDayGroups(activeDays, hiddenDays);
   }
 
-  async findByIds(activityIds: string[], activityType?: string) {
-    if (activityIds.length === 0) return [];
-    const { rows } = await this.#getActiveRows({ activityIds, activityType });
-    const days = await this.#getActiveDayGroups(rows);
-    return days.flatMap(({ date, activities }) =>
-      activities.map((activity) => ({ ...activity, date })),
-    );
-  }
-
   async getPage(
     input: WeekListInput & { page: number; pageSize: number },
   ): Promise<ActivityListPage> {
@@ -166,32 +157,24 @@ export class ActivitiesCalendarRepository extends BaseRepository {
     return result;
   }
 
-  async #getActiveRows(
-    input: WeekListInput | { activityIds: string[]; activityType?: string },
-    timing?: WeekListV2Timing,
-  ) {
+  async #getActiveRows(input: WeekListInput, timing?: WeekListV2Timing) {
     const activityTypeFilter = input.activityType
       ? "AND activity.canonical_type = {activityType:String}"
       : "";
-    const explicitStartDate = !("activityIds" in input) ? input.startDate : undefined;
+    const explicitStartDate = input.startDate;
     const queryParams = {
       userId: this.userId,
       timezone: this.timezone,
-      ...("activityIds" in input
-        ? { activityIds: input.activityIds }
-        : explicitStartDate
-          ? { windowStart: explicitStartDate, windowEnd: input.endDate }
-          : { windowStart: dateWindowStartString(input.endDate, input.weeks * 7) }),
+      ...(explicitStartDate
+        ? { windowStart: explicitStartDate, windowEnd: input.endDate }
+        : { windowStart: dateWindowStartString(input.endDate, input.weeks * 7) }),
       ...(input.activityType ? { activityType: input.activityType } : {}),
     };
     const activityDate = clickHouseActivityCalendarDate("activity");
-    const dateBounds =
-      "activityIds" in input
-        ? "AND activity.activity_id IN {activityIds:Array(UUID)}"
-        : explicitStartDate
-          ? `AND ${activityDate} >= toDate({windowStart:String})
+    const dateBounds = explicitStartDate
+      ? `AND ${activityDate} >= toDate({windowStart:String})
             AND ${activityDate} <= toDate({windowEnd:String})`
-          : `AND ${activityDate} >= toDate({windowStart:String})`;
+      : `AND ${activityDate} >= toDate({windowStart:String})`;
 
     const activityRows = await this.#sensorStore.query(
       groupedActivityCalendarRowSchema,

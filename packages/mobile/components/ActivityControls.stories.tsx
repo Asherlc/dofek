@@ -12,7 +12,6 @@ const meta = {
     activityTypes: ["cycling", "running"],
     activityType: "all",
     preset: DEFAULT_COMPLETED_ACTIVITY_PRESET,
-    searching: false,
     canSelect: true,
     selectMode: false,
     selectedCount: 0,

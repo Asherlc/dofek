@@ -14,7 +14,6 @@ export interface ActivityControlsProps {
   activityType: string;
   preset: ActivityAgendaPreset;
   showHidden: boolean;
-  searching: boolean;
   canSelect: boolean;
   selectMode: boolean;
   confirmDelete: boolean;
@@ -52,7 +51,6 @@ export function ActivityControls({
   activityType,
   preset,
   showHidden,
-  searching,
   canSelect,
   selectMode,
   confirmDelete,
@@ -249,36 +247,32 @@ export function ActivityControls({
             Select activities
           </button>
         ) : null}
-        {!searching ? (
-          <>
-            <label className="flex items-center gap-2 text-xs text-muted">
-              <input
-                type="checkbox"
-                checked={showHidden}
-                onChange={(event) => onShowHiddenChange(event.target.checked)}
-                className="h-4 w-4 accent-accent cursor-pointer"
-              />
-              Show hidden activities
-            </label>
-            <label className="flex items-center gap-2 text-xs text-muted">
-              Date range
-              <select
-                value={preset}
-                onChange={(event) => {
-                  const value = event.target.value;
-                  if (isActivityAgendaPreset(value)) onPresetChange(value);
-                }}
-                className="rounded-md border border-border bg-surface px-2 py-1.5 text-xs text-foreground"
-              >
-                {ACTIVITY_AGENDA_RANGES.map((option) => (
-                  <option key={option.preset} value={option.preset}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </>
-        ) : null}
+        <label className="flex items-center gap-2 text-xs text-muted">
+          <input
+            type="checkbox"
+            checked={showHidden}
+            onChange={(event) => onShowHiddenChange(event.target.checked)}
+            className="h-4 w-4 accent-accent cursor-pointer"
+          />
+          Show hidden activities
+        </label>
+        <label className="flex items-center gap-2 text-xs text-muted">
+          Date range
+          <select
+            value={preset}
+            onChange={(event) => {
+              const value = event.target.value;
+              if (isActivityAgendaPreset(value)) onPresetChange(value);
+            }}
+            className="rounded-md border border-border bg-surface px-2 py-1.5 text-xs text-foreground"
+          >
+            {ACTIVITY_AGENDA_RANGES.map((option) => (
+              <option key={option.preset} value={option.preset}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </label>
         <label className="flex items-center gap-2 text-xs text-muted">
           Activity type
           <select

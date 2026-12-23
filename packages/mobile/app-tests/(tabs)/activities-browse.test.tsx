@@ -9,73 +9,11 @@ import {
   emptyActivityOverviewQuery,
   type MockOverviewQuery,
 } from "../../app-fixtures/(tabs)/activities-test-helpers";
-import {
-  activityMocks,
-  locationSearchQuery,
-} from "../../app-fixtures/(tabs)/activities-test-setup";
+import { activityMocks } from "../../app-fixtures/(tabs)/activities-test-setup";
 
 const { default: ActivitiesScreen } = await import("../../app/(tabs)/activities");
 
-describe("Activities browsing and search", () => {
-  it("searches all history without persisting the query and clears back to browsing", () => {
-    const fetchNextPage = vi.fn();
-    locationSearchQuery.mockImplementation((_input, options) => ({
-      data: options.enabled
-        ? {
-            pages: [
-              {
-                activities: [
-                  activity({ id: "older-ride", name: "Golden Hill Ride", date: "2021-05-14" }),
-                ],
-              },
-            ],
-          }
-        : undefined,
-      hasNextPage: true,
-      fetchNextPage,
-    }));
-    render(<ActivitiesScreen />);
-    expect(screen.getByRole("button", { name: /^Date range/ })).toBeDefined();
-    expect(screen.getByRole("button", { name: /^Training time/ })).toBeDefined();
-
-    fireEvent.change(screen.getByLabelText("Search activity locations"), {
-      target: { value: " golden hi " },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Search" }));
-    expect(locationSearchQuery).toHaveBeenLastCalledWith(
-      { location: { kind: "name", name: "golden hi" }, pageSize: 20 },
-      expect.objectContaining({ enabled: true, meta: { persist: false } }),
-    );
-    expect(screen.getByText("Golden Hill Ride")).toBeDefined();
-    expect(screen.queryByRole("button", { name: /^Date range/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: /^Training time/ })).toBeNull();
-    expect(screen.getByRole("button", { name: /^Sport,/ })).toBeDefined();
-    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
-    expect(fetchNextPage).toHaveBeenCalledOnce();
-    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
-    expect(screen.queryByText("Golden Hill Ride")).toBeNull();
-    expect(screen.getByRole("button", { name: /^Date range/ })).toBeDefined();
-    expect(screen.getByRole("button", { name: /^Training time/ })).toBeDefined();
-  });
-
-  it("shows a retryable search error when refreshing an empty result fails", () => {
-    const refetch = vi.fn();
-    locationSearchQuery.mockReturnValue({
-      data: { pages: [{ activities: [] }] },
-      isError: true,
-      error: new Error("Activity search is temporarily unavailable."),
-      refetch,
-    });
-    render(<ActivitiesScreen />);
-    fireEvent.change(screen.getByLabelText("Search activity locations"), {
-      target: { value: "golden hill" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Search" }));
-    expect(screen.queryByText("No matching activities.")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(refetch).toHaveBeenCalledOnce();
-  });
-
+describe("Activities browsing", () => {
   it("shows activity progress while summaries are updating", () => {
     activityMocks.mockDataHealthQuery = {
       data: {

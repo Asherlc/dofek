@@ -72,8 +72,6 @@ let mockUpcomingQuery: {
   refetch: () => void;
 };
 let invalidateUpcoming: CallableVitestMock;
-const locationSearchQuery = vi.hoisted(() => vi.fn());
-const placeLookupQuery = vi.hoisted(() => vi.fn());
 interface WeekListOptions {
   enabled?: boolean;
   placeholderData?: (previousData: unknown) => unknown;
@@ -141,10 +139,6 @@ vi.mock("@tanstack/react-router", () => ({
 
 vi.mock("../lib/trpc.ts", () => ({
   trpc: {
-    activityLocation: {
-      places: { useQuery: placeLookupQuery },
-      search: { useInfiniteQuery: locationSearchQuery },
-    },
     calendar: {
       weekListV2: {
         useQuery: (
@@ -298,7 +292,6 @@ vi.mock("../lib/trpc.ts", () => ({
       dismiss: { useMutation: () => ({ mutate: vi.fn(), isPending: false, error: null }) },
     },
     useUtils: () => ({
-      activityLocation: { search: { invalidate: vi.fn() } },
       calendar: {
         weekListV2: {
           invalidate: invalidateWeekList,
@@ -457,21 +450,6 @@ describe("ActivitiesPage", () => {
     );
   });
 
-  it("tracks activities-overview with undefined while searching", () => {
-    displayWaitMocks.useDisplayWait.mockClear();
-    render(<ActivitiesPage />);
-    fireEvent.change(screen.getByRole("searchbox", { name: "Search activity locations" }), {
-      target: { value: "Ride" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Search" }));
-
-    expect(displayWaitMocks.useDisplayWait).toHaveBeenCalledWith(
-      "activities-overview",
-      undefined,
-      expect.any(Boolean),
-    );
-  });
-
   it("tracks activities-overview with undefined while browsing Upcoming", () => {
     displayWaitMocks.useDisplayWait.mockClear();
     render(<ActivitiesPage />);
@@ -563,10 +541,6 @@ describe("ActivitiesPage", () => {
       error: null,
     });
     mockQuery = { data: [], isLoading: false, isError: false, error: null };
-    locationSearchQuery.mockReset();
-    locationSearchQuery.mockReturnValue({ data: undefined, isPending: false });
-    placeLookupQuery.mockReset();
-    placeLookupQuery.mockReturnValue({});
     mockOverviewQuery = {
       data: {
         activityCount: 0,
@@ -698,144 +672,6 @@ describe("ActivitiesPage", () => {
     expect(overviewRefetch).toHaveBeenCalledOnce();
     expect(listRefetch).toHaveBeenCalledOnce();
     expect(processingRefetch).toHaveBeenCalledOnce();
-  });
-
-  it("does not count a hidden overview failure while searching", () => {
-    const message = "We couldn't reach the server. Check your connection and try again.";
-    const searchRefetch = vi.fn();
-    locationSearchQuery.mockReturnValue({
-      data: undefined,
-      isError: true,
-      error: new Error(message),
-      isFetching: false,
-      refetch: searchRefetch,
-    });
-    mockOverviewQuery = { ...mockOverviewQuery, isError: true, error: new Error(message) };
-
-    render(<ActivitiesPage />);
-    fireEvent.change(screen.getByRole("searchbox", { name: "Search activity locations" }), {
-      target: { value: "Ride" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Search" }));
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-
-    expect(searchRefetch).toHaveBeenCalledOnce();
-  });
-
-  it("searches locations outside the browsing date range and returns to the list when cleared", () => {
-    const fetchNextPage = vi.fn();
-    locationSearchQuery.mockImplementation((_input, options) => ({
-      data: options.enabled
-        ? {
-            pages: [
-              {
-                activities: [activity({ id: "old", name: "Golden Hill Ride", date: "2021-05-14" })],
-              },
-            ],
-          }
-        : undefined,
-      hasNextPage: true,
-      fetchNextPage,
-    }));
-    render(<ActivitiesPage />);
-
-    fireEvent.change(screen.getByRole("searchbox", { name: "Search activity locations" }), {
-      target: { value: " golden hi " },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Search" }));
-    expect(locationSearchQuery).toHaveBeenLastCalledWith(
-      { location: { kind: "name", name: "golden hi" }, pageSize: 20 },
-      expect.objectContaining({ enabled: true }),
-    );
-    expect(screen.getByRole("link", { name: "Golden Hill Ride" })).toBeDefined();
-    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
-    expect(fetchNextPage).toHaveBeenCalledOnce();
-    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
-    expect(screen.queryByRole("link", { name: "Golden Hill Ride" })).toBeNull();
-  });
-
-  it("shows a retryable search error when refreshing an empty result fails", () => {
-    const refetch = vi.fn();
-    locationSearchQuery.mockReturnValue({
-      data: { pages: [{ activities: [] }] },
-      isError: true,
-      error: new Error("Activity search is temporarily unavailable."),
-      refetch,
-    });
-    render(<ActivitiesPage />);
-    fireEvent.change(screen.getByRole("searchbox", { name: "Search activity locations" }), {
-      target: { value: "golden hill" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Search" }));
-    expect(screen.queryByText("No matching activities.")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(refetch).toHaveBeenCalledOnce();
-  });
-
-  it("uses the selected place, retains sport, and supports pagination and clearing", () => {
-    const fetchNextPage = vi.fn();
-    const refetch = vi.fn();
-    if (mockOverviewQuery.data) mockOverviewQuery.data.activityTypes = ["running"];
-    placeLookupQuery.mockImplementation((_input, options) => ({
-      data: options.enabled
-        ? [{ id: "oakland", label: "Oakland, CA", latitude: 37.8, longitude: -122.3 }]
-        : undefined,
-    }));
-    locationSearchQuery.mockImplementation((input, options) => {
-      if (input.activityType) {
-        return {
-          isError: true,
-          error: new Error("Location search is temporarily unavailable."),
-          refetch,
-        };
-      }
-      return {
-        data:
-          options.enabled && input.location.kind === "nearby"
-            ? { pages: [{ activities: [activity({ name: "Oakland Run", date: "2026-03-18" })] }] }
-            : undefined,
-        hasNextPage: true,
-        fetchNextPage,
-      };
-    });
-    render(<ActivitiesPage />);
-    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Oakland" } });
-    fireEvent.click(screen.getByRole("button", { name: "Look up a place" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Upcoming" }));
-    expect(screen.queryByRole("searchbox")).toBeNull();
-    expect(placeLookupQuery).toHaveBeenLastCalledWith(
-      { query: "Oakland" },
-      expect.objectContaining({ enabled: false }),
-    );
-    fireEvent.click(screen.getByRole("tab", { name: "Completed" }));
-    expect(screen.getByRole("searchbox", { name: "Search activity locations" })).toMatchObject({
-      value: "Oakland",
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Oakland, CA" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Upcoming" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Completed" }));
-    expect(screen.getByRole("searchbox", { name: "Search activity locations" })).toMatchObject({
-      value: "Oakland",
-    });
-    expect(screen.getByRole("link", { name: "Oakland Run" })).toBeDefined();
-    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
-    expect(fetchNextPage).toHaveBeenCalledOnce();
-    fireEvent.change(screen.getByRole("combobox", { name: "Activity type" }), {
-      target: { value: "running" },
-    });
-    expect(locationSearchQuery).toHaveBeenLastCalledWith(
-      {
-        location: { kind: "nearby", latitude: 37.8, longitude: -122.3 },
-        activityType: "running",
-        pageSize: 20,
-      },
-      expect.objectContaining({ enabled: true }),
-    );
-    expect(screen.getByText("Location search is temporarily unavailable.")).toBeDefined();
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(refetch).toHaveBeenCalledOnce();
-    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
-    expect(screen.queryByText("Near Oakland, CA")).toBeNull();
   });
 
   it("loads one photo only for visible cards without a map", () => {
@@ -1001,12 +837,6 @@ describe("ActivitiesPage", () => {
       false,
     );
     expect(interval?.({ state: {} })).toBe(false);
-    const searchInterval = locationSearchQuery.mock.lastCall?.[1].refetchInterval;
-    const readyPage = { activities: [{ location: { kind: "recorded_gps" } }] };
-    const pendingPage = { activities: [{ location: { kind: "processing" } }] };
-    expect(searchInterval?.({ state: { data: { pages: [readyPage, pendingPage] } } })).toBe(3000);
-    expect(searchInterval?.({ state: { data: { pages: [readyPage] } } })).toBe(false);
-    expect(searchInterval?.({ state: {} })).toBe(false);
   });
 
   it("keeps placeholder activity data visible during background refetch errors", () => {
@@ -2549,36 +2379,6 @@ describe("ActivitiesPage", () => {
       expect(screen.getByText("Evening ride")).toBeDefined();
       expect(weekListInput).toMatchObject({ activityType: "running" });
     });
-    it("includes recorded search in shared connection retry in Completed", () => {
-      const searchRefetch = vi.fn();
-      const processingRefetch = vi.fn();
-      const message = "We couldn't reach the server. Check your connection and try again.";
-      locationSearchQuery.mockReturnValue({
-        data: undefined,
-        isError: true,
-        error: new Error(message),
-        isFetching: false,
-        hasNextPage: false,
-        refetch: searchRefetch,
-      });
-      mockDataHealthQuery = {
-        ...mockDataHealthQuery,
-        error: new Error(message),
-        refetch: processingRefetch,
-      };
-
-      render(<ActivitiesPage />);
-      fireEvent.change(screen.getByRole("searchbox", { name: "Search activity locations" }), {
-        target: { value: "Ride" },
-      });
-      fireEvent.click(screen.getByRole("button", { name: "Search" }));
-
-      expect(screen.getAllByText(message)).toHaveLength(1);
-      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-      expect(searchRefetch).toHaveBeenCalledOnce();
-      expect(processingRefetch).toHaveBeenCalledOnce();
-    });
-
     it("does not show empty weekday copy while a feed is still in flight", () => {
       mockQuery = {
         data: [{ date: "2026-11-24", activities: [activity({ name: "Morning ride" })] }],

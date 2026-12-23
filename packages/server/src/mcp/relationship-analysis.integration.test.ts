@@ -9,12 +9,10 @@ import { TEST_USER_ID } from "../../../../src/db/schema/core.ts";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
 import {
   createClickHouseTestRawSensorStore,
-  executeClickHouseTestCommand,
   getClickHouseTestClient,
   insertClickHouseMetricStreamRows,
 } from "../routers/clickhouse-integration-test-helpers.ts";
 import { recoveryTrainingSeriesOutputSchema } from "./recovery-training-series-output.ts";
-import { mcpOutputSchemas } from "./tool-output.ts";
 import { createDofekMcpServer } from "./tools.ts";
 
 const zone = "America/Los_Angeles";
@@ -490,151 +488,5 @@ describe("read-only relationship analysis through MCP", () => {
       },
       { food_entry_count: 0, logging_completeness: "no_logging", total_calories: null },
     ]);
-  });
-
-  it("pages more than 25 canonical activities with tied and microsecond start times", async () => {
-    await context.db.execute(sql`INSERT INTO fitness.activity_group (id, user_id, anchor_activity_id)
-      SELECT ('95000000-0000-4000-8000-' || lpad(number::text, 12, '0'))::uuid, ${TEST_USER_ID},
-        ('96000000-0000-4000-8000-' || lpad(number::text, 12, '0'))::uuid
-      FROM generate_series(1, 27) number`);
-    await context.db.execute(sql`INSERT INTO fitness.activity
-      (id, group_id, user_id, provider_id, external_id, canonical_type, provider_type,
-       started_at, ended_at, timezone, local_time_source, start_utc_offset_minutes, end_utc_offset_minutes)
-      SELECT
-        ('96000000-0000-4000-8000-' || lpad(number::text, 12, '0'))::uuid,
-        ('95000000-0000-4000-8000-' || lpad(number::text, 12, '0'))::uuid,
-        ${TEST_USER_ID}, 'whoop', 'analysis-page-' || number,
-        (CASE WHEN number = 1 THEN 'running' ELSE 'cycling' END)::fitness.canonical_activity_type,
-        'fixture',
-        CASE WHEN number = 1 THEN '2026-12-02T08:30:00.123789Z'::timestamptz
-          ELSE '2026-12-02T08:30:00.123456Z'::timestamptz END,
-        CASE WHEN number = 27 THEN NULL ELSE '2026-12-02T09:30:00Z'::timestamptz END,
-        'America/Los_Angeles',
-        CASE WHEN number = 1 THEN 'gps_timezone' ELSE 'home_zone_fallback' END,
-        -480, -480
-      FROM generate_series(1, 27) number`);
-    await context.db.execute(sql`INSERT INTO fitness.activity
-      (id, group_id, user_id, provider_id, external_id, canonical_type, provider_type,
-       started_at, ended_at, local_time_source) VALUES
-      ('97000000-0000-4000-8000-000000000001', '95000000-0000-4000-8000-000000000001',
-        ${TEST_USER_ID}, 'apple_health', 'analysis-page-copy', 'running', 'fixture',
-        '2026-12-02T08:30:00.123789Z', '2026-12-02T09:30:00Z', 'unknown')`);
-    // Canonical serving authorizes the group in PostgreSQL and reads display facts
-    // and membership from the final ClickHouse projection, including the shared
-    // Apple Health member so provider filtering and the membership fence agree.
-    await executeClickHouseTestCommand(
-      context,
-      `
-      INSERT INTO analytics.deduped_activities (
-        activity_id, provider_id, user_id, canonical_type, provider_type, started_at, ended_at,
-        name, timezone, start_utc_offset_minutes, end_utc_offset_minutes, local_time_source,
-        source_providers, member_activity_ids, active_member_activity_ids,
-        refresh_version, is_deleted, refreshed_at
-      )
-      SELECT
-        ('95000000-0000-4000-8000-' || leftPad(toString(number + 1), 12, '0'))::UUID,
-        'whoop',
-        toUUID('${TEST_USER_ID}'),
-        if(number + 1 = 1, 'running', 'cycling'),
-        'fixture',
-        toDateTime64(
-          if(number + 1 = 1, '2026-12-02 08:30:00.123789', '2026-12-02 08:30:00.123456'),
-          6, 'UTC'
-        ),
-        if(number + 1 = 27, CAST(NULL, 'Nullable(DateTime64(6, UTC))'),
-          toDateTime64('2026-12-02 09:30:00', 6, 'UTC')),
-        concat('Analysis Page ', toString(number + 1)),
-        'America/Los_Angeles',
-        -480, -480,
-        if(number + 1 = 1, 'gps_timezone', 'home_zone_fallback'),
-        if(number + 1 = 1, ['whoop', 'apple_health'], ['whoop']),
-        if(number + 1 = 1,
-          [toUUID('96000000-0000-4000-8000-000000000001'),
-           toUUID('97000000-0000-4000-8000-000000000001')],
-          [('96000000-0000-4000-8000-' || leftPad(toString(number + 1), 12, '0'))::UUID]),
-        if(number + 1 = 1,
-          [toUUID('96000000-0000-4000-8000-000000000001'),
-           toUUID('97000000-0000-4000-8000-000000000001')],
-          [('96000000-0000-4000-8000-' || leftPad(toString(number + 1), 12, '0'))::UUID]),
-        1, 0, now64(9)
-      FROM numbers(27)`,
-    );
-    const activityServer = createDofekMcpServer({
-      db: context.db,
-      userId: TEST_USER_ID,
-      scopes: ["activity:read"],
-      timezone: "UTC",
-      accessWindow: { kind: "full", paid: true, reason: "paid_grant" },
-      sensorStore,
-    });
-    const activityClient = new Client({ name: "activity-search-integration", version: "1.0.0" });
-    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    await activityServer.connect(serverTransport);
-    await activityClient.connect(clientTransport);
-    async function search(args: Record<string, unknown>) {
-      const response = await activityClient.callTool({
-        name: "search_activities",
-        arguments: { from: "2026-12-02", to: "2026-12-02", limit: 25, ...args },
-      });
-      expect(response.isError, JSON.stringify(response.content)).not.toBe(true);
-      return mcpOutputSchemas.searchActivities.parse(response.structuredContent).result;
-    }
-
-    try {
-      const options = { detail: "compact", timezone: zone };
-      const first = await search(options);
-      expect(first.totalCount).toBe(27);
-      expect(first.items).toHaveLength(25);
-      expect(first.items.slice(0, 2)).toMatchObject([
-        { id: "95000000-0000-4000-8000-000000000001", canonical_type: "running" },
-        { id: "95000000-0000-4000-8000-000000000027", ended_at: null },
-      ]);
-      expect(Object.keys(first.items[0] ?? {}).sort()).toEqual([
-        "canonical_type",
-        "ended_at",
-        "id",
-        "source_providers",
-        "started_at",
-      ]);
-      const second = await search({ ...options, cursor: first.next_cursor });
-      expect(second).toMatchObject({
-        totalCount: 27,
-        next_cursor: null,
-        items: [
-          { id: "95000000-0000-4000-8000-000000000003" },
-          { id: "95000000-0000-4000-8000-000000000002" },
-        ],
-      });
-      expect(new Set([...first.items, ...second.items].map(({ id }) => id)).size).toBe(27);
-      expect(await search({ ...options, cursor: second.items.at(-1)?.id })).toMatchObject({
-        totalCount: 27,
-        next_cursor: null,
-        items: [],
-      });
-      const staleCursor = await activityClient.callTool({
-        name: "search_activities",
-        arguments: {
-          from: "2026-12-02",
-          to: "2026-12-02",
-          ...options,
-          cursor: first.next_cursor,
-          canonical_type: "running",
-        },
-      });
-      expect(staleCursor.isError).toBe(true);
-      expect(staleCursor.content[0]).toMatchObject({
-        text: expect.stringContaining("Restart paging"),
-      });
-      expect(
-        await search({ ...options, provider: "apple_health", canonical_type: "running" }),
-      ).toMatchObject({ totalCount: 1, items: [{ id: "95000000-0000-4000-8000-000000000001" }] });
-      expect(await search({ include: ["mapPreview"], limit: 2 })).toMatchObject({
-        next_cursor: "95000000-0000-4000-8000-000000000027",
-        items: [{ local_time_source: "gps_timezone" }, { local_time_source: "home_zone_fallback" }],
-      });
-    } finally {
-      await activityClient.close();
-      await activityServer.close();
-    }
   });
 });
