@@ -29,8 +29,21 @@
 - **Evidence and impact.** Axiom recorded a 334 ms `trpc.slow_request` at
   21:33:20.435 UTC. `sync.activeSyncs` took 327 ms. Sibling procedures in the
   batch also took 250 ms and 226 ms. The Data Sources list and history screens
-  had a visible wait that ended 31 ms later. Batching interference prevents
-  attributing the full wait to active syncs.
+  each had a mobile waiting event in the 0.1–1s bucket at 21:33:20.466 UTC.
+  Time correlation alone does not establish that a particular client and
+  request are linked. Run this query in Axiom to check the timings.
+
+  ```apl
+  ['dofek-logs']
+  | where _time between (datetime(2026-12-22T21:33:20.435Z) .. datetime(2026-12-22T21:33:20.467Z))
+  | where body in ('trpc.slow_request', 'client_display_wait')
+  | extend fields = ['attributes.custom']
+  | where body == 'trpc.slow_request' or tostring(fields.surface) in ('data-sources', 'data-sources-history')
+  | project _time, body, totalMs = fields.totalMs, procedures = fields.procedures, surface = fields.surface, duration = fields.duration, state = fields.state
+  ```
+
+  Batching interference still prevents attributing the full visible wait to
+  `sync.activeSyncs`.
 - **Cause.** The record contained no phase timings, so parallel queue
   enumeration and filtered progress reads could not be separated. No blank
   screen was inferred.
