@@ -12,10 +12,11 @@ import { BaseRepository } from "../lib/base-repository.ts";
 import { ChartRange } from "../lib/chart-range.ts";
 import type { RangeDays } from "../lib/date-window.ts";
 import type { SqlExecutor } from "../lib/typed-sql.ts";
-import { dateStringSchema, executeWithSchema, timestampStringSchema } from "../lib/typed-sql.ts";
+import { dateStringSchema, executeWithSchema } from "../lib/typed-sql.ts";
 import { logger } from "../logger.ts";
 import { activeProcedure } from "../trpc-timing.ts";
 import { selectStrengthProgressionEvidence } from "./strength-progression-evidence.ts";
+import { rowSchema, summaryRowSchema } from "./strength-progression-rows.ts";
 import { EstimatedOneRepMax } from "./strength-repository.ts";
 import {
   type ConsolidatedSet,
@@ -23,35 +24,7 @@ import {
   consolidateSets,
   estimateConsolidatedStrengthSet,
   isWorking,
-  strengthSetRowSchema,
 } from "./strength-set-estimate.ts";
-
-const sourceExternalIdSchema = z.object({
-  providerId: z.string(),
-  externalId: z.string(),
-  memberActivityId: z.string().optional(),
-  subsource: z.string().nullable().optional(),
-});
-
-const summaryRowSchema = strengthSetRowSchema.extend({
-  activity_started_at: timestampStringSchema,
-  session_date: dateStringSchema,
-});
-
-const rowSchema = summaryRowSchema.extend({
-  activity_name: z.string().nullable(),
-  activity_ended_at: timestampStringSchema.nullable(),
-  source_providers: z.array(z.string()),
-  source_external_ids: z.array(sourceExternalIdSchema).nullable().default(null),
-  member_activity_ids: z.array(z.string().uuid()),
-  timezone: z.string().nullable(),
-  start_utc_offset_minutes: z.coerce.number().int().nullable(),
-  end_utc_offset_minutes: z.coerce.number().int().nullable(),
-  local_time_source: z.string(),
-  muscle_groups: z.array(z.string()).nullable(),
-  exercise_type: z.string().nullable(),
-  movement: z.string().nullable(),
-});
 
 const coverageRowSchema = z.object({ first_observed_date: dateStringSchema.nullable() });
 const cursorSchema = z
