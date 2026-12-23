@@ -17,7 +17,6 @@ import {
   mockImagesQuery,
   placeLookupQuery,
   routerPush,
-  titleSearchQuery,
 } from "../../app-fixtures/(tabs)/activities-test-setup";
 import { branchingActivitySourceTree } from "../../app-fixtures/activity-source-tree";
 import { activityImageFixture } from "../../components/activity-images-test-helpers";
@@ -149,7 +148,7 @@ describe("ActivitiesScreen", () => {
   it("tracks activities-overview with undefined while searching", () => {
     mockUseDisplayWait.mockClear();
     render(<ActivitiesScreen />);
-    fireEvent.change(screen.getByLabelText("Search activity titles"), {
+    fireEvent.change(screen.getByLabelText("Search activity locations"), {
       target: { value: "Ride" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
@@ -230,7 +229,6 @@ describe("ActivitiesScreen", () => {
         : undefined,
     }));
     render(<ActivitiesScreen />);
-    fireEvent.click(screen.getByRole("button", { name: "Location" }));
     fireEvent.change(screen.getByLabelText("Search activity locations"), {
       target: { value: "Oakland" },
     });
@@ -277,7 +275,6 @@ describe("ActivitiesScreen", () => {
         : undefined,
     }));
     render(<ActivitiesScreen />);
-    fireEvent.click(screen.getByRole("button", { name: "Location" }));
     fireEvent.change(screen.getByLabelText("Search activity locations"), {
       target: { value: "East Bay" },
     });
@@ -303,7 +300,6 @@ describe("ActivitiesScreen", () => {
     };
 
     render(<ActivitiesScreen />);
-    fireEvent.click(screen.getByRole("button", { name: "Location" }));
     fireEvent.change(screen.getByLabelText("Search activity locations"), {
       target: { value: "East Bay" },
     });
@@ -390,7 +386,7 @@ describe("ActivitiesScreen", () => {
 
   it("does not count hidden overview and calendar failures while searching", () => {
     const searchRefetch = vi.fn();
-    titleSearchQuery.mockReturnValue({
+    locationSearchQuery.mockReturnValue({
       data: undefined,
       isError: true,
       error: new Error(connectionMessage),
@@ -410,7 +406,7 @@ describe("ActivitiesScreen", () => {
     };
 
     render(<ActivitiesScreen />);
-    fireEvent.change(screen.getByLabelText("Search activity titles"), {
+    fireEvent.change(screen.getByLabelText("Search activity locations"), {
       target: { value: "Ride" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
@@ -577,7 +573,7 @@ describe("ActivitiesScreen", () => {
         date: "2026-03-18",
       }),
     );
-    titleSearchQuery.mockImplementation((_input, options) => ({
+    locationSearchQuery.mockImplementation((_input, options) => ({
       data: options.enabled ? { pages: [{ activities: results }] } : undefined,
       hasNextPage: false,
       isFetching: false,
@@ -586,7 +582,7 @@ describe("ActivitiesScreen", () => {
     const enabledIds: string[] = [];
     mockEnabledAwareImages(enabledIds);
     render(<ActivitiesScreen />);
-    fireEvent.change(screen.getByLabelText("Search activity titles"), {
+    fireEvent.change(screen.getByLabelText("Search activity locations"), {
       target: { value: "Ride" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
@@ -2062,7 +2058,6 @@ describe("ActivitiesScreen", () => {
       };
 
       render(<ActivitiesScreen />);
-      fireEvent.click(screen.getByRole("button", { name: "Location" }));
       fireEvent.change(screen.getByLabelText("Search activity locations"), {
         target: { value: "East Bay" },
       });

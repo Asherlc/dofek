@@ -2,10 +2,8 @@ import { useState } from "react";
 import { QueryStatePanel } from "../components/QueryStatePanel.tsx";
 import { trpc } from "../lib/trpc.ts";
 
-type SearchMode = "title" | "location";
-
 export type ActivitySearchSelection =
-  | { kind: "title" | "name"; name: string }
+  | { kind: "name"; name: string }
   | { kind: "nearby"; latitude: number; longitude: number; label: string };
 
 export function ActivitySearchControls({
@@ -17,11 +15,10 @@ export function ActivitySearchControls({
   selection: ActivitySearchSelection | undefined;
   onSearch: (selection: ActivitySearchSelection | undefined) => void;
 }) {
-  const [mode, setMode] = useState<SearchMode>("title");
   const [draft, setDraft] = useState("");
   const [lookup, setLookup] = useState<string>();
   const name = draft.trim();
-  const label = mode === "location" ? "Search activity locations" : "Search activity titles";
+  const label = "Search activity locations";
   const places = trpc.activityLocation.places.useQuery(
     { query: lookup ?? "" },
     {
@@ -38,36 +35,16 @@ export function ActivitySearchControls({
     setLookup(undefined);
     onSearch(undefined);
   };
-  const changeMode = (next: SearchMode) => {
-    if (mode === next) return;
-    setMode(next);
-    clear();
-  };
-
   if (!active) return null;
 
   return (
     <div className="space-y-2">
-      <fieldset className="inline-flex rounded-md border border-border p-0.5">
-        <legend className="sr-only">Search by</legend>
-        {(["title", "location"] as const).map((choice) => (
-          <button
-            key={choice}
-            type="button"
-            aria-pressed={mode === choice}
-            onClick={() => changeMode(choice)}
-            className="rounded px-3 py-1.5 text-sm text-muted aria-pressed:bg-surface-hover aria-pressed:text-foreground"
-          >
-            {choice === "title" ? "Title" : "Location"}
-          </button>
-        ))}
-      </fieldset>
       <form
         className="flex flex-wrap items-center gap-2"
         onSubmit={(event) => {
           event.preventDefault();
           setLookup(undefined);
-          onSearch(name ? { kind: mode === "location" ? "name" : "title", name } : undefined);
+          onSearch(name ? { kind: "name", name } : undefined);
         }}
       >
         <input
@@ -85,19 +62,17 @@ export function ActivitySearchControls({
         <button type="submit" className="rounded-md bg-accent px-3 py-2 text-sm text-on-accent">
           Search
         </button>
-        {mode === "location" ? (
-          <button
-            type="button"
-            disabled={!name}
-            onClick={() => {
-              onSearch({ kind: "name", name });
-              setLookup(name);
-            }}
-            className="rounded-md border border-border px-3 py-2 text-sm disabled:opacity-50"
-          >
-            Look up a place
-          </button>
-        ) : null}
+        <button
+          type="button"
+          disabled={!name}
+          onClick={() => {
+            onSearch({ kind: "name", name });
+            setLookup(name);
+          }}
+          className="rounded-md border border-border px-3 py-2 text-sm disabled:opacity-50"
+        >
+          Look up a place
+        </button>
         {selection ? (
           <button type="button" className="px-2 py-2 text-sm text-muted" onClick={clear}>
             Clear search

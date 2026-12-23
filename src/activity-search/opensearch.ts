@@ -1,9 +1,6 @@
 import { z } from "zod";
 
-export const ACTIVITY_SEARCH_INDEX = "dofek-activity-search-v1";
-
-export const activitySearchSortSchema = z.tuple([z.number(), z.number(), z.uuid()]);
-type ActivitySearchSort = z.infer<typeof activitySearchSortSchema>;
+const ACTIVITY_SEARCH_INDEX = "dofek-activity-search-v1";
 
 const checkpointSchema = z.object({
   version: z.string().regex(/^\d+$/),
@@ -22,31 +19,11 @@ const stateDocumentSchema = z.discriminatedUnion("found", [
 ]);
 const stateResultSchema = z.object({ docs: z.tuple([stateDocumentSchema]) });
 
-export type ActivitySearchCheckpoint = z.infer<typeof checkpointSchema>;
-export type ActivitySearchState = z.infer<typeof stateSchema>;
-
-export interface ActivitySearchDocument {
-  userId: string;
-  activityId: string;
-  title: string;
-  activityType: string;
-  startedAt: string;
-}
-
-export type ActivitySearchChange =
-  | { kind: "index"; activity: ActivitySearchDocument }
-  | { kind: "delete"; userId: string; activityId: string };
-
 type RunMutation = <T>(request: (requestId: string) => Promise<T>) => Promise<T>;
 
-const searchHitsSchema = z.object({
-  hits: z.object({ hits: z.array(z.object({ sort: activitySearchSortSchema })) }),
-});
 const operationSchema = z.object({ status: z.number().int() });
-const bulkResultSchema = z.object({
-  items: z.array(
-    z.union([z.object({ index: operationSchema }), z.object({ delete: operationSchema })]),
-  ),
+const checkpointScrubResultSchema = z.object({
+  items: z.tuple([z.object({ index: operationSchema })]),
 });
 const eraseResultSchema = z.object({
   timed_out: z.boolean(),
@@ -64,25 +41,7 @@ const segmentStatsSchema = shardResultSchema.extend({
 });
 const requestTimeoutMs = 30_000;
 const stateId = "activity-search-state";
-export const firstActivityId = "00000000-0000-0000-0000-000000000000";
-
-interface ActivitySearchRequest {
-  userId: string;
-  title: string;
-  activityType?: string;
-  after?: ActivitySearchSort;
-  limit: number;
-}
-
-function bulkLines(change: ActivitySearchChange): string[] {
-  if (change.kind === "index") {
-    return [
-      JSON.stringify({ index: { _id: `${change.activity.userId}:${change.activity.activityId}` } }),
-      JSON.stringify(change.activity),
-    ];
-  }
-  return [JSON.stringify({ delete: { _id: `${change.userId}:${change.activityId}` } })];
-}
+const firstActivityId = "00000000-0000-0000-0000-000000000000";
 
 export class ActivitySearchIndex {
   readonly #origin: string;
@@ -124,40 +83,7 @@ export class ActivitySearchIndex {
     return runMutation ? runMutation(send) : send();
   }
 
-  async search({ userId, title, activityType, after, limit }: ActivitySearchRequest) {
-    const result = searchHitsSchema.parse(
-      await this.#request("_search?allow_partial_search_results=false", {
-        method: "POST",
-        body: JSON.stringify({
-          size: limit,
-          _source: false,
-          search_after: after,
-          sort: [{ _score: "desc" }, { startedAt: "desc" }, { activityId: "asc" }],
-          query: {
-            bool: {
-              filter: [{ term: { userId } }, ...(activityType ? [{ term: { activityType } }] : [])],
-              should: [
-                {
-                  multi_match: {
-                    query: title,
-                    type: "bool_prefix",
-                    operator: "and",
-                    fields: ["title", "title._2gram", "title._3gram"],
-                    boost: 3,
-                  },
-                },
-                { match: { title: { query: title, operator: "and", fuzziness: "AUTO" } } },
-              ],
-              minimum_should_match: 1,
-            },
-          },
-        }),
-      }),
-    );
-    return result.hits.hits.map(({ sort }) => ({ activityId: sort[2], sort }));
-  }
-
-  async loadState(): Promise<ActivitySearchState> {
+  async #loadState() {
     const {
       docs: [document],
     } = stateResultSchema.parse(
@@ -169,39 +95,26 @@ export class ActivitySearchIndex {
     return document.found ? document._source.state : { ready: false };
   }
 
-  async saveState(state: ActivitySearchState, runMutation: RunMutation): Promise<void> {
-    await this.#applyBulk(
-      [JSON.stringify({ index: { _id: stateId } }), JSON.stringify({ state })],
-      1,
-      runMutation,
-    );
-  }
-
-  async applyChanges(changes: ActivitySearchChange[], runMutation: RunMutation): Promise<void> {
-    if (changes.length === 0) return;
-    await this.#applyBulk(changes.flatMap(bulkLines), changes.length, runMutation);
-  }
-
-  async #applyBulk(lines: string[], operations: number, runMutation: RunMutation): Promise<void> {
-    const data = bulkResultSchema.parse(
+  async #scrubCheckpoint(
+    state: z.infer<typeof stateSchema>,
+    runMutation: RunMutation,
+  ): Promise<void> {
+    const data = checkpointScrubResultSchema.parse(
       await this.#request(
         "_bulk?refresh=wait_for",
         {
           method: "POST",
-          body: `${lines.join("\n")}\n`,
+          body: [JSON.stringify({ index: { _id: stateId } }), JSON.stringify({ state }), ""].join(
+            "\n",
+          ),
           ndjson: true,
         },
         runMutation,
       ),
     );
-    const complete =
-      data.items.length === operations &&
-      data.items.every((item) => {
-        if ("delete" in item && item.delete.status === 404) return true;
-        const operation = "index" in item ? item.index : item.delete;
-        return operation.status >= 200 && operation.status < 300;
-      });
-    if (!complete) throw new Error("OpenSearch did not apply every activity update.");
+    if (data.items[0].index.status < 200 || data.items[0].index.status >= 300) {
+      throw new Error("OpenSearch did not scrub the activity checkpoint.");
+    }
   }
 
   async eraseAccount(userId: string, runMutation: RunMutation): Promise<void> {
@@ -227,10 +140,10 @@ export class ActivitySearchIndex {
     if (resultCount.hits.total.value !== 0)
       throw new Error("OpenSearch still contains activities for the erased account.");
 
-    const state = await this.loadState();
+    const state = await this.#loadState();
     if (state.checkpoint?.userId === userId) {
-      // Replay this version from its start so the cursor retains no erased IDs.
-      await this.saveState(
+      // Clear the erased IDs from the legacy checkpoint so it can safely resume.
+      await this.#scrubCheckpoint(
         {
           ...state,
           checkpoint: {

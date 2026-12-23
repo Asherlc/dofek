@@ -62,7 +62,6 @@ export function ActivitiesPage() {
   const [activityType, setActivityType] = useState(ALL_ACTIVITY_TYPES);
   const [showHidden, setShowHidden] = useState(false);
   const [searchSelection, setSearchSelection] = useState<ActivitySearchSelection>();
-  const searchTitle = searchSelection?.kind === "title" ? searchSelection.name : undefined;
   const searchLocation =
     searchSelection?.kind === "nearby"
       ? {
@@ -144,16 +143,7 @@ export function ActivitiesPage() {
     [agendaRange, dateOrder, selectedActivityType, showHidden],
   );
   const trpcUtils = trpc.useUtils();
-  const titleSearchQuery = trpc.calendar.searchActivities.useInfiniteQuery(
-    { title: searchTitle ?? "", activityType: selectedActivityType, pageSize: ACTIVITY_PAGE_SIZE },
-    {
-      enabled: !futureOnly && searchTitle !== undefined,
-      getNextPageParam: (page) => page.next ?? undefined,
-      gcTime: 0,
-      meta: { persist: false },
-    },
-  );
-  const locationSearchQuery = trpc.activityLocation.search.useInfiniteQuery(
+  const searchQuery = trpc.activityLocation.search.useInfiniteQuery(
     {
       location: searchLocation ?? { kind: "name", name: "" },
       activityType: selectedActivityType,
@@ -172,7 +162,6 @@ export function ActivitiesPage() {
       meta: { persist: false },
     },
   );
-  const searchQuery = searchLocation ? locationSearchQuery : titleSearchQuery;
   const pageInput = useMemo(
     () => ({ ...queryInput, page: resolvedActivityPage, pageSize: ACTIVITY_PAGE_SIZE }),
     [queryInput, resolvedActivityPage],
@@ -239,7 +228,6 @@ export function ActivitiesPage() {
     onSuccess: async () => {
       await Promise.all([
         trpcUtils.calendar.weekListV2.invalidate(),
-        trpcUtils.calendar.searchActivities.invalidate(),
         trpcUtils.activityLocation.search.invalidate(),
         trpcUtils.calendar.activityOverview.invalidate(),
         trpcUtils.calendar.upcomingWorkouts.invalidate(),
@@ -264,7 +252,6 @@ export function ActivitiesPage() {
     onSuccess: async (data) => {
       await Promise.all([
         trpcUtils.calendar.weekListV2.invalidate(),
-        trpcUtils.calendar.searchActivities.invalidate(),
         trpcUtils.activityLocation.search.invalidate(),
         trpcUtils.calendar.activityOverview.invalidate(),
         trpcUtils.calendar.calendarData.invalidate(),
@@ -283,7 +270,6 @@ export function ActivitiesPage() {
     onSuccess: async () => {
       await Promise.all([
         trpcUtils.calendar.weekListV2.invalidate(),
-        trpcUtils.calendar.searchActivities.invalidate(),
         trpcUtils.activityLocation.search.invalidate(),
         trpcUtils.calendar.activityOverview.invalidate(),
         trpcUtils.calendar.upcomingWorkouts.invalidate(),

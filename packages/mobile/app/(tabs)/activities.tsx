@@ -76,7 +76,7 @@ type ActivityRowViewToken = {
 };
 
 type ActivitySearchSelection =
-  | { kind: "title" | "name"; name: string }
+  | { kind: "name"; name: string }
   | { kind: "nearby"; latitude: number; longitude: number; label: string };
 
 export default function ActivitiesScreen() {
@@ -88,11 +88,9 @@ export default function ActivitiesScreen() {
   const [preset, setPreset] = useState<ActivityAgendaPreset>(DEFAULT_COMPLETED_ACTIVITY_PRESET);
   const [activityType, setActivityType] = useState(ALL_ACTIVITY_TYPES);
   const [trainingTimeExpanded, setTrainingTimeExpanded] = useState(false);
-  const [searchMode, setSearchMode] = useState<"title" | "location">("title");
   const [searchDraft, setSearchDraft] = useState("");
   const [searchSelection, setSearchSelection] = useState<ActivitySearchSelection>();
   const [placeLookup, setPlaceLookup] = useState<string>();
-  const searchTitle = searchSelection?.kind === "title" ? searchSelection.name : undefined;
   const searchLocation =
     searchSelection?.kind === "nearby"
       ? {
@@ -105,8 +103,7 @@ export default function ActivitiesScreen() {
         : undefined;
   const searching = view === "completed" && searchSelection !== undefined;
   const searchName = searchDraft.trim();
-  const searchLabel =
-    searchMode === "location" ? "Search activity locations" : "Search activity titles";
+  const searchLabel = "Search activity locations";
   const [selectMode, setSelectMode] = useState(false);
   const [selectedActivities, setSelectedActivities] = useState<Map<string, string>>(new Map());
   const selectedActivityIds = new Set(selectedActivities.keys());
@@ -143,16 +140,7 @@ export default function ActivitiesScreen() {
     [agendaRange, dateOrder, selectedActivityType],
   );
   const trpcUtils = trpc.useUtils();
-  const titleSearchQuery = trpc.calendar.searchActivities.useInfiniteQuery(
-    { title: searchTitle ?? "", activityType: selectedActivityType, pageSize: ACTIVITY_PAGE_SIZE },
-    {
-      enabled: !futureOnly && searchTitle !== undefined,
-      getNextPageParam: (page) => page.next ?? undefined,
-      gcTime: 0,
-      meta: { persist: false },
-    },
-  );
-  const locationSearchQuery = trpc.activityLocation.search.useInfiniteQuery(
+  const searchQuery = trpc.activityLocation.search.useInfiniteQuery(
     {
       location: searchLocation ?? { kind: "name", name: "" },
       activityType: selectedActivityType,
@@ -171,7 +159,6 @@ export default function ActivitiesScreen() {
       meta: { persist: false },
     },
   );
-  const searchQuery = searchLocation ? locationSearchQuery : titleSearchQuery;
   const places = trpc.activityLocation.places.useQuery(
     { query: placeLookup ?? "" },
     {
@@ -254,7 +241,6 @@ export default function ActivitiesScreen() {
   const bulkDelete = trpc.activity.bulkDelete.useMutation({
     onSuccess: async () => {
       await trpcUtils.calendar.weekListV2.invalidate();
-      await trpcUtils.calendar.searchActivities.invalidate();
       await trpcUtils.activityLocation.search.invalidate();
       await trpcUtils.calendar.activityOverview.invalidate();
       await trpcUtils.calendar.calendarData.invalidate();
@@ -270,7 +256,6 @@ export default function ActivitiesScreen() {
   const mergeActivities = trpc.activity.merge.useMutation({
     onSuccess: async (data) => {
       await trpcUtils.calendar.weekListV2.invalidate();
-      await trpcUtils.calendar.searchActivities.invalidate();
       await trpcUtils.activityLocation.search.invalidate();
       await trpcUtils.calendar.activityOverview.invalidate();
       await trpcUtils.calendar.calendarData.invalidate();
@@ -466,7 +451,6 @@ export default function ActivitiesScreen() {
     invalidate: () =>
       Promise.all([
         trpcUtils.calendar.weekListV2.invalidate(),
-        trpcUtils.calendar.searchActivities.invalidate(),
         trpcUtils.activityLocation.search.invalidate(),
         trpcUtils.calendar.activityOverview.invalidate(),
         trpcUtils.calendar.calendarData.invalidate(),
@@ -489,11 +473,7 @@ export default function ActivitiesScreen() {
   };
   const submitSearch = () => {
     setPlaceLookup(undefined);
-    setSearchSelection(
-      searchName
-        ? { kind: searchMode === "location" ? "name" : "title", name: searchName }
-        : undefined,
-    );
+    setSearchSelection(searchName ? { kind: "name", name: searchName } : undefined);
     cancelSelection();
   };
 
@@ -642,25 +622,6 @@ export default function ActivitiesScreen() {
       {!futureOnly ? (
         <>
           <View style={styles.searchRow}>
-            {(["title", "location"] as const).map((mode) => (
-              <TouchableOpacity
-                key={mode}
-                style={styles.filterChip}
-                accessibilityRole="button"
-                accessibilityState={{ selected: mode === searchMode }}
-                onPress={() => {
-                  if (mode === searchMode) return;
-                  setSearchMode(mode);
-                  clearSearch();
-                }}
-              >
-                <Text style={[styles.filterChipText, mode === searchMode && styles.filterCurrent]}>
-                  {mode === "title" ? "Title" : "Location"}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-          <View style={styles.searchRow}>
             <TextInput
               accessibilityLabel={searchLabel}
               placeholder={searchLabel}
@@ -682,21 +643,19 @@ export default function ActivitiesScreen() {
             >
               <Text style={styles.selectButtonText}>Search</Text>
             </TouchableOpacity>
-            {searchMode === "location" ? (
-              <TouchableOpacity
-                style={styles.selectButton}
-                accessibilityRole="button"
-                accessibilityState={{ disabled: !searchName }}
-                disabled={!searchName}
-                onPress={() => {
-                  setSearchSelection({ kind: "name", name: searchName });
-                  setPlaceLookup(searchName);
-                  cancelSelection();
-                }}
-              >
-                <Text style={styles.selectButtonText}>Look up a place</Text>
-              </TouchableOpacity>
-            ) : null}
+            <TouchableOpacity
+              style={styles.selectButton}
+              accessibilityRole="button"
+              accessibilityState={{ disabled: !searchName }}
+              disabled={!searchName}
+              onPress={() => {
+                setSearchSelection({ kind: "name", name: searchName });
+                setPlaceLookup(searchName);
+                cancelSelection();
+              }}
+            >
+              <Text style={styles.selectButtonText}>Look up a place</Text>
+            </TouchableOpacity>
             {searching ? (
               <TouchableOpacity
                 style={styles.selectButton}

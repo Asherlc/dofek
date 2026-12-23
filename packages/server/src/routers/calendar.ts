@@ -7,7 +7,6 @@ import {
   ActivityHeatmapDataError,
 } from "@dofek/training/activity-heatmap";
 import { TRPCError } from "@trpc/server";
-import { createActivitySearchIndexFromEnv } from "dofek/activity-search/config";
 import { captureException } from "dofek/lib/error-reporting";
 import { z } from "zod";
 import {
@@ -20,7 +19,6 @@ import { dateStringSchema } from "../lib/typed-sql.ts";
 import { ActivitiesCalendarRepository } from "../repositories/activities-calendar-repository.ts";
 import { ActivityOverviewRepository } from "../repositories/activity-overview-repository.ts";
 import { activitySearchCursorSchema } from "../repositories/activity-search-pagination.ts";
-import { searchActivityTitles } from "../repositories/activity-title-search.ts";
 import { CalendarRepository } from "../repositories/calendar-repository.ts";
 import {
   PlannedWorkoutRepository,
@@ -253,41 +251,11 @@ export const calendarRouter = router({
         next: activitySearchCursorSchema.nullable(),
       }),
     )
-    .query(async ({ ctx, input }) => {
-      try {
-        const index = createActivitySearchIndexFromEnv("ACTIVITY_SEARCH_READ_URL");
-        if (!index) {
-          throw new TRPCError({
-            code: "PRECONDITION_FAILED",
-            message: "Activity search is unavailable in this environment.",
-          });
-        }
-        const calendar = new ActivitiesCalendarRepository(
-          ctx.db,
-          ctx.userId,
-          ctx.timezone,
-          ctx.sensorStore,
-          ctx.accessWindow,
-        );
-        return await searchActivityTitles(
-          index,
-          (ids) => calendar.findByIds(ids, input.activityType),
-          {
-            ...input,
-            cursor: input.cursor ?? undefined,
-            userId: ctx.userId,
-            timezone: ctx.timezone,
-            accessWindow: ctx.accessWindow,
-          },
-        );
-      } catch (error) {
-        if (error instanceof TRPCError) throw error;
-        captureException(error, { tags: { trpcPath: "calendar.searchActivities" } });
-        throw new TRPCError({
-          code: "SERVICE_UNAVAILABLE",
-          message: "Activity search is temporarily unavailable. Try again in a minute.",
-        });
-      }
+    .query(() => {
+      throw new TRPCError({
+        code: "PRECONDITION_FAILED",
+        message: "Activity search is unavailable in this environment.",
+      });
     }),
 
   activityOverview: cachedProtectedQuery({

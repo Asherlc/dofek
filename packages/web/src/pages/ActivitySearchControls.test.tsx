@@ -28,7 +28,6 @@ it("searches a recorded name and lets the user choose a qualified public place",
   );
   const onSearch = vi.fn();
   render(<ActivitySearchControls selection={undefined} onSearch={onSearch} />);
-  fireEvent.click(screen.getByRole("button", { name: "Location" }));
   fireEvent.change(screen.getByRole("searchbox", { name: "Search activity locations" }), {
     target: { value: " Oakland " },
   });
@@ -61,8 +60,9 @@ it("keeps named matches usable when place lookup fails", () => {
   );
   const onSearch = vi.fn();
   render(<ActivitySearchControls selection={undefined} onSearch={onSearch} />);
-  fireEvent.click(screen.getByRole("button", { name: "Location" }));
-  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "East Bay" } });
+  fireEvent.change(screen.getByRole("searchbox", { name: "Search activity locations" }), {
+    target: { value: "East Bay" },
+  });
   fireEvent.click(screen.getByRole("button", { name: "Look up a place" }));
   expect(screen.getByText("Place lookup is temporarily unavailable.")).toBeDefined();
   fireEvent.click(screen.getByRole("button", { name: "Retry place lookup" }));

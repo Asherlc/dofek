@@ -47,14 +47,6 @@ When an activity card and detail page disagree on the sport, compare
 and `analytics.deduped_activities FINAL`. For a lagging projection, check the last
 successful analytics build and its source connection.
 
-Activity title search indexes the same group type. A canonical replay
-restarts bounded publication using the existing checkpoint document and
-preserves readiness for established indexes. Search sport filters can lag
-until replay reaches those records. Fresh indexes become searchable when
-their initial publication finishes. Account erasure uses the same
-checkpoint throughout. See the [publisher](../src/activity-search/publisher.ts)
-and [Activities search setup](../deploy/README.md#activities-search).
-
 ### Rotating the Postgres source-table connection
 
 Use a new versioned ClickHouse migration to replace
