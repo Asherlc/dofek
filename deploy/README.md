@@ -489,34 +489,30 @@ and deployment workflows:
 
 ### Activities search
 
-The normal `deploy` root no longer owns activity search or requests
-`AIVEN_TOKEN`. Search resources remain in the `dofek` HCP state until the
-authorized handoff. The planned destination is `dofek-activity-search-legacy`, which is frozen pending
-the verified state handoff below. The legacy root retains the existing imported
-service, index, ACL resources, and credential ownership.
+Keep activity title search disabled. Check the deployed revision. Historical
+releases could pass `ACTIVITY_SEARCH_READ_URL` to web and
+`ACTIVITY_SEARCH_WRITE_URL` to the analytics worker. Releases containing [the
+application retirement](https://github.com/Asherlc/dofek/pull/3867) remove the
+title readers and publisher and stop delivering both URLs.
 
-The index receives canonical activity titles from the analytics worker. The web
-service ranks matches in OpenSearch and checks current ownership, visibility,
-and history access before returning activity cards.
+In those releases only the worker receives `ACTIVITY_SEARCH_ERASE_URL` and the
+separate read-only `ACTIVITY_SEARCH_RETENTION_TOKEN`. The [deployment
+renderer](../scripts/deploy-service-environment.ts) requires both if either is
+configured or the legacy `ACTIVITY_SEARCH_ENABLED` flag is true.
 
-Set a current Aiven management credential in Infisical production as
-`AIVEN_TOKEN` for Terraform. Grant its application user provisioning permissions
-in the `dofek` project and the `read_only` role required by the service plan
-metadata endpoint. Terraform creates separate index credentials and
-writes `ACTIVITY_SEARCH_READ_URL`, `ACTIVITY_SEARCH_WRITE_URL`, and
-`ACTIVITY_SEARCH_ERASE_URL` to Infisical. Supply
-`ACTIVITY_SEARCH_RETENTION_TOKEN` from a separate Aiven application user granted
-only `read_only` in the `dofek` project. The deploy renderer sends each runtime
-credential only to its owning service. The erasure worker requires its index URL
-and retention token together.
-[Aiven roles and permissions](https://aiven.io/docs/platform/concepts/permissions)
-and [OpenSearch index ACLs](https://aiven.io/docs/products/opensearch/concepts/access_control).
-The [Aiven Go client](https://pkg.go.dev/github.com/aiven/go-client-codegen/handler/project#ProjectHandler.ProjectServicePlanSpecsGet)
-lists the roles accepted by the service plan endpoint.
+[Release isolation](https://github.com/Asherlc/dofek/pull/3859) changes Terraform
+ownership only. Application retirement can land independently and provides no
+evidence of state transfer or erasure. Until the verified handoff, treat the
+`dofek` workspace as the owner. After handoff, the frozen
+`deploy/activity-search-legacy` root retains the existing service, index, ACLs,
+users and Infisical secrets in `dofek-activity-search-legacy`. The isolated
+server root no longer requests `AIVEN_TOKEN`. Keep management access separate
+from runtime credentials.
 
 #### State handoff gate
 
-Do not merge until the authorized operator handoff is complete and reviewed.
+Do not merge PR #3859 until the authorized operator handoff is complete and
+reviewed.
 Freeze releases and all activity-search writers, including old release reruns.
 Capture encrypted snapshots and lineage/serial metadata for source workspace
 `dofek` and planned destination `dofek-activity-search-legacy`. Work only from
@@ -530,33 +526,32 @@ all three `aiven_opensearch_user.activity_search[...]` instances, all three
 `infisical_secret.activity_search_uri[...]` instances. Reconcile the exact
 source and destination address inventories. Verify the destination state is
 persisted before updating the source, and preserve unrelated source resources.
-Verify neither plan destroys or replaces resources. Never use `terraform state rm`,
-force a state push, or run a live apply for this transfer. Stop and fail closed
-if snapshots, lineage, serials, resource inventory, ownership, or rollback
-evidence are uncertain. Before merge, review the exact source and destination
-address inventories and a no-destroy plan. Keep the legacy root frozen. Before
-unfreezing releases, provide operator evidence that historical pre-split
-workflows and reruns, including queued runs, are cancelled or drained and cannot
-regain primary write or import access. Prove obsolete access is permanently
-denied or revoked, and that search management uses separate least-privilege
-credentials. Hold the freeze if any proof is unclear. For rollback, retain the
-release freeze and restore only from the verified encrypted source snapshot
-into an isolated review copy, then reconcile lineage, serial,
+Verify neither workspace plan destroys or replaces any resource. Never use
+`terraform state rm`, force a state push, or run a live apply for this transfer.
+Stop and fail closed if snapshots, lineage, serials, resource inventory,
+ownership, or rollback evidence are uncertain. Before merge, review both
+no-destroy/no-replace plans and the exact source and destination address
+inventories. Keep the legacy root frozen. Before unfreezing releases, provide
+operator evidence that historical pre-split workflows and reruns, including
+queued runs, are cancelled or drained and cannot regain primary write or import
+access. Prove obsolete access is
+permanently denied or revoked, and that search management uses separate
+least-privilege credentials. Hold the freeze if any proof is unclear. For
+rollback, retain the release freeze and restore only from the verified
+encrypted source snapshot into an isolated review copy, then reconcile lineage, serial,
 and the complete address inventory again. Never force-push a state or use a live
 workspace as a rollback experiment.
 
 Historical application-only checks may validate an old image checkout; they do
 not authorize an infrastructure apply or state operation.
 
-Before setting `ACTIVITY_SEARCH_ENABLED=true` in Infisical production, verify
-the scoped credentials with synthetic activity documents. Check ranked search,
-replayed updates, account erasure through the index's segment statistics, and
-the backup-list API through the runtime retention token. Verify that the service
-is covered by the [account erasure runbook](../docs/account-erasure-runbook.md#activities-search).
-The scheduled analytics worker starts the history backfill on its next
-publication. Search becomes available after the initial backfill completes.
-Keep both erasure credentials configured while the service holds activity data,
-including periods when search and publishing are paused.
+Keep both worker credentials while historical erasure obligations remain.
+Preserve the `activity-search-index` owner, scrub any checkpoint identifying the
+account and verify no hits or deleted documents remain on primary shards. The
+[account erasure runbook](../docs/account-erasure-runbook.md#activities-search)
+requires a successful backup listing with no capture at or before the scrub
+timestamp and four days elapsed since scrubbing for service logs. A powered-off
+service does not prove deletion.
 
 Terraform state refactors must preserve object identity and state ownership;
 follow HashiCorp's [state refactoring guidance](https://developer.hashicorp.com/terraform/language/state/refactor).
