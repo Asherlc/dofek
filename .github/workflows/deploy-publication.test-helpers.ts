@@ -312,7 +312,9 @@ export function runTerraformAdmissionFixture(
   return {
     directory,
     result,
-    calls: readFileSync(logPath, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)),
+    calls: readFileSync(logPath, "utf8").trim().split("\n").filter(Boolean).map((line) =>
+      z.object({ args: z.array(z.string()), input: z.string() }).parse(JSON.parse(line)),
+    ),
   };
 }
 

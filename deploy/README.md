@@ -325,8 +325,10 @@ credentials. Before creating a pending server publication, admission compares
 the candidate's cumulative primary `deploy/` Terraform declarations with the
 source of the latest verified successful server receipt. An unchanged root
 needs no Terraform lookup. Additive `h1:` and `zh:` package hashes in the
-lockfile are accepted; removals, provider versions, constraints, resources and
-other declaration changes are not.
+lockfile are accepted; removals and other declaration changes require matching
+apply evidence. This check compares source declarations only: it excludes
+external inputs and cannot detect a later partial infrastructure mutation or
+prove that an apply or publication completed.
 
 A changed root or server bootstrap requires the latest `terraform-apply`
 [deployment record](https://docs.github.com/en/rest/deployments/deployments)
@@ -335,7 +337,10 @@ errors, a missing record, or a non-success status block admission; the release
 does not search back to an older apply. Use **Operations / Terraform** on main
 for drift checks, credential rotations or an explicit apply. Infrastructure
 only releases use the `infra` target. If a new root module reads additional
-files or external inputs, include them in the declaration comparison.
+files or external inputs, include them in the declaration comparison. Before
+an explicit infrastructure operation, prevent overlapping application
+publication; recheck the affected host, account and non-secret inputs; reconcile
+any interrupted operation; and verify current state before resuming releases.
 
 #### PeerDB credentials
 
@@ -493,17 +498,16 @@ and deployment workflows:
 
 ### Activities search
 
-Activity title search and public location search are retired. Do not enable
-search, run a backfill, or configure public place lookup for this feature.
+Activity title search was retired in [#3867](https://github.com/Asherlc/dofek/pull/3867). The separate [Activities place lookup removal](https://github.com/Asherlc/dofek/pull/3870) covers location search. Builds without that change still use public place lookup. Keep `GEOAPIFY_API_KEY`
+for other map features, including worker map labels when enabled
+([environment mapping](../scripts/deploy-service-environment.ts#L284),
+[worker rendering](../scripts/deploy-service-environment.ts#L507)).
 While legacy activity-search data remains in OpenSearch, keep
 `ACTIVITY_SEARCH_ERASE_URL` and `ACTIVITY_SEARCH_RETENTION_TOKEN` paired for the
 worker. The renderer sends these paired credentials only to the worker; both
 are required there while search-index data remains. Follow the
 [account-erasure runbook](../docs/account-erasure-runbook.md#activities-search)
-for erasure and retention verification. Keep `GEOAPIFY_API_KEY` for other map
-features, including worker map labels when enabled
-([environment mapping](../scripts/deploy-service-environment.ts#L284),
-[worker rendering](../scripts/deploy-service-environment.ts#L507)).
+for erasure and retention verification.
 
 ### Flow Diagram
 
