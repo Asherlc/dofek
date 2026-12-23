@@ -345,7 +345,12 @@ export class StrengthProgressionRepository extends BaseRepository {
     );
   }
 
-  #readSummaryRows(predicate: SQL, prior = false, db: SqlExecutor = this.db) {
+  #readSummaryRows(
+    predicate: SQL,
+    prior = false,
+    db: SqlExecutor = this.db,
+    source: SQL = sql`fitness.v_activity_group`,
+  ) {
     const localDate = this.#localDateSql();
     return executeWithSchema(
       db,
@@ -370,7 +375,7 @@ export class StrengthProgressionRepository extends BaseRepository {
             strength.rpe,
             strength.notes,
             strength.raw
-          ${this.#fromCanonicalActivities(sql`fitness.v_activity_group`, localDate, predicate)}
+          ${this.#fromCanonicalActivities(source, localDate, predicate)}
           ORDER BY a.started_at ${prior ? sql`ASC` : sql`DESC`}, a.id, strength.exercise_index, strength.set_index,
             strength.created_at, strength.id`,
     );
@@ -978,6 +983,11 @@ export class StrengthProgressionRepository extends BaseRepository {
       AND a.started_at <= CURRENT_TIMESTAMP`,
         false,
         executor,
+        sql`fitness.activity_groups_in_window(
+          ${this.userId}::uuid,
+          (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - ${STRENGTH_EVIDENCE_WINDOW_DAYS}::integer,
+          (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date + 1
+        )`,
       );
       if (timed) validated = performance.now();
       const result = selectStrengthProgressionEvidence(consolidateSets(rows).sets);

@@ -1,5 +1,30 @@
 # Production Incident Baseline
 
+## 2026-12-23 (UTC) — Overview strength findings ranked unrelated groups
+
+- **Evidence and impact.** On Dec 22 UTC, four `insights.findings` calls took
+  383, 155, 112, and 437 ms. Their database times were 359, 132, 102, and
+  370 ms. A mobile Overview findings wait lasted about 0.1–1 second and ended
+  at 21:33:56 UTC. Other refresh impact is uncertain. The real PostgreSQL
+  regression showed 15 rows ranked before and 13 after. This includes the
+  source member of a multi-member group.
+- **Synthetic benchmark.** A disposable local PostgreSQL benchmark added 5,000
+  old same-owner activities and 5,000 recent other-owner activities. It also
+  added 200 strength sets and analyzed the fixture tables. Across five generated
+  query EXPLAIN ANALYZE runs per version, median times were 77.344 ms before
+  and 3.064 ms after. Rows ranked fell from 10,015 to 13. Ordered results were
+  identical and nonempty. These synthetic timings do not establish production
+  latency.
+- **Change and validation.** `getStrengthProgression()` now supplies the
+  existing `fitness.activity_groups_in_window` source with UTC date bounds that
+  enclose its unchanged rolling timestamp predicate. A same-run comparison
+  confirmed identical ordered results. The real database regression checks the
+  rows ranked and existing result semantics. Repository and findings unit
+  suites pass.
+- **Release follow-up.** Pending release. After release, compare
+  `insights.findings.strength_timing` `dbMs` and mobile Overview findings waits
+  with these observations.
+
 ## 2026-12-21 (UTC) — Activity metric source setup timing unresolved
 
 - **Symptoms and evidence.** Activity Detail's first chart load waits for source

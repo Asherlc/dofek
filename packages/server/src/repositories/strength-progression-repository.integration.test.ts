@@ -40,6 +40,37 @@ function countExecutedPlanNodes(plan: unknown, regex: RegExp, requireGroupKey = 
   }).length;
 }
 
+function rankedActualRows(plan: unknown): number[] {
+  const nodes: Record<string, unknown>[] = [];
+  collectPlanNodes(plan, nodes);
+  return nodes.flatMap((node) =>
+    node["Subplan Name"] === "CTE ranked" && typeof node["Actual Rows"] === "number"
+      ? [node["Actual Rows"]]
+      : [],
+  );
+}
+
+function captureAnalyzedPlans(context: TestContext) {
+  const plans: unknown[] = [];
+  const db = {
+    execute: async <TRow extends Record<string, unknown>>(
+      query: SQLWrapper | string,
+    ): Promise<TRow[]> => {
+      if (typeof query !== "string") {
+        const [planRow] = await executeWithSchema(
+          context.db,
+          z.object({ "QUERY PLAN": z.unknown() }),
+          sql`EXPLAIN (ANALYZE, VERBOSE, FORMAT JSON) ${query.getSQL()}`,
+        );
+        if (!planRow) throw new Error("Analyzed plan row is required");
+        plans.push(planRow["QUERY PLAN"]);
+      }
+      return context.db.execute<TRow>(query);
+    },
+  };
+  return { db, plans };
+}
+
 describe("StrengthProgressionRepository database semantics", () => {
   const userId = randomUUID();
   const primaryProvider = "strong-csv";
@@ -605,23 +636,7 @@ describe("StrengthProgressionRepository database semantics", () => {
 
     // Capture analyzed plans around each generated summary SQL via EXPLAIN,
     // then execute normally for result validation.
-    const analyzedPlans: unknown[] = [];
-    const capturingDb = {
-      execute: async <TRow extends Record<string, unknown>>(
-        query: SQLWrapper | string,
-      ): Promise<TRow[]> => {
-        if (typeof query !== "string") {
-          const [planRow] = await executeWithSchema(
-            context.db,
-            z.object({ "QUERY PLAN": z.unknown() }),
-            sql`EXPLAIN (ANALYZE, VERBOSE, FORMAT JSON) ${query.getSQL()}`,
-          );
-          if (!planRow) throw new Error("Analyzed plan row is required");
-          analyzedPlans.push(planRow["QUERY PLAN"]);
-        }
-        return context.db.execute<TRow>(query);
-      },
-    };
+    const { db: capturingDb, plans: analyzedPlans } = captureAnalyzedPlans(context);
 
     const summaryResult = await new StrengthProgressionRepository(
       capturingDb,
@@ -854,11 +869,14 @@ describe("StrengthProgressionRepository strength evidence", () => {
   });
 
   it("returns newest-first evidence with ownership, 56-day, deduplication, and optional-effort semantics", async () => {
+    const { db: capturingDb, plans } = captureAnalyzedPlans(context);
     const rows = await new StrengthProgressionRepository(
-      context.db,
+      capturingDb,
       userId,
       "UTC",
     ).getStrengthProgression();
+    const rankedRows = plans.flatMap(rankedActualRows);
+    expect(rankedRows).toEqual([13]);
     expect(rows.map(({ exerciseName }) => exerciseName)).toEqual([
       "Shoulder Press",
       "Bench Press",
