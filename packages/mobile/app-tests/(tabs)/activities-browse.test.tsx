@@ -9,14 +9,17 @@ import {
   emptyActivityOverviewQuery,
   type MockOverviewQuery,
 } from "../../app-fixtures/(tabs)/activities-test-helpers";
-import { activityMocks, titleSearchQuery } from "../../app-fixtures/(tabs)/activities-test-setup";
+import {
+  activityMocks,
+  locationSearchQuery,
+} from "../../app-fixtures/(tabs)/activities-test-setup";
 
 const { default: ActivitiesScreen } = await import("../../app/(tabs)/activities");
 
 describe("Activities browsing and search", () => {
   it("searches all history without persisting the query and clears back to browsing", () => {
     const fetchNextPage = vi.fn();
-    titleSearchQuery.mockImplementation((_input, options) => ({
+    locationSearchQuery.mockImplementation((_input, options) => ({
       data: options.enabled
         ? {
             pages: [
@@ -35,12 +38,12 @@ describe("Activities browsing and search", () => {
     expect(screen.getByRole("button", { name: /^Date range/ })).toBeDefined();
     expect(screen.getByRole("button", { name: /^Training time/ })).toBeDefined();
 
-    fireEvent.change(screen.getByLabelText("Search activity titles"), {
+    fireEvent.change(screen.getByLabelText("Search activity locations"), {
       target: { value: " golden hi " },
     });
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
-    expect(titleSearchQuery).toHaveBeenLastCalledWith(
-      { title: "golden hi", pageSize: 20 },
+    expect(locationSearchQuery).toHaveBeenLastCalledWith(
+      { location: { kind: "name", name: "golden hi" }, pageSize: 20 },
       expect.objectContaining({ enabled: true, meta: { persist: false } }),
     );
     expect(screen.getByText("Golden Hill Ride")).toBeDefined();
@@ -57,14 +60,14 @@ describe("Activities browsing and search", () => {
 
   it("shows a retryable search error when refreshing an empty result fails", () => {
     const refetch = vi.fn();
-    titleSearchQuery.mockReturnValue({
+    locationSearchQuery.mockReturnValue({
       data: { pages: [{ activities: [] }] },
       isError: true,
       error: new Error("Activity search is temporarily unavailable."),
       refetch,
     });
     render(<ActivitiesScreen />);
-    fireEvent.change(screen.getByLabelText("Search activity titles"), {
+    fireEvent.change(screen.getByLabelText("Search activity locations"), {
       target: { value: "golden hill" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Search" }));

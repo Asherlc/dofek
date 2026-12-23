@@ -629,7 +629,6 @@ export const Upcoming: Story = {
 export const LocationSearch: Story = {
   play: async ({ canvasElement, userEvent }) => {
     const canvas = within(canvasElement);
-    await userEvent.click(canvas.getByRole("button", { name: "Location" }));
     await userEvent.type(canvas.getByLabelText("Search activity locations"), "Oakland");
     await userEvent.click(canvas.getByRole("button", { name: "Look up a place" }));
     await userEvent.click(

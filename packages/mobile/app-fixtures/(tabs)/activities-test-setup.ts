@@ -13,7 +13,6 @@ import {
 const queryFixtureClient = new QueryClient();
 export const routerPush = vi.fn();
 export const mockImagesQuery = vi.fn();
-export const titleSearchQuery = vi.fn();
 export const placeLookupQuery = vi.fn();
 export const locationSearchQuery = vi.fn();
 export const activityMocks: {
@@ -151,7 +150,6 @@ vi.mock("../../lib/trpc", () => ({
       search: { useInfiniteQuery: locationSearchQuery },
     },
     calendar: {
-      searchActivities: { useInfiniteQuery: titleSearchQuery },
       weekListV2: {
         useQuery: (
           input: {
@@ -329,7 +327,6 @@ vi.mock("../../lib/trpc", () => ({
         },
         activityOverview: { invalidate: activityMocks.invalidateActivityOverview },
         upcomingWorkouts: { invalidate: activityMocks.invalidateUpcoming },
-        searchActivities: { invalidate: vi.fn() },
         calendarData: {
           invalidate: () => {
             activityMocks.invalidateCalendarData();
@@ -396,8 +393,6 @@ beforeEach(() => {
     refetch: vi.fn(),
   });
   activityMocks.mockQuery = { data: [], isLoading: false, isError: false, error: null };
-  titleSearchQuery.mockReset();
-  titleSearchQuery.mockReturnValue({ data: undefined, isPending: false });
   placeLookupQuery.mockReset();
   placeLookupQuery.mockReturnValue({});
   locationSearchQuery.mockReset();

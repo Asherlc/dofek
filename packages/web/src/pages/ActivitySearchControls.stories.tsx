@@ -53,8 +53,10 @@ export const Default: Story = {};
 export const PlaceChoices: Story = {
   play: async ({ canvasElement, userEvent }) => {
     const canvas = within(canvasElement);
-    await userEvent.click(canvas.getByRole("button", { name: "Location" }));
-    await userEvent.type(canvas.getByRole("searchbox"), "Oakland");
+    await userEvent.type(
+      canvas.getByRole("searchbox", { name: "Search activity locations" }),
+      "Oakland",
+    );
     await userEvent.click(canvas.getByRole("button", { name: "Look up a place" }));
     await expect(
       await canvas.findByRole("button", { name: "Oakland, CA, United States" }),

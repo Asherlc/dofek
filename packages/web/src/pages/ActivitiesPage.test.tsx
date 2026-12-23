@@ -72,7 +72,6 @@ let mockUpcomingQuery: {
   refetch: () => void;
 };
 let invalidateUpcoming: CallableVitestMock;
-const titleSearchQuery = vi.hoisted(() => vi.fn());
 const locationSearchQuery = vi.hoisted(() => vi.fn());
 const placeLookupQuery = vi.hoisted(() => vi.fn());
 interface WeekListOptions {
@@ -147,7 +146,6 @@ vi.mock("../lib/trpc.ts", () => ({
       search: { useInfiniteQuery: locationSearchQuery },
     },
     calendar: {
-      searchActivities: { useInfiniteQuery: titleSearchQuery },
       weekListV2: {
         useQuery: (
           input: {
@@ -308,7 +306,6 @@ vi.mock("../lib/trpc.ts", () => ({
         },
         activityOverview: { invalidate: invalidateActivityOverview },
         upcomingWorkouts: { invalidate: invalidateUpcoming },
-        searchActivities: { invalidate: vi.fn() },
         calendarData: { invalidate: invalidateCalendarData },
       },
       activity: {
@@ -463,7 +460,7 @@ describe("ActivitiesPage", () => {
   it("tracks activities-overview with undefined while searching", () => {
     displayWaitMocks.useDisplayWait.mockClear();
     render(<ActivitiesPage />);
-    fireEvent.change(screen.getByRole("searchbox", { name: "Search activity titles" }), {
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search activity locations" }), {
       target: { value: "Ride" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
@@ -566,10 +563,8 @@ describe("ActivitiesPage", () => {
       error: null,
     });
     mockQuery = { data: [], isLoading: false, isError: false, error: null };
-    titleSearchQuery.mockReset();
-    titleSearchQuery.mockReturnValue({ data: undefined, isPending: false });
     locationSearchQuery.mockReset();
-    locationSearchQuery.mockReturnValue({});
+    locationSearchQuery.mockReturnValue({ data: undefined, isPending: false });
     placeLookupQuery.mockReset();
     placeLookupQuery.mockReturnValue({});
     mockOverviewQuery = {
@@ -708,7 +703,7 @@ describe("ActivitiesPage", () => {
   it("does not count a hidden overview failure while searching", () => {
     const message = "We couldn't reach the server. Check your connection and try again.";
     const searchRefetch = vi.fn();
-    titleSearchQuery.mockReturnValue({
+    locationSearchQuery.mockReturnValue({
       data: undefined,
       isError: true,
       error: new Error(message),
@@ -718,7 +713,7 @@ describe("ActivitiesPage", () => {
     mockOverviewQuery = { ...mockOverviewQuery, isError: true, error: new Error(message) };
 
     render(<ActivitiesPage />);
-    fireEvent.change(screen.getByRole("searchbox", { name: "Search activity titles" }), {
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search activity locations" }), {
       target: { value: "Ride" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
@@ -727,9 +722,9 @@ describe("ActivitiesPage", () => {
     expect(searchRefetch).toHaveBeenCalledOnce();
   });
 
-  it("searches titles outside the browsing date range and returns to the list when cleared", () => {
+  it("searches locations outside the browsing date range and returns to the list when cleared", () => {
     const fetchNextPage = vi.fn();
-    titleSearchQuery.mockImplementation((_input, options) => ({
+    locationSearchQuery.mockImplementation((_input, options) => ({
       data: options.enabled
         ? {
             pages: [
@@ -744,12 +739,12 @@ describe("ActivitiesPage", () => {
     }));
     render(<ActivitiesPage />);
 
-    fireEvent.change(screen.getByRole("searchbox", { name: "Search activity titles" }), {
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search activity locations" }), {
       target: { value: " golden hi " },
     });
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
-    expect(titleSearchQuery).toHaveBeenLastCalledWith(
-      { title: "golden hi", pageSize: 20 },
+    expect(locationSearchQuery).toHaveBeenLastCalledWith(
+      { location: { kind: "name", name: "golden hi" }, pageSize: 20 },
       expect.objectContaining({ enabled: true }),
     );
     expect(screen.getByRole("link", { name: "Golden Hill Ride" })).toBeDefined();
@@ -761,14 +756,14 @@ describe("ActivitiesPage", () => {
 
   it("shows a retryable search error when refreshing an empty result fails", () => {
     const refetch = vi.fn();
-    titleSearchQuery.mockReturnValue({
+    locationSearchQuery.mockReturnValue({
       data: { pages: [{ activities: [] }] },
       isError: true,
       error: new Error("Activity search is temporarily unavailable."),
       refetch,
     });
     render(<ActivitiesPage />);
-    fireEvent.change(screen.getByRole("searchbox", { name: "Search activity titles" }), {
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search activity locations" }), {
       target: { value: "golden hill" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
@@ -804,7 +799,6 @@ describe("ActivitiesPage", () => {
       };
     });
     render(<ActivitiesPage />);
-    fireEvent.click(screen.getByRole("button", { name: "Location" }));
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Oakland" } });
     fireEvent.click(screen.getByRole("button", { name: "Look up a place" }));
     fireEvent.click(screen.getByRole("tab", { name: "Upcoming" }));
@@ -2559,7 +2553,7 @@ describe("ActivitiesPage", () => {
       const searchRefetch = vi.fn();
       const processingRefetch = vi.fn();
       const message = "We couldn't reach the server. Check your connection and try again.";
-      titleSearchQuery.mockReturnValue({
+      locationSearchQuery.mockReturnValue({
         data: undefined,
         isError: true,
         error: new Error(message),
@@ -2574,7 +2568,7 @@ describe("ActivitiesPage", () => {
       };
 
       render(<ActivitiesPage />);
-      fireEvent.change(screen.getByRole("searchbox", { name: "Search activity titles" }), {
+      fireEvent.change(screen.getByRole("searchbox", { name: "Search activity locations" }), {
         target: { value: "Ride" },
       });
       fireEvent.click(screen.getByRole("button", { name: "Search" }));
