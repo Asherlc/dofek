@@ -173,7 +173,45 @@ export const areaNameSchema = z.string().trim().min(1);
 export const nearbySchema = gpsCoordinatesSchema.extend({
   radiusMeters: z.number().positive().max(50000),
 });
+export type CatalogueTarget = { scope: "area" | "climb"; id: string; url?: string };
+export type CataloguePhoto = {
+  url: string;
+  id?: string;
+  credit?: string | null;
+  targets?: { id: string; type: string }[];
+};
+export type CatalogueDetails = {
+  name: string;
+  url: string;
+  grade?: string | null;
+  sections?: (CatalogueAreaContext["sections"][number] & {
+    publisherId?: string | null;
+    copyrightId?: string | null;
+    credit?: string | null;
+  })[];
+  photos?: CataloguePhoto[];
+  photoCount?: number | null;
+  topos?: { id: string; width: number; height: number }[];
+  firstAscent?: string | null;
+  rating?: number | null;
+};
+export type CataloguePost = {
+  postId: string;
+  sourceUrl?: string | null;
+  text?: string | null;
+  caption?: string | null;
+  photoUrl?: string | null;
+  videoUrl?: string | null;
+};
 export interface ClimbingCatalogueAdapter {
+  getDetailsBatch?(targets: readonly CatalogueTarget[]): Promise<(CatalogueDetails | Error)[]>;
+  getDetails?(target: CatalogueTarget): Promise<CatalogueDetails>;
+  getPhotos?(target: CatalogueTarget, first: number): Promise<CataloguePhoto[]>;
+  getPosts?(target: CatalogueTarget, first: number): Promise<CataloguePost[]>;
+  getMediaLinks?(
+    target: CatalogueTarget,
+    first: number,
+  ): Promise<{ id: string; url: string; thumbnailUrl?: string | null }[]>;
   searchNearby?(
     latitude: number,
     longitude: number,

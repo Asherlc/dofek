@@ -4,8 +4,10 @@ import {
   type CatalogueAreaContext,
   type CatalogueAreaResult,
   type CatalogueCandidate,
+  type CatalogueDetails,
   type CatalogueSearchResult,
   type CatalogueSeed,
+  type CatalogueTarget,
   type ClimbingCatalogueAdapter,
   catalogueCandidateSchema,
 } from "./contracts.ts";
@@ -364,6 +366,73 @@ export class VerticalLifeCatalogueAdapter implements ClimbingCatalogueAdapter {
     };
   }
 
+  async getDetails(target: CatalogueTarget): Promise<CatalogueDetails> {
+    if (target.scope === "climb") {
+      const path = requireNativeRoutePath(target.url ?? "");
+      const { zlaggable: route } = z
+        .object({
+          zlaggable: detailSchema.shape.zlaggable.extend({
+            galleryImagesAmount: z.number().int().nonnegative().nullish(),
+            averageRating: z.number().nullish(),
+          }),
+        })
+        .parse(await this.#request(`/outdoor/v1/web${path}`));
+      if (String(route.unifiedId) !== target.id) throw new Error("Unexpected Vertical-Life route.");
+      return {
+        name: route.zlaggableName,
+        url: origin + routePath(route),
+        grade: route.difficulty,
+        photoCount: route.galleryImagesAmount,
+        rating: route.averageRating,
+      };
+    }
+    const area = areaExternalIdParts(target.id);
+    const image = {
+      image: z.httpUrl().nullish(),
+      galleryImagesAmount: z.number().int().nonnegative().nullish(),
+    };
+    if (area) {
+      const path = areaPath(area.countrySlug, area.areaSlug);
+      const record = z
+        .object({ area: areaSchema.extend(image) })
+        .parse(await this.#request(`/collection/v1/web${path}`)).area;
+      if (
+        record.unifiedId !== area.id ||
+        record.countrySlug !== area.countrySlug ||
+        record.areaSlug !== area.areaSlug
+      )
+        throw new Error("Unexpected Vertical-Life area.");
+      return {
+        name: record.areaName,
+        url: origin + path,
+        sections: context(origin + path, record).sections,
+        photos: record.image ? [{ url: record.image }] : [],
+        photoCount: record.galleryImagesAmount,
+        rating: record.averageRating,
+      };
+    }
+    const crag = cragExternalIdParts(target.id);
+    if (!crag) throw new Error("Invalid Vertical-Life crag.");
+    const path = cragPath(crag.category, crag.countrySlug, crag.cragSlug);
+    const record = z
+      .object({ crag: cragSchema.extend(image) })
+      .parse(await this.#request(`/outdoor/v1/web${path}`)).crag;
+    if (
+      record.unifiedId !== crag.id ||
+      record.countrySlug !== crag.countrySlug ||
+      record.cragSlug !== crag.cragSlug ||
+      record.category !== crag.category
+    )
+      throw new Error("Unexpected Vertical-Life crag.");
+    return {
+      name: record.cragName,
+      url: origin + path,
+      sections: context(origin + path, record).sections,
+      photos: record.image ? [{ url: record.image }] : [],
+      photoCount: record.galleryImagesAmount,
+      rating: record.averageRating,
+    };
+  }
   async searchAreas(name: string): Promise<CatalogueAreaResult> {
     return searchVerticalLifeAreas((path) => this.#request(path), name);
   }
