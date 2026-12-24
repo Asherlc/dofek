@@ -1,3 +1,4 @@
+import { type SQL, sql } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DailyMetricsRepository } from "./daily-metrics-repository.ts";
@@ -282,6 +283,33 @@ describe("DailyMetricsRepository", () => {
   });
 
   describe("getTrends", () => {
+    it("waits for a pending resting heart rate CTE before issuing one query", async () => {
+      const { repo, execute, sensorQuery } = makeRepository([makeTrendsRow()]);
+      const { promise: ctePromise, resolve } = Promise.withResolvers<SQL>();
+
+      const pendingTrends = repo.getTrends(30, "2025-03-15", ctePromise);
+      await new Promise<void>((resolveTurn) => setImmediate(resolveTurn));
+
+      expect(sensorQuery).toHaveBeenCalledTimes(1);
+      expect(execute).not.toHaveBeenCalled();
+
+      resolve(sql`resting_heart_rate AS (SELECT NULL::date AS date WHERE false)`);
+      await expect(pendingTrends).resolves.toMatchObject({ avg_hrv: 43.8 });
+      expect(execute).toHaveBeenCalledTimes(1);
+    });
+
+    it("propagates a pending CTE rejection without issuing a query", async () => {
+      const { repo, execute, sensorQuery } = makeRepository();
+      const { promise: ctePromise, reject } = Promise.withResolvers<SQL>();
+
+      const pendingTrends = repo.getTrends(30, "2025-03-15", ctePromise);
+      reject(new Error("shared input unavailable"));
+
+      await expect(pendingTrends).rejects.toThrow("shared input unavailable");
+      expect(sensorQuery).toHaveBeenCalledTimes(1);
+      expect(execute).not.toHaveBeenCalled();
+    });
+
     it("returns null when no data", async () => {
       const { repo } = makeRepository([]);
       expect(await repo.getTrends(30, "2025-03-15")).toBeNull();

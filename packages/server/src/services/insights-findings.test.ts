@@ -333,7 +333,7 @@ describe("loadInsightsFindings", () => {
       },
     );
     expect(mocks.fetchRhrRows).toHaveBeenCalledTimes(1);
-    expect(mocks.getTrends).toHaveBeenCalledWith(90, endDate, dummyCte);
+    expect(mocks.getTrends).toHaveBeenCalledWith(90, endDate, expect.any(Promise));
   });
 
   it("bounds anomaly RHR to 35 dates while Health Status keeps the 90-day fallback", async () => {
@@ -871,18 +871,36 @@ describe("loadInsightsFindings", () => {
       });
     }
 
+    it("starts baseline and trends while the shared input is pending", async () => {
+      const { promise: rowsPromise, resolve: resolveRows } = Promise.withResolvers<unknown[]>();
+      mocks.fetchRhrRows.mockReturnValueOnce(rowsPromise);
+
+      const pendingResult = loadInsightsFindings(baseInput({ category: "recovery" }));
+      await Promise.resolve();
+
+      expect(mocks.listRange).toHaveBeenCalledTimes(1);
+      expect(mocks.getTrends).toHaveBeenCalledTimes(1);
+      expect(mocks.getTrends.mock.calls[0]?.[2]).toBeInstanceOf(Promise);
+
+      resolveRows([]);
+      await pendingResult;
+      await expect(mocks.getTrends.mock.calls[0]?.[2]).resolves.toBe(dummyCte);
+    });
+
     it.each([
-      { baselineMs: 11, trendsMs: 20 },
-      { baselineMs: 20, trendsMs: 11 },
+      { sharedMs: 100, baselineMs: 11, trendsMs: 20 },
+      { sharedMs: 10, baselineMs: 30, trendsMs: 20 },
+      { sharedMs: 10, baselineMs: 11, trendsMs: 20 },
     ])(
-      "logs parallel health-status reads ($baselineMs, $trendsMs)",
-      async ({ baselineMs, trendsMs }) => {
+      "logs parallel health-status reads ($sharedMs, $baselineMs, $trendsMs)",
+      async ({ sharedMs, baselineMs, trendsMs }) => {
         mocks.processingDelayMs = 7;
         mocks.listRange.mockImplementationOnce(() => delayed([], baselineMs));
-        mocks.fetchRhrRows.mockImplementation(() => delayed([], 100));
-        mocks.getTrends.mockImplementation(() =>
-          delayed({ ...baseTrends(), latest_steps: 8000 }, trendsMs),
-        );
+        mocks.fetchRhrRows.mockImplementation(() => delayed([], sharedMs));
+        mocks.getTrends.mockImplementation(async (_days, _date, cte) => {
+          await Promise.all([cte, delayed(undefined, trendsMs)]);
+          return { ...baseTrends(), latest_steps: 8000 };
+        });
         mocks.getStrengthProgression.mockImplementation(() => delayed([], 150));
         mocks.loadSleepChangeFindings.mockImplementation(() => delayed([], 40));
 
@@ -896,16 +914,16 @@ describe("loadInsightsFindings", () => {
           [
             "insights.findings.timing",
             {
-              sharedInputMs: 100,
+              sharedInputMs: sharedMs,
               sleepChangeMs: 40,
               climbingMs: 0,
               climbingVolumeMs: 0,
               climbingAttemptsMs: 0,
-              anomalyMs: 100,
-              healthStatusMs: 100 + Math.max(baselineMs, trendsMs) + 7,
-              healthStatusInputMs: 100,
+              anomalyMs: sharedMs,
+              healthStatusMs: Math.max(baselineMs, sharedMs, trendsMs) + 7,
+              healthStatusInputMs: sharedMs,
               healthStatusBaselineMs: baselineMs,
-              healthStatusTrendsMs: trendsMs,
+              healthStatusTrendsMs: Math.max(sharedMs, trendsMs),
               healthStatusProcessingMs: 7,
               bodyMs: 0,
               strengthMs: 150,
