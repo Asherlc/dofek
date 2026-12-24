@@ -111,11 +111,11 @@ const yosemiteId = "105833381";
 const valleyId = "105833388";
 const yosemiteChildren = [
   { type: "Area" as const, id: 105833388, title: "Yosemite Valley", child_areas_count: 4 },
-  { type: "Area" as const, id: 2, title: "Tuolumne Meadows", child_areas_count: 3 },
-  { type: "Area" as const, id: 3, title: "Hetch Hetchy", child_areas_count: 1 },
-  { type: "Area" as const, id: 4, title: "Wawona", child_areas_count: 1 },
-  { type: "Area" as const, id: 5, title: "Chilnualna", child_areas_count: 0 },
-  { type: "Area" as const, id: 6, title: "Peregoy", child_areas_count: 1 },
+  { type: "Area" as const, id: 2, title: "High Country", child_areas_count: 3 },
+  { type: "Area" as const, id: 3, title: "North Canyon", child_areas_count: 1 },
+  { type: "Area" as const, id: 4, title: "South Grove", child_areas_count: 1 },
+  { type: "Area" as const, id: 5, title: "West Falls", child_areas_count: 0 },
+  { type: "Area" as const, id: 6, title: "East Ridge", child_areas_count: 1 },
   { type: "Area" as const, id: 7, title: "Bridalveil", child_areas_count: 1 },
 ];
 function mountainProjectArea(id: number, title: string, extra: Record<string, unknown> = {}) {
