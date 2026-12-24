@@ -127,7 +127,7 @@ describe("ClimbingCatalogueSearch", () => {
     });
     expect(request).toHaveBeenCalledTimes(3);
   });
-  it("forwards child-area options and validates, deduplicates, and caps child results", async () => {
+  it("forwards child-area options and validates and deduplicates all child results", async () => {
     const child = {
       externalId: "21",
       name: "Child",
@@ -157,7 +157,7 @@ describe("ClimbingCatalogueSearch", () => {
     const result = await catalogue.getAreaRoutes("openbeta", "20", { includeChildren: true });
     expect(result).toMatchObject({
       status: "ok",
-      childAreas: { areas: manyChildren.slice(0, 200), complete: false },
+      childAreas: { areas: manyChildren.slice(0, 201), complete: false },
     });
     expect(await catalogue.getAreaRoutes("openbeta", "20")).toMatchObject({ status: "ok" });
   });
@@ -436,21 +436,6 @@ describe("ClimbingCatalogueSearch", () => {
       candidates: [],
       searchArea: { externalId: "1720", name: null, coordinates: null, scope: "area" },
     });
-  });
-
-  it("caps oversized Kaya area routes at 100 unique climbs", async () => {
-    const rows = Array.from({ length: 105 }, (_, index) => ({
-      ...kayaClimb,
-      id: String(20000 + index),
-    }));
-    const request = vi
-      .fn<typeof fetch>()
-      .mockResolvedValue(Response.json({ data: { webClimbsForLocation: rows } }));
-    const result = await new ClimbingCatalogueSearch([
-      new KayaCatalogueAdapter(request, async () => null),
-    ]).getAreaRoutes("kaya", "46806");
-    expect(result).toMatchObject({ status: "ok", complete: false });
-    if (result.status === "ok") expect(result.candidates).toHaveLength(100);
   });
 
   it("hydrates the matching native ID first, reuses that lookup, and preserves local coverage", async () => {
