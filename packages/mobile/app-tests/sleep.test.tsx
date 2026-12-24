@@ -17,7 +17,10 @@ const sleepMocks = vi.hoisted(() => ({
   stagesByDate: vi.fn(),
   lateWorkouts: vi.fn(),
   findings: vi.fn(() => ({ data: { findings: [] }, error: null, refetch: vi.fn() })),
+  displayWait: vi.fn(),
 }));
+
+vi.mock("../lib/useDisplayWait", () => ({ useDisplayWait: sleepMocks.displayWait }));
 
 vi.mock("../lib/trpc", () => ({
   trpc: {
@@ -140,6 +143,7 @@ describe("SleepScreen", () => {
       isLoading: false,
       isFetching: false,
     }));
+    sleepMocks.displayWait.mockClear();
   });
 
   it("shows late workouts with no Recent Nights", async () => {
@@ -349,6 +353,19 @@ describe("SleepScreen", () => {
 
     const { default: SleepScreen } = await import("../app/sleep");
     render(<SleepScreen />);
+
+    expect(sleepMocks.displayWait).toHaveBeenCalledWith(
+      "sleep-trend",
+      expect.objectContaining({ data: mockSleepData }),
+      true,
+      "30",
+    );
+    expect(sleepMocks.displayWait).toHaveBeenCalledWith(
+      "sleep-stages",
+      expect.objectContaining({ data: expect.objectContaining({ stages: [] }) }),
+      true,
+      undefined,
+    );
 
     expect(screen.getByText("7h 35m")).toBeTruthy();
     expect(screen.getByText("91%")).toBeTruthy();
@@ -621,11 +638,11 @@ describe("SleepScreen", () => {
     const today = new Intl.DateTimeFormat("en-CA").format(new Date());
     const selectedDate = shiftDateYmd(today, -2);
     sleepMocks.stagesByDate.mockImplementation((input?: { date?: string }) => ({
-      data: { date: input?.date ?? today, stages: [] },
+      data: { date: today, stages: [] },
       error: null,
       isError: false,
       isLoading: false,
-      isFetching: false,
+      isFetching: input?.date !== undefined,
     }));
 
     const { default: SleepScreen } = await import("../app/sleep");
@@ -635,6 +652,18 @@ describe("SleepScreen", () => {
     });
 
     expect(sleepMocks.stagesByDate).toHaveBeenLastCalledWith({ date: selectedDate });
+    expect(sleepMocks.displayWait).toHaveBeenCalledWith(
+      "sleep-trend",
+      expect.objectContaining({ data: undefined }),
+      false,
+      "30",
+    );
+    expect(sleepMocks.displayWait).toHaveBeenCalledWith(
+      "sleep-stages",
+      expect.objectContaining({ data: { date: today, stages: [] }, isFetching: true }),
+      false,
+      selectedDate,
+    );
   });
 
   it("keeps the independently browsed night stages before the grouped trend range", async () => {

@@ -112,6 +112,21 @@
 - **Synthetic validation.** In the matched range suite, excluding retries, median elapsed chart reads fell from 434 to 95 ms (14 each) and wake reads from 323 to 93.5 ms (two each). Median query analysis fell from 328.8 to 57.7 ms for chart and 264.3 to 46.3 ms for wake. Host load varied, so these results do not establish a production speedup.
 - **Follow-up.** After release, compare mobile Sleep visible waits and ClickHouse query analysis for the same reads.
 
+## 2026-12-24 (UTC) — Mobile Sleep visible waits lacked separate trend and stage signals
+
+- **Evidence and impact.** `recovery.sleepAnalytics` recorded one 518 ms request
+  and `sleep.stagesByDate` one 1,005 ms request. Visible impact and cache status
+  are unknown. These server timings do not establish what appeared on screen.
+- **Cause.** The mobile route reported the trend through the shared `sleep`
+  surface. That surface uses a 1-second threshold and includes refresh states. It did
+  not separately measure selected-night stages. The underlying request-time
+  cause is unknown.
+- **Change and follow-up.** Mobile now records visible waiting-only trend and
+  selected-night stage waits independently. Date/range changes interrupt
+  the matching wait. After release, compare aggregate `client_display_wait`
+  observations by surface, state, outcome, and duration. This does not prove
+  first paint or a speed improvement.
+
 ## 2026-12-20 (UTC) — Activity merge latency attribution unresolved
 
 - **Evidence and impact.** At 03:26:21 UTC, one successful activity merge
