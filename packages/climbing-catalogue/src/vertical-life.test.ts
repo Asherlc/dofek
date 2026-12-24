@@ -109,7 +109,6 @@ function detail(overrides = {}) {
     zlaggable: { ...row, unifiedId: 36615, zlaggableId: 6399, gradeIndex: 26, ...overrides },
   };
 }
-
 describe("VerticalLifeCatalogueAdapter", () => {
   it("hydrates attributed parent context while keeping route and sector facts separate", async () => {
     const found = await new VerticalLifeCatalogueAdapter(

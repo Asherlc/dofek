@@ -380,9 +380,46 @@ GraphQL response has code `INTERNAL_SERVER_ERROR`, including responses with
 HTTP 200. The error contains a safe message for the caller's retry policy.
 
 Vertical-Life uses the `eight-a` provider namespace and public outdoor route
-search. Native detail lookup uses an 8a.nu route URL and validates its unified
-ID against the recorded ID. Discovery shares a three-page budget across names;
-incomplete results remain suggestions. Hits are screened before parent hydration:
+search. Area name search uses one
+[collection search](https://vlcapi.vertical-life.info/collection/v1/web/search?query=Yosemite&pageIndex=0&pageSize=10&entityTypes%5B%5D=0&entityTypes%5B%5D=1)
+request with `entityTypes[]=0` and `entityTypes[]=1`, `pageIndex=0` and
+`pageSize=25`. Broader areas and crags share the area result shape. Area IDs use
+`area:{id}:{countrySlug}:{areaSlug}` and crag IDs use
+`crag:{id}:{category}:{countrySlug}:{cragSlug}` so the two namespaces stay
+distinct and roundtrip to the public
+[area](https://www.8a.nu/areas/united-states/yosemite-ca) and
+[crag](https://www.8a.nu/crags/bouldering/united-states/camp-4) paths. Search
+hits may omit coordinates. Completeness requires the unique returned hits to
+match `totalAreas + totalCrags`; a short page is not enough, because the live
+search can return fewer than the requested page size. Nearby search uses one
+[map items](https://vlcapi.vertical-life.info/collection/v1/web/map/items?south_west_latitude=37.72&south_west_longitude=-119.63&north_east_latitude=37.76&north_east_longitude=-119.58&zoom=14&page_index=0&page_size=50)
+page per bounding box, converts the radius to a conservative box using the same
+6,371 km Earth radius as the nearby filter, keeps type `0` crags with a
+`unified_id`, validates coordinates, and applies the exact nearby filter.
+Longitude uses `asin(sin(angular radius) / cos(latitude))`; searches that
+reach a pole request every longitude, and boxes that cross the antimeridian
+are split into two requests.
+Area polygons are omitted, and nearby results stay incomplete. Area route
+reads validate the namespaced ID against the public
+[area](https://vlcapi.vertical-life.info/collection/v1/web/areas/united-states/yosemite-ca)
+or [crag](https://vlcapi.vertical-life.info/outdoor/v1/web/crags/bouldering/united-states/camp-4)
+detail `unifiedId` and path. Broad areas return no direct climbs; with
+`includeChildren` they read one
+[crag list](https://vlcapi.vertical-life.info/outdoor/v1/web/crags?pageIndex=0&sortField=totalascents&category=69&order=desc&countrySlug=united-states&areaSlug=yosemite-ca)
+page, keep crags whose country and area slugs match, and leave child
+coordinates null. Child completeness requires every returned crag to match,
+no duplicate IDs, and `pagination.hasNext` to be false. Crag route
+reads use one public
+[type 3 search](https://vlcapi.vertical-life.info/collection/v1/web/search?query=Camp%204&pageIndex=0&pageSize=20&entityTypes%5B%5D=3)
+by the confirmed crag name, keep hits whose `cragId`, category, country slug
+and crag slug match, reuse the existing candidate ancestry, and attach the
+loaded crag coordinates and context without another request. That list stays
+incomplete because the public search is one page and the full crag climb list
+requires login. Crag reads omit child areas because there is no verified public
+sector listing. Native detail lookup
+uses an 8a.nu route URL and validates its unified ID against the recorded ID. Discovery shares a
+three-page budget across names; incomplete results remain suggestions. Hits are
+screened before parent hydration:
 an exact name or alias passes unless a known recorded area matches no hit label,
 country name or slug, while a fuzzy name needs a matching non-country local area;
 native IDs, explicit references and direct URLs remain eligible on their own.
