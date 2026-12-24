@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { cataloguePlainText } from "./area-context.ts";
 import {
-  areaNameSchema,
   type CatalogueAreaContext,
   type CatalogueAreaResult,
   type CatalogueCandidate,
@@ -9,27 +8,31 @@ import {
   type CatalogueSeed,
   type ClimbingCatalogueAdapter,
   catalogueCandidateSchema,
-  nearbySchema,
 } from "./contracts.ts";
-import { gpsCoordinatesSchema } from "./geometry.ts";
 import {
-  catalogueAreasAreNearby,
   catalogueLocalArea,
   catalogueNameMatch,
   catalogueSearchNames,
   normalizeCatalogueName,
 } from "./matching.ts";
 import type { ClimbTick, TickProvider } from "./ticks.ts";
+import {
+  areaExternalIdParts,
+  areaPath,
+  areaSchema,
+  areaSlugSchema,
+  cragExternalIdParts,
+  cragPath,
+  cragSchema,
+  id,
+  origin,
+  readVerticalLifeAreaRoutes,
+  searchVerticalLifeAreas,
+  searchVerticalLifeNearby,
+  slug,
+} from "./vertical-life-areas.ts";
 
-const origin = "https://www.8a.nu";
 const api = "https://vlcapi.vertical-life.info";
-const slug = z.string().regex(/^[\p{L}\p{N}_+-]+$/u);
-const areaSlugSchema = z
-  .string()
-  .refine((value) => value.split("/").every((part) => slug.safeParse(part).success), {
-    message: "Invalid Vertical-Life area path.",
-  });
-const id = z.number().int().positive();
 const climbSchema = z.object({
   zlaggableName: z.string().trim().min(1),
   zlaggableSlug: slug,
@@ -48,61 +51,6 @@ const climbSchema = z.object({
 });
 const hitSchema = climbSchema.extend({ zlaggableId: id, type: z.literal(3) });
 const pageSchema = z.object({ items: z.array(hitSchema) });
-const areaSearchHitSchema = z.object({
-  type: z.literal(0),
-  areaId: id,
-  areaName: z.string().trim().min(1),
-  areaSlug: areaSlugSchema,
-  countrySlug: slug,
-  countryName: z.string().trim().min(1),
-  coordinates: gpsCoordinatesSchema.nullish(),
-});
-const cragSearchHitSchema = z.object({
-  type: z.literal(1),
-  cragId: id,
-  cragName: z.string().trim().min(1),
-  cragSlug: slug,
-  countrySlug: slug,
-  countryName: z.string().trim().min(1),
-  category: z.union([z.literal(0), z.literal(1)]),
-  areaName: z.string().trim().min(1).nullish(),
-  areaSlug: areaSlugSchema.nullish(),
-  coordinates: gpsCoordinatesSchema.nullish(),
-});
-const areaSearchPageSchema = z.object({
-  items: z.array(z.discriminatedUnion("type", [areaSearchHitSchema, cragSearchHitSchema])),
-  totalAreas: z.number().int().nonnegative(),
-  totalCrags: z.number().int().nonnegative(),
-});
-const mapPageSchema = z.object({ items: z.array(z.unknown()) });
-const mapCragSchema = z.object({
-  type: z.literal(0),
-  unified_id: id,
-  id: id,
-  name: z.string().trim().min(1),
-  slug: slug,
-  category: z.union([z.literal(0), z.literal(1)]),
-  country_slug: slug,
-  country_name: z.string().trim().min(1),
-  area_slug: areaSlugSchema.nullish(),
-  area_name: z.string().trim().min(1).nullish(),
-  latitude: z.number(),
-  longitude: z.number(),
-});
-const childCragSchema = z.object({
-  unifiedId: id,
-  cragSlug: slug,
-  cragName: z.string().trim().min(1),
-  countrySlug: slug,
-  countryName: z.string().trim().min(1),
-  category: z.union([z.literal(0), z.literal(1)]),
-  areaSlug: areaSlugSchema.nullish(),
-  areaName: z.string().trim().min(1).nullish(),
-});
-const childCragPageSchema = z.object({
-  items: z.array(childCragSchema),
-  pagination: z.object({ hasNext: z.boolean() }),
-});
 const detailSchema = z.object({ zlaggable: climbSchema.extend({ unifiedId: id }) });
 const writeDetailSchema = z.object({
   zlaggable: climbSchema.extend({
@@ -110,34 +58,6 @@ const writeDetailSchema = z.object({
     zlaggableId: id,
     gradeIndex: z.number().int().nonnegative(),
   }),
-});
-const statisticsSchema = z.object({
-  totalZlaggables: z.number().int().nonnegative().nullish(),
-  totalAscents: z.number().int().nonnegative().nullish(),
-  averageRating: z.number().nonnegative().nullish(),
-});
-const cragSchema = statisticsSchema.extend({
-  unifiedId: id,
-  cragSlug: slug,
-  cragName: z.string().min(1),
-  countrySlug: slug,
-  areaSlug: areaSlugSchema.nullable(),
-  areaName: z.string().min(1).nullable(),
-  category: z.union([z.literal(0), z.literal(1)]),
-  location: gpsCoordinatesSchema.nullable(),
-  description: z.string().nullish(),
-  access: z.string().nullish(),
-  topFlags: z.array(z.object({ name: z.string().min(1), count: z.number().int().nonnegative() })),
-  totalSectors: z.number().int().nonnegative().nullish(),
-});
-const areaSchema = statisticsSchema.extend({
-  unifiedId: id,
-  areaSlug: areaSlugSchema,
-  areaName: z.string().min(1),
-  countrySlug: slug,
-  description: z.string().nullish(),
-  totalRoutes: z.number().int().nonnegative().nullish(),
-  totalBoulders: z.number().int().nonnegative().nullish(),
 });
 function context(
   url: string,
@@ -194,88 +114,6 @@ function context(
       typeof value === "number" ? [{ sourceKey, label, value }] : [],
     ),
   };
-}
-function areaPath(country: string, area: string): string {
-  return `/areas/${encodeURIComponent(country)}/${area.split("/").map(encodeURIComponent).join("/")}`;
-}
-function cragPath(categoryId: 0 | 1, country: string, crag: string): string {
-  const discipline = categoryId === 1 ? "bouldering" : "sportclimbing";
-  return `/crags/${discipline}/${encodeURIComponent(country)}/${encodeURIComponent(crag)}`;
-}
-function areaExternalId(areaId: number, countrySlug: string, areaSlug: string): string {
-  return `area:${areaId}:${countrySlug}:${areaSlug}`;
-}
-function cragExternalId(
-  cragId: number,
-  categoryId: 0 | 1,
-  countrySlug: string,
-  cragSlug: string,
-): string {
-  return `crag:${cragId}:${categoryId}:${countrySlug}:${cragSlug}`;
-}
-const canonicalId = z.string().regex(/^[1-9]\d*$/);
-function areaExternalIdParts(externalId: string) {
-  const parsed = z
-    .tuple([z.literal("area"), canonicalId, slug, areaSlugSchema])
-    .safeParse(externalId.split(":"));
-  if (!parsed.success) return null;
-  const [, rawId, countrySlug, areaSlug] = parsed.data;
-  return { id: Number(rawId), countrySlug, areaSlug };
-}
-function cragExternalIdParts(externalId: string) {
-  const parsed = z
-    .tuple([z.literal("crag"), canonicalId, z.enum(["0", "1"]), slug, slug])
-    .safeParse(externalId.split(":"));
-  if (!parsed.success) return null;
-  const [, rawId, categoryId, countrySlug, cragSlug] = parsed.data;
-  return {
-    id: Number(rawId),
-    category: categoryId === "1" ? (1 as const) : (0 as const),
-    countrySlug,
-    cragSlug,
-  };
-}
-function discoveredCrag(crag: {
-  unifiedId: number;
-  cragName: string;
-  cragSlug: string;
-  countrySlug: string;
-  countryName: string;
-  category: 0 | 1;
-  areaName?: string | null;
-  coordinates: CatalogueAreaResult["areas"][number]["coordinates"];
-}): CatalogueAreaResult["areas"][number] {
-  return {
-    externalId: cragExternalId(crag.unifiedId, crag.category, crag.countrySlug, crag.cragSlug),
-    name: crag.cragName,
-    scope: "area",
-    coordinates: crag.coordinates,
-    url: origin + cragPath(crag.category, crag.countrySlug, crag.cragSlug),
-    ancestors: crag.areaName ? [crag.countryName, crag.areaName] : [crag.countryName],
-  };
-}
-function discoveredArea(
-  hit: z.infer<typeof areaSearchHitSchema> | z.infer<typeof cragSearchHitSchema>,
-): CatalogueAreaResult["areas"][number] {
-  if (hit.type === 0)
-    return {
-      externalId: areaExternalId(hit.areaId, hit.countrySlug, hit.areaSlug),
-      name: hit.areaName,
-      scope: "area",
-      coordinates: hit.coordinates ?? null,
-      url: origin + areaPath(hit.countrySlug, hit.areaSlug),
-      ancestors: [hit.countryName],
-    };
-  return discoveredCrag({
-    unifiedId: hit.cragId,
-    cragName: hit.cragName,
-    cragSlug: hit.cragSlug,
-    countrySlug: hit.countrySlug,
-    countryName: hit.countryName,
-    category: hit.category,
-    areaName: hit.areaName,
-    coordinates: hit.coordinates ?? null,
-  });
 }
 type Climb = z.infer<typeof climbSchema>;
 
@@ -334,6 +172,24 @@ async function publicJson(
       { cause },
     );
   });
+}
+function attachLoadedCrag(
+  enriched: CatalogueCandidate,
+  crag: z.infer<typeof cragSchema>,
+  parentCragPath: string,
+  parent?: z.infer<typeof areaSchema>,
+  parentPath?: string,
+): CatalogueCandidate {
+  const cragLocation = enriched.locations[parent || crag.areaName ? 2 : 1];
+  if (cragLocation) {
+    cragLocation.coordinates = crag.location;
+    cragLocation.context = context(origin + parentCragPath, crag);
+  }
+  if (parent && parentPath) {
+    const location = enriched.locations[1];
+    if (location) location.context = context(origin + parentPath, parent);
+  }
+  return catalogueCandidateSchema.parse(enriched);
 }
 function candidate(climb: Climb, externalId: number): CatalogueCandidate {
   const area = (externalId: string | null, name: string) => ({
@@ -432,20 +288,18 @@ export class VerticalLifeCatalogueAdapter implements ClimbingCatalogueAdapter {
           );
         parent = area;
       }
-      const enriched = candidate(
-        { ...climb, areaSlug: crag.areaSlug, areaName: parent?.areaName ?? crag.areaName },
-        externalId,
+      candidates.push(
+        attachLoadedCrag(
+          candidate(
+            { ...climb, areaSlug: crag.areaSlug, areaName: parent?.areaName ?? crag.areaName },
+            externalId,
+          ),
+          crag,
+          parentCragPath,
+          parent,
+          parentPath,
+        ),
       );
-      const cragLocation = enriched.locations[parent || crag.areaName ? 2 : 1];
-      if (cragLocation) {
-        cragLocation.coordinates = crag.location;
-        cragLocation.context = context(origin + parentCragPath, crag);
-      }
-      if (parent && parentPath) {
-        const location = enriched.locations[1];
-        if (location) location.context = context(origin + parentPath, parent);
-      }
-      candidates.push(catalogueCandidateSchema.parse(enriched));
     }
     return candidates;
   }
@@ -511,29 +365,7 @@ export class VerticalLifeCatalogueAdapter implements ClimbingCatalogueAdapter {
   }
 
   async searchAreas(name: string): Promise<CatalogueAreaResult> {
-    const query = areaNameSchema.parse(name);
-    const params = new URLSearchParams({
-      query,
-      pageIndex: "0",
-      pageSize: "25",
-    });
-    params.append("entityTypes[]", "0");
-    params.append("entityTypes[]", "1");
-    const page = areaSearchPageSchema.parse(
-      await this.#request(`/collection/v1/web/search?${params}`),
-    );
-    const areas = new Map<string, CatalogueAreaResult["areas"][number]>();
-    for (const hit of page.items) {
-      const area = discoveredArea(hit);
-      if (!areas.has(area.externalId)) areas.set(area.externalId, area);
-      if (areas.size === 25) break;
-    }
-    const unique = areas.size === page.items.length;
-    return {
-      areas: [...areas.values()],
-      complete:
-        unique && page.items.length <= 25 && areas.size === page.totalAreas + page.totalCrags,
-    };
+    return searchVerticalLifeAreas((path) => this.#request(path), name);
   }
 
   async searchNearby(
@@ -541,48 +373,12 @@ export class VerticalLifeCatalogueAdapter implements ClimbingCatalogueAdapter {
     longitude: number,
     radiusMeters: number,
   ): Promise<CatalogueAreaResult> {
-    nearbySchema.parse({ latitude, longitude, radiusMeters });
-    const latitudeDelta = radiusMeters / 111_320;
-    const longitudeDelta = latitudeDelta / Math.cos((latitude * Math.PI) / 180);
-    const params = new URLSearchParams({
-      south_west_latitude: String(Math.max(-90, latitude - latitudeDelta)),
-      south_west_longitude: String(Math.max(-180, longitude - longitudeDelta)),
-      north_east_latitude: String(Math.min(90, latitude + latitudeDelta)),
-      north_east_longitude: String(Math.min(180, longitude + longitudeDelta)),
-      zoom: "14",
-      page_index: "0",
-      page_size: "50",
-    });
-    const page = mapPageSchema.parse(await this.#request(`/collection/v1/web/map/items?${params}`));
-    const areas = new Map<string, CatalogueAreaResult["areas"][number]>();
-    for (const item of page.items) {
-      if (!item || typeof item !== "object" || !("unified_id" in item) || !("type" in item))
-        continue;
-      if (item.type !== 0) continue;
-      const crag = mapCragSchema.parse(item);
-      if (crag.unified_id !== crag.id)
-        throw new Error("Vertical-Life map crag identity does not match.");
-      const area = discoveredCrag({
-        unifiedId: crag.unified_id,
-        cragName: crag.name,
-        cragSlug: crag.slug,
-        countrySlug: crag.country_slug,
-        countryName: crag.country_name,
-        category: crag.category,
-        areaName: crag.area_name,
-        coordinates: gpsCoordinatesSchema.parse({
-          latitude: crag.latitude,
-          longitude: crag.longitude,
-        }),
-      });
-      if (
-        catalogueAreasAreNearby(area, { coordinates: { latitude, longitude } }, radiusMeters) &&
-        !areas.has(area.externalId)
-      )
-        areas.set(area.externalId, area);
-      if (areas.size === 25) break;
-    }
-    return { areas: [...areas.values()], complete: false };
+    return searchVerticalLifeNearby(
+      (path) => this.#request(path),
+      latitude,
+      longitude,
+      radiusMeters,
+    );
   }
 
   async getAreaRoutes(
@@ -590,81 +386,21 @@ export class VerticalLifeCatalogueAdapter implements ClimbingCatalogueAdapter {
     options?: { includeChildren?: boolean },
   ): Promise<CatalogueSearchResult> {
     const area = areaExternalIdParts(areaId);
-    if (area) return this.#areaRoutes(areaId, area, options);
+    if (area)
+      return readVerticalLifeAreaRoutes((path) => this.#request(path), areaId, area, options);
     const crag = cragExternalIdParts(areaId);
     if (crag) return this.#cragRoutes(areaId, crag);
     throw new Error("Vertical-Life area ID must be a namespaced area or crag ID.");
-  }
-
-  async #areaRoutes(
-    areaId: string,
-    parsed: { id: number; countrySlug: string; areaSlug: string },
-    options?: { includeChildren?: boolean },
-  ): Promise<CatalogueSearchResult> {
-    const { area } = z
-      .object({ area: areaSchema })
-      .parse(
-        await this.#request(`/collection/v1/web${areaPath(parsed.countrySlug, parsed.areaSlug)}`),
-      );
-    if (
-      area.unifiedId !== parsed.id ||
-      area.countrySlug !== parsed.countrySlug ||
-      area.areaSlug !== parsed.areaSlug
-    )
-      throw new Error("Vertical-Life catalogue area identity does not match the requested area.");
-    const searchArea = {
-      externalId: areaId,
-      name: area.areaName,
-      scope: "area" as const,
-      coordinates: null,
-    };
-    if (!options?.includeChildren) return { candidates: [], complete: false, searchArea };
-    const params = new URLSearchParams({
-      pageIndex: "0",
-      sortField: "totalascents",
-      category: "69",
-      order: "desc",
-      countrySlug: parsed.countrySlug,
-      areaSlug: parsed.areaSlug,
-    });
-    const page = childCragPageSchema.parse(await this.#request(`/outdoor/v1/web/crags?${params}`));
-    const children = new Map<string, CatalogueAreaResult["areas"][number]>();
-    let dropped = false;
-    for (const crag of page.items) {
-      if (crag.countrySlug !== parsed.countrySlug || crag.areaSlug !== parsed.areaSlug) {
-        dropped = true;
-        continue;
-      }
-      const child = discoveredCrag({
-        ...crag,
-        areaName: crag.areaName ?? area.areaName,
-        coordinates: null,
-      });
-      if (children.has(child.externalId)) dropped = true;
-      else children.set(child.externalId, child);
-    }
-    return {
-      candidates: [],
-      complete: false,
-      searchArea,
-      childAreas: {
-        areas: [...children.values()],
-        complete: !dropped && !page.pagination.hasNext,
-      },
-    };
   }
 
   async #cragRoutes(
     areaId: string,
     parsed: { id: number; category: 0 | 1; countrySlug: string; cragSlug: string },
   ): Promise<CatalogueSearchResult> {
+    const parentCragPath = cragPath(parsed.category, parsed.countrySlug, parsed.cragSlug);
     const { crag } = z
       .object({ crag: cragSchema })
-      .parse(
-        await this.#request(
-          `/outdoor/v1/web${cragPath(parsed.category, parsed.countrySlug, parsed.cragSlug)}`,
-        ),
-      );
+      .parse(await this.#request(`/outdoor/v1/web${parentCragPath}`));
     if (
       crag.unifiedId !== parsed.id ||
       crag.category !== parsed.category ||
@@ -691,7 +427,14 @@ export class VerticalLifeCatalogueAdapter implements ClimbingCatalogueAdapter {
       if (!climbs.has(item.zlaggableId)) climbs.set(item.zlaggableId, item);
     }
     return {
-      candidates: [...climbs.entries()].map(([externalId, climb]) => candidate(climb, externalId)),
+      candidates: [...climbs.entries()].map(([externalId, climb]) => {
+        const areaName = crag.areaName ?? climb.areaName ?? null;
+        return attachLoadedCrag(
+          candidate({ ...climb, areaSlug: crag.areaSlug, areaName }, externalId),
+          { ...crag, areaName },
+          parentCragPath,
+        );
+      }),
       complete: false,
       searchArea: {
         externalId: areaId,

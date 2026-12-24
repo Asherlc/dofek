@@ -341,8 +341,12 @@ hits may omit coordinates. Completeness requires the unique returned hits to
 match `totalAreas + totalCrags`; a short page is not enough, because the live
 search can return fewer than the requested page size. Nearby search uses one
 [map items](https://vlcapi.vertical-life.info/collection/v1/web/map/items?south_west_latitude=37.72&south_west_longitude=-119.63&north_east_latitude=37.76&north_east_longitude=-119.58&zoom=14&page_index=0&page_size=50)
-page, converts the radius to a bounding box, keeps type `0` crags with a
+page per bounding box, converts the radius to a conservative box using the same
+6,371 km Earth radius as the nearby filter, keeps type `0` crags with a
 `unified_id`, validates coordinates, and applies the exact nearby filter.
+Longitude uses `asin(sin(angular radius) / cos(latitude))`; searches that
+reach a pole request every longitude, and boxes that cross the antimeridian
+are split into two requests.
 Area polygons are omitted, and nearby results stay incomplete. Area route
 reads validate the namespaced ID against the public
 [area](https://vlcapi.vertical-life.info/collection/v1/web/areas/united-states/yosemite-ca)
@@ -356,7 +360,8 @@ no duplicate IDs, and `pagination.hasNext` to be false. Crag route
 reads use one public
 [type 3 search](https://vlcapi.vertical-life.info/collection/v1/web/search?query=Camp%204&pageIndex=0&pageSize=20&entityTypes%5B%5D=3)
 by the confirmed crag name, keep hits whose `cragId`, category, country slug
-and crag slug match, and reuse the existing candidate ancestry. That list stays
+and crag slug match, reuse the existing candidate ancestry, and attach the
+loaded crag coordinates and context without another request. That list stays
 incomplete because the public search is one page and the full crag climb list
 requires login. Crag reads omit child areas because there is no verified public
 sector listing. Native detail lookup
