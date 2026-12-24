@@ -871,8 +871,8 @@ describe("loadInsightsFindings", () => {
         mocks.processingDelayMs = 7;
         mocks.listRange.mockImplementationOnce(() => delayed([], baselineMs));
         mocks.fetchRhrRows.mockImplementation(() => delayed([], sharedMs));
-        mocks.getTrends.mockImplementation(async (_days, _date, cte) => {
-          await Promise.all([cte, delayed(undefined, trendsMs)]);
+        mocks.getTrends.mockImplementation(async (_days, _date, restingHeartRateInput) => {
+          await Promise.all([restingHeartRateInput, delayed(undefined, trendsMs)]);
           return { ...baseTrends(endDate), latest_steps: 8000 };
         });
         mocks.getStrengthProgression.mockImplementation(() => delayed([], 150));

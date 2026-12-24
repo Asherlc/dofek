@@ -286,9 +286,9 @@ describe("DailyMetricsRepository", () => {
   describe("getTrends", () => {
     it("waits for a pending resting heart rate CTE before issuing one query", async () => {
       const { repo, execute, sensorQuery } = makeRepository([makeTrendsRow()]);
-      const { promise: ctePromise, resolve } = Promise.withResolvers<SQL>();
+      const { promise: restingHeartRateInputPromise, resolve } = Promise.withResolvers<SQL>();
 
-      const pendingTrends = repo.getTrends(30, "2025-03-15", ctePromise);
+      const pendingTrends = repo.getTrends(30, "2025-03-15", restingHeartRateInputPromise);
       await new Promise<void>((resolveTurn) => setImmediate(resolveTurn));
 
       expect(sensorQuery).toHaveBeenCalledTimes(1);
@@ -301,9 +301,9 @@ describe("DailyMetricsRepository", () => {
 
     it("propagates a pending CTE rejection without issuing a query", async () => {
       const { repo, execute, sensorQuery } = makeRepository();
-      const { promise: ctePromise, reject } = Promise.withResolvers<SQL>();
+      const { promise: restingHeartRateInputPromise, reject } = Promise.withResolvers<SQL>();
 
-      const pendingTrends = repo.getTrends(30, "2025-03-15", ctePromise);
+      const pendingTrends = repo.getTrends(30, "2025-03-15", restingHeartRateInputPromise);
       reject(new Error("shared input unavailable"));
 
       await expect(pendingTrends).rejects.toThrow("shared input unavailable");

@@ -281,7 +281,7 @@ export class DailyMetricsRepository extends BaseRepository {
     endDate: string,
     restingHeartRateCte: SQL | Promise<SQL> = restingHeartRateValuesCte([]),
   ): Promise<TrendsRow | null> {
-    const [source, resolvedRestingHeartRateCte] = await Promise.all([
+    const [source, resolvedRestingHeartRateInput] = await Promise.all([
       this.#source(
         days === null ? null : Math.max(days, HEALTH_METRIC_EVIDENCE_WINDOW_DAYS),
         endDate,
@@ -297,7 +297,7 @@ export class DailyMetricsRepository extends BaseRepository {
     );
     const rows = await this.query(
       trendsRowSchema,
-      sql`WITH ${source}, ${resolvedRestingHeartRateCte},
+      sql`WITH ${source}, ${resolvedRestingHeartRateInput},
           base_dates AS (
             SELECT date
             FROM daily_metrics
