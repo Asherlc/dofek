@@ -1,4 +1,4 @@
-import type { Database } from "dofek/db";
+import { type Database, getPostgresBackendPid } from "dofek/db";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import type { AccessWindow } from "../billing/entitlement.ts";
@@ -141,6 +141,7 @@ export class InsightsRepository {
     const startedAt = performance.now();
     let success = false;
     let databaseDurationMs = 0;
+    let postgresBackendPid: number | undefined;
     try {
       const rows = await executeWithSchema(
         this.#db,
@@ -167,12 +168,16 @@ export class InsightsRepository {
       }
       success = true;
       return nutrition;
+    } catch (error) {
+      postgresBackendPid = getPostgresBackendPid(error);
+      throw error;
     } finally {
       logger.info("insights.nutrition_read", {
         event: "insights.nutrition_read",
         outcome: success ? "success" : "failure",
         durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
         ...(success ? { databaseDurationMs: Math.round(databaseDurationMs) } : {}),
+        ...(!success && postgresBackendPid !== undefined ? { postgresBackendPid } : {}),
       });
     }
   }
