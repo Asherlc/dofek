@@ -1,8 +1,14 @@
-import { describe, expect, it, vi } from "vitest";
+import { HttpResponse, http } from "msw";
+import { setupServer } from "msw/node";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { OpenBetaCatalogueAdapter } from "./openbeta.ts";
 
 const areaId = "7120fcf9-ae19-5adc-ab0d-d04f749c2e91";
 const childId = "0045f7bf-6b6c-5d8a-bc9a-30f9168aea37";
+const server = setupServer();
+beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
+afterEach(() => server.resetHandlers());
+afterAll(() => server.close());
 
 function area(children?: unknown[]) {
   return {
@@ -34,6 +40,64 @@ function setup(children?: unknown[]) {
 }
 
 describe("OpenBeta direct child area lookup", () => {
+  it("marks only a US state directly under USA", async () => {
+    server.use(
+      http.post("https://api.openbeta.io", () =>
+        HttpResponse.json({
+          data: {
+            areas: [
+              {
+                ...area(),
+                uuid: "0045f7bf-6b6c-5d8a-bc9a-30f9168aea38",
+                area_name: "California",
+                pathTokens: ["USA", "California"],
+              },
+              {
+                ...area(),
+                uuid: "0045f7bf-6b6c-5d8a-bc9a-30f9168aea39",
+                area_name: "California",
+                pathTokens: ["Wales", "California"],
+              },
+              {
+                ...area(),
+                uuid: "0045f7bf-6b6c-5d8a-bc9a-30f9168aea40",
+                area_name: "California",
+                pathTokens: ["USA", "Colorado", "California"],
+              },
+              {
+                ...area(),
+                uuid: "0045f7bf-6b6c-5d8a-bc9a-30f9168aea41",
+                area_name: "California",
+                pathTokens: ["USA", "California", "Local Area"],
+              },
+              {
+                ...area(),
+                uuid: "0045f7bf-6b6c-5d8a-bc9a-30f9168aea42",
+                area_name: "Yosemite",
+                pathTokens: ["USA", "Yosemite"],
+              },
+              {
+                ...area(),
+                uuid: "0045f7bf-6b6c-5d8a-bc9a-30f9168aea43",
+                area_name: "California",
+                pathTokens: null,
+              },
+            ],
+          },
+        }),
+      ),
+    );
+    const result = await new OpenBetaCatalogueAdapter(fetch).searchAreas("California");
+    expect(result.areas.map((item) => item.regionKind)).toEqual([
+      "us-state",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
   it("requests and converts only direct children when includeChildren is true", async () => {
     const { adapter, request } = setup([child(childId)]);
     const result = await adapter.getAreaRoutes(areaId, { includeChildren: true });

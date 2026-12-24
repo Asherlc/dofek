@@ -149,6 +149,7 @@ export const catalogueAreaResultSchema = z.strictObject({
       url: z.url(),
       ancestors: z.array(z.string().min(1)),
       childAreasCount: z.number().int().nonnegative().optional(),
+      regionKind: z.literal("us-state").optional(),
     }),
   ),
   complete: z.boolean(),

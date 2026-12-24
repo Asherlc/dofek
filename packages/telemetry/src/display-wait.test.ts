@@ -44,6 +44,8 @@ const visibleWaitSurfaces = [
   "activities-processing",
   "overview-processing",
   "sleep-processing",
+  "sleep-trend",
+  "sleep-stages",
   "processing-alerts",
 ] as const;
 

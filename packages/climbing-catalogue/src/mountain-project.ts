@@ -13,6 +13,7 @@ import {
   catalogueCandidateSchema,
 } from "./contracts.ts";
 import { catalogueNameMatch, catalogueSearchNames } from "./matching.ts";
+import { isUsStateName } from "./us-states.ts";
 
 const origin = "https://www.mountainproject.com";
 const coordinates = z.tuple([
@@ -58,7 +59,13 @@ const areaSchema = z.object({
   id: z.number().int().positive(),
   title: z.string().min(1),
   breadcrumbs: z.string().optional(),
-  parent: z.object({ id: z.number().int().positive(), name: z.string() }).nullish(),
+  parent: z
+    .union([
+      z.object({ id: z.literal(0), name: z.literal("") }),
+      z.object({ id: z.number().int().positive(), name: z.string() }),
+    ])
+    .nullish()
+    .transform((parent) => (parent && parent.id === 0 ? null : parent)),
   coordinates: coordinates.nullish(),
   sections: z.array(z.object({ title: z.string().min(1), html: z.string() })),
   access_notes: z.array(z.object({ title: z.string().min(1), html: z.string() })),
@@ -270,6 +277,9 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
         scope: "area" as const,
         coordinates: position(hit.location),
         ancestors: ancestry(hit.breadcrumbs),
+        ...(isUsStateName(hit.title) && hit.breadcrumbs === ""
+          ? { regionKind: "us-state" as const }
+          : {}),
       };
     });
     return {

@@ -279,12 +279,15 @@ export class DailyMetricsRepository extends BaseRepository {
   async getTrends(
     days: RangeDays,
     endDate: string,
-    restingHeartRateCte: SQL = restingHeartRateValuesCte([]),
+    restingHeartRateCte: SQL | Promise<SQL> = restingHeartRateValuesCte([]),
   ): Promise<TrendsRow | null> {
-    const source = await this.#source(
-      days === null ? null : Math.max(days, HEALTH_METRIC_EVIDENCE_WINDOW_DAYS),
-      endDate,
-    );
+    const [source, resolvedRestingHeartRateInput] = await Promise.all([
+      this.#source(
+        days === null ? null : Math.max(days, HEALTH_METRIC_EVIDENCE_WINDOW_DAYS),
+        endDate,
+      ),
+      restingHeartRateCte,
+    ]);
     const evidenceWindowPredicate = dateWindowStartPredicate(
       sql`date`,
       endDate,
@@ -294,7 +297,7 @@ export class DailyMetricsRepository extends BaseRepository {
     );
     const rows = await this.query(
       trendsRowSchema,
-      sql`WITH ${source}, ${restingHeartRateCte},
+      sql`WITH ${source}, ${resolvedRestingHeartRateInput},
           base_dates AS (
             SELECT date
             FROM daily_metrics

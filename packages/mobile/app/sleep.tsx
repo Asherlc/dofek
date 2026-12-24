@@ -188,7 +188,8 @@ export default function SleepScreen() {
     sharedConnectionFailure && isConnectionFailure(error);
   const sleepResult = sleepQuery.data;
   const nightly = sleepResult?.nightly ?? [];
-  useDisplayWait("sleep", sleepQuery, nightly.length > 0);
+  useDisplayWait("sleep-trend", sleepQuery, nightly.length > 0, String(days));
+  useDisplayWait("sleep-stages", stagesByDateQuery, selectedStages != null, selectedDate);
   useDisplayWait("sleep-findings", findingsQuery, findingsQuery.data != null);
   const showSleepError =
     sleepQuery.isError && !sleepQuery.data && !isSharedConnectionFailure(sleepQuery.error);
