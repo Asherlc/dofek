@@ -122,6 +122,7 @@ vi.mock("./body-status.ts", () => ({ lookupGoalWeightKg: mocks.lookupGoalWeightK
 import { baselineRelativeMetricSchema } from "../contracts/baseline-relative-metrics.ts";
 import { logger } from "../logger.ts";
 import { loadInsightsFindings } from "./insights-findings.ts";
+import { baseTrends } from "./test-helpers.ts";
 
 const now = new Date("2026-11-29T08:00:00.000Z");
 const endDate = "2026-11-29";
@@ -171,33 +172,6 @@ function baseInput(overrides: Record<string, unknown> = {}) {
     accessWindow: fullAccess,
     now,
     ...overrides,
-  };
-}
-
-function baseTrends() {
-  return {
-    avg_hrv: 60,
-    avg_resting_hr: 54,
-    avg_spo2: 98,
-    avg_steps: 8000,
-    avg_skin_temp: 36.5,
-    stddev_hrv: 10,
-    stddev_resting_hr: 2,
-    stddev_spo2: 0.5,
-    stddev_steps: 1000,
-    stddev_skin_temp: 0.3,
-    latest_hrv: 62,
-    latest_resting_hr: 53,
-    latest_spo2: 98,
-    latest_steps: 20000,
-    latest_skin_temp: 36.6,
-    sample_count_hrv: 20,
-    sample_count_resting_hr: 20,
-    sample_count_spo2: 20,
-    sample_count_steps: 20,
-    sample_count_skin_temp: 20,
-    latest_date: endDate,
-    latest_steps_date: endDate,
   };
 }
 
@@ -251,7 +225,7 @@ beforeEach(() => {
   mocks.lookupGoalWeightKg.mockResolvedValue(null);
   mocks.getIncrease.mockResolvedValue({ status: "insufficient_data" });
   mocks.getAttemptIncrease.mockResolvedValue({ status: "insufficient_data" });
-  mocks.getTrends.mockResolvedValue(baseTrends());
+  mocks.getTrends.mockResolvedValue(baseTrends(endDate));
   mocks.listRange.mockResolvedValue([]);
   // The weight-keyed reader excludes body-fat rows whose weight is null.
   mocks.fetchBodyWeightRows.mockImplementation(
@@ -297,7 +271,7 @@ describe("loadInsightsFindings", () => {
   });
 
   it("normalizes the resting-heart-rate anomaly metric and id", async () => {
-    mocks.getTrends.mockResolvedValue({ ...baseTrends(), latest_steps: 8000 });
+    mocks.getTrends.mockResolvedValue({ ...baseTrends(endDate), latest_steps: 8000 });
     mocks.checkAnomalies.mockResolvedValue({
       anomalies: [anomaly("Resting Heart Rate")],
       checkedMetrics: ["resting_hr"],
@@ -791,7 +765,7 @@ describe("loadInsightsFindings", () => {
   });
 
   it("returns an empty feed when nothing qualifies", async () => {
-    mocks.getTrends.mockResolvedValue({ ...baseTrends(), latest_steps: 8000 });
+    mocks.getTrends.mockResolvedValue({ ...baseTrends(endDate), latest_steps: 8000 });
     const result = await loadInsightsFindings(baseInput());
 
     expect(result).toEqual({
@@ -899,7 +873,7 @@ describe("loadInsightsFindings", () => {
         mocks.fetchRhrRows.mockImplementation(() => delayed([], sharedMs));
         mocks.getTrends.mockImplementation(async (_days, _date, cte) => {
           await Promise.all([cte, delayed(undefined, trendsMs)]);
-          return { ...baseTrends(), latest_steps: 8000 };
+          return { ...baseTrends(endDate), latest_steps: 8000 };
         });
         mocks.getStrengthProgression.mockImplementation(() => delayed([], 150));
         mocks.loadSleepChangeFindings.mockImplementation(() => delayed([], 40));
