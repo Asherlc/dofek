@@ -14,7 +14,7 @@ import {
   nearbySchema,
   validateAreaResult,
 } from "./contracts.ts";
-import { matchCatalogueCandidates } from "./matching.ts";
+import { catalogueLocalArea, matchCatalogueCandidates } from "./matching.ts";
 
 type CatalogueLookupFailure = {
   adapterId?: string;
@@ -205,10 +205,20 @@ export class ClimbingCatalogueSearch {
     const nativeOutcomes = await Promise.allSettled(
       nativeAdapters.map((adapter) => search(adapter, seed)),
     );
-    const native = nativeOutcomes
-      .flatMap((outcome) => (outcome.status === "fulfilled" ? outcome.value.candidates : []))
-      .filter((candidate) => candidate.externalId === seed.externalId)
-      .at(-1);
+    // Match the final row per native ID used by matchCatalogueCandidates, independently per adapter.
+    const observations = nativeOutcomes.flatMap((outcome) =>
+      outcome.status === "fulfilled"
+        ? outcome.value.candidates
+            .filter((candidate) => candidate.externalId === seed.externalId)
+            .slice(-1)
+        : [],
+    );
+    const native =
+      observations.find((candidate) => catalogueLocalArea(candidate.locations)?.coordinates) ??
+      observations.at(-1);
+    const otherLocations = observations
+      .filter((candidate) => candidate !== native)
+      .map((candidate) => candidate.locations);
     // Enrichment is local to this lookup; recorded facts remain unchanged.
     const discoverySeed: CatalogueSeed = native
       ? {
@@ -251,7 +261,7 @@ export class ClimbingCatalogueSearch {
           providerId: adapter.providerId,
           searchComplete: found.complete,
           ...(found.searchArea ? { searchArea: found.searchArea } : {}),
-          matches: matchCatalogueCandidates(discoverySeed, found, seed.locations),
+          matches: matchCatalogueCandidates(discoverySeed, found, seed.locations, otherLocations),
         };
       }),
     );

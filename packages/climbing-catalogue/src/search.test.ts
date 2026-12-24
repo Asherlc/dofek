@@ -7,10 +7,12 @@ import {
   kayaBishopSearchRows,
   kayaParentChildren,
   kayaShortAreaPages,
+  locatedClimbAdapter,
   mountainProjectCragmontArea,
   mountainProjectParentArea,
   native,
   openBetaParentArea,
+  readCrag,
   seed,
 } from "./fixtures/test-helpers.ts";
 import { KayaCatalogueAdapter } from "./kaya.ts";
@@ -953,24 +955,36 @@ describe("adapter identity", () => {
     );
   });
 
+  it.each([
+    { latitude: 37.01, confidence: "possible" },
+    { latitude: 37.0008, confidence: "possible" },
+    { latitude: 37, confidence: "corroborated" },
+  ])(
+    "checks native climb locations in both orders at $latitude",
+    async ({ latitude, confidence }) => {
+      const web = locatedClimbAdapter("thecrag", "thecrag-web", 37);
+      const api = locatedClimbAdapter("thecrag", "thecrag-api", latitude);
+      const other = locatedClimbAdapter("openbeta", "openbeta", 36.9992);
+      for (const adapters of [
+        [web, api, other],
+        [api, web, other],
+      ]) {
+        const result = await new ClimbingCatalogueSearch(adapters).search({
+          ...seed,
+          providerId: "thecrag",
+          externalId: "42",
+        });
+        expect(result[2]?.matches[0]?.confidence).toBe(confidence);
+        if (confidence === "possible")
+          expect(result[2]?.matches[0]?.evidence).toContainEqual(
+            expect.stringContaining("areas conflict"),
+          );
+      }
+    },
+  );
+
   it("keeps single-provider area route calls working", async () => {
-    const catalogue = new ClimbingCatalogueSearch([
-      {
-        adapterId: "thecrag-web",
-        providerId: "thecrag",
-        search,
-        getAreaRoutes: async (areaId) => ({
-          candidates: [climb("thecrag", "99", "Web Child")],
-          complete: false,
-          searchArea: {
-            externalId: areaId,
-            name: "Test Area",
-            scope: "area",
-            coordinates: null,
-          },
-        }),
-      },
-    ]);
+    const catalogue = new ClimbingCatalogueSearch([readCrag("thecrag-web")]);
     expect(await catalogue.getAreaRoutes("thecrag", "42")).toMatchObject({
       adapterId: "thecrag-web",
       providerId: "thecrag",

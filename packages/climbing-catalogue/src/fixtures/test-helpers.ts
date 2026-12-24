@@ -362,3 +362,25 @@ export const readCrag = (adapterId: string, methods: Partial<ClimbingCatalogueAd
     getAreaRoutes: routesFor(shared),
     ...methods,
   });
+
+export function locatedClimbAdapter(
+  providerId: CatalogueProviderId,
+  adapterId: string,
+  latitude: number,
+) {
+  const locations: CatalogueSeed["locations"] = [
+    {
+      scope: "area",
+      externalId: "42",
+      name: "Test Area",
+      coordinates: { latitude, longitude: -122 },
+    },
+  ];
+  const candidate = climb(providerId, providerId === "thecrag" ? "42" : "100", "Test Route", {
+    locations,
+  });
+  return adapter(providerId, {
+    adapterId,
+    search: async () => ({ candidates: [candidate], complete: true }),
+  });
+}

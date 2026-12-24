@@ -369,13 +369,18 @@ export function matchCatalogueCandidates(
   seed: CatalogueSeed,
   found: CatalogueSearchResult,
   recordedLocations: CatalogueLocation[],
+  otherNativeLocations: CatalogueLocation[][] = [],
 ): AttributedMatch[] {
   const areaConflict = (left: CatalogueLocation[], right: CatalogueLocation[]) =>
     `Nearest local areas conflict: ${catalogueLocalArea(left)?.name} / ${catalogueLocalArea(right)?.name}.`;
-  const sourceConflict =
-    geography(recordedLocations, seed.locations, true) === "conflict"
-      ? areaConflict(recordedLocations, seed.locations)
-      : null;
+  const sources = [recordedLocations, seed.locations, ...otherNativeLocations];
+  const sourceConflicts: string[] = [];
+  for (const [index, left] of sources.entries()) {
+    for (const right of sources.slice(index + 1)) {
+      if (geography(left, right, true) === "conflict")
+        sourceConflicts.push(areaConflict(left, right));
+    }
+  }
   const candidates = [
     ...new Map(
       found.candidates.map((candidate) => [
@@ -397,8 +402,11 @@ export function matchCatalogueCandidates(
       const place = currentPlace === "unknown" ? recordedPlace : currentPlace;
       const supportingLocations =
         currentPlace === "compatible" ? seed.locations : recordedLocations;
-      const conflicts = [...references.conflicts];
-      if (sourceConflict) conflicts.push(sourceConflict);
+      const conflicts = [...references.conflicts, ...sourceConflicts];
+      for (const locations of otherNativeLocations) {
+        if (geography(locations, candidate.locations, sameProvider) === "conflict")
+          conflicts.push(areaConflict(locations, candidate.locations));
+      }
       if (seed.kind && candidate.kind && seed.kind !== candidate.kind)
         conflicts.push("Known route/boulder kinds conflict.");
       if (seed.setting && candidate.setting && seed.setting !== candidate.setting)

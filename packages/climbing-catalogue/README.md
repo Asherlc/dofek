@@ -110,9 +110,11 @@ for (const source of sources) {
 }
 ```
 
-The native provider is queried first when the seed has an external ID. Its
-current name, aliases, references, and locations inform subsequent discovery;
-the original seed is unchanged. Provider results validate before matching.
+When a seed has an external ID, all its provider's adapters run first. The
+current name, aliases, references, and locations inform subsequent discovery
+without changing the original seed. A location conflict between native
+observations or with another provider's candidate prevents confirmation.
+Provider results validate before matching.
 An unsuccessful provider request rejects with `CatalogueSearchError`, an
 [`AggregateError`](https://tc39.es/ecma262/multipage/control-abstraction-objects.html#sec-aggregate-error-objects)
 whose `errors` retains the original failures, whose `sources` retains successful
