@@ -257,7 +257,7 @@ export async function loadInsightsFindings(
             fullBaselineAccess,
             wantsSleep,
             wantsRecovery,
-            restingHeartRateCte: wantsRecovery ? await healthStatusRhrCte() : undefined,
+            restingHeartRateCte: wantsRecovery ? healthStatusRhrCte() : undefined,
           },
           timings,
         ),
@@ -422,7 +422,7 @@ interface HealthStatusFindingsInput extends LoadInsightsFindingsInput {
   fullBaselineAccess: boolean;
   wantsSleep: boolean;
   wantsRecovery: boolean;
-  restingHeartRateCte: ReturnType<typeof restingHeartRateValuesCte> | undefined;
+  restingHeartRateCte: Promise<ReturnType<typeof restingHeartRateValuesCte>> | undefined;
 }
 
 async function loadHealthStatusFindings(

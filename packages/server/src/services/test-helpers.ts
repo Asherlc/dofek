@@ -13,6 +13,33 @@ import type {
 import type { BodyDecisionContext } from "./body-decision-context.ts";
 import type { loadMobileRecoveryTab } from "./mobile-recovery-tab.ts";
 
+export function baseTrends(endDate: string) {
+  return {
+    avg_hrv: 60,
+    avg_resting_hr: 54,
+    avg_spo2: 98,
+    avg_steps: 8000,
+    avg_skin_temp: 36.5,
+    stddev_hrv: 10,
+    stddev_resting_hr: 2,
+    stddev_spo2: 0.5,
+    stddev_steps: 1000,
+    stddev_skin_temp: 0.3,
+    latest_hrv: 62,
+    latest_resting_hr: 53,
+    latest_spo2: 98,
+    latest_steps: 20000,
+    latest_skin_temp: 36.6,
+    sample_count_hrv: 20,
+    sample_count_resting_hr: 20,
+    sample_count_spo2: 20,
+    sample_count_steps: 20,
+    sample_count_skin_temp: 20,
+    latest_date: endDate,
+    latest_steps_date: endDate,
+  };
+}
+
 export function metricRow(
   date: string,
   hrv: number | null = 50,

@@ -45365,6 +45365,24 @@ on recurrence. The cause and frequency remain open.
 - **Change and validation.** Defer the preference read until map-pin details are needed. Simple map pins keep the same selected sources and ordering while eliminating the settings query (one fewer DB call on that branch); details continue using the same database, user, timezone, access window, and saved grade preference. Focused calendar unit suite passed 48/48.
 - **Remaining uncertainty and follow-up.** Production attribution and the end-to-end latency effect remain unknown. After release, compare `sourceLocationsMs` for `calendar.weekListV2`; the stage includes source-location work and any detail-only preference lookup, and does not independently identify database time.
 
+## 2026-12-24 (UTC) — Overview findings serialize recovery trend inputs
+
+- **Evidence and impact.** Two sanitized Overview server requests spent 181 ms
+  and 412 ms in findings. The first had a visible wait; whether the second
+  appeared to the user is uncertain. The second procedure spent 370 ms overall;
+  its shared input took 52 ms while trends took 307 ms. Production uses
+  PostgreSQL for the trend query. Broader user impact is uncertain.
+- **Direct fix and validation.** Recovery trend evaluation now starts its daily
+  metrics source read and shared resting-heart-rate input together, then issues
+  PostgreSQL only after both are ready. Baseline and trends already run
+  concurrently, and the baseline read now starts earlier too. Existing timing
+  keys remain; `healthStatusTrendsMs` now includes time waiting for the shared
+  input, while `healthStatusMs` measures the overlapping phase. Focused service
+  and repository unit suites cover pending input, database gating, rejection,
+  and query count.
+- **Release follow-up.** Pending release. Compare sanitized Overview findings
+  wait and health-status phase timing after release.
+
 ## 2026-12-22 (UTC) — Overview findings health-status reads serialized
 
 - **Evidence and impact.** At Dec 21 20:56 UTC, Axiom recorded `insights.findings` health-status totals of 1,321/2,802 ms. Inputs took 42/83 ms, baseline took 228/1,363 ms, trends took 1,027/1,342 ms, and processing took 15/6 ms. Source inspection confirmed that baseline was awaited before trends started. A mobile Overview findings wait was interrupted after roughly 1–2 seconds. No direct client/server correlation or matching child spans were available. User impact beyond that wait is unknown.
