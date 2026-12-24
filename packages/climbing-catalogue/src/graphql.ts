@@ -89,12 +89,14 @@ function memoize<Result>() {
 
 function sourceFailure(error: unknown): never {
   throw new GraphQLError("Catalogue source request failed.", {
+    cause: error,
     extensions: { code: error instanceof ZodError ? "INVALID_PROVIDER_DATA" : "PROVIDER_FAILED" },
   });
 }
 
 /** Create once per GraphQL operation. Never share a root across callers. */
-export function createCatalogueRoot(adapters: readonly ClimbingCatalogueAdapter[]): object {
+export function createCatalogueRoot(sources: readonly ClimbingCatalogueAdapter[]): object {
+  const adapters = [...sources];
   const catalogue = new ClimbingCatalogue({ adapters });
   const search = new ClimbingCatalogueSearch(adapters);
   const areaSearch = memoize<Awaited<ReturnType<typeof catalogue.searchAreas>>>();
@@ -146,7 +148,11 @@ export function createCatalogueRoot(adapters: readonly ClimbingCatalogueAdapter[
       getPosts && posts(key + first, () => getPosts(target, first));
     const readRoutes = async () => {
       const result = await routes(key, () => search.getAreaRoutes(providerId, target.id));
-      if (result.status === "failed") throw new GraphQLError("Area route lookup failed.");
+      if (result.status === "failed")
+        throw new GraphQLError("Area route lookup failed.", {
+          cause: result.error,
+          extensions: {},
+        });
       return result.status === "ok" ? result : null;
     };
     return {

@@ -126,6 +126,8 @@ Check GraphQL `errors` even when `data` is present. Unavailable fields resolve
 to null. An empty collection indicates no matches in the returned sample.
 A provider failure produces a field error and can leave other fields usable.
 Use `sections` to preserve labels, inherited context and publisher credits.
+Keep error causes internal to the calling application. They can include
+provider diagnostics that the serialized GraphQL response omits.
 
 - [Mountain Project](https://www.mountainproject.com/api/v2/routes/105833505)
   provides text sections, access notes, first ascent and a thumbnail.
@@ -145,7 +147,9 @@ Use `sections` to preserve labels, inherited context and publisher credits.
   metadata. [DataLoader](https://github.com/graphql/dataloader) batches concurrent
   node reads in groups of up to 50. Keep `publisherId`, `copyrightId`, `credit`
   and `inheritedFrom` with the text. Confirm permission before storing or
-  redistributing content. Photo counts and topo IDs do not imply image access.
+  redistributing content. Ambiguous IDs fail independently. Invalid optional
+  entries are omitted with their text and credits, so sections and topos may
+  be partial. Photo counts and topo IDs do not imply image access.
 
 ## Search
 

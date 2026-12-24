@@ -422,6 +422,9 @@ describe("provider field isolation", () => {
             { type: "area", id: 93, name: "Other" },
             { type: "route", id: 94, name: "One" },
             { type: "route", id: 94, name: "Two" },
+            { type: "route", id: 95, name: "Face" },
+            { id: "95" },
+            null,
           ],
         });
       }),
@@ -434,6 +437,7 @@ describe("provider field isolation", () => {
       corrupt:climb(provider:THECRAG,id:"92"){name}
       wrong:climb(provider:THECRAG,id:"93"){name}
       duplicate:climb(provider:THECRAG,id:"94"){name}
+      ambiguous:climb(provider:THECRAG,id:"95"){name}
     }`,
     );
     expect(result.data?.good).toEqual({
@@ -444,14 +448,52 @@ describe("provider field isolation", () => {
       sections: [{ credit: "Guide", text: "Slab", inheritedFrom: null }],
     });
     expect(result.errors?.map((error) => error.path?.[0]).sort()).toEqual([
+      "ambiguous",
       "bad",
       "corrupt",
       "duplicate",
       "wrong",
     ]);
     expect(requests.map((request) => request.url)).toEqual([
-      "https://www.thecrag.com/api/node/ids?id=91%2C92%2C93%2C94&show=info%2Ctopo&markupType=html",
+      "https://www.thecrag.com/api/node/ids?id=91%2C92%2C93%2C94%2C95&show=info%2Ctopo&markupType=html",
     ]);
+  });
+  it("keeps valid theCrag metadata and drops malformed entries with their text", async () => {
+    server.use(
+      http.get("https://www.thecrag.com/api/node/id/7", () =>
+        HttpResponse.json({
+          data: {
+            id: 7,
+            type: "route",
+            name: "Face",
+            grade: 42,
+            stars: "bad",
+            numberPhotos: -1,
+            topos: [{ id: "8", width: 10, height: 20 }, { id: 9 }],
+            beta: [
+              { name: "Description", markupHTML: "Dropped", publisherID: {} },
+              { name: "Description", markupHTML: "Slab", publisherID: 12 },
+            ],
+          },
+        }),
+      ),
+    );
+    const result = await query(
+      new TheCragCatalogueAdapter({ request: fetch, environment: "production" }),
+      '{climb(provider:THECRAG,id:"7"){name grade rating photoCount topos{id} sections{sourceKey text publisherId}}}',
+    );
+    expect(result).toEqual({
+      data: {
+        climb: {
+          name: "Face",
+          grade: null,
+          rating: null,
+          photoCount: null,
+          topos: [{ id: "8" }],
+          sections: [{ sourceKey: "beta.1", text: "Slab", publisherId: "12" }],
+        },
+      },
+    });
   });
   it("keeps OpenBeta area and climb directions in access and their labeled sections", async () => {
     const uuid = "9e9f275c-859b-5612-aa78-4fb21dad6d8f";
@@ -546,6 +588,20 @@ describe("catalogue query bounds and completion", () => {
       complete: true,
     }),
   };
+  it("keeps the selected adapters for the entire operation", async () => {
+    const adapters = [
+      { ...adapter, getDetails: async () => ({ name: "Original", url: area.url }) },
+    ];
+    const rootValue = createCatalogueRoot(adapters);
+    adapters[0] = { ...adapter, getDetails: async () => ({ name: "Replacement", url: area.url }) };
+    expect(
+      await graphql({
+        schema: catalogueSchema,
+        rootValue,
+        source: '{area(provider:MOUNTAIN_PROJECT,id:"1"){name}}',
+      }),
+    ).toEqual({ data: { area: { name: "Original" } } });
+  });
   it("preserves provider sources and distinct limits for repeated searches", async () => {
     const search = vi.fn(adapter.search);
     const searchNearby = vi.fn(async () => ({ areas: [area], complete: true }));
@@ -593,16 +649,21 @@ describe("catalogue query bounds and completion", () => {
     expect(await query({ ...adapter, getAreaRoutes: undefined }, source)).toEqual({
       data: { area: { climbs: null, all: null, limited: null } },
     });
+    const cause = Object.assign(new Error("offline"), {
+      extensions: { diagnostic: "unpublished" },
+    });
     const failure = await query(
       {
         ...adapter,
         getAreaRoutes: async () => {
-          throw new Error("offline");
+          throw cause;
         },
       },
       source,
     );
     expect(failure.errors?.[0]?.message).toBe("Area route lookup failed.");
+    expect(failure.errors?.[0]?.cause).toMatchObject({ cause });
+    expect(JSON.stringify(failure)).not.toContain("unpublished");
   });
   it("returns unavailable fields and rejects invalid limits independently", async () => {
     const result = await query(
@@ -656,6 +717,8 @@ describe("catalogue query bounds and completion", () => {
       },
     });
     expect(result.errors?.[0]?.extensions.code).toBe("PROVIDER_FAILED");
+    expect(result.errors?.[0]?.cause).toMatchObject({ cause: new Error("private") });
+    expect(JSON.stringify(result)).not.toContain("private");
     expect(getPosts).toHaveBeenCalledTimes(1);
     server.use(
       http.get("https://www.mountainproject.com/api/v2/areas/1", () => HttpResponse.json({})),

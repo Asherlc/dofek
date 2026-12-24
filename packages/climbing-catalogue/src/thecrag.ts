@@ -270,50 +270,64 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
     url.searchParams.set("markupType", "html");
     const creditId = z.union([z.number(), z.string()]).transform(String).nullish();
     const record = z.object({
-      id: identifier,
       type: z.enum(["area", "route"]),
       name: z.string().min(1),
-      grade: z.string().nullish(),
-      stars: z.number().nullish(),
-      numberPhotos: z.number().int().nonnegative().nullish(),
+      grade: z.string().nullish().catch(null),
+      stars: z.number().nullish().catch(null),
+      numberPhotos: z.number().int().nonnegative().nullish().catch(null),
       topos: z
-        .array(z.object({ id: identifier, width: z.number().int(), height: z.number().int() }))
-        .optional(),
+        .array(
+          z
+            .object({ id: identifier, width: z.number().int(), height: z.number().int() })
+            .nullable()
+            .catch(null),
+        )
+        .optional()
+        .catch(undefined),
       beta: z
         .array(
-          z.object({
-            name: z.string(),
-            markupHTML: z.string(),
-            inheritedFrom: z.object({ id: identifier }).nullish(),
-            publisherID: creditId,
-            copyrightID: creditId,
-            attribute: z
-              .object({ publication: z.object({ name: z.string() }).nullish() })
-              .nullish(),
-          }),
+          z
+            .object({
+              name: z.string(),
+              markupHTML: z.string(),
+              inheritedFrom: z.object({ id: identifier }).nullish(),
+              publisherID: creditId,
+              copyrightID: creditId,
+              attribute: z
+                .object({ publication: z.object({ name: z.string() }).nullish() })
+                .nullish(),
+            })
+            .nullable()
+            .catch(null),
         )
-        .optional(),
+        .optional()
+        .catch(undefined),
     });
     const { data: payload } = z.object({ data: z.unknown() }).parse(await this.#get(url));
-    const rows = (ids.length === 1 ? [payload] : z.array(z.unknown()).parse(payload)).flatMap(
-      (value) => {
-        const row = record.safeParse(value);
-        return row.success ? [row.data] : [];
-      },
-    );
+    const identity = z.object({ id: identifier });
+    const rows = new Map<string, unknown>();
+    for (const value of ids.length === 1 ? [payload] : z.array(z.unknown()).parse(payload)) {
+      const claim = identity.safeParse(value);
+      if (!claim.success) continue;
+      const { id } = claim.data;
+      // Any second claim makes the identity ambiguous, even if its contents are invalid.
+      rows.set(id, rows.has(id) ? null : value);
+    }
     return targets.map(({ id, scope }) => {
       const area = scope === "area";
-      const matches = rows.filter((row) => row.id === id && row.type === (area ? "area" : "route"));
-      const data = matches[0];
-      if (!data || matches.length !== 1) return new TheCragCatalogueError("invalid_response");
+      const parsed = record.safeParse(rows.get(id));
+      if (!parsed.success || parsed.data.type !== (area ? "area" : "route"))
+        return new TheCragCatalogueError("invalid_response");
+      const data = parsed.data;
       return {
         name: data.name,
         grade: data.grade,
         rating: data.stars,
         photoCount: data.numberPhotos,
-        topos: data.topos,
+        topos: data.topos?.filter((topo) => topo !== null),
         url: `https://www.thecrag.com/${area ? "en/climbing/world/area" : "route"}/${id}`,
         sections: data.beta?.flatMap((entry, index) => {
+          if (!entry) return [];
           const text = cataloguePlainText(entry.markupHTML);
           return text
             ? [
