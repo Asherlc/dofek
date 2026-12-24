@@ -226,7 +226,7 @@ describe("ClimbingCatalogueSearch", () => {
     });
     expect(request).toHaveBeenCalledTimes(3);
   });
-  it("forwards child-area options and validates, deduplicates, and caps child results", async () => {
+  it("forwards child-area options and validates and deduplicates all child results", async () => {
     const child = {
       externalId: "21",
       name: "Child",
@@ -256,7 +256,7 @@ describe("ClimbingCatalogueSearch", () => {
     const result = await catalogue.getAreaRoutes("openbeta", "20", { includeChildren: true });
     expect(result).toMatchObject({
       status: "ok",
-      childAreas: { areas: manyChildren.slice(0, 200), complete: false },
+      childAreas: { areas: manyChildren.slice(0, 201), complete: false },
     });
     expect(await catalogue.getAreaRoutes("openbeta", "20")).toMatchObject({ status: "ok" });
   });

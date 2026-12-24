@@ -133,11 +133,8 @@ export class ClimbingCatalogueSearch {
         return {
           ...checked,
           childAreas: {
-            areas: unique.slice(0, 200),
-            complete:
-              childAreas.complete &&
-              childAreas.areas.length <= 200 &&
-              unique.length === childAreas.areas.length,
+            areas: unique,
+            complete: childAreas.complete && unique.length === childAreas.areas.length,
           },
         };
       }),
