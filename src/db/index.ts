@@ -13,7 +13,7 @@ type QueryRow = Record<string, unknown>;
 type Execute = <TRow extends QueryRow = QueryRow>(query: SQLWrapper | string) => Promise<TRow[]>;
 type TransactionConfig = Parameters<DrizzleDatabase["transaction"]>[1];
 
-const postgresBackendPids = new WeakMap<Error, number>();
+const postgresBackendPidByError = new WeakMap<Error, number>();
 
 function associatePostgresBackendPid(error: unknown, processID: unknown): void {
   if (
@@ -22,15 +22,15 @@ function associatePostgresBackendPid(error: unknown, processID: unknown): void {
     Number.isSafeInteger(processID) &&
     processID > 0
   ) {
-    postgresBackendPids.set(error, processID);
+    postgresBackendPidByError.set(error, processID);
   }
 }
 
 export function getPostgresBackendPid(error: unknown): number | undefined {
   if (!(error instanceof Error)) return undefined;
-  const direct = postgresBackendPids.get(error);
+  const direct = postgresBackendPidByError.get(error);
   if (direct !== undefined) return direct;
-  return error.cause instanceof Error ? postgresBackendPids.get(error.cause) : undefined;
+  return error.cause instanceof Error ? postgresBackendPidByError.get(error.cause) : undefined;
 }
 
 export type Database = Omit<DrizzleDatabase, "execute" | "transaction"> & {
