@@ -691,6 +691,20 @@ describe("Vertical-Life nearby and area routes", () => {
     );
   });
 
+  it.each([{ unifiedId: 999 }, { category: 0 }, { countrySlug: "italy" }, { cragSlug: "other" }])(
+    "rejects mismatched crag detail %o",
+    async (mismatch) => {
+      server.use(
+        http.get(`${api}/outdoor/v1/web/crags/bouldering/united-states/camp-4`, () =>
+          HttpResponse.json(crag(mismatch)),
+        ),
+      );
+      await expect(
+        new VerticalLifeCatalogueAdapter(fetch).getAreaRoutes(camp4Area.externalId),
+      ).rejects.toThrow("crag identity does not match");
+    },
+  );
+
   it("discovers Camp 4 climbs from one public name page and drops mismatched hits", async () => {
     const requests: URL[] = [];
     server.use(
@@ -700,7 +714,18 @@ describe("Vertical-Life nearby and area routes", () => {
       }),
       http.get(`${api}/collection/v1/web/search`, ({ request }) => {
         requests.push(new URL(request.url));
-        return HttpResponse.json({ items: [row, mismatchedClimb, row, eastArete] });
+        return HttpResponse.json({
+          items: [
+            row,
+            mismatchedClimb,
+            { ...row, zlaggableName: "Duplicate" },
+            eastArete,
+            { ...row, zlaggableId: 501, cragId: 999 },
+            { ...row, zlaggableId: 502, category: 0 },
+            { ...row, zlaggableId: 503, countrySlug: "italy" },
+            { ...row, zlaggableId: 504, cragSlug: "other" },
+          ],
+        });
       }),
     );
     const result = await catalogue().getAreaRoutes(selected(camp4Area));
@@ -708,6 +733,7 @@ describe("Vertical-Life nearby and area routes", () => {
     expect(result.childAreas).toEqual([]);
     expect(result.issues).toEqual(
       expect.arrayContaining([
+        expect.objectContaining({ status: "incomplete" }),
         expect.objectContaining({
           providerId: "eight-a",
           status: "unsupported",
