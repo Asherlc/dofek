@@ -7,7 +7,7 @@ import { ClimbingCatalogueSearch } from "./search.ts";
 
 const endpoint = "https://www.mountainproject.com/api/v2/areas/123";
 const server = setupServer();
-beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
+beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
 afterEach(() => server.resetHandlers());
 afterAll(() => server.close());
 
@@ -388,5 +388,51 @@ describe("Mountain Project parent listing child counts", () => {
         })
       ).childAreas,
     ).toEqual({ areas: [], complete: false });
+  });
+});
+
+describe("Mountain Project rich content", () => {
+  const record = {
+    id: 123,
+    title: "Wall",
+    sections: [],
+    access_notes: [{ title: "Closure", html: "Spring" }],
+    rating: 4,
+  };
+  it.each(["area", "climb"] as const)(
+    "checks the %s endpoint and produces the matching source link",
+    async (scope) => {
+      const resource = scope === "area" ? "area" : "route";
+      server.use(
+        http.get(`https://www.mountainproject.com/api/v2/${resource}s/123`, () =>
+          HttpResponse.json(record),
+        ),
+      );
+      const adapter = new MountainProjectCatalogueAdapter();
+      const result = await adapter.getDetails({ scope, id: "123" });
+      expect(result).toMatchObject({
+        name: "Wall",
+        url: `https://www.mountainproject.com/${resource}/123`,
+        photos: [],
+        rating: 4,
+        sections: [{ label: "Closure", text: "Spring" }],
+      });
+    },
+  );
+  it("rejects invalid and mismatched IDs", async () => {
+    const requests: string[] = [];
+    server.use(
+      http.get("https://www.mountainproject.com/api/v2/*", ({ request }) => {
+        requests.push(request.url);
+        return HttpResponse.json(record);
+      }),
+    );
+    const adapter = new MountainProjectCatalogueAdapter();
+    for (const id of ["x123", "123/", "0"])
+      await expect(adapter.getDetails({ scope: "area", id })).rejects.toThrow(
+        "Invalid Mountain Project ID",
+      );
+    expect(requests).toHaveLength(0);
+    await expect(adapter.getDetails({ scope: "climb", id: "1" })).rejects.toThrow("identity");
   });
 });

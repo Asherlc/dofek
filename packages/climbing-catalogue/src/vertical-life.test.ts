@@ -847,7 +847,14 @@ describe("Vertical-Life native details", () => {
   const areaId = "area:4:us:valley";
   const cragId = "crag:5766:1:united-states:camp-4";
   const route = { ...row, unifiedId: 36615, averageRating: 4, galleryImagesAmount: 6 };
-  const read = (data: unknown) => new VerticalLifeCatalogueAdapter(async () => Response.json(data));
+  const server = setupServer();
+  beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
+  afterEach(() => server.resetHandlers());
+  afterAll(() => server.close());
+  function read(data: Record<string, unknown>) {
+    server.use(http.get("https://vlcapi.vertical-life.info/*", () => HttpResponse.json(data)));
+    return new VerticalLifeCatalogueAdapter(fetch);
+  }
   it("keeps ratings and gallery counts on the selected route", async () => {
     const adapter = read({ zlaggable: route });
     await expect(adapter.getDetails({ scope: "climb", id: "36615", url })).resolves.toEqual({

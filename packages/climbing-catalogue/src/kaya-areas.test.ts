@@ -1,12 +1,12 @@
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { kayaClimb } from "./fixtures/kaya.ts";
 import { KayaCatalogueAdapter } from "./kaya.ts";
 
 const endpoint = "https://kaya-beta.kayaclimb.com/graphql";
 const server = setupServer();
-beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
+beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
 afterEach(() => server.resetHandlers());
 afterAll(() => server.close());
 
@@ -304,19 +304,26 @@ describe("Kaya catalogue areas", () => {
 });
 
 describe("KAYA public native content", () => {
+  const bodies: unknown[] = [];
+  afterEach(() => {
+    bodies.length = 0;
+  });
+  function respond(body: Record<string, unknown>) {
+    server.use(
+      http.post(endpoint, async ({ request }) => {
+        bodies.push(await request.json());
+        return HttpResponse.json(body);
+      }),
+    );
+  }
   const base = "https://kaya-app.kayaclimb.com";
   const target = { scope: "area" as const, id: "4", url: `${base}/location/Rock` };
   const photo = "https://images.example/cover";
   const video = "https://video.example/send";
   it("checks the native slug, link, description and optional cover", async () => {
     const place = { id: "4", slug: "Rock", name: "Rock", description: "Granite", photo_url: photo };
-    const request = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json({ data: { webLocation: place } }))
-      .mockResolvedValueOnce(
-        Response.json({ data: { webLocation: { ...place, photo_url: null } } }),
-      );
-    const adapter = new KayaCatalogueAdapter(request, async () => null);
+    respond({ data: { webLocation: place } });
+    const adapter = new KayaCatalogueAdapter(fetch, async () => null);
     const result = await adapter.getDetails(target);
     expect(result).toMatchObject({
       name: "Rock",
@@ -324,14 +331,13 @@ describe("KAYA public native content", () => {
       sections: [{ text: "Granite" }],
       photos: [{ url: photo }],
     });
-    expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body)).variables).toEqual({
-      slug: "Rock",
-    });
+    expect(bodies[0]).toMatchObject({ variables: { slug: "Rock" } });
+    respond({ data: { webLocation: { ...place, photo_url: null } } });
     expect((await adapter.getDetails(target)).photos).toEqual([]);
   });
   it("rejects unrelated or malformed source URLs before loading", async () => {
-    const request = vi.fn<typeof fetch>();
-    const adapter = new KayaCatalogueAdapter(request, async () => null);
+    respond({});
+    const adapter = new KayaCatalogueAdapter(fetch, async () => null);
     for (const url of [
       undefined,
       "https://other.example/location/Rock",
@@ -347,24 +353,20 @@ describe("KAYA public native content", () => {
     }
     for (const id of ["bad4", "4bad"])
       await expect(adapter.getPosts({ ...target, id }, 1)).rejects.toThrow();
-    expect(request).not.toHaveBeenCalled();
+    expect(bodies).toHaveLength(0);
   });
   it("reads public climb details without a grade or description and rejects partial errors", async () => {
     const record = { webClimb: { id: "4", slug: "Rock", name: "Wall", grade: null } };
-    const request = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json({ data: record }))
-      .mockResolvedValueOnce(Response.json({ data: record, errors: [{}] }));
-    const adapter = new KayaCatalogueAdapter(request, async () => null);
+    respond({ data: record });
+    const adapter = new KayaCatalogueAdapter(fetch, async () => null);
     const selection = { ...target, scope: "climb" as const, url: `${base}/climb/Rock` };
     expect(await adapter.getDetails(selection)).toMatchObject({
       url: selection.url,
       grade: undefined,
       sections: [],
     });
-    expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body)).variables).toEqual({
-      slug: "Rock",
-    });
+    expect(bodies[0]).toMatchObject({ variables: { slug: "Rock" } });
+    respond({ data: record, errors: [{}] });
     await expect(adapter.getDetails(selection)).rejects.toThrow();
   });
   it("bounds location posts and keeps item and ascent media, captions and text distinct", async () => {
@@ -386,8 +388,8 @@ describe("KAYA public native content", () => {
         { id: "2", url: photo },
       ],
     };
-    const request = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ data }));
-    const adapter = new KayaCatalogueAdapter(request, async () => null);
+    respond({ data });
+    const adapter = new KayaCatalogueAdapter(fetch, async () => null);
     expect(await adapter.getPosts(target, 4)).toEqual([
       {
         postId: "7",
@@ -401,12 +403,12 @@ describe("KAYA public native content", () => {
       { postId: "7", sourceUrl: null, caption: null, text: null },
       { postId: "7", sourceUrl: null, caption: null, text: null },
     ]);
-    expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toMatchObject({
+    expect(bodies[0]).toMatchObject({
       variables: { id: "4", count: 4 },
       query: expect.stringContaining("webPostsForLocation(location_id:"),
     });
     expect(await adapter.getMediaLinks(target, 1)).toEqual([{ id: "1", url: video }]);
-    request.mockResolvedValueOnce(Response.json({ data, errors: [{}] }));
+    respond({ data, errors: [{}] });
     await expect(adapter.getPosts(target, 4)).rejects.toThrow();
   });
 });
