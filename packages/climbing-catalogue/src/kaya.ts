@@ -1,3 +1,4 @@
+import { load } from "cheerio";
 import { z } from "zod";
 import { cataloguePlainText } from "./area-context.ts";
 import type { CatalogueAreaContext, CatalogueAreaResult, CatalogueLocation } from "./contracts.ts";
@@ -13,8 +14,9 @@ import {
 } from "./contracts.ts";
 import { decodeKayaClimbingTags } from "./kaya-tags.ts";
 import { kayaGraphqlEndpoint as endpoint, postKayaTick } from "./kaya-ticks.ts";
-import { catalogueNameMatch, catalogueSearchNames } from "./matching.ts";
+import { catalogueNameMatch, catalogueSearchNames, normalizeCatalogueName } from "./matching.ts";
 import type { ClimbTick, TickProvider } from "./ticks.ts";
+import { isUsStateName } from "./us-states.ts";
 
 /** Posts Kaya ticks using the authenticated request supplied by the caller. */
 export class KayaTicks implements TickProvider {
@@ -160,6 +162,8 @@ const parentLocationSelection = `parent_location { id name parent_location { id 
 const locationChildSelection = `id name slug latitude longitude location_type { id name } ${parentLocationSelection}`;
 const kayaPageSize = 25;
 const locationQuery = `query CatalogueLocations($name:String!,$offset:Int!,$count:Int!) { webSearchForLocation(name:$name,offset:$offset,count:$count) { id name slug latitude longitude location_type { id name } ${parentLocationSelection} } }`;
+const stateLocationQuery = `query CatalogueStateLocation($slug:String!){webLocation(slug:$slug){${locationChildSelection}}}`;
+const sitemapUrl = "https://kayaclimb.com/s3_sitemap/destination_sitemap_master_0.xml";
 // Native Location rejects the public WebLocation short-description fields.
 const nativeLocationFields = `id slug name latitude longitude description description_bouldering description_routes access_description_bouldering access_description_routes access_issues_description_bouldering access_issues_description_routes location_type { id name } parent_location { id slug name } is_access_sensitive is_closed closed_date`;
 const nativeClimbFields = `id slug name climb_type { name } grade { name } gym { id slug name latitude longitude address city postal_code region country website is_official } board { id name } destination { ${nativeLocationFields} } area { ${nativeLocationFields} } subarea { ${nativeLocationFields} } angle`;
@@ -699,9 +703,55 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
     if (!parsed.success || parsed.data.errors?.length)
       throwKayaResponseError(body, "Kaya returned an invalid area search response; retry later.");
     const rows = parsed.data.data.webSearchForLocation;
+    let verifiedState: z.infer<typeof areaSchema> | null = null;
+    const normalizedName = normalizeCatalogueName(name);
+    const isDirectUsState = (item: z.infer<typeof areaSchema>) =>
+      item.location_type.id === "2" &&
+      isUsStateName(item.name) &&
+      item.parent_location?.name === "United States" &&
+      !item.parent_location.parent_location;
+    const isMatchingUsState = (item: z.infer<typeof areaSchema>) =>
+      isDirectUsState(item) && normalizeCatalogueName(item.name) === normalizedName;
+    if (isUsStateName(name) && !rows.some(isMatchingUsState)) {
+      const sitemapResponse = await this.#fetchFn(sitemapUrl, { redirect: "error" });
+      if (!sitemapResponse.ok || sitemapResponse.redirected)
+        throw new Error(
+          `Kaya destination sitemap request failed (HTTP ${sitemapResponse.status}).`,
+        );
+      const $ = load(await sitemapResponse.text(), { xml: true });
+      const slugs = $("loc")
+        .toArray()
+        .flatMap((node) => {
+          const match = /^https:\/\/kaya-app\.kayaclimb\.com\/location\/(([a-z-]+)-\d+)$/iu.exec(
+            $(node).text().trim(),
+          );
+          const slug = match?.[1];
+          const stateName = match?.[2]?.replaceAll("-", " ");
+          return slug && stateName && normalizeCatalogueName(stateName) === normalizedName
+            ? [slug]
+            : [];
+        });
+      const uniqueSlugs = [...new Set(slugs)];
+      if (uniqueSlugs.length === 1) {
+        const slug = uniqueSlugs[0];
+        if (!slug) throw new Error("Kaya state destination slug was missing.");
+        const detail = await this.#request(stateLocationQuery, { slug });
+        const detailSchema = z.object({
+          data: z.object({ webLocation: areaSchema.nullable() }),
+          errors: z.array(z.unknown()).optional(),
+        });
+        const parsedDetail = detailSchema.safeParse(detail);
+        if (!parsedDetail.success || parsedDetail.data.errors?.length)
+          throwKayaResponseError(detail, "Kaya returned an invalid state destination response.");
+        const found = parsedDetail.data.data.webLocation;
+        if (found && found.slug === slug && isMatchingUsState(found)) verifiedState = found;
+      }
+    }
+    const searchRows = verifiedState ? [verifiedState, ...rows] : rows;
     const areas = new Map<string, CatalogueAreaResult["areas"][number]>();
-    for (const item of rows) {
+    for (const item of searchRows) {
       if (!["2", "3", "4"].includes(item.location_type.id)) continue;
+      if (areas.has(item.id)) continue;
       const coordinates =
         item.latitude != null && item.longitude != null
           ? { latitude: item.latitude, longitude: item.longitude }
@@ -713,12 +763,13 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
         coordinates,
         url: `${origin}/location/${encodeURIComponent(item.slug)}`,
         ancestors: parentNames(item.parent_location),
+        ...(isDirectUsState(item) ? { regionKind: "us-state" as const } : {}),
       });
       if (areas.size === kayaPageSize) break;
     }
     return {
       areas: [...areas.values()],
-      complete: rows.length < kayaPageSize && areas.size === rows.length,
+      complete: !verifiedState && rows.length < kayaPageSize && areas.size === rows.length,
     };
   }
 

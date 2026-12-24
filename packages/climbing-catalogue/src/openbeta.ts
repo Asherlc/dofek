@@ -20,6 +20,7 @@ import {
   normalizeCatalogueName,
 } from "./matching.ts";
 import type { ClimbTick, TickProvider } from "./ticks.ts";
+import { isUsStateName } from "./us-states.ts";
 
 const API = "https://api.openbeta.io";
 const SEARCH = "https://typesense-01.openbeta.io/collections/climbs/documents/search";
@@ -135,6 +136,11 @@ function discoveredArea(area: z.infer<typeof areaSchema>): CatalogueAreaResult["
     coordinates: coordinates(area.metadata),
     url: `https://openbeta.io/area/${area.uuid}`,
     ancestors: area.pathTokens?.slice(0, -1) ?? [],
+    ...(isUsStateName(area.area_name) &&
+    area.pathTokens?.length === 2 &&
+    area.pathTokens[0] === "USA"
+      ? { regionKind: "us-state" as const }
+      : {}),
   };
 }
 

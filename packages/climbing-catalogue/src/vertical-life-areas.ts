@@ -7,6 +7,7 @@ import {
 } from "./contracts.ts";
 import { gpsCoordinatesSchema } from "./geometry.ts";
 import { catalogueAreasAreNearby } from "./matching.ts";
+import { isUsStateName } from "./us-states.ts";
 
 export const origin = "https://www.8a.nu";
 export const slug = z.string().regex(/^[\p{L}\p{N}_+-]+$/u);
@@ -171,6 +172,9 @@ function discoveredArea(
       coordinates: hit.coordinates ?? null,
       url: origin + areaPath(hit.countrySlug, hit.areaSlug),
       ancestors: [hit.countryName],
+      ...(isUsStateName(hit.areaName) && hit.countryName === "United States of America"
+        ? { regionKind: "us-state" as const }
+        : {}),
     };
   return discoveredCrag({
     unifiedId: hit.cragId,

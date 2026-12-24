@@ -161,6 +161,7 @@ function locatedObservation(member: AreaMember, nativeKey: string): LocatedArea 
     owner: "catalogue-search",
     setting: null,
     conflictingSettings: false,
+    ...(member.area.regionKind ? { regionKind: member.area.regionKind } : {}),
   };
 }
 
@@ -176,7 +177,7 @@ function conflictingObservations(left: LocatedArea, right: LocatedArea) {
 
 function groupAreas(
   members: readonly AreaMember[],
-  context: "search" | "children" = "search",
+  context: "search" | "nearby" | "children" = "search",
 ): ClimbingCatalogueArea[] {
   const unique = new Map<string, AreaMember>();
   for (const member of members) {
@@ -620,7 +621,7 @@ export class ClimbingCatalogue {
     const results = await this.#search.searchNearby(latitude, longitude, radiusMeters);
     const issues = areaIssues(results);
     return {
-      areas: groupAreas(areaMembers(results)),
+      areas: groupAreas(areaMembers(results), "nearby"),
       complete:
         results.length > 0 && results.every((result) => result.status === "ok" && result.complete),
       issues,

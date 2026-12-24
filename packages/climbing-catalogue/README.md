@@ -298,6 +298,10 @@ Use the same `search` instance for public discovery. Nearby search accepts
 decimal degrees and a positive radius in metres up to 50,000. It returns areas.
 Select an area before requesting its direct routes.
 
+Area discovery can recover an exact US state destination from KAYA's public [destination sitemap](https://kayaclimb.com/s3_sitemap/destination_sitemap_master_0.xml) when KAYA's name search omits it. The sitemap only supplies a candidate slug; the adapter validates the destination through KAYA's public GraphQL lookup and requires its direct parent to be United States. State-root grouping requires provider evidence of a top-level state destination and an exact state name. It does not change nearby searches, child discovery, or local crag matching. The shared state-name set uses USPS's [official state names](https://pe.usps.com/text/pub28/28apb.htm). KAYA's sitemap and GraphQL responses are public upstream data and can be incomplete or change independently.
+
+Mountain Project returns an empty root-parent sentinel for [California's area](https://www.mountainproject.com/api/v2/areas/105708959); the adapter accepts only `{ id: 0, name: "" }` as absence and rejects other invalid parent IDs.
+
 ```ts
 const nearby = await search.searchNearby(37.73059, -119.619, 1000);
 const sources = await search.searchAreas("Manure Pile Buttress");

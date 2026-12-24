@@ -301,6 +301,22 @@ describe("Vertical-Life area discovery", () => {
     });
   });
 
+  it("marks a direct US state area but never marks a crag as a state", async () => {
+    server.use(
+      http.get(`${api}/collection/v1/web/search`, () =>
+        HttpResponse.json(
+          areaPage([
+            { ...areaHit, areaName: "California", areaSlug: "california" },
+            { ...cragHit, cragName: "California", areaName: null, areaSlug: null },
+          ]),
+        ),
+      ),
+    );
+    const result = await adapter().searchAreas("California");
+    expect(result.areas[0]?.regionKind).toBe("us-state");
+    expect(result.areas[1]?.regionKind).toBeUndefined();
+  });
+
   it("encodes hierarchical area slugs and reports incomplete or empty coverage from totals", async () => {
     const pages = [
       areaPage(
