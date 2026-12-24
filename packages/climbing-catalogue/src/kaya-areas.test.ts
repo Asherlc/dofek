@@ -6,7 +6,7 @@ import { KayaCatalogueAdapter } from "./kaya.ts";
 
 const endpoint = "https://kaya-beta.kayaclimb.com/graphql";
 const server = setupServer();
-beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
+beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
 afterEach(() => server.resetHandlers());
 afterAll(() => server.close());
 
@@ -300,5 +300,115 @@ describe("Kaya catalogue areas", () => {
     const result = await adapter().getAreaRoutes("100", { includeChildren: true });
     expect(result.childAreas?.areas).toHaveLength(25);
     expect(result.childAreas?.complete).toBe(false);
+  });
+});
+
+describe("KAYA public native content", () => {
+  const bodies: unknown[] = [];
+  afterEach(() => {
+    bodies.length = 0;
+  });
+  function respond(body: Record<string, unknown>) {
+    server.use(
+      http.post(endpoint, async ({ request }) => {
+        bodies.push(await request.json());
+        return HttpResponse.json(body);
+      }),
+    );
+  }
+  const base = "https://kaya-app.kayaclimb.com";
+  const target = { scope: "area" as const, id: "4", url: `${base}/location/Rock` };
+  const photo = "https://images.example/cover";
+  const video = "https://video.example/send";
+  it("checks the native slug, link, description and optional cover", async () => {
+    const place = { id: "4", slug: "Rock", name: "Rock", description: "Granite", photo_url: photo };
+    respond({ data: { webLocation: place } });
+    const adapter = new KayaCatalogueAdapter(fetch, async () => null);
+    const result = await adapter.getDetails(target);
+    expect(result).toMatchObject({
+      name: "Rock",
+      url: target.url,
+      sections: [{ text: "Granite" }],
+      photos: [{ url: photo }],
+    });
+    expect(bodies[0]).toMatchObject({ variables: { slug: "Rock" } });
+    respond({ data: { webLocation: { ...place, photo_url: null } } });
+    expect((await adapter.getDetails(target)).photos).toEqual([]);
+  });
+  it("rejects unrelated or malformed source URLs before loading", async () => {
+    respond({});
+    const adapter = new KayaCatalogueAdapter(fetch, async () => null);
+    for (const url of [
+      undefined,
+      "https://other.example/location/Rock",
+      "https://demo@kaya-app.kayaclimb.com/location/Rock",
+      "https://:demo@kaya-app.kayaclimb.com/location/Rock",
+      `${base}/climb/Rock`,
+      `${base}/location/`,
+      `${base}/location/Rock/child`,
+    ]) {
+      await expect(adapter.getDetails({ ...target, url })).rejects.toThrow(
+        "KAYA details need a catalogue URL.",
+      );
+    }
+    for (const id of ["bad4", "4bad"])
+      await expect(adapter.getPosts({ ...target, id }, 1)).rejects.toThrow();
+    expect(bodies).toHaveLength(0);
+  });
+  it("reads public climb details without a grade or description and rejects partial errors", async () => {
+    const record = { webClimb: { id: "4", slug: "Rock", name: "Wall", grade: null } };
+    respond({ data: record });
+    const adapter = new KayaCatalogueAdapter(fetch, async () => null);
+    const selection = { ...target, scope: "climb" as const, url: `${base}/climb/Rock` };
+    expect(await adapter.getDetails(selection)).toMatchObject({
+      url: selection.url,
+      grade: undefined,
+      sections: [],
+    });
+    expect(bodies[0]).toMatchObject({ variables: { slug: "Rock" } });
+    respond({ data: record, errors: [{}] });
+    await expect(adapter.getDetails(selection)).rejects.toThrow();
+  });
+  it("bounds location posts and keeps item and ascent media, captions and text distinct", async () => {
+    const items = [
+      {
+        id: "1",
+        caption: " Top ",
+        ascent: { comment: " Sent ", photo: { photo_url: photo }, video: { video_url: video } },
+      },
+      { id: "2", photo_url: photo, video_url: video },
+      { id: "3", ascent: {} },
+      { id: "4" },
+      { id: "5" },
+    ];
+    const data = {
+      webPostsForLocation: [{ id: "7", items }],
+      webClimbMediaLinksForLocation: [
+        { id: "1", url: video },
+        { id: "2", url: photo },
+      ],
+    };
+    respond({ data });
+    const adapter = new KayaCatalogueAdapter(fetch, async () => null);
+    expect(await adapter.getPosts(target, 4)).toEqual([
+      {
+        postId: "7",
+        sourceUrl: null,
+        caption: "Top",
+        text: "Sent",
+        photoUrl: photo,
+        videoUrl: video,
+      },
+      { postId: "7", sourceUrl: null, caption: null, text: null, photoUrl: photo, videoUrl: video },
+      { postId: "7", sourceUrl: null, caption: null, text: null },
+      { postId: "7", sourceUrl: null, caption: null, text: null },
+    ]);
+    expect(bodies[0]).toMatchObject({
+      variables: { id: "4", count: 4 },
+      query: expect.stringContaining("webPostsForLocation(location_id:"),
+    });
+    expect(await adapter.getMediaLinks(target, 1)).toEqual([{ id: "1", url: video }]);
+    respond({ data, errors: [{}] });
+    await expect(adapter.getPosts(target, 4)).rejects.toThrow();
   });
 });

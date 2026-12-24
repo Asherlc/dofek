@@ -4,8 +4,10 @@ import type { CatalogueAreaContext, CatalogueAreaResult, CatalogueLocation } fro
 import {
   areaNameSchema,
   type CatalogueCandidate,
+  type CatalogueDetails,
   type CatalogueSearchResult,
   type CatalogueSeed,
+  type CatalogueTarget,
   type ClimbingCatalogueAdapter,
   catalogueCandidateSchema,
 } from "./contracts.ts";
@@ -519,6 +521,151 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
     return { candidates, complete: !partial && pending.length === 0 };
   }
 
+  async getDetails(target: CatalogueTarget): Promise<CatalogueDetails> {
+    const source = URL.parse(target.url ?? "");
+    const area = target.scope === "area";
+    const prefix = area ? "/location/" : "/climb/";
+    const segment = source?.pathname.slice(prefix.length);
+    if (
+      !source ||
+      source.origin !== origin ||
+      source.username ||
+      source.password ||
+      !source.pathname.startsWith(prefix) ||
+      !segment ||
+      segment.includes("/")
+    )
+      throw new Error("KAYA details need a catalogue URL.");
+    const slug = decodeURIComponent(segment);
+    const url = origin + prefix + encodeURIComponent(slug);
+    const errors = z.array(z.unknown()).max(0).optional();
+    if (area) {
+      const result = await this.#request(
+        `query LocationDetail($slug:String!){webLocation(slug:$slug){${publicLocationFields} photo_url}}`,
+        { slug },
+      );
+      const place = z
+        .object({
+          errors,
+          data: z.object({
+            webLocation: location.extend({
+              id: z.literal(target.id),
+              slug: z.literal(slug),
+              photo_url: z.httpUrl().nullish(),
+            }),
+          }),
+        })
+        .parse(result).data.webLocation;
+      return {
+        url,
+        name: place.name,
+        sections: catalogueLocation(place, false).context?.sections,
+        photos: place.photo_url ? [{ url: place.photo_url }] : [],
+      };
+    }
+    const result = await this.#request(
+      "query ClimbDetail($slug:String!){webClimb(slug:$slug){id slug name grade{name} description rating}}",
+      { slug },
+    );
+    const climb = z
+      .object({
+        errors,
+        data: z.object({
+          webClimb: z.object({
+            id: z.literal(target.id),
+            slug: z.literal(slug),
+            name: z.string(),
+            grade: climbSchema.shape.grade,
+            description: z.string().nullish(),
+            rating: z.number().nullish(),
+          }),
+        }),
+      })
+      .parse(result).data.webClimb;
+    const text = cataloguePlainText(climb.description);
+    return {
+      url,
+      name: climb.name,
+      grade: climb.grade?.name,
+      rating: climb.rating,
+      sections: text
+        ? [{ text, label: "Description", sourceKey: "description", inheritedFrom: null }]
+        : [],
+    };
+  }
+
+  async #community(
+    target: CatalogueTarget,
+    first: number,
+    kind: "Posts" | "ClimbMediaLinks",
+    fields: string,
+  ) {
+    const area = target.scope === "area";
+    const field = `web${kind}For${area ? "Location" : "Climb"}`;
+    const result = await this.#request(
+      `query Community($id:ID!,$count:Int!){
+      ${field}(${area ? "location_id" : "climb_id"}:$id,count:$count,offset:0){${fields}}
+    }`,
+      {
+        id: z.string().regex(/^\d+$/).parse(target.id),
+        count: z.number().int().min(1).max(50).parse(first),
+      },
+    );
+    return z
+      .object({
+        errors: z.array(z.unknown()).max(0).optional(),
+        data: z.record(z.string(), z.unknown()),
+      })
+      .parse(result).data[field];
+  }
+
+  async getMediaLinks(target: CatalogueTarget, first: number) {
+    const rows = await this.#community(target, first, "ClimbMediaLinks", "id url thumbnail_url");
+    return z
+      .array(z.object({ id: z.string(), url: z.httpUrl(), thumbnail_url: z.httpUrl().nullish() }))
+      .parse(rows)
+      .slice(0, first)
+      .map((link) => ({ id: link.id, url: link.url, thumbnailUrl: link.thumbnail_url }));
+  }
+
+  async getPosts(target: CatalogueTarget, first: number) {
+    const rows = await this.#community(
+      target,
+      first,
+      "Posts",
+      "id items{id climb{slug} caption photo_url video_url ascent{comment photo{photo_url} video{video_url}}}",
+    );
+    const item = z.object({
+      id: z.string(),
+      climb: z.object({ slug: z.string() }).nullish(),
+      caption: z.string().nullish(),
+      photo_url: z.httpUrl().nullish(),
+      video_url: z.httpUrl().nullish(),
+      ascent: z
+        .object({
+          comment: z.string().nullish(),
+          photo: z.object({ photo_url: z.httpUrl() }).nullish(),
+          video: z.object({ video_url: z.httpUrl() }).nullish(),
+        })
+        .nullish(),
+    });
+    return z
+      .array(z.object({ id: z.string(), items: z.array(item) }))
+      .parse(rows)
+      .flatMap((post) =>
+        post.items.map((entry) => ({
+          postId: post.id,
+          sourceUrl: entry.climb?.slug
+            ? `${origin}/post/${encodeURIComponent(entry.climb.slug)}/${encodeURIComponent(post.id)}/${encodeURIComponent(entry.id)}`
+            : null,
+          text: entry.ascent?.comment?.trim() || null,
+          caption: entry.caption?.trim() || null,
+          photoUrl: entry.photo_url ?? entry.ascent?.photo?.photo_url,
+          videoUrl: entry.video_url ?? entry.ascent?.video?.video_url,
+        })),
+      )
+      .slice(0, first);
+  }
   async searchAreas(input: string): Promise<CatalogueAreaResult> {
     const name = areaNameSchema.parse(input);
     const token = await this.#getAccessToken();

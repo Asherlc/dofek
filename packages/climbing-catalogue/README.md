@@ -80,6 +80,78 @@ incomplete data; `complete` records only what their responses establish.
 `ClimbingCatalogueSearch` and the provider adapters remain available for callers
 that need their lower-level source-specific results.
 
+## Optional GraphQL reads
+
+Install the optional peer `graphql@17.1.0` to import
+`@dofek/climbing-catalogue/graphql`. Other entry points do not load GraphQL.
+[GraphQL.js](https://github.com/graphql/graphql-js) runs the
+[read-only schema](src/graphql.ts) in process. Create a fresh root for every
+operation so that credentials, batched requests and results stay scoped to
+one caller. The caller supplies adapters, deadlines and rate limits.
+
+```ts
+import { graphql } from "graphql";
+import { catalogueSchema, createCatalogueRoot } from "@dofek/climbing-catalogue/graphql";
+import { MountainProjectCatalogueAdapter } from "@dofek/climbing-catalogue/mountain-project";
+
+const result = await graphql({
+  schema: catalogueSchema,
+  rootValue: createCatalogueRoot([new MountainProjectCatalogueAdapter(fetch)]),
+  source: `query Guide($id: ID!, $includePhotos: Boolean!) {
+    climb(provider: MOUNTAIN_PROJECT, id: $id) {
+      name grade description protection firstAscent
+      sources { providerId externalId url }
+      photos(first: 1) @include(if: $includePhotos) { url credit }
+    }
+  }`,
+  variableValues: { id: "105833505", includePhotos: true },
+});
+```
+
+Use `searchClimbs`, `searchAreas` or `searchNearby` to discover grouped results.
+Inspect `complete`, `issues` and `sources`. Fields on a group describe its primary
+source. To choose a different source, pass its provider, native ID and URL to
+`area` or `climb`. KAYA detail reads need the URL for its slug, as do 8a.nu
+climbs. KAYA community requests only need an ID. An ID alone echoes the
+selection without proving that a remote record exists.
+
+Search and area climb lists default to 20 items. For direct routes select
+`climbs(first: 10)` and `climbsComplete(first: 10)` with the same limit.
+Media and comment lists default to five items. All `first` arguments accept
+1 through 50. Limits bound returned items. Discovery still uses its existing
+request budgets. Optional detail and community reads run only for selected
+fields. Several fields share one provider response. Distinct nested items
+can each require remote reads. Use small limits for interactive queries.
+
+Check GraphQL `errors` even when `data` is present. Unavailable fields resolve
+to null. An empty collection indicates no matches in the returned sample.
+A provider failure produces a field error and can leave other fields usable.
+Use `sections` to preserve labels, inherited context and publisher credits.
+Keep error causes internal to the calling application. They can include
+provider diagnostics that the serialized GraphQL response omits.
+
+- [Mountain Project](https://www.mountainproject.com/api/v2/routes/105833505)
+  provides text sections, access notes, first ascent and a thumbnail.
+- [KAYA's public operations](https://kaya-app.kayaclimb.com/static/js/main.43b335fd.chunk.js)
+  supply location photos, climb media links and bounded posts. Comments expose
+  public ascent text and post captions separately. Climb photos come from
+  the selected post sample. Media links can point to external video pages.
+- [OpenBeta media](https://github.com/OpenBeta/openbeta-graphql/blob/develop/src/graphql/schema/Media.gql)
+  keeps tagged targets for photos shown in an area gallery. Relative paths use
+  the [production media host](https://openbeta.io/climb/9e9f275c-859b-5612-aa78-4fb21dad6d8f).
+  [Photo licenses vary](https://docs.openbeta.io/how-to-contribute/contributing-data/photos/).
+- [8a.nu crags](https://vlcapi.vertical-life.info/outdoor/v1/web/crags/sportclimbing/lebanon/beit-mery)
+  may provide an image. A [route gallery count](https://vlcapi.vertical-life.info/outdoor/v1/web/crags/sportclimbing/lebanon/beit-mery/sectors/sector-6/routes/friendly-fire)
+  does not supply the gallery.
+- With authorized [theCrag API access](https://www.thecrag.com/article/API),
+  the [reader](src/thecrag.ts) uses `show=info,topo` for labeled text and topo
+  metadata. [DataLoader](https://github.com/graphql/dataloader) batches concurrent
+  node reads in groups of up to 50. Keep `publisherId`, `copyrightId`, `credit`
+  and `inheritedFrom` with the text. Confirm permission before storing or
+  redistributing content. Ambiguous IDs fail independently. Invalid optional
+  entries are omitted with their text and credits, so sections and topos may
+  be partial. Photo counts and topo IDs do not imply image access.
+
 ## Search
 
 ```ts

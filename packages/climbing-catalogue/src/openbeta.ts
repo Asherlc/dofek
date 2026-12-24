@@ -3,9 +3,11 @@ import { cataloguePlainText } from "./area-context.ts";
 import type {
   CatalogueAreaResult,
   CatalogueCandidate,
+  CatalogueDetails,
   CatalogueLocation,
   CatalogueSearchResult,
   CatalogueSeed,
+  CatalogueTarget,
   ClimbingCatalogueAdapter,
 } from "./contracts.ts";
 import { areaNameSchema, nearbySchema } from "./contracts.ts";
@@ -369,6 +371,93 @@ export class OpenBetaCatalogueAdapter implements ClimbingCatalogueAdapter {
     });
   }
 
+  async getDetails({ scope, id }: CatalogueTarget): Promise<CatalogueDetails> {
+    uuid.parse(id);
+    const url = `https://openbeta.io/${scope}/${id}`;
+    if (scope === "area") {
+      const area = await this.#area(id, new Map());
+      return { url, name: area.area_name, sections: contextLocation(area).context?.sections };
+    }
+    const body = await this.#graph(
+      `query Detail($uuid:ID!){climb(uuid:$uuid){
+      ${climbFields} parent {uuid area_name metadata{lat lng mp_id}} fa content{description location protection}
+    }}`,
+      { uuid: id },
+    );
+    const {
+      data: { climb },
+    } = z
+      .object({
+        errors: z.array(z.unknown()).max(0).optional(),
+        data: z.object({
+          climb: climbSchema.extend({
+            fa: z.string().nullish(),
+            content: z.object({
+              description: z.string().nullish(),
+              location: z.string().nullish(),
+              protection: z.string().nullish(),
+            }),
+          }),
+        }),
+      })
+      .parse(body);
+    if (climb.uuid !== id) throw new Error("Unexpected OpenBeta climb.");
+    return {
+      url,
+      name: climb.name,
+      grade: candidate(climb).grade,
+      firstAscent: climb.fa,
+      sections: Object.entries(climb.content).flatMap(([key, value]) => {
+        const text = cataloguePlainText(value);
+        return text ? [{ label: key, sourceKey: `content.${key}`, text, inheritedFrom: null }] : [];
+      }),
+    };
+  }
+
+  async getPhotos(target: CatalogueTarget, first: number) {
+    const field = target.scope === "area" ? "area" : "climb";
+    const response = await this.#graph(
+      `query Photos($uuid:ID!,$first:Int!){
+      ${field}(uuid:$uuid){uuid mediaPagination(input:{first:$first}){mediaConnection{edges{node{
+        id mediaUrl username entityTags{targetId type}
+      }}}}}
+    }`,
+      { uuid: uuid.parse(target.id), first: z.number().int().min(1).max(50).parse(first) },
+    );
+    const node = z.object({
+      id: z.string(),
+      mediaUrl: z.string().min(1),
+      username: z.string().nullish(),
+      entityTags: z
+        .array(z.object({ targetId: z.string(), type: z.union([z.literal(0), z.literal(1)]) }))
+        .nullish(),
+    });
+    const resource = z.object({
+      uuid: z.literal(target.id),
+      mediaPagination: z.object({
+        mediaConnection: z.object({ edges: z.array(z.object({ node })) }),
+      }),
+    });
+    const result = z
+      .object({
+        errors: z.array(z.unknown()).max(0).optional(),
+        data: z.object({ area: resource.optional(), climb: resource.optional() }),
+      })
+      .parse(response).data[field];
+    if (!result) throw new Error("Missing OpenBeta media.");
+    return result.mediaPagination.mediaConnection.edges.slice(0, first).map(({ node: photo }) => {
+      const url = z.httpUrl().parse(new URL(photo.mediaUrl, "https://media.openbeta.io").href);
+      return {
+        id: photo.id,
+        url,
+        credit: photo.username,
+        targets: photo.entityTags?.map((tag) => ({
+          id: tag.targetId,
+          type: tag.type === 0 ? "climb" : "area",
+        })),
+      };
+    });
+  }
   async searchAreas(name: string): Promise<CatalogueAreaResult> {
     const page = z
       .object({

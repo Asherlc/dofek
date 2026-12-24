@@ -122,7 +122,7 @@ export type ClimbingCatalogueTickResult = {
 type AreaMember = ClimbingCatalogueAreaSource;
 type ClimbMember = ClimbingCatalogueClimbSource;
 
-function attribution(providerId: CatalogueProviderId, externalId: string, url: string) {
+export function attribution(providerId: CatalogueProviderId, externalId: string, url: string) {
   return { sourceLabel: providerLabels[providerId], providerId, externalId, url };
 }
 

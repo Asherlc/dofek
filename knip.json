@@ -219,6 +219,7 @@
       ]
     },
     "packages/climbing-catalogue": {
+      "entry": ["src/graphql.ts!"],
       "project": [
         "**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}!",
         "!src/fixtures/**!"

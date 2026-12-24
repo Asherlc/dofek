@@ -1,11 +1,14 @@
 import { load } from "cheerio";
 import { CookieJar } from "tough-cookie";
 import { z } from "zod";
+import { cataloguePlainText } from "./area-context.ts";
 import {
   type CatalogueAreaResult,
   type CatalogueCandidate,
+  type CatalogueDetails,
   type CatalogueSearchResult,
   type CatalogueSeed,
+  type CatalogueTarget,
   type ClimbingCatalogueAdapter,
   catalogueCandidateSchema,
   nearbySchema,
@@ -249,6 +252,101 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
     }
   }
 
+  async getDetailsBatch(
+    targets: readonly CatalogueTarget[],
+  ): Promise<(CatalogueDetails | Error)[]> {
+    const ids = [
+      ...new Set(
+        targets.map((target) => target.id).filter((id) => identifier.safeParse(id).success),
+      ),
+    ];
+    if (ids.length === 0 || ids.length > 50)
+      return targets.map(() => new TheCragCatalogueError("invalid_response"));
+    const url = new URL(
+      ids.length === 1 ? `/api/node/id/${ids[0]}` : "/api/node/ids",
+      this.#origin,
+    );
+    if (ids.length > 1) url.searchParams.set("id", ids.join(","));
+    url.searchParams.set("show", "info,topo");
+    url.searchParams.set("markupType", "html");
+    const creditId = z.union([z.number(), z.string()]).transform(String).nullish();
+    const record = z.object({
+      type: z.enum(["area", "route"]),
+      name: z.string().min(1),
+      grade: z.string().nullish().catch(null),
+      stars: z.number().nullish().catch(null),
+      numberPhotos: z.number().int().nonnegative().nullish().catch(null),
+      topos: z
+        .array(
+          z
+            .object({ id: identifier, width: z.number().int(), height: z.number().int() })
+            .nullable()
+            .catch(null),
+        )
+        .optional()
+        .catch(undefined),
+      beta: z
+        .array(
+          z
+            .object({
+              name: z.string(),
+              markupHTML: z.string(),
+              inheritedFrom: z.object({ id: identifier }).nullish(),
+              publisherID: creditId,
+              copyrightID: creditId,
+              attribute: z
+                .object({ publication: z.object({ name: z.string() }).nullish() })
+                .nullish(),
+            })
+            .nullable()
+            .catch(null),
+        )
+        .optional()
+        .catch(undefined),
+    });
+    const { data: payload } = z.object({ data: z.unknown() }).parse(await this.#get(url));
+    const identity = z.object({ id: identifier });
+    const rows = new Map<string, unknown>();
+    for (const value of ids.length === 1 ? [payload] : z.array(z.unknown()).parse(payload)) {
+      const claim = identity.safeParse(value);
+      if (!claim.success) continue;
+      const { id } = claim.data;
+      // Any second claim makes the identity ambiguous, even if its contents are invalid.
+      rows.set(id, rows.has(id) ? null : value);
+    }
+    return targets.map(({ id, scope }) => {
+      const area = scope === "area";
+      const parsed = record.safeParse(rows.get(id));
+      if (!parsed.success || parsed.data.type !== (area ? "area" : "route"))
+        return new TheCragCatalogueError("invalid_response");
+      const data = parsed.data;
+      return {
+        name: data.name,
+        grade: data.grade,
+        rating: data.stars,
+        photoCount: data.numberPhotos,
+        topos: data.topos?.filter((topo) => topo !== null),
+        url: `https://www.thecrag.com/${area ? "en/climbing/world/area" : "route"}/${id}`,
+        sections: data.beta?.flatMap((entry, index) => {
+          if (!entry) return [];
+          const text = cataloguePlainText(entry.markupHTML);
+          return text
+            ? [
+                {
+                  sourceKey: `beta.${index}`,
+                  label: entry.name,
+                  text,
+                  inheritedFrom: entry.inheritedFrom?.id ?? null,
+                  publisherId: entry.publisherID,
+                  copyrightId: entry.copyrightID,
+                  credit: entry.attribute?.publication?.name,
+                },
+              ]
+            : [];
+        }),
+      };
+    });
+  }
   async #route(id: string): Promise<CatalogueCandidate> {
     const url = new URL(`/api/node/id/${encodeURIComponent(id)}`, this.#origin);
     url.searchParams.set("show", "ancestors");

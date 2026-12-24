@@ -4,9 +4,11 @@ import {
   areaNameSchema,
   type CatalogueAreaResult,
   type CatalogueCandidate,
+  type CatalogueDetails,
   type CatalogueLocation,
   type CatalogueSearchResult,
   type CatalogueSeed,
+  type CatalogueTarget,
   type ClimbingCatalogueAdapter,
   catalogueCandidateSchema,
 } from "./contracts.ts";
@@ -111,7 +113,9 @@ function confirmedChildAreas(
   if (expectedCount !== undefined) return rowCount === expectedCount;
   return isLeaf;
 }
-function areaLocation(area: z.infer<typeof areaSchema>): CatalogueLocation {
+function mountainProjectSections(
+  area: Pick<z.infer<typeof areaSchema>, "sections" | "access_notes">,
+) {
   const sections: NonNullable<CatalogueLocation["context"]>["sections"] = [];
   for (const key of ["sections", "access_notes"] as const) {
     area[key].forEach((section, index) => {
@@ -125,6 +129,9 @@ function areaLocation(area: z.infer<typeof areaSchema>): CatalogueLocation {
         });
     });
   }
+  return sections;
+}
+function areaLocation(area: z.infer<typeof areaSchema>): CatalogueLocation {
   return {
     externalId: String(area.id),
     name: area.title,
@@ -133,7 +140,7 @@ function areaLocation(area: z.infer<typeof areaSchema>): CatalogueLocation {
     context: {
       url: `${origin}/area/${area.id}`,
       type: null,
-      sections,
+      sections: mountainProjectSections(area),
       tags: [],
       statistics: Object.entries(area.route_type_counts).map(([key, value]) => ({
         sourceKey: `route_type_counts.${key}`,
@@ -202,6 +209,29 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
     });
   }
 
+  async getDetails({ scope, id }: CatalogueTarget): Promise<CatalogueDetails> {
+    if (!/^[1-9]\d*$/.test(id)) throw new Error("Invalid Mountain Project ID.");
+    const resource = scope === "area" ? "areas" : "routes";
+    const record = areaSchema
+      .pick({ id: true, title: true, sections: true, access_notes: true })
+      .extend({
+        difficulty: z.string().nullish(),
+        thumbnail: z.httpUrl().nullish(),
+        first_ascent: z.string().nullish(),
+        rating: z.number().nullish(),
+      })
+      .parse(await this.#request(`${origin}/api/v2/${resource}/${id}`));
+    if (String(record.id) !== id) throw new Error("Unexpected Mountain Project detail identity.");
+    return {
+      name: record.title,
+      url: `${origin}/${scope === "area" ? "area" : "route"}/${id}`,
+      grade: record.difficulty,
+      sections: mountainProjectSections(record),
+      firstAscent: record.first_ascent,
+      rating: record.rating,
+      photos: record.thumbnail ? [{ url: record.thumbnail }] : [],
+    };
+  }
   async #area(id: string): Promise<z.infer<typeof areaSchema>> {
     const area = areaSchema.safeParse(await this.#request(`${origin}/api/v2/areas/${id}`));
     if (!area.success || String(area.data.id) !== id)

@@ -840,3 +840,67 @@ describe("VerticalLifeTicks", () => {
     await expect(provider().post({ ...tick, climbId: "36615" })).rejects.toThrow("HTTP 403");
   });
 });
+
+describe("Vertical-Life native details", () => {
+  const url = `https://www.8a.nu${path}`;
+  const area = { unifiedId: 4, areaName: "Valley", areaSlug: "valley", countrySlug: "us" };
+  const areaId = "area:4:us:valley";
+  const cragId = "crag:5766:1:united-states:camp-4";
+  const route = { ...row, unifiedId: 36615, averageRating: 4, galleryImagesAmount: 6 };
+  const server = setupServer();
+  beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
+  afterEach(() => server.resetHandlers());
+  afterAll(() => server.close());
+  function read(data: Record<string, unknown>) {
+    server.use(http.get("https://vlcapi.vertical-life.info/*", () => HttpResponse.json(data)));
+    return new VerticalLifeCatalogueAdapter(fetch);
+  }
+  it("keeps ratings and gallery counts on the selected route", async () => {
+    const adapter = read({ zlaggable: route });
+    await expect(adapter.getDetails({ scope: "climb", id: "36615", url })).resolves.toEqual({
+      name: row.zlaggableName,
+      url,
+      grade: row.difficulty,
+      photoCount: 6,
+      rating: 4,
+    });
+    await expect(adapter.getDetails({ scope: "climb", id: "1", url })).rejects.toThrow("route");
+    await expect(adapter.getDetails({ scope: "climb", id: "1" })).rejects.toThrow("URL");
+  });
+  it("distinguishes an empty area gallery from a crag cover", async () => {
+    const image = "https://images.example/wall";
+    await expect(read({ area }).getDetails({ scope: "area", id: areaId })).resolves.toMatchObject({
+      name: "Valley",
+      url: "https://www.8a.nu/areas/us/valley",
+      photos: [],
+    });
+    for (const cover of [image, null]) {
+      const result = await read(crag({ image: cover })).getDetails({ scope: "area", id: cragId });
+      expect(result).toMatchObject({
+        name: "Camp 4",
+        url: "https://www.8a.nu/crags/bouldering/united-states/camp-4",
+        photos: cover ? [{ url: image }] : [],
+        rating: 3.91,
+        sections: [{ text: "Granite boulders" }, { text: "Use marked trails." }],
+      });
+    }
+  });
+  it("checks every identity component before returning area or crag content", async () => {
+    for (const mismatch of [{ unifiedId: 2 }, { countrySlug: "other" }, { areaSlug: "other" }])
+      await expect(
+        read({ area: { ...area, ...mismatch } }).getDetails({ scope: "area", id: areaId }),
+      ).rejects.toThrow("Unexpected Vertical-Life area");
+    for (const mismatch of [
+      { unifiedId: 2 },
+      { countrySlug: "other" },
+      { cragSlug: "other" },
+      { category: 0 },
+    ])
+      await expect(read(crag(mismatch)).getDetails({ scope: "area", id: cragId })).rejects.toThrow(
+        "Unexpected Vertical-Life crag",
+      );
+    await expect(read({}).getDetails({ scope: "area", id: "bad" })).rejects.toThrow(
+      "Invalid Vertical-Life crag",
+    );
+  });
+});
