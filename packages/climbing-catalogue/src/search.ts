@@ -143,7 +143,7 @@ export class ClimbingCatalogueSearch {
   async getAreaRoutes(
     adapterOrProviderId: string,
     areaId: string,
-    options?: { includeChildren?: boolean },
+    options?: { includeChildren?: boolean; expectedChildAreasCount?: number },
   ): Promise<
     | DiscoveryResult<CatalogueSearchResult>
     | { adapterId: string; providerId: null; status: "failed"; error: Error }

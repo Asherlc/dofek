@@ -931,11 +931,20 @@ describe("ClimbingCatalogue", () => {
       throw new Error("facet routes failed");
     });
     const catalogue = new ClimbingCatalogue({
-      adapters: [readCrag(web), readCrag(api, { getAreaRoutes: failed })],
+      adapters: [
+        readCrag(web, { searchAreas: searchAreas({ ...crag, childAreasCount: 4 }) }),
+        readCrag(api, {
+          searchAreas: searchAreas({ ...crag, childAreasCount: 0 }),
+          getAreaRoutes: failed,
+        }),
+      ],
     });
     const areas = await catalogue.searchAreas(crag.name);
     const routes = await catalogue.getAreaRoutes(required(areas.areas[0]));
-    expect(failed).toHaveBeenCalledWith("42", { includeChildren: true });
+    expect(failed).toHaveBeenCalledWith("42", {
+      includeChildren: true,
+      expectedChildAreasCount: 0,
+    });
     expect(routes.climbs).toMatchObject([{ climb: { providerId: "thecrag", externalId: "99" } }]);
     expect(routes.issues).toMatchObject([{ adapterId: api, status: "failed" }]);
   });

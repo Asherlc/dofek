@@ -635,6 +635,9 @@ export class ClimbingCatalogue {
             );
           const result = await this.#search.getAreaRoutes(lookupId, source.area.externalId, {
             includeChildren: true,
+            ...(source.area.childAreasCount !== undefined
+              ? { expectedChildAreasCount: source.area.childAreasCount }
+              : {}),
           });
           return result.providerId === null
             ? { ...result, providerId: source.attribution.providerId }
