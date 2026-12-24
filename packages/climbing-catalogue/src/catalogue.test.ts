@@ -793,12 +793,14 @@ describe("ClimbingCatalogue", () => {
     expect(followed.issues).toEqual([
       {
         sourceLabel: "OpenBeta",
+        adapterId: "openbeta",
         providerId: "openbeta",
         status: "incomplete",
         message: "The provider did not confirm a complete child-area list.",
       },
       {
         sourceLabel: "Mountain Project",
+        adapterId: "mountain-project",
         providerId: "mountain-project",
         status: "failed",
         message: "Provider lookup failed.",

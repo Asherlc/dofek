@@ -941,9 +941,14 @@ describe("area discovery", () => {
       { providerId: "kaya", search },
     ]);
     expect(await catalogue.searchAreas("Rock")).toEqual([
-      { providerId: "openbeta", status: "ok", areas: [], complete: false },
-      { providerId: "mountain-project", status: "failed", error: expect.any(Error) },
-      { providerId: "kaya", status: "unsupported" },
+      { adapterId: "openbeta", providerId: "openbeta", status: "ok", areas: [], complete: false },
+      {
+        adapterId: "mountain-project",
+        providerId: "mountain-project",
+        status: "failed",
+        error: expect.any(Error),
+      },
+      { adapterId: "kaya", providerId: "kaya", status: "unsupported" },
     ]);
     expect(await catalogue.searchNearby(0, 0, 100)).toMatchObject([
       { status: "unsupported" },
@@ -951,6 +956,7 @@ describe("area discovery", () => {
       { status: "unsupported" },
     ]);
     expect(await catalogue.getAreaRoutes("thecrag", "42")).toEqual({
+      adapterId: "thecrag",
       providerId: "thecrag",
       status: "unsupported",
     });

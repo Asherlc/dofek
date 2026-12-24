@@ -95,6 +95,7 @@ export class TheCragCatalogueError extends Error {
 
 /** Route discovery through theCrag JSON endpoints. */
 export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
+  readonly adapterId: string = "thecrag-web";
   readonly providerId = "thecrag" as const;
   protected readonly credentials: "same-origin" | "omit" = "same-origin";
   readonly #request: typeof fetch;
@@ -359,6 +360,7 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
 
 /** theCrag lookup using caller-authorized application API access. */
 export class TheCragApiCatalogueAdapter extends TheCragCatalogueAdapter {
+  override readonly adapterId = "thecrag-api";
   protected override readonly credentials = "omit";
 
   protected override lookupUrl(name: string, origin: string): URL | null {

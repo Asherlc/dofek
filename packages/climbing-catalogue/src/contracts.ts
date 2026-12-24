@@ -111,6 +111,7 @@ export const catalogueCandidateSchema = z
 export const catalogueSourceResultSchema = z
   .strictObject({
     providerId: catalogueProviderSchema,
+    adapterId: z.string().min(1).optional(),
     searchComplete: z.boolean(),
     searchArea: catalogueLocationSchema.optional(),
     matches: z.array(
@@ -184,8 +185,15 @@ export interface ClimbingCatalogueAdapter {
     options?: { includeChildren?: boolean },
   ): Promise<CatalogueSearchResult>;
   readonly providerId: CatalogueProviderId;
+  readonly adapterId?: string;
   search(
     seed: CatalogueSeed,
     recordedLocations?: CatalogueSeed["locations"],
   ): Promise<CatalogueSearchResult>;
+}
+
+export function catalogueAdapterId(
+  adapter: Pick<ClimbingCatalogueAdapter, "adapterId" | "providerId">,
+): string {
+  return adapter.adapterId ?? adapter.providerId;
 }
