@@ -45,7 +45,7 @@ export function isRetryableCatalogueSearchError(error: unknown): boolean {
 export function catalogueSeedCacheKey(seed: CatalogueSeed): string {
   const { logEntryId: _logEntryId, ...source } = catalogueSeedSchema.parse(seed);
   const fingerprint = createHash("sha256").update(JSON.stringify(source)).digest("hex");
-  return `${seed.userId}:climbing.catalogueContext:v6:${fingerprint}`;
+  return `${seed.userId}:climbing.catalogueContext:v7:${fingerprint}`;
 }
 
 /** Disposable source context. It never writes facts, matches, or winners to the database. */
@@ -123,8 +123,11 @@ export class ClimbingCatalogueService {
     }
     const previous = await this.read(seed);
     const partialSources = error instanceof CatalogueSearchError ? error.sources : [];
-    const sourcesByProvider = new Map(
-      [...previous.sources, ...partialSources].map((source) => [source.providerId, source]),
+    const sourcesByAdapter = new Map(
+      [...previous.sources, ...partialSources].map((source) => [
+        source.adapterId ?? source.providerId,
+        source,
+      ]),
     );
     const expiresAt =
       partialSources.length === 0 && previous.fetchedAt && previous.expiresAt
@@ -134,7 +137,7 @@ export class ClimbingCatalogueService {
       catalogueSeedCacheKey(seed),
       {
         ...previous,
-        sources: [...sourcesByProvider.values()],
+        sources: [...sourcesByAdapter.values()],
         ...(partialSources.length > 0 ? { fetchedAt: new Date().toISOString() } : {}),
         status: "error",
         expiresAt,

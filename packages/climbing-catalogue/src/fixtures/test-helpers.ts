@@ -4,8 +4,8 @@ import type {
   CatalogueProviderId,
   CatalogueSeed,
   ClimbingCatalogueAdapter,
-} from "./contracts.ts";
-import type { TickProvider } from "./ticks.ts";
+} from "../contracts.ts";
+import type { TickProvider } from "../ticks.ts";
 
 export const openBetaId = "00000000-0000-4000-8000-000000000021";
 export const mountainProjectId = "105734660";
@@ -324,3 +324,41 @@ export const kayaShortAreaPages = [
     complete: false,
   },
 ];
+
+const pin = (latitude: number) => ({ latitude, longitude: -122 });
+const nativeArea = area("thecrag", "42", "Test Area", ["Parent"], pin(37));
+const otherArea = area("openbeta", openBetaId, "Test Area", ["Parent"], pin(36.9992));
+export const conflictingAreas = [
+  [nativeArea, { ...nativeArea, coordinates: pin(37.01) }, otherArea],
+  [nativeArea, { ...nativeArea, coordinates: pin(36.9984) }, otherArea],
+  [nativeArea, { ...nativeArea, name: "Other Area" }, otherArea],
+  [nativeArea, { ...nativeArea, coordinates: pin(37.0008) }, otherArea],
+  [
+    { ...nativeArea, coordinates: null },
+    { ...nativeArea, coordinates: null, ancestors: ["Other"] },
+    { ...otherArea, coordinates: null },
+  ],
+] satisfies [typeof nativeArea, typeof nativeArea, typeof otherArea][];
+
+export const crag = area("thecrag", "42", "Test Area", ["World"], {
+  latitude: 37.89,
+  longitude: -122.26,
+});
+export const searchAreas =
+  (found = crag) =>
+  async () => ({ areas: [found], complete: true });
+export const routesFor = (candidate: ReturnType<typeof climb>) => async (externalId: string) => ({
+  candidates: [candidate],
+  complete: true,
+  searchArea: { externalId, name: crag.name, scope: "area" as const, coordinates: null },
+  childAreas: { areas: [], complete: true },
+});
+export const shared = climb("thecrag", "99", "Shared Route");
+export const readCrag = (adapterId: string, methods: Partial<ClimbingCatalogueAdapter> = {}) =>
+  adapter("thecrag", {
+    adapterId,
+    searchAreas: searchAreas(),
+    search: async () => ({ candidates: [shared], complete: true }),
+    getAreaRoutes: routesFor(shared),
+    ...methods,
+  });

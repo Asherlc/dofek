@@ -208,7 +208,7 @@ The [owned-log repository](../packages/server/src/repositories/climbing-catalogu
 checks current visibility and the caller's access window before every cache
 read or refresh. Strengths also loads authorized seeds in bulk and queues missing
 context through the existing worker; requests read cached evidence rather than
-performing provider HTTP reads. v6 cache keys include the user and source facts,
+performing provider HTTP reads. v7 cache keys include the user and source facts,
 excluding the occurrence log ID, so repeated logs share matching source context.
 Clearing the cache removes disposable evidence and leaves recorded facts intact.
 See the [bulk seed query](../src/db/climbing-catalogue-seed.ts),

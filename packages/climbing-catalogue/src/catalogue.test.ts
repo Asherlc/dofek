@@ -1,5 +1,6 @@
 import { ClimbingCatalogue } from "@dofek/climbing-catalogue/catalogue";
 import { describe, expect, it, vi } from "vitest";
+import type { ClimbingCatalogueAdapter } from "./contracts.ts";
 import { boyScout, separateAreasCases } from "./fixtures/boy-scout.ts";
 import {
   adapter,
@@ -7,13 +8,19 @@ import {
   attemptTick,
   callerTick,
   climb,
+  conflictingAreas,
+  crag,
   logbook,
   mountainProjectId,
   openBetaId,
+  readCrag,
   redpointTick,
   required,
+  routesFor,
+  searchAreas,
+  shared,
   wallLocation,
-} from "./test-helpers.ts";
+} from "./fixtures/test-helpers.ts";
 import type { ClimbTick } from "./ticks.ts";
 
 describe("ClimbingCatalogue", () => {
@@ -861,129 +868,122 @@ describe("ClimbingCatalogue", () => {
     ]);
   });
 
-  it("registers both theCrag adapters and keeps lookup issues distinguishable", async () => {
-    const theCragArea = area("thecrag", "42", "Test Area", ["World"]);
-    const webClimb = climb("thecrag", "99", "Web Route");
-    const apiClimb = climb("thecrag", "100", "API Route");
-    const web = {
-      adapterId: "thecrag-web",
-      ...adapter("thecrag", {
-        searchAreas: async () => ({ areas: [theCragArea], complete: false }),
-        search: async () => ({ candidates: [webClimb], complete: false }),
-        getAreaRoutes: async (id) => ({
-          candidates: [webClimb],
-          complete: false,
-          searchArea: { externalId: id, name: theCragArea.name, scope: "area", coordinates: null },
-          childAreas: { areas: [], complete: false },
-        }),
-      }),
-    };
-    const api = {
-      adapterId: "thecrag-api",
-      ...adapter("thecrag", {
-        searchAreas: async () => {
-          throw new Error("application key rejected");
-        },
-        search: async () => ({ candidates: [apiClimb], complete: false }),
-        getAreaRoutes: async () => {
-          throw new Error("facet routes failed");
-        },
-      }),
-    };
-    const catalogue = new ClimbingCatalogue({ adapters: [web, api] });
-    const areas = await catalogue.searchAreas("Test Area");
-    expect(areas.areas).toHaveLength(1);
-    expect(areas.areas[0]?.attribution).toMatchObject({
-      sourceLabel: "theCrag",
-      providerId: "thecrag",
-      externalId: "42",
-    });
-    expect(areas.areas[0]?.sources.map((source) => source.adapterId)).toEqual(["thecrag-web"]);
-    expect(areas.issues).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          adapterId: "thecrag-web",
-          providerId: "thecrag",
-          status: "incomplete",
-        }),
-        expect.objectContaining({
-          adapterId: "thecrag-api",
-          providerId: "thecrag",
-          status: "failed",
-        }),
-      ]),
-    );
+  const web = "thecrag-web";
+  const api = "thecrag-api";
 
-    const climbs = await catalogue.searchClimbs("Route");
-    expect(climbs.climbs.map((item) => item.climb.externalId).sort()).toEqual(["100", "99"]);
-    expect(climbs.climbs.every((item) => item.attribution.providerId === "thecrag")).toBe(true);
-    expect(climbs.issues).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ adapterId: "thecrag-web", status: "incomplete" }),
-        expect.objectContaining({ adapterId: "thecrag-api", status: "incomplete" }),
-      ]),
-    );
-
-    const routes = await catalogue.getAreaRoutes(required(areas.areas[0]));
-    expect(routes.climbs.map((item) => item.climb.externalId)).toEqual(["99"]);
-    expect(routes.issues).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ adapterId: "thecrag-web", status: "incomplete" }),
-      ]),
-    );
-  });
-
-  it("queries both theCrag adapters when a grouped area retains both sources", async () => {
-    const theCragArea = area("thecrag", "42", "Test Area", ["World"]);
-    const calls: string[] = [];
+  it("keeps theCrag lookup issues distinguishable", async () => {
     const catalogue = new ClimbingCatalogue({
       adapters: [
-        {
-          adapterId: "thecrag-web",
-          ...adapter("thecrag", {
-            searchAreas: async () => ({ areas: [theCragArea], complete: true }),
-            getAreaRoutes: async (id) => {
-              calls.push(`web:${id}`);
-              return {
-                candidates: [climb("thecrag", "99", "Shared Route")],
-                complete: true,
-                searchArea: {
-                  externalId: id,
-                  name: theCragArea.name,
-                  scope: "area",
-                  coordinates: null,
-                },
-                childAreas: { areas: [], complete: true },
-              };
-            },
+        readCrag(web, {
+          searchAreas: async () => ({ areas: [crag], complete: false }),
+          search: async () => ({ candidates: [shared], complete: false }),
+          getAreaRoutes: async (id) => ({ ...(await routesFor(shared)(id)), complete: false }),
+        }),
+        readCrag(api, {
+          searchAreas: async () => {
+            throw new Error("application key rejected");
+          },
+          search: async () => ({
+            candidates: [climb("thecrag", "100", "API Route")],
+            complete: false,
           }),
-        },
-        {
-          adapterId: "thecrag-api",
-          ...adapter("thecrag", {
-            searchAreas: async () => ({ areas: [theCragArea], complete: true }),
-            getAreaRoutes: async (id) => {
-              calls.push(`api:${id}`);
-              throw new Error("facet routes failed");
-            },
-          }),
-        },
+        }),
       ],
     });
-    const areas = await catalogue.searchAreas("Test Area");
-    expect(areas.areas).toHaveLength(1);
-    expect(areas.areas[0]?.sources.map((source) => source.adapterId)).toEqual([
-      "thecrag-web",
-      "thecrag-api",
+    const areas = await catalogue.searchAreas(crag.name);
+    expect(areas.areas).toMatchObject([
+      {
+        attribution: { providerId: "thecrag", externalId: "42", sourceLabel: "theCrag" },
+        sources: [{ adapterId: web }],
+      },
+    ]);
+    expect(areas.issues).toMatchObject([
+      { adapterId: web, status: "incomplete" },
+      { adapterId: api, status: "failed" },
+    ]);
+    const climbs = await catalogue.searchClimbs("Route");
+    expect(climbs.climbs.map((item) => item.climb.externalId).sort()).toEqual(["100", "99"]);
+    expect(climbs.issues).toMatchObject([
+      { adapterId: web, status: "incomplete" },
+      { adapterId: api, status: "incomplete" },
     ]);
     const routes = await catalogue.getAreaRoutes(required(areas.areas[0]));
-    expect(calls).toEqual(["web:42", "api:42"]);
-    expect(routes.climbs).toHaveLength(1);
-    expect(routes.climbs[0]?.climb.providerId).toBe("thecrag");
-    expect(routes.issues).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ adapterId: "thecrag-api", status: "failed" }),
-      ]),
-    );
+    expect(routes.climbs.map((item) => item.climb.externalId)).toEqual(["99"]);
+    expect(routes.issues).toMatchObject([{ adapterId: web, status: "incomplete" }]);
   });
+
+  it("preserves both adapter observations for one native climb and one tick target", async () => {
+    const catalogue = new ClimbingCatalogue({ adapters: [readCrag(web), readCrag(api)] });
+    const areas = await catalogue.searchAreas(crag.name);
+    expect(areas.areas).toMatchObject([{ sources: [{ adapterId: web }, { adapterId: api }] }]);
+    for (const result of [
+      await catalogue.searchClimbs("Shared Route"),
+      await catalogue.getAreaRoutes(required(areas.areas[0])),
+    ]) {
+      expect(result.climbs).toMatchObject([
+        { sources: [{ adapterId: web }, { adapterId: api }], verifiedIds: { thecrag: "99" } },
+      ]);
+    }
+  });
+
+  it("retains web routes on an API failure for the same area", async () => {
+    const failed = vi.fn(async () => {
+      throw new Error("facet routes failed");
+    });
+    const catalogue = new ClimbingCatalogue({
+      adapters: [readCrag(web), readCrag(api, { getAreaRoutes: failed })],
+    });
+    const areas = await catalogue.searchAreas(crag.name);
+    const routes = await catalogue.getAreaRoutes(required(areas.areas[0]));
+    expect(failed).toHaveBeenCalledWith("42", { includeChildren: true });
+    expect(routes.climbs).toMatchObject([{ climb: { providerId: "thecrag", externalId: "99" } }]);
+    expect(routes.issues).toMatchObject([{ adapterId: api, status: "failed" }]);
+  });
+
+  it.each([web, api])("checks every native observation when %s is first", async (first) => {
+    for (const [left, right, other] of conflictingAreas) {
+      const sources = [
+        readCrag(web, { searchAreas: searchAreas(left) }),
+        readCrag(api, { searchAreas: searchAreas(right) }),
+      ];
+      if (first === api) sources.reverse();
+      const catalogue = new ClimbingCatalogue({
+        adapters: [...sources, adapter("openbeta", { searchAreas: searchAreas(other) })],
+      });
+      const result = await catalogue.searchAreas(crag.name);
+      expect(result.areas.map((item) => item.sources.map((source) => source.adapterId))).toEqual([
+        sources.map((source) => source.adapterId),
+        ["openbeta"],
+      ]);
+    }
+  });
+
+  it.each([undefined, "custom-x", "reassigned"])(
+    "keeps sibling routes with stale or ambiguous source %s",
+    async (adapterId) => {
+      const wrongProvider = vi.fn(routesFor(climb("kaya", "103", "Wrong Route")));
+      const other = area("mountain-project", "99", crag.name, crag.ancestors, crag.coordinates);
+      const catalogue = new ClimbingCatalogue({
+        adapters: [
+          readCrag(web),
+          readCrag(api),
+          adapter("kaya", { adapterId: "reassigned", getAreaRoutes: wrongProvider }),
+          adapter("mountain-project", {
+            searchAreas: searchAreas(other),
+            getAreaRoutes: routesFor(climb("mountain-project", "102", "MP Route")),
+          }),
+        ],
+      });
+      const selected = required((await catalogue.searchAreas(crag.name)).areas[0]);
+      const routes = await catalogue.getAreaRoutes({
+        ...selected,
+        sources: [{ ...required(selected.sources[0]), adapterId }, required(selected.sources[2])],
+      });
+      expect(wrongProvider).not.toHaveBeenCalled();
+      expect(routes.climbs.map((item) => item.climb.externalId)).toEqual(["102"]);
+      expect(routes.issues).toMatchObject([
+        { adapterId: adapterId ?? "thecrag", providerId: "thecrag", status: "failed" },
+      ]);
+    },
+  );
 });

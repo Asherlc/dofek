@@ -194,14 +194,17 @@ function areasAgree(
 }
 
 export function groupCatalogueAreas(
-  areas: ReadonlyMap<string, LocatedArea>,
+  areas: ReadonlyMap<string, LocatedArea | [LocatedArea, ...LocatedArea[]]>,
   context?: "search" | "children",
 ): Map<string, string> {
-  const nodes = [...areas.entries()];
+  const nodes = [...areas].map(
+    ([key, value]) => [key, Array.isArray(value) ? value : ([value] as const)] as const,
+  );
   const neighbors = new Map(nodes.map(([key]) => [key, new Set<string>()]));
   nodes.forEach(([leftKey, left], index) => {
     for (const [rightKey, right] of nodes.slice(index + 1)) {
-      if (!areasAgree(left, right, context)) continue;
+      if (!left.every((first) => right.every((second) => areasAgree(first, second, context))))
+        continue;
       neighbors.get(leftKey)?.add(rightKey);
       neighbors.get(rightKey)?.add(leftKey);
     }
@@ -221,8 +224,8 @@ export function groupCatalogueAreas(
     const unambiguous = members.every(
       ([memberKey]) => neighbors.get(memberKey)?.size === members.length - 1,
     );
-    const anchorId = unambiguous ? members.map(([, node]) => node.area.id).sort()[0] : undefined;
-    for (const [memberKey, member] of members) groups.set(memberKey, anchorId ?? member.area.id);
+    const anchorId = unambiguous ? members.map(([, node]) => node[0].area.id).sort()[0] : undefined;
+    for (const [memberKey, member] of members) groups.set(memberKey, anchorId ?? member[0].area.id);
   }
   return groups;
 }

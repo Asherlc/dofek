@@ -73,12 +73,6 @@ function adapterIdentity(adapter: ClimbingCatalogueAdapter): AdapterIdentity {
   return { adapterId: catalogueAdapterId(adapter), providerId: adapter.providerId };
 }
 
-function unmatchedIdentity(lookupId: string): AdapterIdentity {
-  if (lookupId === "thecrag-web" || lookupId === "thecrag-api")
-    return { adapterId: lookupId, providerId: "thecrag" };
-  return { adapterId: lookupId, providerId: catalogueProviderSchema.parse(lookupId) };
-}
-
 async function discover<Result>(
   identity: AdapterIdentity,
   lookup: () => Promise<Result> | undefined,
@@ -96,8 +90,20 @@ async function discover<Result>(
 export class ClimbingCatalogueSearch {
   readonly #adapters: readonly ClimbingCatalogueAdapter[];
   constructor(adapters: readonly ClimbingCatalogueAdapter[]) {
-    if (new Set(adapters.map((adapter) => catalogueAdapterId(adapter))).size !== adapters.length)
+    const adapterIds = adapters.map((adapter) => catalogueAdapterId(adapter));
+    if (adapterIds.some((adapterId) => adapterId.length === 0))
+      throw new Error("Climbing catalogue adapter IDs must be non-empty.");
+    if (new Set(adapterIds).size !== adapters.length)
       throw new Error("Each climbing catalogue adapter may be configured only once.");
+    for (const adapter of adapters) {
+      const id = catalogueAdapterId(adapter);
+      if (
+        catalogueProviderSchema.safeParse(id).success &&
+        (id !== adapter.providerId ||
+          adapters.some((other) => other !== adapter && other.providerId === id))
+      )
+        throw new Error("A provider ID can only identify its sole adapter.");
+    }
     this.#adapters = [...adapters];
   }
   #areas(lookup: (adapter: ClimbingCatalogueAdapter) => Promise<CatalogueAreaResult> | undefined) {
@@ -111,10 +117,8 @@ export class ClimbingCatalogueSearch {
   }
 
   #resolveAdapter(lookupId: string): ClimbingCatalogueAdapter | undefined {
-    const byAdapterId = this.#adapters.filter(
-      (adapter) => catalogueAdapterId(adapter) === lookupId,
-    );
-    if (byAdapterId.length === 1) return byAdapterId[0];
+    const byId = this.#adapters.find((adapter) => catalogueAdapterId(adapter) === lookupId);
+    if (byId) return byId;
     const byProviderId = this.#adapters.filter((adapter) => adapter.providerId === lookupId);
     if (byProviderId.length === 1) return byProviderId[0];
     if (byProviderId.length > 1)
@@ -140,11 +144,24 @@ export class ClimbingCatalogueSearch {
     adapterOrProviderId: string,
     areaId: string,
     options?: { includeChildren?: boolean },
-  ): Promise<DiscoveryResult<CatalogueSearchResult>> {
+  ): Promise<
+    | DiscoveryResult<CatalogueSearchResult>
+    | { adapterId: string; providerId: null; status: "failed"; error: Error }
+  > {
     const adapter = this.#resolveAdapter(adapterOrProviderId);
-    const identity = adapter ? adapterIdentity(adapter) : unmatchedIdentity(adapterOrProviderId);
-    return discover(identity, () =>
-      adapter?.getAreaRoutes?.(areaId, options).then((result) => {
+    if (!adapter) {
+      const provider = catalogueProviderSchema.safeParse(adapterOrProviderId);
+      if (provider.success)
+        return { adapterId: adapterOrProviderId, providerId: provider.data, status: "unsupported" };
+      return {
+        adapterId: adapterOrProviderId,
+        providerId: null,
+        status: "failed",
+        error: new Error(`Unconfigured catalogue adapter: ${adapterOrProviderId}`),
+      };
+    }
+    return discover(adapterIdentity(adapter), () =>
+      adapter.getAreaRoutes?.(areaId, options).then((result) => {
         const checked = checkedRoutes(adapter, result);
         if (checked.searchArea?.scope !== "area" || checked.searchArea.externalId !== areaId)
           throw new Error("Catalogue response does not identify the requested area.");
