@@ -356,4 +356,37 @@ describe("Mountain Project parent listing child counts", () => {
       (await adapter.getAreaRoutes(valleyId, { includeChildren: true })).childAreas?.complete,
     ).toBe(false);
   });
+
+  it("omits a child count when duplicate parent rows disagree", async () => {
+    server.use(
+      ...yosemiteHandlers({
+        [californiaId]: mountainProjectArea(105708959, "California", {
+          parent: null,
+          breadcrumbs: "",
+          child_areas_count: 1,
+          children: [
+            { type: "Area", id: 105833381, title: "Yosemite National Park", child_areas_count: 2 },
+            { type: "Area", id: 105833381, title: "Yosemite National Park", child_areas_count: 0 },
+          ],
+        }),
+        [yosemiteId]: mountainProjectArea(105833381, "Yosemite National Park", {
+          is_leaf: false,
+          children: [],
+        }),
+      }),
+    );
+    const adapter = new MountainProjectCatalogueAdapter(fetch);
+    const california = await adapter.getAreaRoutes(californiaId, { includeChildren: true });
+    expect(california.childAreas?.complete).toBe(false);
+    expect(california.childAreas?.areas).toHaveLength(1);
+    expect(california.childAreas?.areas[0]?.childAreasCount).toBeUndefined();
+    expect(
+      (
+        await adapter.getAreaRoutes(yosemiteId, {
+          includeChildren: true,
+          expectedChildAreasCount: california.childAreas?.areas[0]?.childAreasCount,
+        })
+      ).childAreas,
+    ).toEqual({ areas: [], complete: false });
+  });
 });
