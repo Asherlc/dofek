@@ -9,10 +9,10 @@ type RegionArea = {
   }[];
 };
 
-export type ClimbingCatalogueRegion<T extends RegionArea = RegionArea> = {
-  region: T;
-  areas: T[];
-  unlocatedAreas: T[];
+export type ClimbingCatalogueRegion<AreaType extends RegionArea = RegionArea> = {
+  region: AreaType;
+  areas: AreaType[];
+  unlocatedAreas: AreaType[];
 };
 
 const continents = new Set([
@@ -24,12 +24,25 @@ const continents = new Set([
   "oceania",
 ]);
 
+const countryNames = new Set<string>(["usa", "united states of america"]);
+const displayNames = new Intl.DisplayNames(["en"], { type: "region", fallback: "none" });
+for (let first = 65; first <= 90; first += 1) {
+  for (let second = 65; second <= 90; second += 1) {
+    const code = String.fromCharCode(first) + String.fromCharCode(second);
+    const name = displayNames.of(code);
+    if (name) countryNames.add(normalizeCatalogueName(name));
+  }
+}
+
 function isKnownSource(source: RegionArea["sources"][number]): boolean {
   if (source.area.ancestors.length > 0) return true;
-  return (
-    source.attribution.providerId === "mountain-project" ||
-    source.attribution.providerId === "openbeta"
-  );
+  if (source.attribution.providerId === "mountain-project") return true;
+  // No ancestry: only trust the name when it is itself a country root (e.g. OB "France" []).
+  // Limited to openbeta: other no-ancestor sources (e.g. theCrag) stay unlocated.
+  if (source.attribution.providerId === "openbeta") {
+    return countryNames.has(normalizeCatalogueName(source.area.name));
+  }
+  return false;
 }
 
 function canonicalPath(source: RegionArea["sources"][number]): string[] {
@@ -52,8 +65,27 @@ function canonicalPath(source: RegionArea["sources"][number]): string[] {
   return path;
 }
 
-function knownPaths(area: RegionArea): string[][] {
-  return area.sources.filter(isKnownSource).map(canonicalPath);
+type KnownPath = { path: string[]; rooted: boolean };
+
+function isRootedSource(source: RegionArea["sources"][number], path: string[]): boolean {
+  const provider = source.attribution.providerId;
+  // MP/OB/8a breadcrumbs are rooted at a country (or a US state, canonicalized to "usa").
+  if (provider === "mountain-project" || provider === "openbeta" || provider === "eight-a") {
+    return true;
+  }
+  const first = path[0];
+  if (!first) return false;
+  // KAYA (and other providers) may return only a few parent levels, so a non-country
+  // first segment (e.g. "Berkeley") is not evidence of a country root. Country-name
+  // segments are rooted unless the name is also a US state (ambiguous with US-state paths).
+  return first === "usa" || (countryNames.has(first) && !isUsStateName(first));
+}
+
+function knownPaths(area: RegionArea): KnownPath[] {
+  return area.sources.filter(isKnownSource).map((source) => {
+    const path = canonicalPath(source);
+    return { path, rooted: isRootedSource(source, path) };
+  });
 }
 
 function isExact(area: RegionArea, query: string): boolean {
@@ -70,8 +102,8 @@ function isNamed(area: RegionArea, query: string): boolean {
 
 function topLevelPath(area: RegionArea, query: string): string[] | null {
   if (!isExact(area, query)) return null;
-  for (const path of knownPaths(area)) {
-    if (path.length === 1) return path;
+  for (const { path } of knownPaths(area)) {
+    if (path.length === 1 && path[0] && countryNames.has(path[0])) return path;
     const country = path[0];
     const state = path[1];
     if (path.length === 2 && country === "usa" && state && isUsStateName(state)) return path;
@@ -80,7 +112,7 @@ function topLevelPath(area: RegionArea, query: string): string[] | null {
 }
 
 function shortestKnownPathLength(area: RegionArea): number {
-  const lengths = knownPaths(area).map((path) => path.length);
+  const lengths = knownPaths(area).map(({ path }) => path.length);
   return lengths.length === 0 ? Number.POSITIVE_INFINITY : Math.min(...lengths);
 }
 
@@ -89,22 +121,13 @@ function startsWithPath(path: string[], prefix: string[]): boolean {
   return prefix.every((part, index) => path[index] === part);
 }
 
-function isInside(area: RegionArea, region: RegionArea): boolean {
-  const regionPaths = knownPaths(region);
-  return knownPaths(area).some((path) =>
-    regionPaths.some(
-      (regionPath) => startsWithPath(path, regionPath) && path.length > regionPath.length,
-    ),
-  );
-}
-
-function pathsConflict(path: string[], regionPath: string[]): boolean {
-  const pathCountry = path[0];
-  const regionCountry = regionPath[0];
+function pathsConflict(path: KnownPath, regionPath: KnownPath): boolean {
+  const pathCountry = path.path[0];
+  const regionCountry = regionPath.path[0];
   if (!pathCountry || !regionCountry) return false;
-  if (pathCountry !== regionCountry) return true;
-  const pathState = path[1];
-  const regionState = regionPath[1];
+  if (pathCountry !== regionCountry) return path.rooted && regionPath.rooted;
+  const pathState = path.path[1];
+  const regionState = regionPath.path[1];
   return (
     pathCountry === "usa" &&
     !!pathState &&
@@ -115,31 +138,48 @@ function pathsConflict(path: string[], regionPath: string[]): boolean {
   );
 }
 
-function isOutside(area: RegionArea, region: RegionArea): boolean {
-  const areaPaths = knownPaths(area);
-  const regionPaths = knownPaths(region);
-  if (areaPaths.length === 0 || regionPaths.length === 0) return false;
-  return areaPaths.every((path) =>
-    regionPaths.every((regionPath) => pathsConflict(path, regionPath)),
-  );
-}
-
 function sharesSource(left: RegionArea, right: RegionArea): boolean {
   const rightSources = new Set(right.sources);
   return left.sources.some((source) => rightSources.has(source));
 }
 
-function placeAreas<T extends RegionArea>(
-  region: T,
-  areas: readonly T[],
-): ClimbingCatalogueRegion<T> {
-  const inside: T[] = [];
-  const unlocatedAreas: T[] = [];
+function conflictsAllRegionPaths(path: KnownPath, regionPaths: readonly KnownPath[]): boolean {
+  return (
+    regionPaths.length > 0 && regionPaths.every((regionPath) => pathsConflict(path, regionPath))
+  );
+}
+
+function isOutside(areaPaths: readonly KnownPath[], regionPaths: readonly KnownPath[]): boolean {
+  return (
+    areaPaths.length > 0 &&
+    regionPaths.length > 0 &&
+    areaPaths.every((path) => conflictsAllRegionPaths(path, regionPaths))
+  );
+}
+
+function placeAreas<AreaType extends RegionArea>(
+  region: AreaType,
+  areas: readonly AreaType[],
+): ClimbingCatalogueRegion<AreaType> {
+  const regionPaths = knownPaths(region);
+  const inside: AreaType[] = [];
+  const unlocatedAreas: AreaType[] = [];
   for (const area of areas) {
     if (area === region || sharesSource(area, region)) continue;
-    if (isInside(area, region)) {
+    const areaPaths = knownPaths(area);
+    const outside = isOutside(areaPaths, regionPaths);
+    const insideRegion = areaPaths.some((path) =>
+      regionPaths.some(
+        (regionPath) =>
+          startsWithPath(path.path, regionPath.path) && path.path.length > regionPath.path.length,
+      ),
+    );
+    const hasPathConflictingEveryRegionPath = areaPaths.some((path) =>
+      conflictsAllRegionPaths(path, regionPaths),
+    );
+    if (insideRegion && !hasPathConflictingEveryRegionPath) {
       inside.push(area);
-    } else if (!isOutside(area, region)) {
+    } else if (!outside) {
       unlocatedAreas.push(area);
     }
     // outside: dropped
@@ -147,13 +187,13 @@ function placeAreas<T extends RegionArea>(
   return { region, areas: inside, unlocatedAreas };
 }
 
-export function findCatalogueRegions<T extends RegionArea>(
-  areas: readonly T[],
+export function findCatalogueRegions<AreaType extends RegionArea>(
+  areas: readonly AreaType[],
   name: string,
-): ClimbingCatalogueRegion<T>[] {
+): ClimbingCatalogueRegion<AreaType>[] {
   const query = normalizeCatalogueName(name);
   // Providers file one country under different parents; those rows are one region.
-  const topLevel = new Map<string, T>();
+  const topLevel = new Map<string, AreaType>();
   for (const area of areas) {
     const key = topLevelPath(area, query)?.join("/");
     if (!key) continue;

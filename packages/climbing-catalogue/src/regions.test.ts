@@ -299,4 +299,93 @@ describe("ClimbingCatalogue.searchRegions", () => {
     const areas = await catalogue.searchAreas("California");
     expect(sourceIds(areas.areas)).toEqual(["201682473"]);
   });
+
+  it("keeps a KAYA hit with partial ancestry unlocated, but excludes a conflicting KAYA hit", async () => {
+    const catalogue = new ClimbingCatalogue({
+      adapters: [
+        adapter("mountain-project", [area("mountain-project", "mp-ca", "California", [])]),
+        adapter("kaya", [
+          area("kaya", "kaya-ca-corner", "California Corner", ["Berkeley"]),
+          area("kaya", "kaya-victoria", "California Boulders", ["Canada", "Victoria"]),
+        ]),
+      ],
+    });
+    const result = await catalogue.searchRegions("California");
+    const region = onlyRegion(result);
+    expect(sourceIds(region.unlocatedAreas)).toEqual(["kaya-ca-corner"]);
+    const all = new Set([
+      ...sourceIds([region.region]),
+      ...sourceIds(region.areas),
+      ...sourceIds(region.unlocatedAreas),
+    ]);
+    expect(all.has("kaya-victoria")).toBe(false);
+  });
+
+  it("keeps an ordinary OpenBeta name hit with missing ancestry as a candidate", async () => {
+    const catalogue = new ClimbingCatalogue({
+      adapters: [
+        adapter("openbeta", [area("openbeta", "ob-yose", "Yosemite", [])]),
+        adapter("mountain-project", [
+          area("mountain-project", "mp-yose-np", "Yosemite National Park", ["California"]),
+        ]),
+      ],
+    });
+    const result = await catalogue.searchRegions("Yosemite");
+    const regionIds = result.regions.map((entry) => sourceIds([entry.region]));
+    expect(regionIds).toContainEqual(["ob-yose"]);
+    expect(regionIds).toContainEqual(["mp-yose-np"]);
+  });
+
+  it("treats missing OpenBeta ancestry as unknown, not evidence of being elsewhere", async () => {
+    const catalogue = new ClimbingCatalogue({
+      adapters: [
+        adapter("mountain-project", [area("mountain-project", "mp-ca", "California", [])]),
+        adapter("openbeta", [area("openbeta", "ob-ca-wall", "California Wall", [])]),
+      ],
+    });
+    const result = await catalogue.searchRegions("California");
+    const region = onlyRegion(result);
+    expect(sourceIds(region.unlocatedAreas)).toEqual(["ob-ca-wall"]);
+    expect(sourceIds(region.areas)).toEqual([]);
+  });
+
+  it("keeps conflicting observations unlocated when they collapse into one item", async () => {
+    const openBetaUsa: ClimbingCatalogueAdapter = {
+      adapterId: "openbeta-usa",
+      providerId: "openbeta",
+      search: async () => ({ candidates: [], complete: true }),
+      searchAreas: async () => ({
+        areas: [area("openbeta", "ob-ca-wall", "California Wall", ["USA", "California"])],
+        complete: true,
+      }),
+    };
+    const openBetaNevada: ClimbingCatalogueAdapter = {
+      adapterId: "openbeta-nevada",
+      providerId: "openbeta",
+      search: async () => ({ candidates: [], complete: true }),
+      searchAreas: async () => ({
+        areas: [area("openbeta", "ob-ca-wall", "California Wall", ["USA", "Nevada"])],
+        complete: true,
+      }),
+    };
+    const catalogue = new ClimbingCatalogue({
+      adapters: [
+        adapter("mountain-project", [area("mountain-project", "mp-ca", "California", [])]),
+        openBetaUsa,
+        openBetaNevada,
+      ],
+    });
+    const result = await catalogue.searchRegions("California");
+    const region = onlyRegion(result);
+    // The two observations share provider+externalId, so they group into one item.
+    expect(region.unlocatedAreas).toHaveLength(1);
+    const [unlocated] = region.unlocatedAreas;
+    if (!unlocated) throw new Error("Expected an unlocated area.");
+    expect(
+      unlocated.sources.map(
+        (source) => `${source.attribution.providerId}:${source.area.externalId}`,
+      ),
+    ).toEqual(["openbeta:ob-ca-wall", "openbeta:ob-ca-wall"]);
+    expect(sourceIds(region.areas)).toEqual([]);
+  });
 });
