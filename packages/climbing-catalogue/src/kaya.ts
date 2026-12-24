@@ -436,6 +436,7 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
     )
       throw new Error("Kaya catalogue returned an unexpected redirect.");
     return response.json().then(undefined, (cause: unknown) => {
+      if (isInterruptedKayaPage(cause)) throw cause;
       throw new Error("Kaya catalogue returned malformed JSON; retry later.", { cause });
     });
   }

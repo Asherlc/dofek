@@ -283,6 +283,68 @@ describe("Kaya catalogue areas", () => {
     expect(result.complete).toBe(false);
   });
 
+  it.each(["AbortError", "TimeoutError"] as const)(
+    "retains earlier routes when a later response body rejects with %s",
+    async (name) => {
+      const offsets: number[] = [];
+      const controller = new AbortController();
+      let requestCount = 0;
+      let bodyRejection: Promise<unknown> | undefined;
+      const request: typeof fetch = async (input, init) => {
+        requestCount += 1;
+        if (requestCount !== 2) return fetch(input, init);
+        const response = await fetch(input, { ...init, signal: controller.signal });
+        controller.abort(new DOMException("body interrupted", name));
+        bodyRejection = response
+          .clone()
+          .json()
+          .then(
+            () => new Error("Expected the response body to be interrupted."),
+            (error: unknown) => error,
+          );
+        return response;
+      };
+      server.use(
+        http.post(endpoint, async ({ request }) => {
+          const body = z
+            .object({ variables: z.object({ offset: z.number() }) })
+            .parse(await request.json());
+          offsets.push(body.variables.offset);
+          return HttpResponse.json({
+            data: {
+              webClimbsForLocation: Array.from({ length: 25 }, (_, index) => ({
+                ...kayaClimb,
+                id: String(index + 1),
+                area: { id: "100", name: "Parent" },
+                subarea: null,
+              })),
+            },
+          });
+        }),
+      );
+      const result = await new KayaCatalogueAdapter(
+        request,
+        async () => "test-token",
+      ).getAreaRoutes("100");
+      await expect(bodyRejection).resolves.toMatchObject({ name });
+      expect(offsets).toEqual([0, 25]);
+      expect(result.candidates).toHaveLength(25);
+      expect(result.complete).toBe(false);
+    },
+  );
+
+  it("still throws for a genuinely malformed JSON response body", async () => {
+    server.use(
+      http.post(
+        endpoint,
+        () => new HttpResponse("{ malformed", { headers: { "content-type": "application/json" } }),
+      ),
+    );
+    await expect(adapter().getAreaRoutes("100")).rejects.toThrow(
+      "Kaya catalogue returned malformed JSON; retry later.",
+    );
+  });
+
   it("keeps initial children and stops child paging after climb paging is interrupted", async () => {
     const offsets: number[] = [];
     server.use(
