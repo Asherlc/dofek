@@ -112,6 +112,16 @@ extension WhoopBleModule {
         }
     }
 
+    internal func publishCaptureKindSummary() {
+        guard !captureDiagnostics.captureKindSummaryPublished else { return }
+        connectionManager.recordConnectionEvent(
+            "capture_kind_summary",
+            reason: "disconnect",
+            captureSummary: captureDiagnostics.captureKindSummary
+        )
+        captureDiagnostics.markCaptureKindSummaryPublished()
+    }
+
     internal func recordHistoryReconnectSummary(_ summary: WhoopBleHistoryReconnectSummary) {
         connectionManager.recordConnectionEvent(
             "history_reconnect_summary",

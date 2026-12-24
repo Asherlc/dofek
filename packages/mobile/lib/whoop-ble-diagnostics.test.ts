@@ -552,4 +552,183 @@ describe("WhoopBleDiagnostics", () => {
       "private-buffer-response",
     );
   });
+
+  it("exports receiver identity and native time on connection outcomes", () => {
+    const stats = makeWhoopCaptureStats();
+    Object.assign(stats, {
+      connectionDiagnostics: {
+        overflowCount: 0,
+        events: [
+          {
+            eventId: "11111111-1111-4111-8111-111111111111",
+            occurredAt: "2026-12-23T16:00:00.000Z",
+            nativeSessionId: "22222222-2222-4222-8222-222222222222",
+            processId: 4321,
+            event: "connect_requested",
+            connectionState: "connecting",
+            centralState: "poweredOn",
+            reconnectIntent: true,
+            receiver: "iphone",
+          },
+          {
+            eventId: "33333333-3333-4333-8333-333333333333",
+            occurredAt: "2026-12-23T16:00:04.000Z",
+            nativeSessionId: "22222222-2222-4222-8222-222222222222",
+            processId: 4321,
+            event: "disconnected",
+            connectionState: "idle",
+            centralState: "poweredOn",
+            reconnectIntent: true,
+            receiver: "iphone",
+          },
+        ],
+      },
+    });
+    new WhoopBleDiagnostics().snapshot(stats, "connection", "background");
+    const logs = vi
+      .mocked(logger.info)
+      .mock.calls.filter(([, message]) => message === "native_connection_event");
+    expect(logs).toHaveLength(2);
+    expect(logs[0]?.[2]).toMatchObject({
+      nativeEvent: "connect_requested",
+      nativeOccurredAt: "2026-12-23T16:00:00.000Z",
+      receiver: "iphone",
+    });
+    expect(logs[1]?.[2]).toMatchObject({
+      nativeEvent: "disconnected",
+      nativeOccurredAt: "2026-12-23T16:00:04.000Z",
+      receiver: "iphone",
+    });
+    expect(JSON.stringify(logs)).not.toContain("accelerometer");
+    expect(JSON.stringify(logs)).not.toContain("heartRate");
+  });
+
+  it("flattens a disconnect capture-kind summary and reports live streaming bounds", () => {
+    const stats = makeWhoopCaptureStats();
+    Object.assign(stats, {
+      receiver: "iphone",
+      liveImuPacketCount: 8,
+      liveImuSampleCount: 800,
+      liveImuSourceOldestAt: "2026-12-23T15:00:00.000Z",
+      liveImuSourceNewestAt: "2026-12-23T15:10:00.000Z",
+      liveImuReceiptOldestAt: "2026-12-23T15:00:01.000Z",
+      liveImuReceiptNewestAt: "2026-12-23T15:10:01.000Z",
+      historicalImuPacketCount: 2,
+      historicalImuSampleCount: 40,
+      historicalImuSourceOldestAt: "2026-12-23T14:00:00.000Z",
+      historicalImuSourceNewestAt: "2026-12-23T14:05:00.000Z",
+      historicalImuReceiptOldestAt: "2026-12-23T15:10:02.000Z",
+      historicalImuReceiptNewestAt: "2026-12-23T15:10:03.000Z",
+      connectionDiagnostics: {
+        overflowCount: 0,
+        events: [
+          {
+            eventId: "44444444-4444-4444-8444-444444444444",
+            occurredAt: "2026-12-23T15:10:04.000Z",
+            nativeSessionId: "22222222-2222-4222-8222-222222222222",
+            processId: 4321,
+            event: "capture_kind_summary",
+            connectionState: "idle",
+            centralState: "poweredOn",
+            reconnectIntent: true,
+            receiver: "iphone",
+            captureSummary: {
+              liveImuPacketCount: 8,
+              liveImuSampleCount: 800,
+              liveImuSourceOldestAt: "2026-12-23T15:00:00.000Z",
+              liveImuSourceNewestAt: "2026-12-23T15:10:00.000Z",
+              liveImuReceiptOldestAt: "2026-12-23T15:00:01.000Z",
+              liveImuReceiptNewestAt: "2026-12-23T15:10:01.000Z",
+              historicalImuPacketCount: 2,
+              historicalImuSampleCount: 40,
+              historicalImuSourceOldestAt: "2026-12-23T14:00:00.000Z",
+              historicalImuSourceNewestAt: "2026-12-23T14:05:00.000Z",
+              historicalImuReceiptOldestAt: "2026-12-23T15:10:02.000Z",
+              historicalImuReceiptNewestAt: "2026-12-23T15:10:03.000Z",
+              accelerometerX: "private-sample",
+            },
+          },
+        ],
+      },
+    });
+    new WhoopBleDiagnostics().snapshot(stats, "periodic", "active");
+    expect(logger.info).toHaveBeenCalledWith(
+      "whoop-ble",
+      "native_connection_event",
+      expect.objectContaining({
+        nativeEvent: "capture_kind_summary",
+        receiver: "iphone",
+        liveImuPacketCount: 8,
+        historicalImuPacketCount: 2,
+        liveImuReceiptNewestAt: "2026-12-23T15:10:01.000Z",
+        historicalImuSourceOldestAt: "2026-12-23T14:00:00.000Z",
+      }),
+    );
+    expect(logger.info).toHaveBeenCalledWith(
+      "whoop-ble",
+      "capture_snapshot",
+      expect.objectContaining({
+        receiver: "iphone",
+        liveImuPacketCount: 8,
+        liveImuSampleCount: 800,
+        historicalImuPacketCount: 2,
+        historicalImuReceiptNewestAt: "2026-12-23T15:10:03.000Z",
+      }),
+    );
+    expect(JSON.stringify(vi.mocked(logger.info).mock.calls)).not.toContain("private-sample");
+  });
+
+  it("keeps omitted capture-kind bounds off the snapshot and journal export", () => {
+    const stats = makeWhoopCaptureStats();
+    Object.assign(stats, {
+      receiver: "iphone",
+      liveImuPacketCount: 2,
+      liveImuSampleCount: 20,
+      liveImuReceiptNewestAt: "2026-12-23T15:10:01.000Z",
+      historicalImuPacketCount: 0,
+      historicalImuSampleCount: 0,
+      connectionDiagnostics: {
+        overflowCount: 0,
+        events: [
+          {
+            eventId: "44444444-4444-4444-8444-444444444444",
+            occurredAt: "2026-12-23T15:10:04.000Z",
+            nativeSessionId: "22222222-2222-4222-8222-222222222222",
+            processId: 4321,
+            event: "capture_kind_summary",
+            connectionState: "idle",
+            centralState: "poweredOn",
+            reconnectIntent: true,
+            receiver: "iphone",
+            captureSummary: {
+              liveImuPacketCount: 2,
+              liveImuSampleCount: 20,
+              historicalImuPacketCount: 0,
+              historicalImuSampleCount: 0,
+              liveImuReceiptNewestAt: "2026-12-23T15:10:01.000Z",
+            },
+          },
+        ],
+      },
+    });
+    new WhoopBleDiagnostics().snapshot(stats, "periodic", "active");
+    const snapshot = vi
+      .mocked(logger.info)
+      .mock.calls.find(([, message]) => message === "capture_snapshot")?.[2];
+    const journal = vi
+      .mocked(logger.info)
+      .mock.calls.find(([, message]) => message === "native_connection_event")?.[2];
+    expect(snapshot).toMatchObject({
+      receiver: "iphone",
+      liveImuPacketCount: 2,
+      liveImuReceiptNewestAt: "2026-12-23T15:10:01.000Z",
+    });
+    expect(snapshot).not.toHaveProperty("historicalImuSourceOldestAt");
+    expect(journal).toMatchObject({
+      nativeEvent: "capture_kind_summary",
+      liveImuPacketCount: 2,
+      liveImuReceiptNewestAt: "2026-12-23T15:10:01.000Z",
+    });
+    expect(journal).not.toHaveProperty("historicalImuReceiptNewestAt");
+  });
 });

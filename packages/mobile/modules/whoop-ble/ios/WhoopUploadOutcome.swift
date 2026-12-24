@@ -1,4 +1,6 @@
+#if canImport(CFNetwork)
 import CFNetwork
+#endif
 import Foundation
 import Security
 
@@ -251,12 +253,16 @@ struct WhoopUploadOutcome {
 
     private static func secureCategory(_ error: NSError) -> String {
         guard let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError else { return "absent" }
+        #if canImport(CFNetwork)
         guard underlying.domain == (kCFErrorDomainCFNetwork as String) else { return "other" }
         let info = underlying.userInfo
         let domain = info["_kCFStreamErrorDomainKey"] as? Int
         let code = info["_kCFStreamErrorCodeKey"] as? Int
         guard domain == Int(kCFStreamErrorDomainSSL) else { return "cfnetwork" }
         return code == Int(errSSLClosedNoNotify) ? "closed_without_notify" : "other_ssl"
+        #else
+        return "other"
+        #endif
     }
 
     static func batchNotFound(
