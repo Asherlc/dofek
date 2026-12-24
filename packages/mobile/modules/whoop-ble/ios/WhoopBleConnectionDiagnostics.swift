@@ -11,7 +11,8 @@ extension WhoopBleConnectionManager {
         restoredPeripheralCount: Int? = nil,
         serviceDiscovery: WhoopBleServiceDiscovery? = nil,
         scan: WhoopBleScanDiagnostics? = nil,
-        historySummary: [String: Any]? = nil
+        historySummary: [String: Any]? = nil,
+        captureSummary: [String: Any]? = nil
     ) {
         connectionDiagnostics.record(
             event: event, connectionState: state.rawValue, centralState: centralState,
@@ -21,7 +22,8 @@ extension WhoopBleConnectionManager {
             restoredPeripheralCount: restoredPeripheralCount,
             serviceDiscovery: serviceDiscovery,
             scan: scan,
-            historySummary: historySummary
+            historySummary: historySummary,
+            captureSummary: captureSummary
         )
     }
 }
@@ -65,6 +67,11 @@ struct WhoopBleServiceDiscovery {
 final class WhoopBleConnectionDiagnostics {
     private static let historyKey = "com.dofek.whoop-ble.connection-diagnostics"
     private static let capacity = 64
+    #if os(watchOS)
+    private static let receiver = "apple_watch"
+    #else
+    private static let receiver = "iphone"
+    #endif
     private let diagnosticDefaults: UserDefaults
     private let now: () -> Date
     private let nativeSessionId = UUID().uuidString
@@ -100,7 +107,8 @@ final class WhoopBleConnectionDiagnostics {
         restoredPeripheralCount: Int? = nil,
         serviceDiscovery: WhoopBleServiceDiscovery? = nil,
         scan: WhoopBleScanDiagnostics? = nil,
-        historySummary: [String: Any]? = nil
+        historySummary: [String: Any]? = nil,
+        captureSummary: [String: Any]? = nil
     ) {
         var entry: [String: Any] = [
             "eventId": UUID().uuidString,
@@ -111,6 +119,7 @@ final class WhoopBleConnectionDiagnostics {
             "connectionState": connectionState,
             "centralState": centralState,
             "reconnectIntent": reconnectIntent,
+            "receiver": Self.receiver,
         ]
         entry["peripheralId"] = peripheralId.flatMap { UUID(uuidString: $0)?.uuidString }
         entry["reason"] = reason
@@ -122,7 +131,12 @@ final class WhoopBleConnectionDiagnostics {
         entry["lastFindSource"] = serviceDiscovery?.lastFindSource?.rawValue
         entry["scanServiceUUIDs"] = scan?.serviceUUIDs
         entry["advertisedWhoopServiceUUIDs"] = scan?.advertisedWhoopServiceUUIDs
-        entry["historySummary"] = historySummary
+        if let historySummary {
+            entry["historySummary"] = historySummary
+        }
+        if let captureSummary {
+            entry["captureSummary"] = Self.propertyListSummary(captureSummary)
+        }
         if let error = error as NSError? {
             entry["errorDomain"] = error.domain
             entry["errorCode"] = error.code
@@ -141,7 +155,10 @@ final class WhoopBleConnectionDiagnostics {
     /// events. Used when the account/server binding is replaced or history is
     /// disabled; full account erasure still uses `clear()`.
     func removeHistorySummaries() {
-        let retained = events.filter { $0["event"] as? String != "history_reconnect_summary" }
+        let retained = events.filter {
+            let event = $0["event"] as? String
+            return event != "history_reconnect_summary" && event != "capture_kind_summary"
+        }
         guard retained.count != events.count else { return }
         events = retained
         diagnosticDefaults.set(payload, forKey: Self.historyKey)
@@ -152,5 +169,9 @@ final class WhoopBleConnectionDiagnostics {
         overflowCount = 0
         lastFindResult = nil
         diagnosticDefaults.removeObject(forKey: Self.historyKey)
+    }
+
+    private static func propertyListSummary(_ summary: [String: Any]) -> [String: Any] {
+        summary.filter { _, value in !(value is NSNull) }
     }
 }

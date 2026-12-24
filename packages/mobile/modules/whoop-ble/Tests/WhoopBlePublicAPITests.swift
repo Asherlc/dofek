@@ -47,6 +47,7 @@ final class WhoopBlePublicAPITests: XCTestCase {
         XCTAssertEqual(client.state, .idle)
         _ = \WhoopBleClient.bluetoothState
         _ = \WhoopBleClient.isBluetoothAvailable
+        _ = \WhoopBleClient.captureKindSummary
         _ = client.realtimeSamples()
         _ = client.imuSamples()
         _ = discover
@@ -54,6 +55,34 @@ final class WhoopBlePublicAPITests: XCTestCase {
         _ = startRealtime
         _ = startImu
         _ = stop
+    }
+
+    func testNativeConsumerCanObserveConnectionEvents() {
+        XCTAssertEqual(
+            WhoopBleConnectionEvent.name,
+            Notification.Name("WhoopBle.connectionStateChanged")
+        )
+        XCTAssertEqual(WhoopBleConnectionEvent.connected.rawValue, "connected")
+        XCTAssertEqual(WhoopBleConnectionEvent.disconnected.rawValue, "disconnected")
+        XCTAssertEqual(
+            WhoopBleConnectionEvent.intentionallyDisconnected.rawValue,
+            "intentionallyDisconnected"
+        )
+    }
+
+    func testPublicClientDisconnectPublishesIntentionalTeardown() {
+        let client = WhoopBleClient()
+        let delivery = expectation(
+            forNotification: WhoopBleConnectionEvent.name,
+            object: nil
+        ) { notification in
+            notification.userInfo?["state"] as? String
+                == WhoopBleConnectionEvent.intentionallyDisconnected.rawValue
+        }
+
+        client.disconnect()
+
+        wait(for: [delivery], timeout: 1)
     }
 
     func testPublicErrorsExplainFailureAndRecovery() {

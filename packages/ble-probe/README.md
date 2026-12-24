@@ -36,7 +36,16 @@ Typical WHOOP reverse engineering workflow:
 The [standalone Watch diagnostic](watchos/WhoopWatchDiagnostic.xcodeproj)
 connects directly to a WHOOP strap with the existing WhoopBLE Swift package.
 It displays the sample count, latest strap and receipt times, and longest
-observed gap for raw accelerometer and gyroscope readings.
+observed gap for raw accelerometer and gyroscope readings. Local OSLog entries
+use subsystem `com.dofek.whoop-watch-diagnostic` and label `receiver=apple_watch`.
+They record native times for connection attempt, success, failure, and
+disconnect, plus live versus historical IMU counts with source and receipt
+bounds from the verified packet types. Disconnect logs come from the native
+`WhoopBleConnectionEvent` notifications: `disconnected` for an unexpected
+strap drop, and `intentionallyDisconnected` for local teardown. They are not
+written just because Disconnect was tapped. Logs omit health values and device
+identifiers. Compare those logs with iPhone Axiom events using the
+[receiver telemetry runbook](../../docs/whoop-ble-protocol.md#receiver-and-live-versus-historical-capture-telemetry).
 
 From the repository root, build for a generic watchOS device without signing:
 
@@ -61,7 +70,11 @@ Keep the phone's existing WHOOP pairing for the round trip.
    that timestamped diagnostic logs show fresh samples arriving during it.
    Compare strap times with receipt times to identify replay. A stale final
    receipt indicates a stall even if the displayed longest gap is short.
-   Record background continuity separately from foreground takeover.
+   Confirm `livePackets` and `liveSamples` increase during ordinary streaming
+   and that a native disconnect log retains the live and historical bounds.
+   Historical packets after a gap are replay, even if receipt times are
+   current. Record background continuity separately from foreground takeover.
+   Missing Watch logs can also mean local OSLog loss.
    [Apple's watchOS Bluetooth guidance](https://developer.apple.com/documentation/watchkit/using-background-tasks)
 4. Tap **Disconnect** on the Watch and restore the iPhone's Bluetooth link.
    Verify that fresh WHOOP motion resumes on the phone without re-pairing.

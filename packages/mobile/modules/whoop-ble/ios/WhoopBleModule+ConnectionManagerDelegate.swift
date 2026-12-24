@@ -62,6 +62,7 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
                 return
             }
         }
+        captureDiagnostics.resetCaptureKind()
         emitDeviceState()
         guard !captureSuspended, captureFailure == nil else { return }
         MainThreadEventEmitter.emit([
@@ -108,6 +109,7 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
         stopManagedHistory()
         fullHistoryRecording = WhoopBleFullHistoryRecording()
         historyObserver.finish(reason: .disconnect)
+        publishCaptureKindSummary()
         frameParser.reset()
         cmdFrameParser.reset()
 
@@ -249,6 +251,7 @@ extension WhoopBleModule: WhoopBleConnectionManagerDelegate {
             }
 
             let samples = WhoopBleFrameParser.extractImuSamples(from: frame)
+            captureDiagnostics.recordImuFrame(frame, samples: samples, receivedAt: receivedAt)
             if !samples.isEmpty, !frame.isHistoricalImuPacket {
                 batch.receivedLiveImu = true
             }

@@ -13,6 +13,7 @@ extension WhoopBleModule {
             fullHistoryRecording = WhoopBleFullHistoryRecording()
             historyObserver.reset()
             dropRetainedHistorySummaries()
+            captureDiagnostics.discardCaptureKind()
             watchdog.stop()
         }
         telemetry.record("disconnect")

@@ -537,6 +537,77 @@ describe("WhoopBle native bridge", () => {
     expect(diagnostics.events[0]).toMatchObject(event);
   });
 
+  it("preserves receiver identity and a metadata-only capture-kind summary", async () => {
+    const stats = makeDataPathStats();
+    const captureSummary = {
+      liveImuPacketCount: 3,
+      liveImuSampleCount: 30,
+      liveImuSourceOldestAt: "2026-12-23T15:00:00.000Z",
+      liveImuSourceNewestAt: "2026-12-23T15:01:00.000Z",
+      liveImuReceiptOldestAt: "2026-12-23T15:00:01.000Z",
+      liveImuReceiptNewestAt: "2026-12-23T15:01:01.000Z",
+      historicalImuPacketCount: 1,
+      historicalImuSampleCount: 10,
+      historicalImuSourceOldestAt: "2026-12-23T14:00:00.000Z",
+      historicalImuSourceNewestAt: "2026-12-23T14:01:00.000Z",
+      historicalImuReceiptOldestAt: "2026-12-23T15:01:02.000Z",
+      historicalImuReceiptNewestAt: "2026-12-23T15:01:03.000Z",
+    };
+    const event = {
+      ...stats.connectionDiagnostics.events[0],
+      event: "capture_kind_summary",
+      receiver: "iphone",
+      captureSummary,
+    };
+    nativeModule.getDataPathStats.mockResolvedValue({
+      ...stats,
+      liveImuPacketCount: 3,
+      liveImuSampleCount: 30,
+      historicalImuPacketCount: 1,
+      historicalImuSampleCount: 10,
+      connectionDiagnostics: { events: [event], overflowCount: 0 },
+    });
+    const parsed = await getDataPathStats();
+    expect(parsed.connectionDiagnostics.events[0]).toMatchObject(event);
+    expect(parsed.liveImuPacketCount).toBe(3);
+    expect(parsed.historicalImuSampleCount).toBe(10);
+  });
+
+  it("preserves receiver identity and omits missing capture-kind bounds", async () => {
+    const stats = makeDataPathStats();
+    const event = {
+      ...stats.connectionDiagnostics.events[0],
+      event: "capture_kind_summary",
+      receiver: "iphone",
+      captureSummary: {
+        liveImuPacketCount: 2,
+        liveImuSampleCount: 20,
+        historicalImuPacketCount: 0,
+        historicalImuSampleCount: 0,
+        liveImuReceiptNewestAt: "2026-12-23T15:01:01.000Z",
+      },
+    };
+    nativeModule.getDataPathStats.mockResolvedValue({
+      ...stats,
+      receiver: "iphone",
+      liveImuPacketCount: 2,
+      liveImuSampleCount: 20,
+      historicalImuPacketCount: 0,
+      historicalImuSampleCount: 0,
+      liveImuReceiptNewestAt: "2026-12-23T15:01:01.000Z",
+      connectionDiagnostics: { events: [event], overflowCount: 0 },
+    });
+    const parsed = await getDataPathStats();
+    expect(parsed.receiver).toBe("iphone");
+    expect(parsed.liveImuPacketCount).toBe(2);
+    expect(parsed.liveImuReceiptNewestAt).toBe("2026-12-23T15:01:01.000Z");
+    expect(parsed.historicalImuSourceOldestAt).toBeUndefined();
+    expect(parsed.connectionDiagnostics.events[0]?.captureSummary).toEqual(event.captureSummary);
+    expect(parsed.connectionDiagnostics.events[0]?.captureSummary).not.toHaveProperty(
+      "historicalImuReceiptNewestAt",
+    );
+  });
+
   it.each([
     { field: "connectionDiagnostics", value: undefined },
     { field: "overflowCount", value: { events: [], overflowCount: -1 } },

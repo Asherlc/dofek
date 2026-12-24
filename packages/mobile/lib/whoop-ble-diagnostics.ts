@@ -1,4 +1,8 @@
-import type { WhoopBufferStreamDiagnostics, WhoopDataPathStats } from "../modules/whoop-ble";
+import type {
+  WhoopBufferStreamDiagnostics,
+  WhoopCaptureKindSummary,
+  WhoopDataPathStats,
+} from "../modules/whoop-ble";
 import { logger } from "./telemetry";
 
 export type WhoopCaptureStats = Pick<
@@ -15,7 +19,34 @@ export type WhoopCaptureStats = Pick<
   | "lastParsedRealtimeAt"
   | "lastValidHeartRateAt"
   | "lastKnownDeviceId"
+  | "receiver"
+  | keyof WhoopCaptureKindSummary
 >;
+
+function captureKindLogFields(
+  summary: Partial<WhoopCaptureKindSummary> | WhoopCaptureStats | undefined,
+) {
+  if (!summary) return {};
+  const fields: Partial<WhoopCaptureKindSummary> = {};
+  const assign = <Key extends keyof WhoopCaptureKindSummary>(key: Key) => {
+    const value = summary[key];
+    if (value !== undefined && value !== null) fields[key] = value;
+  };
+  assign("liveImuPacketCount");
+  assign("liveImuSampleCount");
+  assign("historicalImuPacketCount");
+  assign("historicalImuSampleCount");
+  assign("liveImuSourceOldestAt");
+  assign("liveImuSourceNewestAt");
+  assign("liveImuReceiptOldestAt");
+  assign("liveImuReceiptNewestAt");
+  assign("historicalImuSourceOldestAt");
+  assign("historicalImuSourceNewestAt");
+  assign("historicalImuReceiptOldestAt");
+  assign("historicalImuReceiptNewestAt");
+  return fields;
+}
+
 export type WhoopSyncTrigger =
   | "initial"
   | "initial_settled"
@@ -67,6 +98,7 @@ export class WhoopBleDiagnostics {
         connectionState: nativeEvent.connectionState,
         centralState: nativeEvent.centralState,
         reconnectIntent: nativeEvent.reconnectIntent,
+        receiver: nativeEvent.receiver,
         peripheralId: nativeEvent.peripheralId,
         errorDomain: nativeEvent.errorDomain,
         errorCode: nativeEvent.errorCode,
@@ -130,6 +162,7 @@ export class WhoopBleDiagnostics {
                 nativeEvent.historySummary.historicalImuRecordedNewestTimestamp,
             }
           : {}),
+        ...captureKindLogFields(nativeEvent.captureSummary),
         connectionAccountProvenance: "unknown",
         connectionHistoryOverflowCount: stats.connectionDiagnostics.overflowCount,
         trigger,
@@ -148,6 +181,8 @@ export class WhoopBleDiagnostics {
       lastParsedRealtimeAt: stats.lastParsedRealtimeAt,
       lastValidHeartRateAt: stats.lastValidHeartRateAt,
       lastKnownDeviceId: stats.lastKnownDeviceId,
+      receiver: stats.receiver,
+      ...captureKindLogFields(stats),
     };
     logger.info("whoop-ble", "capture_snapshot", {
       event: "capture_snapshot",

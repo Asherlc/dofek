@@ -40,6 +40,13 @@ final class WhoopBleClientTests: XCTestCase {
             XCTAssertEqual(Self.commandPayloads(peripheral, after: initialWrites), [[0x6A, 1, 1, 0, 0, 0]])
         }
 
+        manager.syncOnBleQueue {
+            XCTAssertEqual(client.captureKindSummary["liveImuPacketCount"] as? Int, 1)
+            XCTAssertEqual(client.captureKindSummary["historicalImuPacketCount"] as? Int, 1)
+            XCTAssertEqual(client.captureKindSummary["liveImuSampleCount"] as? Int, 1)
+            XCTAssertEqual(client.captureKindSummary["historicalImuSampleCount"] as? Int, 1)
+        }
+
         await client.stopStreaming()
         try await client.startRealtimeStreaming()
         manager.syncOnBleQueue {
@@ -48,6 +55,141 @@ final class WhoopBleClientTests: XCTestCase {
             client.connectionManager(manager, didReceiveData: heartRate)
             watchdog.checkNow()
             XCTAssertEqual(peripheral.writes.count, initialWrites)
+        }
+    }
+
+    func testDisconnectPublishesCaptureKindSummaryWithoutSampleValues() async throws {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let manager = WhoopBleConnectionManager(
+            connectionDiagnostics: WhoopBleConnectionDiagnostics(diagnosticDefaults: defaults)
+        )
+        let client = WhoopBleClient(
+            connectionManager: manager,
+            watchdog: WhoopBleDataWatchdog(queue: manager.bleQueue)
+        )
+        let peripheral = TestWhoopPeripheralConnection()
+        let command = CBMutableCharacteristic(
+            type: CBUUID(string: "FD4B"), properties: .write, value: nil, permissions: .writeable
+        )
+        manager.syncOnBleQueue {
+            manager.setConnectedPeripheral(peripheral)
+            manager.setDiscoveredCharacteristics(
+                cmdCharacteristic: command, cmdResponseCharacteristic: nil, dataCharacteristic: nil
+            )
+            manager.setState(.ready)
+        }
+        try await client.startImuStreaming()
+        manager.syncOnBleQueue {
+            client.connectionManager(manager, didReceiveData: Self.imuFrame(type: 0x33))
+            client.connectionManager(manager, didReceiveData: Self.imuFrame(type: 0x34))
+        }
+
+        client.disconnect()
+        manager.syncOnBleQueue {
+            let events = manager.connectionDiagnostics.payload["events"] as? [[String: Any]] ?? []
+            let summaryEvent = events.last { $0["event"] as? String == "capture_kind_summary" }
+            XCTAssertEqual(summaryEvent?["receiver"] as? String, "iphone")
+            XCTAssertNotNil(summaryEvent?["occurredAt"] as? String)
+            let summary = summaryEvent?["captureSummary"] as? [String: Any]
+            XCTAssertEqual(summary?["liveImuPacketCount"] as? Int, 1)
+            XCTAssertEqual(summary?["historicalImuPacketCount"] as? Int, 1)
+            XCTAssertNil(summary?["accelerometerX"])
+            XCTAssertFalse(String(describing: events).contains("heartRate"))
+        }
+    }
+
+    func testUnexpectedDisconnectPublishesCaptureKindSummaryFromNativeCallback() async throws {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let manager = WhoopBleConnectionManager(
+            connectionDiagnostics: WhoopBleConnectionDiagnostics(diagnosticDefaults: defaults)
+        )
+        let client = WhoopBleClient(
+            connectionManager: manager,
+            watchdog: WhoopBleDataWatchdog(queue: manager.bleQueue)
+        )
+        let peripheral = TestWhoopPeripheralConnection()
+        let command = CBMutableCharacteristic(
+            type: CBUUID(string: "FD4B"), properties: .write, value: nil, permissions: .writeable
+        )
+        manager.syncOnBleQueue {
+            manager.setConnectedPeripheral(peripheral)
+            manager.setDiscoveredCharacteristics(
+                cmdCharacteristic: command, cmdResponseCharacteristic: nil, dataCharacteristic: nil
+            )
+            manager.setState(.ready)
+        }
+        try await client.startImuStreaming()
+        manager.syncOnBleQueue {
+            client.connectionManager(manager, didReceiveData: Self.imuFrame(type: 0x33))
+            client.connectionManagerDidDisconnect(
+                manager, peripheralId: "11111111-1111-4111-8111-111111111111", error: nil
+            )
+            let events = manager.connectionDiagnostics.payload["events"] as? [[String: Any]] ?? []
+            let summaryEvent = events.last { $0["event"] as? String == "capture_kind_summary" }
+            XCTAssertEqual(summaryEvent?["receiver"] as? String, "iphone")
+            XCTAssertEqual((summaryEvent?["captureSummary"] as? [String: Any])?["liveImuPacketCount"] as? Int, 1)
+        }
+    }
+
+    func testConnectionManagerDidBecomeReadyResetsCaptureCounts() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let manager = WhoopBleConnectionManager(
+            connectionDiagnostics: WhoopBleConnectionDiagnostics(diagnosticDefaults: defaults)
+        )
+        let client = WhoopBleClient(
+            connectionManager: manager,
+            watchdog: WhoopBleDataWatchdog(queue: manager.bleQueue)
+        )
+        let peripheral = TestWhoopPeripheralConnection()
+        let command = CBMutableCharacteristic(
+            type: CBUUID(string: "FD4B"), properties: .write, value: nil, permissions: .writeable
+        )
+        manager.syncOnBleQueue {
+            manager.setConnectedPeripheral(peripheral)
+            manager.setDiscoveredCharacteristics(
+                cmdCharacteristic: command, cmdResponseCharacteristic: nil, dataCharacteristic: nil
+            )
+            manager.setState(.ready)
+        }
+
+        try await client.startImuStreaming()
+        manager.syncOnBleQueue {
+            client.connectionManager(manager, didReceiveData: Self.imuFrame(type: 0x33))
+            XCTAssertEqual(client.captureKindSummary["liveImuPacketCount"] as? Int, 1)
+        }
+
+        // Capture a summary before disconnect (count = 1).
+        manager.syncOnBleQueue {
+            client.connectionManagerDidDisconnect(
+                manager, peripheralId: "11111111-1111-4111-8111-111111111111", error: nil
+            )
+        }
+
+        // Simulate reconnect becoming ready with wasStreaming:true.
+        manager.syncOnBleQueue {
+            client.connectionManagerDidBecomeReady(
+                manager, peripheral: peripheral, cmdCharacteristic: command, wasStreaming: true
+            )
+        }
+        manager.syncOnBleQueue {
+            // After reset with wasStreaming:true, counts are 0.
+            XCTAssertEqual(client.captureKindSummary["liveImuPacketCount"] as? Int, 0)
+            XCTAssertEqual(client.captureKindSummary["historicalImuPacketCount"] as? Int, 0)
+        }
+
+        // After reset, new frames accumulate cleanly.
+        manager.syncOnBleQueue {
+            client.connectionManager(manager, didReceiveData: Self.imuFrame(type: 0x33))
+            XCTAssertEqual(client.captureKindSummary["liveImuPacketCount"] as? Int, 1)
+            client.connectionManager(manager, didReceiveData: Self.imuFrame(type: 0x33))
+            client.connectionManagerDidDisconnect(
+                manager, peripheralId: "11111111-1111-4111-8111-111111111111", error: nil
+            )
+            let events = manager.connectionDiagnostics.payload["events"] as? [[String: Any]] ?? []
+            let counts = events.compactMap {
+                ($0["captureSummary"] as? [String: Any])?["liveImuPacketCount"] as? Int
+            }
+            XCTAssertEqual(counts, [1, 2])
         }
     }
 
@@ -60,6 +202,8 @@ final class WhoopBleClientTests: XCTestCase {
         payload[0] = type
         payload[24] = 1
         payload[26] = 1
+        var timestamp = UInt32(1_798_041_600).littleEndian
+        withUnsafeBytes(of: &timestamp) { payload.replaceSubrange(7..<11, with: $0) }
         var header = Data([0xAA, 1, 44, 0, 1, 0])
         var headerCrc = WhoopBleFrameParser.crc16modbus(header).littleEndian
         header.append(withUnsafeBytes(of: &headerCrc) { Data($0) })
