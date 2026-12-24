@@ -158,6 +158,43 @@ ancestors are included when supplied by the detail response. Route kind and
 setting remain unknown unless explicit source evidence is available. No theCrag
 catalogue response is cached by this package.
 
+### Optional theCrag website sign-in (Node.js)
+
+Use this unofficial flow only with permission to automate the account and
+access the selected endpoints. Check [theCrag's usage policy](https://www.thecrag.com/en/terms)
+and [API access requirements](https://www.thecrag.com/article/API) first.
+Website sign-in does not grant application API access.
+
+```ts
+import { signInToTheCrag } from "@dofek/climbing-catalogue/thecrag";
+
+// Supply credentials from the caller's secure input.
+const adapter = await signInToTheCrag({
+  request: fetch,
+  environment: "production",
+  username,
+  password,
+});
+const result = await adapter.searchAreas("Cragmont Park");
+```
+
+Pass the returned adapter to `ClimbingCatalogue` like any other read adapter.
+Use Node's fetch or a trusted equivalent that respects redirect settings,
+exposes response cookies, and never logs or stores headers or bodies. Each
+call uses a fresh [in-memory cookie jar](https://github.com/salesforce/tough-cookie)
+scoped to one environment. Keep the adapter private to that user. Discard it
+when finished. This releases the local session reference without logging out
+on the server. The adapter retains no password and never signs in again
+automatically. If the session expires, ask the user to sign in again.
+
+The [observed form submission and account check](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/app/src/main/kotlin/xyz/intiluha/thecrag/data/auth/AuthRepository.kt#L50-L72)
+use a per-session form token and verify the account after a redirect.
+[Catalogue reads](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/app/src/main/kotlin/xyz/intiluha/thecrag/data/remote/SessionInterceptor.kt#L89-L108)
+send the [`ApacheSessionID` session cookie](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/app/src/main/kotlin/xyz/intiluha/thecrag/data/remote/PersistentCookieJar.kt#L48-L54)
+with `cookieAuth=1`. This flow has only been tested
+with simulated responses. Changes to the form or additional interactive
+checks can prevent sign-in. It does not configure tick writes or logbook imports.
+
 ## Discover areas and routes
 
 Use the same `search` instance for public discovery. Nearby search accepts
@@ -322,7 +359,8 @@ your own adapter for one of the supported provider namespaces.
 Kaya's token resolver returns `Promise<string | null>`; return null for public
 metadata or resolve the current user's access token for authenticated details.
 Supply your own rate-limited fetch, request deadlines, or specialized transport.
-The library does not load credentials or set up sessions.
+The caller supplies credentials. Only the optional theCrag sign-in helper
+establishes a session.
 The Kaya adapter throws `KayaCatalogueUnavailableError` when every error in a
 GraphQL response has code `INTERNAL_SERVER_ERROR`, including responses with
 HTTP 200. The error contains a safe message for the caller's retry policy.

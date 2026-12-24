@@ -3,7 +3,12 @@ import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { TheCragAccessError, TheCragLogbookClient, TheCragTicks } from "./thecrag.ts";
+import {
+  signInToTheCrag,
+  TheCragAccessError,
+  TheCragLogbookClient,
+  TheCragTicks,
+} from "./thecrag.ts";
 import { ClimbingTicks, type ClimbTick } from "./ticks.ts";
 
 const ascent = {
@@ -176,6 +181,250 @@ describe("personal theCrag logbook", () => {
   it("rejects an unrelated page", async () => {
     const client = new TheCragLogbookClient(async () => Response.json(page), "test-key");
     await expect(client.fetchPage(1)).rejects.toThrow(/page/);
+  });
+});
+
+describe("signInToTheCrag", () => {
+  const origin = "https://www.thecrag.com";
+  const login = `${origin}/CIDS/cgi-bin/cids.cgi`;
+  const account = `${origin}/api/account/id/me`;
+  const lookup = `${origin}/api/lookup/node`;
+  const form = '<input type="hidden" value="csrf&amp;token" name="D:CSRF">';
+  const credentials = { username: "alice+climbing", password: "p&ss=word+" };
+  const signIn = (username = credentials.username) =>
+    signInToTheCrag({
+      request: fetch,
+      environment: "production",
+      username,
+      password: credentials.password,
+    });
+  const server = setupServer(
+    http.get(login, () =>
+      HttpResponse.html(form, {
+        headers: { "Set-Cookie": "ApacheSessionID=start; Path=/; Secure; HttpOnly" },
+      }),
+    ),
+    http.post(login, async ({ request }) => {
+      const username = new URLSearchParams(await request.text()).get("D:Login");
+      return new HttpResponse(null, {
+        status: 302,
+        headers: {
+          Location: "/home",
+          "Set-Cookie": `ApacheSessionID=${username}; Path=/; Secure; HttpOnly`,
+        },
+      });
+    }),
+    http.get(account, () => HttpResponse.json({ data: { accountID: "123" } })),
+  );
+  beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
+  afterEach(() => server.resetHandlers());
+  afterAll(() => server.close());
+
+  it("posts the form once, verifies the rotated session, and scopes it to catalogue reads", async () => {
+    const requests: Request[] = [];
+    server.use(
+      http.get(lookup, () =>
+        HttpResponse.json(
+          { data: [{ id: 42, name: "Peak", type: "route" }] },
+          { headers: { "Set-Cookie": "ApacheSessionID=updated; Path=/; Secure" } },
+        ),
+      ),
+      http.get(`${origin}/api/node/id/42`, () =>
+        HttpResponse.json({
+          data: { id: 42, name: "Peak", type: "route", ancestors: [] },
+        }),
+      ),
+    );
+    const adapter = await signInToTheCrag({
+      ...credentials,
+      environment: "production",
+      request(input, init) {
+        // MSW reconstructs intercepted requests with default redirect and cache options.
+        requests.push(new Request(input, init));
+        return fetch(input, init);
+      },
+    });
+    const result = await adapter.search({
+      name: "Peak",
+      kind: "route",
+      setting: "outdoor",
+      providerId: "openbeta",
+      externalId: null,
+      sourceUrl: null,
+      locations: [],
+    });
+    expect(result.candidates[0]?.externalId).toBe("42");
+    expect(inspect(adapter)).not.toMatch(/alice|word|ApacheSessionID=|csrf/);
+    expect(requests.map((request) => request.method)).toEqual(["GET", "POST", "GET", "GET", "GET"]);
+    const urls = requests.map((request) => new URL(request.url));
+    expect(Object.fromEntries(urls[0]?.searchParams ?? [])).toEqual({
+      "C:HideNavigation": "1",
+      "C:State": "13216",
+      "D:LoginTarget": `${origin}/home`,
+    });
+    expect(urls[1]?.href).toBe(login);
+    expect(requests[1]?.headers.get("content-type")).toContain("application/x-www-form-urlencoded");
+    expect(Object.fromEntries(new URLSearchParams(await requests[1]?.text()))).toEqual({
+      "D:Login": credentials.username,
+      "D:Password": credentials.password,
+      "D:CSRF": "csrf&token",
+      "State:Login": "Login",
+      "C:ResetContinueURL": "1",
+      "D:LoginTarget": `${origin}/home`,
+      "C:Portal": "Default Licensee",
+    });
+    expect(requests.map((request) => request.headers.get("cookie"))).toEqual([
+      null,
+      "ApacheSessionID=start",
+      "ApacheSessionID=alice+climbing",
+      "ApacheSessionID=alice+climbing",
+      "ApacheSessionID=updated",
+    ]);
+    expect(urls.slice(2).map((url) => url.searchParams.getAll("cookieAuth"))).toEqual([
+      ["1"],
+      ["1"],
+      ["1"],
+    ]);
+    expect(urls[3]?.searchParams.get("search")).toBe("Peak");
+    expect(urls[4]?.searchParams.get("show")).toBe("ancestors");
+    expect(requests.map((request) => request.redirect)).toEqual([
+      "error",
+      "manual",
+      "error",
+      "error",
+      "error",
+    ]);
+    for (const request of requests) {
+      expect(request.cache).toBe("no-store");
+      expect(request.credentials).toBe("omit");
+      expect(request.url).not.toMatch(/alice|word|csrf/);
+    }
+  });
+
+  it("isolates concurrent sessions on the same host", async () => {
+    server.use(
+      http.get(lookup, ({ request }) =>
+        HttpResponse.json({
+          data: [{ id: 12, type: "area", name: request.headers.get("cookie") }],
+        }),
+      ),
+    );
+    const [alice, bob] = await Promise.all([signIn("alice"), signIn("bob")]);
+    expect((await alice.searchAreas("Peak")).areas[0]?.name).toBe("ApacheSessionID=alice");
+    expect((await bob.searchAreas("Peak")).areas[0]?.name).toBe("ApacheSessionID=bob");
+  });
+
+  it("keeps the form, account confirmation and reads on the selected sandpit host", async () => {
+    const sandpit = "https://sandpit.thecrag.com";
+    const endpoint = `${sandpit}/CIDS/cgi-bin/cids.cgi`;
+    const hosts: string[] = [];
+    server.use(
+      http.all("*", ({ request }) => {
+        hosts.push(new URL(request.url).origin);
+      }),
+      http.get(endpoint, () =>
+        HttpResponse.html(form, { headers: { "Set-Cookie": "ApacheSessionID=test; Path=/" } }),
+      ),
+      http.post(endpoint, () => HttpResponse.redirect(`${sandpit}/home`, 302)),
+      http.get(`${sandpit}/api/account/id/me`, () => HttpResponse.json({ data: { id: 42 } })),
+      http.get(`${sandpit}/api/lookup/node`, () => HttpResponse.json({ data: [] })),
+    );
+    const adapter = await signInToTheCrag({
+      ...credentials,
+      environment: "sandpit",
+      request: fetch,
+    });
+    await adapter.searchAreas("Peak");
+    expect(hosts).toEqual([sandpit, sandpit, sandpit, sandpit]);
+  });
+
+  it.each([{ username: " " }, { password: "" }])(
+    "rejects missing credentials before making a request",
+    async (missing) => {
+      await expect(
+        signInToTheCrag({ ...credentials, ...missing, environment: "production", request: fetch }),
+      ).rejects.toThrow("theCrag username and password are required.");
+    },
+  );
+
+  it.each([
+    [
+      "denied login form",
+      http.get(login, () =>
+        HttpResponse.html(form, {
+          status: 403,
+          headers: { "Set-Cookie": "ApacheSessionID=test; Path=/" },
+        }),
+      ),
+      1,
+    ],
+    [
+      "missing token",
+      http.get(login, () =>
+        HttpResponse.html("bad", { headers: { "Set-Cookie": "ApacheSessionID=start; Path=/" } }),
+      ),
+      1,
+    ],
+    ["missing cookie", http.get(login, () => HttpResponse.html(form)), 1],
+    [
+      "only a preference cookie",
+      http.get(login, () =>
+        HttpResponse.html(form, {
+          headers: { "Set-Cookie": "NavCtx=abc; Path=/" },
+        }),
+      ),
+      1,
+    ],
+    ["rejected credentials", http.post(login, () => HttpResponse.html("alice p&ss=word+")), 2],
+    [
+      "unexpected login destination",
+      http.post(login, () => HttpResponse.redirect(`${origin}/challenge`, 302)),
+      2,
+    ],
+    [
+      "external redirect",
+      http.post(login, () => HttpResponse.redirect("https://example.org/home", 302)),
+      2,
+    ],
+    ["unverified account", http.get(account, () => HttpResponse.json({ data: { id: 0 } })), 3],
+    ["invalid account JSON", http.get(account, () => HttpResponse.text("alice p&ss=word+")), 3],
+    [
+      "denied account",
+      http.get(account, () => HttpResponse.json({ data: { id: 123 } }, { status: 403 })),
+      3,
+    ],
+  ] as const)("stops on %s without exposing sensitive details", async (_, handler, count) => {
+    const seen: string[] = [];
+    server.use(
+      http.all("*", ({ request }) => {
+        seen.push(request.url);
+      }),
+      handler,
+    );
+    const error = await signIn().catch((failure: unknown) => failure);
+    expect(error).toBeInstanceOf(Error);
+    expect(inspect(error)).not.toMatch(/alice|word\+|ApacheSessionID=|csrf&token/);
+    expect(seen).toHaveLength(count);
+  });
+
+  it("does not retry an expired session or fall back to anonymous requests", async () => {
+    const adapter = await signIn();
+    let calls = 0;
+    server.use(
+      http.get(lookup, () => {
+        calls++;
+        return HttpResponse.text("private", {
+          status: 400,
+          headers: [
+            ["Set-Cookie", "ApacheSessionID=; Max-Age=0; Path=/"],
+            ["Set-Cookie", "NavCtx=abc; Path=/"],
+          ],
+        });
+      }),
+    );
+    await expect(adapter.searchAreas("Peak")).rejects.toMatchObject({ status: 400 });
+    await expect(adapter.searchAreas("Peak")).rejects.toThrow();
+    expect(calls).toBe(1);
   });
 });
 
