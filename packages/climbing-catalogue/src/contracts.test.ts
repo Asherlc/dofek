@@ -73,6 +73,18 @@ describe("catalogue contracts", () => {
         },
       }).success,
     ).toBe(false);
+    expect(
+      contracts.catalogueAreaResultSchema.parse({
+        areas: [{ ...childResult.childAreas.areas[0], childAreasCount: 0 }],
+        complete: true,
+      }).areas[0]?.childAreasCount,
+    ).toBe(0);
+    expect(
+      contracts.catalogueAreaResultSchema.safeParse({
+        areas: [{ ...childResult.childAreas.areas[0], childAreasCount: -1 }],
+        complete: true,
+      }).success,
+    ).toBe(false);
   });
   it("preserves the complete public area context, including nullable and numeric counts", () => {
     expect(contracts.catalogueAreaContextSchema.parse(areaContext)).toEqual(areaContext);

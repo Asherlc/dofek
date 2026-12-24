@@ -36,7 +36,10 @@ if (selected) {
 `searchNearby(latitude, longitude, radiusMeters)` uses the same area result
 shape. `getAreaRoutes` asks each source represented by the selected area for
 direct child areas and direct routes. Child areas are returned as selectable
-area items; following one does not recursively load its descendants.
+area items; following one does not recursively load its descendants. When a
+provider source recorded `childAreasCount` from a parent listing, the facade
+reuses that count for the matching source if the child area response omits its
+own count.
 
 When upper hierarchies differ, [matching names and immediate parents](https://github.com/Asherlc/dofek/blob/main/packages/climbing-catalogue/src/matching.ts)
 can identify one area if both pins are within 100 metres. Direct children of a
@@ -189,7 +192,10 @@ The optional third argument `{ includeChildren: true }` asks for direct child
 areas in the same result. Children are capped at 200, deduplicated by native ID,
 and validated against their provider before returning. Providers that cannot
 list children omit `childAreas`; default calls retain their existing request
-budgets.
+budgets. Area records may include optional `childAreasCount` from a parent
+listing. Pass that value as `expectedChildAreasCount` on a later
+`getAreaRoutes` call for the same provider and area ID when the detail response
+omits its own count.
 
 - `ok` carries `areas` or `candidates` with `searchArea`. Check `complete` even
   when the list is empty. Areas include the native ID, URL, name, root-to-parent
@@ -241,7 +247,13 @@ and [published API samples](https://github.com/intiluha/thecrag-android-unoffici
 (POST with type `Area`) or one
 [area read](https://www.mountainproject.com/api/v2/areas/105734057).
 It reads direct route and area children from that same area response; child-area
-completeness is asserted only when the response's child count confirms the list.
+completeness is asserted only when a child count confirms the list. Parent
+listings keep each child's optional `child_areas_count` on that provider area
+record as `childAreasCount`, including zero. Direct `getAreaRoutes` callers can
+pass the same value as `expectedChildAreasCount` when a later area response
+omits its own count. Catalogue selection forwards the count from the matching
+provider source only. Conflicting counts, mismatches, duplicates, truncation,
+and unknown non-leaves stay incomplete. Direct-route completeness is unchanged.
 No verified radius query is available.
 The observed [multi-pitch route JSON](https://www.mountainproject.com/api/v2/routes/105833505)
 provides a pitch count and a summary grade, which cannot establish pitch grades.
