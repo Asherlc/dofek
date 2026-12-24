@@ -191,7 +191,12 @@ function groupAreas(
   }
   const located = new Map<string, [LocatedArea, ...LocatedArea[]]>();
   for (const member of unique.values()) {
-    if (!member.area.coordinates && !member.area.ancestors.length) continue;
+    if (
+      !member.area.coordinates &&
+      !member.area.ancestors.length &&
+      !(context === "search" && member.area.regionKind === "us-state")
+    )
+      continue;
     const key = nativeAreaKey(member);
     const observation = locatedObservation(member, key);
     const group = located.get(key);

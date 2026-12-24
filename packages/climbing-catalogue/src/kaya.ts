@@ -712,7 +712,8 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
       !item.parent_location.parent_location;
     const isMatchingUsState = (item: z.infer<typeof areaSchema>) =>
       isDirectUsState(item) && normalizeCatalogueName(item.name) === normalizedName;
-    if (isUsStateName(name) && !rows.some(isMatchingUsState)) {
+    const stateRecoveryNeeded = isUsStateName(name) && !rows.some(isMatchingUsState);
+    if (stateRecoveryNeeded) {
       const sitemapResponse = await this.#fetchFn(sitemapUrl, { redirect: "error" });
       if (!sitemapResponse.ok || sitemapResponse.redirected)
         throw new Error(
@@ -722,9 +723,10 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
       const slugs = $("loc")
         .toArray()
         .flatMap((node) => {
-          const match = /^https:\/\/kaya-app\.kayaclimb\.com\/location\/(([a-z-]+)-\d+)$/iu.exec(
-            $(node).text().trim(),
-          );
+          const locationUrl = $(node).text().trim();
+          const locationPrefix = `${origin}/location/`;
+          if (!locationUrl.startsWith(locationPrefix)) return [];
+          const match = /^(([a-z-]+)-\d+)$/iu.exec(locationUrl.slice(locationPrefix.length));
           const slug = match?.[1];
           const stateName = match?.[2]?.replaceAll("-", " ");
           return slug && stateName && normalizeCatalogueName(stateName) === normalizedName
@@ -769,7 +771,7 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
     }
     return {
       areas: [...areas.values()],
-      complete: !verifiedState && rows.length < kayaPageSize && areas.size === rows.length,
+      complete: !stateRecoveryNeeded && rows.length < kayaPageSize && areas.size === rows.length,
     };
   }
 

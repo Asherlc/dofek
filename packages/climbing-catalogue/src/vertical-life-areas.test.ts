@@ -230,6 +230,24 @@ function nearbyBounds(latitude: number, longitude: number, radiusMeters: number)
 }
 
 describe("Vertical-Life area discovery", () => {
+  it("does not mark a nested state namesake as a US state", async () => {
+    server.use(
+      http.get(`${api}/collection/v1/web/search`, () =>
+        HttpResponse.json(
+          areaPage([
+            {
+              ...areaHit,
+              areaName: "California",
+              areaSlug: "california/northern",
+            },
+          ]),
+        ),
+      ),
+    );
+    const result = await adapter().searchAreas("California");
+    expect(result.areas[0]).not.toHaveProperty("regionKind");
+  });
+
   it("discovers named areas and crags with namespaced IDs, URLs and ancestry", async () => {
     const requests: URL[] = [];
     server.use(

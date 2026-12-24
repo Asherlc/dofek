@@ -49,6 +49,49 @@ describe("Mountain Project catalogue area details", () => {
     expect(result.areas[0]?.regionKind).toBe("us-state");
   });
 
+  it("does not mark non-states or state namesakes without empty root breadcrumbs", async () => {
+    server.use(
+      http.post("https://www.mountainproject.com/api/v2/search", () =>
+        HttpResponse.json({
+          total: { value: 3, relation: "eq" },
+          hits: [
+            {
+              _source: {
+                id: "areas.1",
+                type: "Area",
+                title: "Yosemite",
+                url: "https://www.mountainproject.com/area/1/yosemite",
+                breadcrumbs: "",
+                location: [-119.5, 37.2],
+              },
+            },
+            {
+              _source: {
+                id: "areas.2",
+                type: "Area",
+                title: "California",
+                url: "https://www.mountainproject.com/area/2/california",
+                breadcrumbs: "United States > California",
+                location: [-119.5, 37.2],
+              },
+            },
+            {
+              _source: {
+                id: "areas.3",
+                type: "Area",
+                title: "New York",
+                url: "https://www.mountainproject.com/area/3/new-york",
+                location: [-74, 40.7],
+              },
+            },
+          ],
+        }),
+      ),
+    );
+    const result = await new MountainProjectCatalogueAdapter(fetch).searchAreas("states");
+    expect(result.areas.map((item) => item.regionKind)).toEqual([undefined, undefined, undefined]);
+  });
+
   it("treats the empty root sentinel as no parent and retains child ancestry", async () => {
     server.use(
       http.get("https://www.mountainproject.com/api/v2/areas/105708959", () =>

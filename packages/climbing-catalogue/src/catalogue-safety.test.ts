@@ -219,6 +219,39 @@ describe("catalogue tick reference safety", () => {
 });
 
 describe("catalogue state-root grouping", () => {
+  it("groups unlocated state roots in named search but retains an unmarked local", async () => {
+    const kayaState = {
+      ...makeArea("kaya", "6503", "California", ["United States"]),
+      regionKind: "us-state" as const,
+    };
+    const mountainProjectState = {
+      ...makeArea("mountain-project", "105708959", "California"),
+      regionKind: "us-state" as const,
+    };
+    const unmarkedLocal = makeArea("openbeta", openBetaId, "California");
+    const result = await new ClimbingCatalogue({
+      adapters: [
+        makeAdapter("kaya", { searchAreas: async () => ({ areas: [kayaState], complete: true }) }),
+        makeAdapter("mountain-project", {
+          searchAreas: async () => ({ areas: [mountainProjectState], complete: true }),
+        }),
+        makeAdapter("openbeta", {
+          searchAreas: async () => ({ areas: [unmarkedLocal], complete: true }),
+        }),
+      ],
+    }).searchAreas("California");
+
+    expect(result.areas).toHaveLength(2);
+    expect(
+      result.areas
+        .find((entry) => entry.sources.length === 2)
+        ?.sources.map((source) => source.attribution.providerId),
+    ).toEqual(["kaya", "mountain-project"]);
+    expect(
+      result.areas.find((entry) => entry.attribution.providerId === "openbeta")?.area.name,
+    ).toBe("California");
+  });
+
   it("groups evidenced state roots across distant pins, keeping local and Welsh names separate", async () => {
     const stateArea = {
       ...makeArea("kaya", "6503", "California", ["United States"], {

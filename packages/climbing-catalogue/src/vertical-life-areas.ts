@@ -172,7 +172,9 @@ function discoveredArea(
       coordinates: hit.coordinates ?? null,
       url: origin + areaPath(hit.countrySlug, hit.areaSlug),
       ancestors: [hit.countryName],
-      ...(isUsStateName(hit.areaName) && hit.countryName === "United States of America"
+      ...(isUsStateName(hit.areaName) &&
+      hit.countryName === "United States of America" &&
+      !hit.areaSlug.includes("/")
         ? { regionKind: "us-state" as const }
         : {}),
     };

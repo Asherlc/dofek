@@ -40,7 +40,7 @@ function setup(children?: unknown[]) {
 }
 
 describe("OpenBeta direct child area lookup", () => {
-  it("marks a US state directly under USA and leaves a Welsh namesake unmarked", async () => {
+  it("marks only a US state directly under USA", async () => {
     server.use(
       http.post("https://api.openbeta.io", () =>
         HttpResponse.json({
@@ -58,13 +58,44 @@ describe("OpenBeta direct child area lookup", () => {
                 area_name: "California",
                 pathTokens: ["Wales", "California"],
               },
+              {
+                ...area(),
+                uuid: "0045f7bf-6b6c-5d8a-bc9a-30f9168aea40",
+                area_name: "California",
+                pathTokens: ["USA", "Colorado", "California"],
+              },
+              {
+                ...area(),
+                uuid: "0045f7bf-6b6c-5d8a-bc9a-30f9168aea41",
+                area_name: "California",
+                pathTokens: ["USA", "California", "Local Area"],
+              },
+              {
+                ...area(),
+                uuid: "0045f7bf-6b6c-5d8a-bc9a-30f9168aea42",
+                area_name: "Yosemite",
+                pathTokens: ["USA", "Yosemite"],
+              },
+              {
+                ...area(),
+                uuid: "0045f7bf-6b6c-5d8a-bc9a-30f9168aea43",
+                area_name: "California",
+                pathTokens: null,
+              },
             ],
           },
         }),
       ),
     );
     const result = await new OpenBetaCatalogueAdapter(fetch).searchAreas("California");
-    expect(result.areas.map((item) => item.regionKind)).toEqual(["us-state", undefined]);
+    expect(result.areas.map((item) => item.regionKind)).toEqual([
+      "us-state",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
   });
 
   it("requests and converts only direct children when includeChildren is true", async () => {
