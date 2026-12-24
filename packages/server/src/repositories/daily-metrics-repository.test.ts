@@ -1,6 +1,8 @@
+import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DailyMetricsRepository } from "./daily-metrics-repository.ts";
+import { restingHeartRateValuesCte } from "./resting-heart-rate-query.ts";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -282,6 +284,33 @@ describe("DailyMetricsRepository", () => {
   });
 
   describe("getTrends", () => {
+    it("waits for a pending resting heart rate CTE before issuing one query", async () => {
+      const { repo, execute, sensorQuery } = makeRepository([makeTrendsRow()]);
+      const { promise: restingHeartRateInputPromise, resolve } = Promise.withResolvers<SQL>();
+
+      const pendingTrends = repo.getTrends(30, "2025-03-15", restingHeartRateInputPromise);
+      await new Promise<void>((resolveTurn) => setImmediate(resolveTurn));
+
+      expect(sensorQuery).toHaveBeenCalledTimes(1);
+      expect(execute).not.toHaveBeenCalled();
+
+      resolve(restingHeartRateValuesCte([]));
+      await expect(pendingTrends).resolves.toMatchObject({ avg_hrv: 43.8 });
+      expect(execute).toHaveBeenCalledTimes(1);
+    });
+
+    it("propagates a pending CTE rejection without issuing a query", async () => {
+      const { repo, execute, sensorQuery } = makeRepository();
+      const { promise: restingHeartRateInputPromise, reject } = Promise.withResolvers<SQL>();
+
+      const pendingTrends = repo.getTrends(30, "2025-03-15", restingHeartRateInputPromise);
+      reject(new Error("shared input unavailable"));
+
+      await expect(pendingTrends).rejects.toThrow("shared input unavailable");
+      expect(sensorQuery).toHaveBeenCalledTimes(1);
+      expect(execute).not.toHaveBeenCalled();
+    });
+
     it("returns null when no data", async () => {
       const { repo } = makeRepository([]);
       expect(await repo.getTrends(30, "2025-03-15")).toBeNull();
@@ -303,6 +332,18 @@ describe("DailyMetricsRepository", () => {
       const compiledQuery = new PgDialect().sqlToQuery(execute.mock.calls[0]?.[0]);
       expect(compiledQuery.sql).toContain("STDDEV(steps) AS stddev_steps");
       expect(compiledQuery.sql).toContain("COUNT(hrv) AS sample_count_hrv");
+    });
+
+    it("uses the same query when the resting heart rate CTE is omitted", async () => {
+      const { repo, execute } = makeRepository([makeTrendsRow()]);
+
+      await repo.getTrends(30, "2025-03-15");
+      await repo.getTrends(30, "2025-03-15", restingHeartRateValuesCte([]));
+
+      expect(execute).toHaveBeenCalledTimes(2);
+      const defaultQuery = new PgDialect().sqlToQuery(execute.mock.calls[0]?.[0]);
+      const explicitQuery = new PgDialect().sqlToQuery(execute.mock.calls[1]?.[0]);
+      expect(defaultQuery).toEqual(explicitQuery);
     });
 
     it("normalizes database date objects in metric evidence", async () => {

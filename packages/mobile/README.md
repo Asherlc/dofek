@@ -45,6 +45,10 @@ see the [removal scope](../../docs/superpowers/specs/2026-11-03-remove-daily-sco
 
 The [Sleep route](app/sleep.tsx) lets users browse stages by sleep date independently
 of the trend range and starts on the latest date returned by the server.
+The mobile route records visible waits over 100 ms while the app and screen are
+foregrounded. Events use the fixed `sleep-trend` and `sleep-stages` labels and
+contain only surface, state, outcome, and duration. Date and range values are not
+recorded. Cached usable data is treated as a refresh.
 Below Recent Nights, **Late workouts & sleep** follows the trend range. Tap
 **View nights** to compare recorded workout finish and sleep onset with usual onset
 and inspect load availability and source records. The card labels the effective

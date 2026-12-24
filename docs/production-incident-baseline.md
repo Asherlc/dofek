@@ -112,6 +112,21 @@
 - **Synthetic validation.** In the matched range suite, excluding retries, median elapsed chart reads fell from 434 to 95 ms (14 each) and wake reads from 323 to 93.5 ms (two each). Median query analysis fell from 328.8 to 57.7 ms for chart and 264.3 to 46.3 ms for wake. Host load varied, so these results do not establish a production speedup.
 - **Follow-up.** After release, compare mobile Sleep visible waits and ClickHouse query analysis for the same reads.
 
+## 2026-12-24 (UTC) — Mobile Sleep visible waits lacked separate trend and stage signals
+
+- **Evidence and impact.** `recovery.sleepAnalytics` recorded one 518 ms request
+  and `sleep.stagesByDate` one 1,005 ms request. Visible impact and cache status
+  are unknown. These server timings do not establish what appeared on screen.
+- **Cause.** The mobile route reported the trend through the shared `sleep`
+  surface. That surface uses a 1-second threshold and includes refresh states. It did
+  not separately measure selected-night stages. The underlying request-time
+  cause is unknown.
+- **Change and follow-up.** Mobile now records visible waiting-only trend and
+  selected-night stage waits independently. Date/range changes interrupt
+  the matching wait. After release, compare aggregate `client_display_wait`
+  observations by surface, state, outcome, and duration. This does not prove
+  first paint or a speed improvement.
+
 ## 2026-12-20 (UTC) — Activity merge latency attribution unresolved
 
 - **Evidence and impact.** At 03:26:21 UTC, one successful activity merge
@@ -45365,6 +45380,24 @@ on recurrence. The cause and frequency remain open.
 - **Change and validation.** Defer the preference read until map-pin details are needed. Simple map pins keep the same selected sources and ordering while eliminating the settings query (one fewer DB call on that branch); details continue using the same database, user, timezone, access window, and saved grade preference. Focused calendar unit suite passed 48/48.
 - **Remaining uncertainty and follow-up.** Production attribution and the end-to-end latency effect remain unknown. After release, compare `sourceLocationsMs` for `calendar.weekListV2`; the stage includes source-location work and any detail-only preference lookup, and does not independently identify database time.
 
+## 2026-12-24 (UTC) — Overview findings serialize recovery trend inputs
+
+- **Evidence and impact.** Two sanitized Overview server requests spent 181 ms
+  and 412 ms in findings. The first had a visible wait; whether the second
+  appeared to the user is uncertain. The second procedure spent 370 ms overall;
+  its shared input took 52 ms while trends took 307 ms. Production uses
+  PostgreSQL for the trend query. Broader user impact is uncertain.
+- **Direct fix and validation.** Recovery trend evaluation now starts its daily
+  metrics source read and shared resting-heart-rate input together, then issues
+  PostgreSQL only after both are ready. Baseline and trends already run
+  concurrently, and the baseline read now starts earlier too. Existing timing
+  keys remain; `healthStatusTrendsMs` now includes time waiting for the shared
+  input, while `healthStatusMs` measures the overlapping phase. Focused service
+  and repository unit suites cover pending input, database gating, rejection,
+  and query count.
+- **Release follow-up.** Pending release. Compare sanitized Overview findings
+  wait and health-status phase timing after release.
+
 ## 2026-12-22 (UTC) — Overview findings health-status reads serialized
 
 - **Evidence and impact.** At Dec 21 20:56 UTC, Axiom recorded `insights.findings` health-status totals of 1,321/2,802 ms. Inputs took 42/83 ms, baseline took 228/1,363 ms, trends took 1,027/1,342 ms, and processing took 15/6 ms. Source inspection confirmed that baseline was awaited before trends started. A mobile Overview findings wait was interrupted after roughly 1–2 seconds. No direct client/server correlation or matching child spans were available. User impact beyond that wait is unknown.
@@ -45423,3 +45456,10 @@ on recurrence. The cause and frequency remain open.
 - **Evidence and impact.** [Release run 51162717015](https://github.com/Asherlc/dofek/actions/runs/51162717015) entered `terraform apply -input=false -auto-approve -lock-timeout=5m` during an application release. The first fatal error began `Error: HEAD healthcheck failed` on OpenSearch; three user reads then failed while that provider was offline. The run did not establish a successful apply. [Run 51229765795](https://github.com/Asherlc/dofek/actions/runs/51229765795) stopped earlier with unresolved server publication 8771061777 in `PENDING`.
 - **Cause and durable change.** The [original reusable web environment](https://github.com/Asherlc/dofek/blob/713d207be1f6056923ef280f4dbeb0fe3a76910e/.github/workflows/deploy-web-environment.yml) defaulted `apply_infrastructure` to `true`; manual `web` and `all` explicitly enabled it, and the automatic server call inherited that default. The `terraform` change-detection flag selected the server path but did not cause Terraform to run. Application releases now publish through the stack path without an implicit apply. Before creating server intent, admission compares cumulative primary Terraform declarations with the latest verified successful server source; changed declarations or bootstrap require the latest successful matching `terraform-apply` record. Additive `h1:` and `zh:` package hashes are accepted; removals and other declaration changes require matching apply evidence. Terraform remains an explicit infrastructure-only operation ([current workflow](../.github/workflows/deploy-web-environment.yml)).
 - **Validation and remaining state.** Focused offline [environment workflow tests](../.github/workflows/deploy-web-environment.test.ts), [automatic selection tests](../.github/workflows/deploy-web.test.ts) and [manual workflow tests](../.github/workflows/deploy.test.ts) cover Terraform-flagged stack-only selection, declaration comparison, apply receipt checks and rejection before pending intent. Run 51229765795 stopped with server publication 8771061777 unresolved in `PENDING`; this entry records that historical state only. No live recovery was performed.
+
+## 2026-12-24 (UTC) — Integration shard 2 exceeded its time limit
+
+- **Evidence and impact.** In [run 51623722187](https://github.com/Asherlc/dofek/actions/runs/51623722187/job/159567282624), the first fatal line was `The action 'Run pnpm exec vitest run --project integration --coverage --shard=2/5' has timed out after 12 minutes.` Five files never finished, so the required integration check failed. Compared with [a passing run](https://github.com/Asherlc/dofek/actions/runs/51535541453/job/159274043722), 85 of the 86 completed files took longer. Worker plus child CPU rose from about 196 s to 351 s on the same runner image version.
+- **Cause.** The [timing baseline](../scripts/integration-test-timings.json) contained estimated weights for 17 files. Replaying the run with timings from all five jobs puts 728 s in shard 2, against 577–655 s in the other shards. The unexplained CPU increase on that runner remains unresolved.
+- **Fix and validation.** The existing `update-integration-test-timings.ts merge` refreshed the baseline from all five jobs of successful [run 51517474200](https://github.com/Asherlc/dofek/actions/runs/51517474200), with output byte-identical to its complete artifact. The repository sequencer still assigns all 455 files exactly once, and the busiest replayed shard drops to 691 s. Tests, coverage, and time limits are unchanged.
+- **Remaining risk and follow-up.** The replay excludes the five unfinished files and does not model runner speed. If shards keep approaching the limit with complete measurements, investigate the per-runner CPU difference.

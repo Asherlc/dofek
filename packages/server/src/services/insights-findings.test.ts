@@ -122,6 +122,7 @@ vi.mock("./body-status.ts", () => ({ lookupGoalWeightKg: mocks.lookupGoalWeightK
 import { baselineRelativeMetricSchema } from "../contracts/baseline-relative-metrics.ts";
 import { logger } from "../logger.ts";
 import { loadInsightsFindings } from "./insights-findings.ts";
+import { baseTrends } from "./test-helpers.ts";
 
 const now = new Date("2026-11-29T08:00:00.000Z");
 const endDate = "2026-11-29";
@@ -171,33 +172,6 @@ function baseInput(overrides: Record<string, unknown> = {}) {
     accessWindow: fullAccess,
     now,
     ...overrides,
-  };
-}
-
-function baseTrends() {
-  return {
-    avg_hrv: 60,
-    avg_resting_hr: 54,
-    avg_spo2: 98,
-    avg_steps: 8000,
-    avg_skin_temp: 36.5,
-    stddev_hrv: 10,
-    stddev_resting_hr: 2,
-    stddev_spo2: 0.5,
-    stddev_steps: 1000,
-    stddev_skin_temp: 0.3,
-    latest_hrv: 62,
-    latest_resting_hr: 53,
-    latest_spo2: 98,
-    latest_steps: 20000,
-    latest_skin_temp: 36.6,
-    sample_count_hrv: 20,
-    sample_count_resting_hr: 20,
-    sample_count_spo2: 20,
-    sample_count_steps: 20,
-    sample_count_skin_temp: 20,
-    latest_date: endDate,
-    latest_steps_date: endDate,
   };
 }
 
@@ -251,7 +225,7 @@ beforeEach(() => {
   mocks.lookupGoalWeightKg.mockResolvedValue(null);
   mocks.getIncrease.mockResolvedValue({ status: "insufficient_data" });
   mocks.getAttemptIncrease.mockResolvedValue({ status: "insufficient_data" });
-  mocks.getTrends.mockResolvedValue(baseTrends());
+  mocks.getTrends.mockResolvedValue(baseTrends(endDate));
   mocks.listRange.mockResolvedValue([]);
   // The weight-keyed reader excludes body-fat rows whose weight is null.
   mocks.fetchBodyWeightRows.mockImplementation(
@@ -297,7 +271,7 @@ describe("loadInsightsFindings", () => {
   });
 
   it("normalizes the resting-heart-rate anomaly metric and id", async () => {
-    mocks.getTrends.mockResolvedValue({ ...baseTrends(), latest_steps: 8000 });
+    mocks.getTrends.mockResolvedValue({ ...baseTrends(endDate), latest_steps: 8000 });
     mocks.checkAnomalies.mockResolvedValue({
       anomalies: [anomaly("Resting Heart Rate")],
       checkedMetrics: ["resting_hr"],
@@ -333,7 +307,7 @@ describe("loadInsightsFindings", () => {
       },
     );
     expect(mocks.fetchRhrRows).toHaveBeenCalledTimes(1);
-    expect(mocks.getTrends).toHaveBeenCalledWith(90, endDate, dummyCte);
+    expect(mocks.getTrends).toHaveBeenCalledWith(90, endDate, expect.any(Promise));
   });
 
   it("bounds anomaly RHR to 35 dates while Health Status keeps the 90-day fallback", async () => {
@@ -791,7 +765,7 @@ describe("loadInsightsFindings", () => {
   });
 
   it("returns an empty feed when nothing qualifies", async () => {
-    mocks.getTrends.mockResolvedValue({ ...baseTrends(), latest_steps: 8000 });
+    mocks.getTrends.mockResolvedValue({ ...baseTrends(endDate), latest_steps: 8000 });
     const result = await loadInsightsFindings(baseInput());
 
     expect(result).toEqual({
@@ -871,18 +845,36 @@ describe("loadInsightsFindings", () => {
       });
     }
 
+    it("starts baseline and trends while the shared input is pending", async () => {
+      const { promise: rowsPromise, resolve: resolveRows } = Promise.withResolvers<unknown[]>();
+      mocks.fetchRhrRows.mockReturnValueOnce(rowsPromise);
+
+      const pendingResult = loadInsightsFindings(baseInput({ category: "recovery" }));
+      await Promise.resolve();
+
+      expect(mocks.listRange).toHaveBeenCalledTimes(1);
+      expect(mocks.getTrends).toHaveBeenCalledTimes(1);
+      expect(mocks.getTrends.mock.calls[0]?.[2]).toBeInstanceOf(Promise);
+
+      resolveRows([]);
+      await pendingResult;
+      await expect(mocks.getTrends.mock.calls[0]?.[2]).resolves.toBe(dummyCte);
+    });
+
     it.each([
-      { baselineMs: 11, trendsMs: 20 },
-      { baselineMs: 20, trendsMs: 11 },
+      { sharedMs: 100, baselineMs: 11, trendsMs: 20 },
+      { sharedMs: 10, baselineMs: 30, trendsMs: 20 },
+      { sharedMs: 10, baselineMs: 11, trendsMs: 20 },
     ])(
-      "logs parallel health-status reads ($baselineMs, $trendsMs)",
-      async ({ baselineMs, trendsMs }) => {
+      "logs parallel health-status reads ($sharedMs, $baselineMs, $trendsMs)",
+      async ({ sharedMs, baselineMs, trendsMs }) => {
         mocks.processingDelayMs = 7;
         mocks.listRange.mockImplementationOnce(() => delayed([], baselineMs));
-        mocks.fetchRhrRows.mockImplementation(() => delayed([], 100));
-        mocks.getTrends.mockImplementation(() =>
-          delayed({ ...baseTrends(), latest_steps: 8000 }, trendsMs),
-        );
+        mocks.fetchRhrRows.mockImplementation(() => delayed([], sharedMs));
+        mocks.getTrends.mockImplementation(async (_days, _date, restingHeartRateInput) => {
+          await Promise.all([restingHeartRateInput, delayed(undefined, trendsMs)]);
+          return { ...baseTrends(endDate), latest_steps: 8000 };
+        });
         mocks.getStrengthProgression.mockImplementation(() => delayed([], 150));
         mocks.loadSleepChangeFindings.mockImplementation(() => delayed([], 40));
 
@@ -896,16 +888,16 @@ describe("loadInsightsFindings", () => {
           [
             "insights.findings.timing",
             {
-              sharedInputMs: 100,
+              sharedInputMs: sharedMs,
               sleepChangeMs: 40,
               climbingMs: 0,
               climbingVolumeMs: 0,
               climbingAttemptsMs: 0,
-              anomalyMs: 100,
-              healthStatusMs: 100 + Math.max(baselineMs, trendsMs) + 7,
-              healthStatusInputMs: 100,
+              anomalyMs: sharedMs,
+              healthStatusMs: Math.max(baselineMs, sharedMs, trendsMs) + 7,
+              healthStatusInputMs: sharedMs,
               healthStatusBaselineMs: baselineMs,
-              healthStatusTrendsMs: trendsMs,
+              healthStatusTrendsMs: Math.max(sharedMs, trendsMs),
               healthStatusProcessingMs: 7,
               bodyMs: 0,
               strengthMs: 150,
