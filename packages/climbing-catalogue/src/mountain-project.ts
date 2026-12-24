@@ -89,12 +89,27 @@ const routeList = areaSchema.extend({
         title: z.string().trim().min(1),
         coordinates: coordinates.nullish(),
         breadcrumbs: z.string().nullish(),
+        child_areas_count: z.number().int().nonnegative().optional(),
       }),
     ]),
   ),
 });
 function ancestry(breadcrumbs?: string | null) {
   return breadcrumbs?.split(" > ").filter(Boolean) ?? [];
+}
+function confirmedChildAreas(
+  listedCount: number | undefined,
+  carriedCount: number | undefined,
+  rowCount: number,
+  uniqueCount: number,
+  isLeaf: boolean,
+) {
+  if (rowCount > 200 || uniqueCount !== rowCount) return false;
+  if (listedCount !== undefined && carriedCount !== undefined && listedCount !== carriedCount)
+    return false;
+  const expectedCount = listedCount ?? carriedCount;
+  if (expectedCount !== undefined) return rowCount === expectedCount;
+  return isLeaf;
 }
 function areaLocation(area: z.infer<typeof areaSchema>): CatalogueLocation {
   const sections: NonNullable<CatalogueLocation["context"]>["sections"] = [];
@@ -238,9 +253,15 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
 
   async getAreaRoutes(
     areaId: string,
-    options?: { includeChildren?: boolean },
+    options?: { includeChildren?: boolean; expectedChildAreasCount?: number },
   ): Promise<CatalogueSearchResult> {
     if (!/^[1-9]\d*$/.test(areaId)) throw new Error("Mountain Project area ID must be numeric.");
+    const expectedChildAreasCount = options?.expectedChildAreasCount;
+    if (
+      expectedChildAreasCount !== undefined &&
+      (!Number.isInteger(expectedChildAreasCount) || expectedChildAreasCount < 0)
+    )
+      throw new Error("Mountain Project expected child area count must be a nonnegative integer.");
     const area = routeList.parse(await this.#request(`${origin}/api/v2/areas/${areaId}`));
     if (String(area.id) !== areaId) throw new Error("Unexpected Mountain Project area identity.");
     const searchArea = areaLocation(area);
@@ -280,29 +301,43 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
       candidates.length === area.route_type_counts.total &&
       new Set(candidates.map((route) => route.externalId)).size === candidates.length;
     const childAreaRows = area.children.filter((child) => child.type === "Area");
-    const childAreaResults = new Map(
-      childAreaRows.map((child) => [
-        String(child.id),
-        {
-          externalId: String(child.id),
-          name: child.title,
-          scope: "area" as const,
-          coordinates: position(child.coordinates),
-          url: `${origin}/area/${child.id}`,
-          ancestors:
-            !parentIsBreadcrumb && names.at(-1) === area.title ? names : [...names, area.title],
-        },
-      ]),
-    );
+    const childAreaResults = new Map<string, CatalogueAreaResult["areas"][number]>();
+    for (const child of childAreaRows) {
+      const externalId = String(child.id);
+      const childArea = {
+        externalId,
+        name: child.title,
+        scope: "area" as const,
+        coordinates: position(child.coordinates),
+        url: `${origin}/area/${child.id}`,
+        ancestors:
+          !parentIsBreadcrumb && names.at(-1) === area.title ? names : [...names, area.title],
+        ...(child.child_areas_count !== undefined
+          ? { childAreasCount: child.child_areas_count }
+          : {}),
+      };
+      const existing = childAreaResults.get(externalId);
+      if (!existing) {
+        childAreaResults.set(externalId, childArea);
+        continue;
+      }
+      if (existing.childAreasCount !== childArea.childAreasCount) {
+        const { childAreasCount: _disputedCount, ...withoutCount } = existing;
+        childAreaResults.set(externalId, withoutCount);
+      }
+    }
+    const listedChildAreasCount = area.child_areas_count;
+    const carriedChildAreasCount = options?.includeChildren ? expectedChildAreasCount : undefined;
     const childAreas = options?.includeChildren
       ? {
           areas: [...childAreaResults.values()].slice(0, 200),
-          complete:
-            childAreaRows.length <= 200 &&
-            childAreaResults.size === childAreaRows.length &&
-            (area.child_areas_count !== undefined
-              ? childAreaRows.length === area.child_areas_count
-              : area.is_leaf),
+          complete: confirmedChildAreas(
+            listedChildAreasCount,
+            carriedChildAreasCount,
+            childAreaRows.length,
+            childAreaResults.size,
+            area.is_leaf,
+          ),
         }
       : undefined;
     return { searchArea, candidates, complete, ...(childAreas ? { childAreas } : {}) };

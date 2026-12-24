@@ -73,6 +73,18 @@ describe("catalogue contracts", () => {
         },
       }).success,
     ).toBe(false);
+    expect(
+      contracts.catalogueAreaResultSchema.parse({
+        areas: [{ ...childResult.childAreas.areas[0], childAreasCount: 0 }],
+        complete: true,
+      }).areas[0]?.childAreasCount,
+    ).toBe(0);
+    expect(
+      contracts.catalogueAreaResultSchema.safeParse({
+        areas: [{ ...childResult.childAreas.areas[0], childAreasCount: -1 }],
+        complete: true,
+      }).success,
+    ).toBe(false);
   });
   it("preserves the complete public area context, including nullable and numeric counts", () => {
     expect(contracts.catalogueAreaContextSchema.parse(areaContext)).toEqual(areaContext);
@@ -282,6 +294,19 @@ describe("catalogue contracts", () => {
     "https://openbeta.io.evil.example/climb/corner",
   ])("rejects a candidate URL outside its source identity: %s", (url) => {
     expect(contracts.catalogueCandidateSchema.safeParse({ ...candidate, url }).success).toBe(false);
+  });
+
+  it("accepts adapter IDs longer than one character and rejects empty adapter IDs", () => {
+    const result = {
+      providerId: "thecrag" as const,
+      adapterId: "thecrag-web",
+      searchComplete: true,
+      matches: [],
+    };
+    expect(contracts.catalogueSourceResultSchema.parse(result)).toEqual(result);
+    expect(
+      contracts.catalogueSourceResultSchema.safeParse({ ...result, adapterId: "" }).success,
+    ).toBe(false);
   });
 
   it("preserves attributed evidence and incomplete local search coverage", () => {

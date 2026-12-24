@@ -1,3 +1,5 @@
+import { load } from "cheerio";
+import { CookieJar } from "tough-cookie";
 import { z } from "zod";
 import {
   type CatalogueAreaResult,
@@ -93,19 +95,122 @@ export class TheCragCatalogueError extends Error {
   }
 }
 
+function catalogueOrigin(environment: "sandpit" | "production") {
+  if (environment !== "sandpit" && environment !== "production")
+    throw new Error("theCrag environment must be sandpit or production.");
+  return environment === "sandpit" ? "https://sandpit.thecrag.com" : "https://www.thecrag.com";
+}
+
+// Keep only the cookie jar and transport alive after sign-in, never the login inputs.
+function sessionRequest(origin: string, request: typeof fetch): typeof fetch {
+  const cookies = new CookieJar();
+  return async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.origin !== origin) throw new TheCragCatalogueError("transport");
+    const api = url.pathname.startsWith("/api/");
+    if (api) url.searchParams.set("cookieAuth", "1");
+    const headers = new Headers(init?.headers);
+    if (api || init?.method === "POST") {
+      const active = cookies.getCookiesSync(url);
+      if (!active.some((cookie) => cookie.key === "ApacheSessionID" && cookie.value))
+        throw new TheCragCatalogueError("transport");
+      headers.set("Cookie", active.map((cookie) => cookie.cookieString()).join("; "));
+    }
+    const response = await request(url.href, {
+      ...init,
+      headers,
+      credentials: "omit",
+      cache: "no-store",
+      redirect: init?.method === "POST" ? "manual" : "error",
+    });
+    if (response.redirected || (response.url && new URL(response.url).origin !== origin))
+      throw new TheCragCatalogueError("invalid_response");
+    for (const value of response.headers.getSetCookie()) cookies.setCookieSync(value, url);
+    return response;
+  };
+}
+
+/** Unofficial website sign-in for authorized Node callers. Returns only a read adapter. */
+export async function signInToTheCrag({
+  request,
+  environment,
+  username,
+  password,
+  onDiagnostic,
+}: {
+  request: typeof fetch;
+  environment: "sandpit" | "production";
+  username: string;
+  password: string;
+  onDiagnostic?: (error: Error) => void;
+}): Promise<TheCragCatalogueAdapter> {
+  const origin = catalogueOrigin(environment);
+  if (!username?.trim() || !password)
+    throw new Error("theCrag username and password are required.");
+  const session = sessionRequest(origin, request);
+  const target = `${origin}/home`;
+  const login = `${origin}/CIDS/cgi-bin/cids.cgi`;
+  const query = new URLSearchParams({
+    "C:HideNavigation": "1",
+    "C:State": "13216",
+    "D:LoginTarget": target,
+  });
+  let stage = "loading the login form";
+  try {
+    const form = await session(`${login}?${query}`);
+    if (!form.ok) throw new TheCragCatalogueError("http", form.status);
+    const token = load(await form.text())('input[name="D:CSRF"]').attr("value");
+    if (!token?.trim()) throw new TheCragCatalogueError("invalid_response");
+
+    stage = "submitting the login form";
+    const response = await session(login, {
+      method: "POST",
+      body: new URLSearchParams({
+        "D:Login": username,
+        "D:Password": password,
+        "State:Login": "Login",
+        "C:ResetContinueURL": "1",
+        "D:LoginTarget": target,
+        "C:Portal": "Default Licensee",
+        "D:CSRF": token,
+      }),
+    });
+    // Cancellation can wait for a transport observer to finish reading a clone.
+    void response.body?.cancel().catch((error: unknown) => {
+      onDiagnostic?.(
+        new Error("theCrag login response body cancellation failed", {
+          cause: error instanceof TypeError ? "TypeError" : "unknown",
+        }),
+      );
+    });
+    const location = response.headers.get("location");
+    if (response.status !== 302 || !location || new URL(location, login).href !== target)
+      throw new TheCragCatalogueError("invalid_response");
+
+    stage = "confirming the signed-in account";
+    const account = await session(`${origin}/api/account/id/me`);
+    if (!account.ok) throw new TheCragCatalogueError("http", account.status);
+    z.object({
+      data: z.union([z.object({ id: identifier }), z.object({ accountID: identifier })]),
+    }).parse(await account.json());
+  } catch {
+    // Upstream errors and response bodies can contain credentials or private account data.
+    throw new Error(`theCrag sign-in failed while ${stage}.`);
+  }
+  return new TheCragCatalogueAdapter({ request: session, environment });
+}
+
 /** Route discovery through theCrag JSON endpoints. */
 export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
+  readonly adapterId: string = "thecrag-web";
   readonly providerId = "thecrag" as const;
   protected readonly credentials: "same-origin" | "omit" = "same-origin";
   readonly #request: typeof fetch;
   readonly #origin: string;
 
   constructor(config: { request: typeof fetch; environment: "sandpit" | "production" }) {
-    if (config.environment !== "sandpit" && config.environment !== "production")
-      throw new Error("theCrag environment must be sandpit or production.");
     this.#request = config.request;
-    this.#origin =
-      config.environment === "sandpit" ? "https://sandpit.thecrag.com" : "https://www.thecrag.com";
+    this.#origin = catalogueOrigin(config.environment);
   }
 
   async #get(url: URL): Promise<unknown> {
@@ -359,6 +464,7 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
 
 /** theCrag lookup using caller-authorized application API access. */
 export class TheCragApiCatalogueAdapter extends TheCragCatalogueAdapter {
+  override readonly adapterId = "thecrag-api";
   protected override readonly credentials = "omit";
 
   protected override lookupUrl(name: string, origin: string): URL | null {

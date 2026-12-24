@@ -7,28 +7,33 @@ import {
   type CatalogueSeed,
   type CatalogueSourceResult,
   type ClimbingCatalogueAdapter,
+  catalogueAdapterId,
+  catalogueProviderSchema,
   catalogueSearchResultSchema,
   catalogueSeedSchema,
   nearbySchema,
   validateAreaResult,
 } from "./contracts.ts";
-import { matchCatalogueCandidates } from "./matching.ts";
+import { catalogueLocalArea, matchCatalogueCandidates } from "./matching.ts";
+
+type CatalogueLookupFailure = {
+  adapterId?: string;
+  providerId: CatalogueProviderId;
+  error: unknown;
+};
 
 /** Failed sources stay observable while callers retain the sources that succeeded. */
 export class CatalogueSearchError extends AggregateError {
   readonly sources: CatalogueSourceResult[];
-  readonly failures: { providerId: CatalogueProviderId; error: unknown }[];
+  readonly failures: CatalogueLookupFailure[];
 
-  constructor(
-    failures: { providerId: CatalogueProviderId; error: unknown }[],
-    sources: CatalogueSourceResult[],
-  ) {
+  constructor(failures: CatalogueLookupFailure[], sources: CatalogueSourceResult[]) {
     super(
       failures.map(({ error }) => error),
       failures
         .map(
-          ({ providerId, error }) =>
-            `${providerId}: ${error instanceof Error ? error.message.replace(/\s+/g, " ").trim() : "Catalogue lookup failed. Try refreshing again."}`,
+          ({ adapterId, providerId, error }) =>
+            `${adapterId ?? providerId}: ${error instanceof Error ? error.message.replace(/\s+/g, " ").trim() : "Catalogue lookup failed. Try refreshing again."}`,
         )
         .join("\n"),
     );
@@ -53,22 +58,31 @@ function checkedRoutes(adapter: ClimbingCatalogueAdapter, result: CatalogueSearc
   return found;
 }
 
-export type DiscoveryResult<Result> = { providerId: CatalogueProviderId } & (
+export type DiscoveryResult<Result> = {
+  adapterId: string;
+  providerId: CatalogueProviderId;
+} & (
   | ({ status: "ok" } & Result)
   | { status: "unsupported" }
   | { status: "failed"; error: unknown }
 );
 
+type AdapterIdentity = { adapterId: string; providerId: CatalogueProviderId };
+
+function adapterIdentity(adapter: ClimbingCatalogueAdapter): AdapterIdentity {
+  return { adapterId: catalogueAdapterId(adapter), providerId: adapter.providerId };
+}
+
 async function discover<Result>(
-  providerId: CatalogueProviderId,
+  identity: AdapterIdentity,
   lookup: () => Promise<Result> | undefined,
 ): Promise<DiscoveryResult<Result>> {
   try {
     const pending = lookup();
-    if (!pending) return { providerId, status: "unsupported" };
-    return { ...(await pending), providerId, status: "ok" };
+    if (!pending) return { ...identity, status: "unsupported" };
+    return { ...(await pending), ...identity, status: "ok" };
   } catch (error) {
-    return { providerId, status: "failed", error };
+    return { ...identity, status: "failed", error };
   }
 }
 
@@ -76,18 +90,40 @@ async function discover<Result>(
 export class ClimbingCatalogueSearch {
   readonly #adapters: readonly ClimbingCatalogueAdapter[];
   constructor(adapters: readonly ClimbingCatalogueAdapter[]) {
-    if (new Set(adapters.map((adapter) => adapter.providerId)).size !== adapters.length)
-      throw new Error("Each climbing catalogue provider may be configured only once.");
+    const adapterIds = adapters.map((adapter) => catalogueAdapterId(adapter));
+    if (adapterIds.some((adapterId) => adapterId.length === 0))
+      throw new Error("Climbing catalogue adapter IDs must be non-empty.");
+    if (new Set(adapterIds).size !== adapters.length)
+      throw new Error("Each climbing catalogue adapter may be configured only once.");
+    for (const adapter of adapters) {
+      const id = catalogueAdapterId(adapter);
+      if (
+        catalogueProviderSchema.safeParse(id).success &&
+        (id !== adapter.providerId ||
+          adapters.some((other) => other !== adapter && other.providerId === id))
+      )
+        throw new Error("A provider ID can only identify its sole adapter.");
+    }
     this.#adapters = [...adapters];
   }
   #areas(lookup: (adapter: ClimbingCatalogueAdapter) => Promise<CatalogueAreaResult> | undefined) {
     return Promise.all(
       this.#adapters.map((adapter) =>
-        discover(adapter.providerId, () =>
+        discover(adapterIdentity(adapter), () =>
           lookup(adapter)?.then((result) => validateAreaResult(adapter.providerId, result)),
         ),
       ),
     );
+  }
+
+  #resolveAdapter(lookupId: string): ClimbingCatalogueAdapter | undefined {
+    const byId = this.#adapters.find((adapter) => catalogueAdapterId(adapter) === lookupId);
+    if (byId) return byId;
+    const byProviderId = this.#adapters.filter((adapter) => adapter.providerId === lookupId);
+    if (byProviderId.length === 1) return byProviderId[0];
+    if (byProviderId.length > 1)
+      throw new Error(`Multiple climbing catalogue adapters match ${lookupId}.`);
+    return undefined;
   }
 
   async searchAreas(name: string): Promise<DiscoveryResult<CatalogueAreaResult>[]> {
@@ -105,13 +141,27 @@ export class ClimbingCatalogueSearch {
   }
 
   async getAreaRoutes(
-    providerId: CatalogueProviderId,
+    adapterOrProviderId: string,
     areaId: string,
-    options?: { includeChildren?: boolean },
-  ): Promise<DiscoveryResult<CatalogueSearchResult>> {
-    const adapter = this.#adapters.find((source) => source.providerId === providerId);
-    return discover(providerId, () =>
-      adapter?.getAreaRoutes?.(areaId, options).then((result) => {
+    options?: { includeChildren?: boolean; expectedChildAreasCount?: number },
+  ): Promise<
+    | DiscoveryResult<CatalogueSearchResult>
+    | { adapterId: string; providerId: null; status: "failed"; error: Error }
+  > {
+    const adapter = this.#resolveAdapter(adapterOrProviderId);
+    if (!adapter) {
+      const provider = catalogueProviderSchema.safeParse(adapterOrProviderId);
+      if (provider.success)
+        return { adapterId: adapterOrProviderId, providerId: provider.data, status: "unsupported" };
+      return {
+        adapterId: adapterOrProviderId,
+        providerId: null,
+        status: "failed",
+        error: new Error(`Unconfigured catalogue adapter: ${adapterOrProviderId}`),
+      };
+    }
+    return discover(adapterIdentity(adapter), () =>
+      adapter.getAreaRoutes?.(areaId, options).then((result) => {
         const checked = checkedRoutes(adapter, result);
         if (checked.searchArea?.scope !== "area" || checked.searchArea.externalId !== areaId)
           throw new Error("Catalogue response does not identify the requested area.");
@@ -146,16 +196,26 @@ export class ClimbingCatalogueSearch {
     observeCandidates?: (candidates: readonly CatalogueCandidate[]) => void,
   ): Promise<CatalogueSourceResult[]> {
     const seed = catalogueSeedSchema.parse(input);
-    const nativeAdapter = seed.externalId
-      ? this.#adapters.find((adapter) => adapter.providerId === seed.providerId)
-      : undefined;
-    const [nativeOutcome] = await Promise.allSettled(
-      nativeAdapter ? [search(nativeAdapter, seed)] : [],
+    const nativeAdapters = seed.externalId
+      ? this.#adapters.filter((adapter) => adapter.providerId === seed.providerId)
+      : [];
+    const nativeOutcomes = await Promise.allSettled(
+      nativeAdapters.map((adapter) => search(adapter, seed)),
     );
-    const nativeFound = nativeOutcome?.status === "fulfilled" ? nativeOutcome.value : undefined;
-    const native = nativeFound?.candidates
-      .filter((candidate) => candidate.externalId === seed.externalId)
-      .at(-1);
+    // Match the final row per native ID used by matchCatalogueCandidates, independently per adapter.
+    const observations = nativeOutcomes.flatMap((outcome) =>
+      outcome.status === "fulfilled"
+        ? outcome.value.candidates
+            .filter((candidate) => candidate.externalId === seed.externalId)
+            .slice(-1)
+        : [],
+    );
+    const native =
+      observations.find((candidate) => catalogueLocalArea(candidate.locations)?.coordinates) ??
+      observations.at(-1);
+    const otherLocations = observations
+      .filter((candidate) => candidate !== native)
+      .map((candidate) => candidate.locations);
     // Enrichment is local to this lookup; recorded facts remain unchanged.
     const discoverySeed: CatalogueSeed = native
       ? {
@@ -165,15 +225,15 @@ export class ClimbingCatalogueSearch {
             ...new Set([
               ...(seed.name ? [seed.name] : []),
               ...(seed.aliases ?? []),
-              ...(native.aliases ?? []),
+              ...observations.flatMap((observation) => observation.aliases ?? []),
             ]),
           ],
           references: [
             ...new Map(
-              [...(seed.references ?? []), ...(native.references ?? [])].map((reference) => [
-                `${reference.providerId}:${reference.externalId}`,
-                reference,
-              ]),
+              [
+                ...(seed.references ?? []),
+                ...observations.flatMap((observation) => observation.references ?? []),
+              ].map((reference) => [`${reference.providerId}:${reference.externalId}`, reference]),
             ).values(),
           ],
           kind: seed.kind ?? native.kind,
@@ -185,28 +245,34 @@ export class ClimbingCatalogueSearch {
       : seed;
     const outcomes = await Promise.allSettled(
       this.#adapters.map(async (adapter) => {
-        if (adapter === nativeAdapter && nativeOutcome?.status === "rejected")
-          throw nativeOutcome.reason;
+        const nativeIndex = nativeAdapters.indexOf(adapter);
+        const nativeOutcome = nativeIndex >= 0 ? nativeOutcomes[nativeIndex] : undefined;
+        if (nativeOutcome?.status === "rejected") throw nativeOutcome.reason;
         const found =
-          adapter === nativeAdapter && nativeFound
-            ? nativeFound
+          nativeOutcome?.status === "fulfilled"
+            ? nativeOutcome.value
             : await search(adapter, discoverySeed, seed.locations);
         observeCandidates?.(found.candidates);
         return {
+          adapterId: catalogueAdapterId(adapter),
           providerId: adapter.providerId,
           searchComplete: found.complete,
           ...(found.searchArea ? { searchArea: found.searchArea } : {}),
-          matches: matchCatalogueCandidates(discoverySeed, found, seed.locations),
+          matches: matchCatalogueCandidates(discoverySeed, found, seed.locations, otherLocations),
         };
       }),
     );
     const sources: CatalogueSourceResult[] = [];
-    const failures: { providerId: CatalogueProviderId; error: unknown }[] = [];
+    const failures: CatalogueLookupFailure[] = [];
     for (const [index, adapter] of this.#adapters.entries()) {
       const outcome = outcomes[index];
       if (outcome?.status === "fulfilled") sources.push(outcome.value);
       else if (outcome?.status === "rejected")
-        failures.push({ providerId: adapter.providerId, error: outcome.reason });
+        failures.push({
+          adapterId: catalogueAdapterId(adapter),
+          providerId: adapter.providerId,
+          error: outcome.reason,
+        });
     }
     if (failures.length) throw new CatalogueSearchError(failures, sources);
     return sources;

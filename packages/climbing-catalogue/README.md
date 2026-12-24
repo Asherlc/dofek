@@ -35,14 +35,18 @@ if (selected) {
 
 `searchNearby(latitude, longitude, radiusMeters)` uses the same area result
 shape. `getAreaRoutes` asks each source represented by the selected area for
-direct child areas and direct routes. Child areas are returned as selectable
-area items; following one does not recursively load its descendants.
+direct child areas and direct routes. A lookup that cannot resolve one source
+produces a failure for that source. Routes from the other sources remain.
+Child areas are returned as selectable area items; following one does not
+recursively load its descendants. When a source recorded `childAreasCount`
+from a parent listing, the facade reuses that count for the matching source
+if the child area response omits its own count.
 
 When upper hierarchies differ, [matching names and immediate parents](https://github.com/Asherlc/dofek/blob/main/packages/climbing-catalogue/src/matching.ts)
 can identify one area if both pins are within 100 metres. Direct children of a
 unified area can match without both pins. Each entry in
 [`sources`](https://github.com/Asherlc/dofek/blob/main/packages/climbing-catalogue/src/catalogue.ts)
-retains its provider ID, external ID, URL, and original ancestry.
+retains its adapter ID, provider ID, external ID, URL, and original ancestry.
 
 `searchClimbs(name)` returns grouped suggestions with each candidate's original
 provider result, match evidence, URL, provider ID, and external ID. Check
@@ -106,9 +110,11 @@ for (const source of sources) {
 }
 ```
 
-The native provider is queried first when the seed has an external ID. Its
-current name, aliases, references, and locations inform subsequent discovery;
-the original seed is unchanged. Provider results validate before matching.
+When a seed has an external ID, all its provider's adapters run first. The
+current name, aliases, references, and locations inform subsequent discovery
+without changing the original seed. A location conflict between native
+observations or with another provider's candidate prevents confirmation.
+Provider results validate before matching.
 An unsuccessful provider request rejects with `CatalogueSearchError`, an
 [`AggregateError`](https://tc39.es/ecma262/multipage/control-abstraction-objects.html#sec-aggregate-error-objects)
 whose `errors` retains the original failures, whose `sources` retains successful
@@ -128,8 +134,10 @@ remain distinct observations.
 
 ### Optional theCrag route search
 
-Choose one adapter from `@dofek/climbing-catalogue/thecrag`. Both use the
-`thecrag` provider ID and accept `{ request, environment }`.
+Both adapters from `@dofek/climbing-catalogue/thecrag` can be configured
+together. They keep the canonical `thecrag` provider ID for native route URLs,
+references, attribution, identity, and ticks, and expose distinct adapter IDs
+`thecrag-web` and `thecrag-api`. Both accept `{ request, environment }`.
 
 - `TheCragCatalogueAdapter` uses the [website's JSON autocomplete endpoint](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/docs/research/api.md).
   Both autocomplete and route details use [same-origin credentials](https://developer.mozilla.org/en-US/docs/Web/API/Request/credentials).
@@ -142,6 +150,21 @@ Choose one adapter from `@dofek/climbing-catalogue/thecrag`. Both use the
   with a route filter and fuzzy name matching. Supply a request function that
   adds the approved application key in `X-CData-Key` on every request.
   This adapter sets `credentials: "omit"` for both search and details.
+
+```ts
+import { ClimbingCatalogue } from "@dofek/climbing-catalogue/catalogue";
+import {
+  TheCragApiCatalogueAdapter,
+  TheCragCatalogueAdapter,
+} from "@dofek/climbing-catalogue/thecrag";
+
+const catalogue = new ClimbingCatalogue({
+  adapters: [
+    new TheCragCatalogueAdapter({ request: webRequest, environment: "production" }),
+    new TheCragApiCatalogueAdapter({ request: apiRequest, environment: "production" }),
+  ],
+});
+```
 
 Select `"sandpit"` or `"production"` explicitly. Check the provider's access
 terms for the selected endpoints. Neither adapter retries via the other.
@@ -158,6 +181,45 @@ ancestors are included when supplied by the detail response. Route kind and
 setting remain unknown unless explicit source evidence is available. No theCrag
 catalogue response is cached by this package.
 
+### Optional theCrag website sign-in (Node.js)
+
+Use this unofficial flow only with permission to automate the account and
+access the selected endpoints. Check [theCrag's usage policy](https://www.thecrag.com/en/terms)
+and [API access requirements](https://www.thecrag.com/article/API) first.
+Website sign-in does not grant application API access.
+
+```ts
+import { signInToTheCrag } from "@dofek/climbing-catalogue/thecrag";
+
+// Supply credentials from the caller's secure input.
+const adapter = await signInToTheCrag({
+  request: fetch,
+  environment: "production",
+  username,
+  password,
+});
+const result = await adapter.searchAreas("Cragmont Park");
+```
+
+Pass the returned adapter to `ClimbingCatalogue` like any other read adapter.
+Use Node's fetch or a trusted equivalent that respects redirect settings,
+exposes response cookies, and never logs or stores headers or bodies. Each
+call uses a fresh [in-memory cookie jar](https://github.com/salesforce/tough-cookie)
+scoped to one environment. Keep the adapter private to that user. Discard it
+when finished. This releases the local session reference without logging out
+on the server. The adapter retains no password and never signs in again
+automatically. If the session expires, ask the user to sign in again.
+Pass `onDiagnostic` to receive a sanitized error if the transport cannot
+release the login response body. Cleanup does not block account verification.
+
+The [observed form submission and account check](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/app/src/main/kotlin/xyz/intiluha/thecrag/data/auth/AuthRepository.kt#L50-L72)
+use a per-session form token and verify the account after a redirect.
+[Catalogue reads](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/app/src/main/kotlin/xyz/intiluha/thecrag/data/remote/SessionInterceptor.kt#L89-L108)
+send the [`ApacheSessionID` session cookie](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/app/src/main/kotlin/xyz/intiluha/thecrag/data/remote/PersistentCookieJar.kt#L48-L54)
+with `cookieAuth=1`. This flow has only been tested
+with simulated responses. Changes to the form or additional interactive
+checks can prevent sign-in. It does not configure tick writes or logbook imports.
+
 ## Discover areas and routes
 
 Use the same `search` instance for public discovery. Nearby search accepts
@@ -171,7 +233,7 @@ for (const source of sources) {
   if (source.status !== "ok") continue;
   const area = source.areas[0];
   if (!area) continue;
-  const routes = await search.getAreaRoutes(source.providerId, area.externalId, {
+  const routes = await search.getAreaRoutes(source.adapterId, area.externalId, {
     includeChildren: true,
   });
   if (routes.status === "ok") {
@@ -183,13 +245,21 @@ for (const source of sources) {
 ```
 
 Both area searches return one result per configured adapter in input order.
-`getAreaRoutes` returns one result for the specified provider. Each result
-identifies the provider. Check `status` before reading its data.
+Each result identifies the adapter and the canonical provider. Check `status`
+before reading its data. `getAreaRoutes` accepts an adapter ID, or a provider
+ID when exactly one configured adapter uses that provider. When both theCrag
+adapters are configured, pass `thecrag-web` or `thecrag-api`; a bare `thecrag`
+lookup is ambiguous and throws. An unknown adapter returns `failed` with a null
+`providerId`. The facade uses the original source attribution to report that
+failure and retains results from the other sources.
 The optional third argument `{ includeChildren: true }` asks for direct child
 areas in the same result. Shared validation deduplicates children by native ID
 and checks each child against its provider before returning it. Interrupted
 pagination can return a partial listing. Providers that cannot list children
-omit `childAreas`.
+omit `childAreas`. Area records may include optional `childAreasCount` from a parent
+listing. Pass that value as `expectedChildAreasCount` on a later
+`getAreaRoutes` call for the same provider and area ID when the detail response
+omits its own count.
 
 - `ok` carries `areas` or `candidates` with `searchArea`. Check `complete` even
   when the list is empty. Areas include the native ID, URL, name, root-to-parent
@@ -202,19 +272,20 @@ omit `childAreas`.
 
 Kaya uses the public GraphQL `webSearchForLocation`, `webClimbsForLocation`, and
 `webLocationsForLocation` operations in the [observed web client bundle](https://kaya-app.kayaclimb.com/static/js/main.43b335fd.chunk.js).
-Area routes are filtered to the deepest matching outdoor location and
-deduplicated by climb ID. When children are requested, climb and child pages
-share an offset and are fetched together while both lists continue to progress.
-Each list stops independently on a short page or when a page adds no new raw
-IDs. Later-page unavailability or cancellation returns collected data as
-incomplete. First-page errors, authentication failures, malformed responses,
-and other errors still throw. There are no retries or fixed page limits, and
-results remain incomplete because public totals are unavailable. Area search
-returns at most 25 results. Destination, area, and subarea type IDs `2`, `3`,
-and `4` are included while other types are excluded. The public climb shape
-omits wallarea data and nearby discovery is unsupported. Area results include
-the reported parent chain, bounded to three levels. Missing parent data remains
-an empty ancestry.
+Area routes are filtered to the deepest matching outdoor location,
+deduplicated by climb ID, and paginated in batches of 25. It echoes the
+requested area with null name/coordinates when no returned climb confirms it.
+When children are requested, climb and child pages share an offset and are
+fetched together while both lists continue to progress. Each list stops
+independently on a short page or when a page adds no new raw IDs. Later-page
+unavailability or cancellation returns collected data as incomplete. First-page
+errors, authentication failures, malformed responses, and other errors still
+throw. There are no retries or fixed page limits, and results remain incomplete
+because public totals are unavailable. Area search returns at most 25 results.
+Destination, area, and subarea type IDs `2`, `3`, and `4` are included while
+other types are excluded. The public climb shape omits wallarea data and nearby
+discovery is unsupported. Area results include the reported parent chain,
+bounded to three levels. Missing parent data remains an empty ancestry.
 The caller supplies the token resolver; access and consent remain governed by
 Kaya's permissions.
 
@@ -243,7 +314,13 @@ and [published API samples](https://github.com/intiluha/thecrag-android-unoffici
 (POST with type `Area`) or one
 [area read](https://www.mountainproject.com/api/v2/areas/105734057).
 It reads direct route and area children from that same area response; child-area
-completeness is asserted only when the response's child count confirms the list.
+completeness is asserted only when a child count confirms the list. Parent
+listings keep each child's optional `child_areas_count` on that provider area
+record as `childAreasCount`, including zero. Direct `getAreaRoutes` callers can
+pass the same value as `expectedChildAreasCount` when a later area response
+omits its own count. Catalogue selection forwards the count from the matching
+provider source only. Conflicting counts, mismatches, duplicates, truncation,
+and unknown non-leaves stay incomplete. Direct-route completeness is unchanged.
 No verified radius query is available.
 The observed [multi-pitch route JSON](https://www.mountainproject.com/api/v2/routes/105833505)
 provides a pitch count and a summary grade, which cannot establish pitch grades.
@@ -306,9 +383,20 @@ See the [matching implementation](src/matching.ts) and its [regressions](src/mat
 ## Provider adapters and transport
 
 Each adapter implements `ClimbingCatalogueAdapter` with a `providerId` and
-`search(seed, recordedLocations?): Promise<CatalogueSearchResult>`. The optional
-locations preserve the logged ancestry when native lookup enriches the search
-seed. Direct adapter calls can omit them. Use a subset of providers or supply
+`search(seed, recordedLocations?): Promise<CatalogueSearchResult>`. Optional
+`adapterId` defaults to `providerId`. Catalogue registration rejects empty or
+duplicate adapter IDs and allows adapters that share a provider ID, including
+both theCrag adapters. Provider IDs are reserved for the provider's sole
+adapter. When several adapters share a provider, give each a distinct ID
+outside the provider namespace. Climb and area lookup results, failures, and
+facade issues include `adapterId` so partial successes stay distinguishable.
+The facade keeps one climb per native ID with separate adapter observations
+and a single tick target.
+Areas with the same native ID stay together. Every located observation must
+support a match before areas from different providers can be grouped.
+
+The optional `recordedLocations` preserve the logged ancestry when native
+lookup enriches the search seed. Direct adapter calls can omit them. Use a subset of providers or supply
 your own adapter for one of the supported provider namespaces.
 [Adapter contract](src/contracts.ts) · [Search implementation](src/search.ts)
 
@@ -324,7 +412,8 @@ your own adapter for one of the supported provider namespaces.
 Kaya's token resolver returns `Promise<string | null>`; return null for public
 metadata or resolve the current user's access token for authenticated details.
 Supply your own rate-limited fetch, request deadlines, or specialized transport.
-The library does not load credentials or set up sessions.
+The caller supplies credentials. Only the optional theCrag sign-in helper
+establishes a session.
 The Kaya adapter classifies a GraphQL response as
 `KayaCatalogueUnavailableError` when every error has code
 `INTERNAL_SERVER_ERROR`, including responses with HTTP 200. Initial requests
@@ -333,9 +422,46 @@ pagination, a classified error on a later page returns collected routes and
 children as incomplete data.
 
 Vertical-Life uses the `eight-a` provider namespace and public outdoor route
-search. Native detail lookup uses an 8a.nu route URL and validates its unified
-ID against the recorded ID. Discovery shares a three-page budget across names;
-incomplete results remain suggestions. Hits are screened before parent hydration:
+search. Area name search uses one
+[collection search](https://vlcapi.vertical-life.info/collection/v1/web/search?query=Yosemite&pageIndex=0&pageSize=10&entityTypes%5B%5D=0&entityTypes%5B%5D=1)
+request with `entityTypes[]=0` and `entityTypes[]=1`, `pageIndex=0` and
+`pageSize=25`. Broader areas and crags share the area result shape. Area IDs use
+`area:{id}:{countrySlug}:{areaSlug}` and crag IDs use
+`crag:{id}:{category}:{countrySlug}:{cragSlug}` so the two namespaces stay
+distinct and roundtrip to the public
+[area](https://www.8a.nu/areas/united-states/yosemite-ca) and
+[crag](https://www.8a.nu/crags/bouldering/united-states/camp-4) paths. Search
+hits may omit coordinates. Completeness requires the unique returned hits to
+match `totalAreas + totalCrags`; a short page is not enough, because the live
+search can return fewer than the requested page size. Nearby search uses one
+[map items](https://vlcapi.vertical-life.info/collection/v1/web/map/items?south_west_latitude=37.72&south_west_longitude=-119.63&north_east_latitude=37.76&north_east_longitude=-119.58&zoom=14&page_index=0&page_size=50)
+page per bounding box, converts the radius to a conservative box using the same
+6,371 km Earth radius as the nearby filter, keeps type `0` crags with a
+`unified_id`, validates coordinates, and applies the exact nearby filter.
+Longitude uses `asin(sin(angular radius) / cos(latitude))`; searches that
+reach a pole request every longitude, and boxes that cross the antimeridian
+are split into two requests.
+Area polygons are omitted, and nearby results stay incomplete. Area route
+reads validate the namespaced ID against the public
+[area](https://vlcapi.vertical-life.info/collection/v1/web/areas/united-states/yosemite-ca)
+or [crag](https://vlcapi.vertical-life.info/outdoor/v1/web/crags/bouldering/united-states/camp-4)
+detail `unifiedId` and path. Broad areas return no direct climbs; with
+`includeChildren` they read one
+[crag list](https://vlcapi.vertical-life.info/outdoor/v1/web/crags?pageIndex=0&sortField=totalascents&category=69&order=desc&countrySlug=united-states&areaSlug=yosemite-ca)
+page, keep crags whose country and area slugs match, and leave child
+coordinates null. Child completeness requires every returned crag to match,
+no duplicate IDs, and `pagination.hasNext` to be false. Crag route
+reads use one public
+[type 3 search](https://vlcapi.vertical-life.info/collection/v1/web/search?query=Camp%204&pageIndex=0&pageSize=20&entityTypes%5B%5D=3)
+by the confirmed crag name, keep hits whose `cragId`, category, country slug
+and crag slug match, reuse the existing candidate ancestry, and attach the
+loaded crag coordinates and context without another request. That list stays
+incomplete because the public search is one page and the full crag climb list
+requires login. Crag reads omit child areas because there is no verified public
+sector listing. Native detail lookup
+uses an 8a.nu route URL and validates its unified ID against the recorded ID. Discovery shares a
+three-page budget across names; incomplete results remain suggestions. Hits are
+screened before parent hydration:
 an exact name or alias passes unless a known recorded area matches no hit label,
 country name or slug, while a fuzzy name needs a matching non-country local area;
 native IDs, explicit references and direct URLs remain eligible on their own.

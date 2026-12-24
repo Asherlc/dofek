@@ -876,6 +876,8 @@
     "mesg",
     "openbeta",
     "thecrag",
+    "totalascents",
+    "cids",
     "heirachy",
     "BLDV",
     "recordset",
@@ -894,8 +896,16 @@
       "words": ["lentejuelas", "Speyside", "Zlaggables", "cruxy", "rebolted"]
     },
     {
+      "filename": "packages/climbing-catalogue/src/vertical-life-areas.test.ts",
+      "words": ["Speyside", "Zlaggables"]
+    },
+    {
       "filename": "packages/climbing-catalogue/src/vertical-life.ts",
       "words": ["Zlaggables", "cruxy", "rebolted"]
+    },
+    {
+      "filename": "packages/climbing-catalogue/src/vertical-life-areas.ts",
+      "words": ["Zlaggables"]
     },
     {
       "filename": [
