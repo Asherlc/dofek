@@ -136,11 +136,13 @@ export async function signInToTheCrag({
   environment,
   username,
   password,
+  onDiagnostic,
 }: {
   request: typeof fetch;
   environment: "sandpit" | "production";
   username: string;
   password: string;
+  onDiagnostic?: (error: Error) => void;
 }): Promise<TheCragCatalogueAdapter> {
   const origin = catalogueOrigin(environment);
   if (!username?.trim() || !password)
@@ -173,7 +175,14 @@ export async function signInToTheCrag({
         "D:CSRF": token,
       }),
     });
-    await response.body?.cancel();
+    // Cancellation can wait for a transport observer to finish reading a clone.
+    void response.body?.cancel().catch((error: unknown) => {
+      onDiagnostic?.(
+        new Error("theCrag login response body cancellation failed", {
+          cause: error instanceof TypeError ? "TypeError" : "unknown",
+        }),
+      );
+    });
     const location = response.headers.get("location");
     if (response.status !== 302 || !location || new URL(location, login).href !== target)
       throw new TheCragCatalogueError("invalid_response");

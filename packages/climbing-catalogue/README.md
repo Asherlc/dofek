@@ -186,6 +186,8 @@ scoped to one environment. Keep the adapter private to that user. Discard it
 when finished. This releases the local session reference without logging out
 on the server. The adapter retains no password and never signs in again
 automatically. If the session expires, ask the user to sign in again.
+Pass `onDiagnostic` to receive a sanitized error if the transport cannot
+release the login response body. Cleanup does not block account verification.
 
 The [observed form submission and account check](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/app/src/main/kotlin/xyz/intiluha/thecrag/data/auth/AuthRepository.kt#L50-L72)
 use a per-session form token and verify the account after a redirect.

@@ -301,6 +301,51 @@ describe("signInToTheCrag", () => {
     }
   });
 
+  it.each(["cloned", "locked"])(
+    "confirms the account even when the login response is %s",
+    async (mode) => {
+      const onDiagnostic = vi.fn();
+      let observer: Response | undefined;
+      let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+      server.use(
+        http.post(
+          login,
+          () =>
+            new HttpResponse("redirect", {
+              status: 302,
+              headers: { Location: "/home" },
+            }),
+        ),
+      );
+      try {
+        const adapter = await signInToTheCrag({
+          ...credentials,
+          environment: "production",
+          onDiagnostic,
+          async request(input, init) {
+            const response = await fetch(input, init);
+            if (init?.method === "POST") {
+              if (mode === "cloned") observer = response.clone();
+              else reader = response.body?.getReader();
+            }
+            return response;
+          },
+        });
+        expect(adapter.providerId).toBe("thecrag");
+        if (mode === "locked") {
+          expect(onDiagnostic).toHaveBeenCalledWith(
+            new Error("theCrag login response body cancellation failed", { cause: "TypeError" }),
+          );
+        } else {
+          expect(await observer?.text()).toBe("redirect");
+        }
+      } finally {
+        reader?.releaseLock();
+        if (observer && !observer.bodyUsed) await observer.body?.cancel();
+      }
+    },
+  );
+
   it("isolates concurrent sessions on the same host", async () => {
     server.use(
       http.get(lookup, ({ request }) =>
