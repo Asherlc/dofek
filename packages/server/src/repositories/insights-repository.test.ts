@@ -3,6 +3,10 @@ import { logger } from "../logger.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
 import { InsightsRepository } from "./insights-repository.ts";
 
+const { getPostgresBackendPid } = vi.hoisted(() => ({ getPostgresBackendPid: vi.fn() }));
+
+vi.mock("dofek/db", () => ({ getPostgresBackendPid }));
+
 vi.mock("../insights/engine.ts", () => ({
   computeInsights: vi.fn().mockReturnValue([]),
 }));
@@ -23,6 +27,7 @@ function makeSensorStore(): Pick<ActivitySensorStore, "query"> {
 describe("InsightsRepository", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    getPostgresBackendPid.mockReturnValue(undefined);
   });
 
   describe("computeInsights", () => {
@@ -154,7 +159,7 @@ describe("InsightsRepository", () => {
         ]);
         const repo = new InsightsRepository(db, "user-1", "UTC", makeSensorStore());
         await repo.computeInsights(90, "2024-06-01");
-        expect(vi.mocked(logger.info).mock.calls).toEqual([
+        expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
           [
             "insights.nutrition_read",
             {
@@ -192,7 +197,7 @@ describe("InsightsRepository", () => {
         await repo.computeInsights(30, "2024-06-01");
 
         expect(computeInsights).toHaveBeenCalledWith([], [], [], [], []);
-        expect(vi.mocked(logger.info).mock.calls).toEqual([
+        expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
           [
             "insights.nutrition_read",
             {
@@ -217,7 +222,7 @@ describe("InsightsRepository", () => {
         };
         const repo = new InsightsRepository(db, "user-1", "UTC", makeSensorStore());
         await expect(repo.computeInsights(90, "2024-06-01")).rejects.toBe(failure);
-        expect(vi.mocked(logger.info).mock.calls).toEqual([
+        expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
           [
             "insights.nutrition_read",
             {
@@ -227,6 +232,33 @@ describe("InsightsRepository", () => {
             },
           ],
         ]);
+      } finally {
+        vi.restoreAllMocks();
+      }
+    });
+
+    it("adds only the associated PostgreSQL backend PID to a nutrition failure", async () => {
+      vi.spyOn(performance, "now").mockReturnValueOnce(2000).mockReturnValueOnce(2013.4);
+      try {
+        const failure = new Error("nutrition read failed");
+        getPostgresBackendPid.mockReturnValue(481);
+        const db = {
+          execute: vi.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(failure),
+        };
+        const repo = new InsightsRepository(db, "user-1", "UTC", makeSensorStore());
+        await expect(repo.computeInsights(90, "2024-06-01")).rejects.toBe(failure);
+        expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
+          [
+            "insights.nutrition_read",
+            {
+              event: "insights.nutrition_read",
+              outcome: "failure",
+              durationMs: 13,
+              postgresBackendPid: 481,
+            },
+          ],
+        ]);
+        expect(getPostgresBackendPid).toHaveBeenCalledWith(failure);
       } finally {
         vi.restoreAllMocks();
       }

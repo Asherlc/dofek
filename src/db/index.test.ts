@@ -167,6 +167,39 @@ describe("db/index", () => {
       });
     });
 
+    it("associates only each released error with its valid client backend PID", async () => {
+      const { createDatabase, getPostgresBackendPid } = await import("./index.ts");
+      const firstError = new Error("first query failure");
+      const secondError = new Error("second query failure");
+      const missingPidError = new Error("client without PID");
+
+      createDatabase("postgres://localhost:5432/test");
+      const releaseHandler = mockPoolInstance.on.mock.calls.find(
+        ([eventName]) => eventName === "release",
+      )?.[1];
+      expect(releaseHandler).toBeTypeOf("function");
+
+      releaseHandler?.(firstError, { processID: 481 });
+      releaseHandler?.(missingPidError, {});
+      releaseHandler?.("non-error release", { processID: 482 });
+      releaseHandler?.(secondError, { processID: 482 });
+
+      expect(getPostgresBackendPid(firstError)).toBe(481);
+      expect(getPostgresBackendPid(secondError)).toBe(482);
+      expect(getPostgresBackendPid(missingPidError)).toBeUndefined();
+      expect(getPostgresBackendPid(new Error("unassociated"))).toBeUndefined();
+      expect(getPostgresBackendPid(null)).toBeUndefined();
+      expect(getPostgresBackendPid("non-error")).toBeUndefined();
+      for (const processID of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+        const error = new Error("invalid process ID");
+        releaseHandler?.(error, { processID });
+        expect(getPostgresBackendPid(error)).toBeUndefined();
+      }
+
+      const wrappedError = new Error("wrapped", { cause: firstError });
+      expect(getPostgresBackendPid(wrappedError)).toBe(481);
+    });
+
     it("preserves the existing row-array execute contract", async () => {
       const { createDatabase } = await import("./index.ts");
       mockDrizzleReturn.execute.mockResolvedValueOnce({ rows: [{ id: 1 }] });

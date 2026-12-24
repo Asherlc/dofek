@@ -231,6 +231,21 @@
   Dec 20. Check the [CDC health runbook](clickhouse-cdc-health-runbook.md) if it
   recurs.
 
+## 2026-12-24 (UTC) — SERVER-8X read failure backend attribution
+
+- **Evidence gap.** Dec 15 SERVER-8X coincided with PostgreSQL recovery and
+  memory kills, but the failed reader's backend was not identified. No
+  causation or resolution was established.
+- **Follow-up.** The existing `insights.nutrition_read` failure event now
+  includes `postgresBackendPid` only when the driver associates that
+  exact failed read with a valid backend. If SERVER-8X recurs, compare the PID
+  with the PostgreSQL termination log for the same database instance and
+  timestamp. A PID mismatch indicates a different process; host and container
+  PID namespaces can differ ([PostgreSQL activity statistics](https://www.postgresql.org/docs/current/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY-VIEW),
+  [node-postgres pool release event](https://node-postgres.com/apis/pool#release)).
+  A missing PID is inconclusive. This evidence does not establish causation or
+  resolve the incident.
+
 ## 2026-12-18 (UTC) — PR CI dbt setup could not fetch SQLFluff
 
 - **Evidence.** In [CI run 50375460827, integration shard 2/5](https://github.com/Asherlc/dofek/actions/runs/50375460827/job/155414560989) and [shard 3/5](https://github.com/Asherlc/dofek/actions/runs/50375460827/job/155414560927), the shared failing invocation was `pnpm exec vitest run --project integration --coverage --shard=2/5` or `pnpm exec vitest run --project integration --coverage --shard=3/5`. dbt run/compile setup was blocked. The first fatal error was `Failed to download and build sqlfluff-templater-dbt`, caused by `Failed to connect to github.com port 443`. The shared SQLFluff Git pin was fetched even for dbt alone. An isolated cold, locked dbt setup reproduced the Git dependency with Git HTTPS disabled only for that command.
