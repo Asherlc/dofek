@@ -222,7 +222,7 @@ describe("Kaya catalogue areas", () => {
     server.use(
       http.post(endpoint, async ({ request }) => {
         const body = z
-          .object({ variables: z.object({ offset: z.number() }) })
+          .object({ query: z.string(), variables: z.object({ offset: z.number() }) })
           .parse(await request.json());
         offsets.push(body.variables.offset);
         const start = body.variables.offset;
@@ -247,6 +247,157 @@ describe("Kaya catalogue areas", () => {
     expect(new Set(result.candidates.map(({ externalId }) => externalId)).size).toBe(106);
     expect(result.candidates.at(-1)?.externalId).toBe("132");
     expect(result.complete).toBe(false);
+  });
+
+  it("returns collected routes when a later page reports Kaya unavailable", async () => {
+    const offsets: number[] = [];
+    server.use(
+      http.post(endpoint, async ({ request }) => {
+        const body = z
+          .object({ variables: z.object({ offset: z.number() }) })
+          .parse(await request.json());
+        offsets.push(body.variables.offset);
+        if (body.variables.offset === 100)
+          return HttpResponse.json({
+            data: { webClimbsForLocation: null },
+            errors: [
+              { message: "Error. Try again later.", extensions: { code: "INTERNAL_SERVER_ERROR" } },
+            ],
+          });
+        return HttpResponse.json({
+          data: {
+            webClimbsForLocation: Array.from({ length: 25 }, (_, index) => ({
+              ...kayaClimb,
+              id: String(body.variables.offset + index + 1),
+              area: { id: "100", name: "Parent" },
+              subarea: null,
+            })),
+          },
+        });
+      }),
+    );
+    const result = await adapter().getAreaRoutes("100");
+    expect(offsets).toEqual([0, 25, 50, 75, 100]);
+    expect(result.candidates).toHaveLength(100);
+    expect(result.candidates.at(-1)?.externalId).toBe("100");
+    expect(result.complete).toBe(false);
+  });
+
+  it("keeps initial children and stops child paging after climb paging is interrupted", async () => {
+    const offsets: number[] = [];
+    server.use(
+      http.post(endpoint, async ({ request }) => {
+        const body = z
+          .object({ variables: z.object({ offset: z.number() }) })
+          .parse(await request.json());
+        offsets.push(body.variables.offset);
+        if (body.variables.offset > 0)
+          return HttpResponse.json({
+            data: { webClimbsForLocation: null },
+            errors: [
+              { message: "Error. Try again later.", extensions: { code: "INTERNAL_SERVER_ERROR" } },
+            ],
+          });
+        return HttpResponse.json({
+          data: {
+            webClimbsForLocation: Array.from({ length: 25 }, (_, index) => ({
+              ...kayaClimb,
+              id: String(index + 1),
+              area: { id: "100", name: "Parent" },
+              subarea: null,
+            })),
+            webLocationsForLocation: Array.from({ length: 25 }, (_, index) =>
+              area(String(index + 1), { parent_location: { id: "100", name: "Parent" } }),
+            ),
+          },
+        });
+      }),
+    );
+    const result = await adapter().getAreaRoutes("100", { includeChildren: true });
+    expect(offsets).toEqual([0, 25]);
+    expect(result.childAreas?.areas).toHaveLength(25);
+    expect(result.childAreas?.complete).toBe(false);
+  });
+
+  it("paginates Red Rock climbs and children together until children finish", async () => {
+    const calls: { offset: number; query: string }[] = [];
+    server.use(
+      http.post(endpoint, async ({ request }) => {
+        const body = z
+          .object({ query: z.string(), variables: z.object({ offset: z.number() }) })
+          .parse(await request.json());
+        const offset = body.variables.offset;
+        calls.push({ offset, query: body.query });
+        if (offset === 50)
+          return HttpResponse.json({
+            data: { webClimbsForLocation: null },
+            errors: [
+              { message: "Error. Try again later.", extensions: { code: "INTERNAL_SERVER_ERROR" } },
+            ],
+          });
+        return HttpResponse.json({
+          data: {
+            ...(body.query.includes("webClimbsForLocation")
+              ? {
+                  webClimbsForLocation: Array.from({ length: 25 }, (_, index) => ({
+                    ...kayaClimb,
+                    id: String(offset + index + 1),
+                    area: { id: "2417", name: "Red Rock" },
+                    subarea: null,
+                  })),
+                }
+              : {}),
+            ...(body.query.includes("webLocationsForLocation")
+              ? {
+                  webLocationsForLocation: Array.from(
+                    { length: offset === 0 ? 25 : 10 },
+                    (_, index) =>
+                      area(String(offset + index + 1), {
+                        name:
+                          offset === 25 && index === 9
+                            ? "Windy Canyon"
+                            : `Child ${offset + index + 1}`,
+                        parent_location: { id: "2417", name: "Red Rock" },
+                      }),
+                  ),
+                }
+              : {}),
+          },
+        });
+      }),
+    );
+    const result = await adapter().getAreaRoutes("2417", { includeChildren: true });
+    expect(calls.map(({ offset }) => offset)).toEqual([0, 25, 50]);
+    expect(calls[0]?.query).toContain("webLocationsForLocation");
+    expect(calls[1]?.query).toContain("webLocationsForLocation");
+    expect(calls[2]?.query).not.toContain("webLocationsForLocation");
+    expect(result.candidates).toHaveLength(50);
+    expect(result.childAreas?.areas).toHaveLength(35);
+    expect(result.childAreas?.areas.at(-1)?.name).toBe("Windy Canyon");
+    expect(result.childAreas?.complete).toBe(false);
+  });
+
+  it("stops child paging when a full page repeats only filtered raw child IDs", async () => {
+    const offsets: number[] = [];
+    server.use(
+      http.post(endpoint, async ({ request }) => {
+        const body = z
+          .object({ query: z.string(), variables: z.object({ offset: z.number() }) })
+          .parse(await request.json());
+        offsets.push(body.variables.offset);
+        return HttpResponse.json({
+          data: {
+            ...(body.query.includes("webClimbsForLocation") ? { webClimbsForLocation: [] } : {}),
+            webLocationsForLocation: Array.from({ length: 25 }, () =>
+              area("999", { parent_location: { id: "other", name: "Other" } }),
+            ),
+          },
+        });
+      }),
+    );
+    const result = await adapter().getAreaRoutes("100", { includeChildren: true });
+    expect(offsets).toEqual([0, 25]);
+    expect(result.childAreas?.areas).toEqual([]);
   });
 
   it("stops when a full page adds no new climb IDs", async () => {
@@ -402,21 +553,49 @@ describe("Kaya catalogue areas", () => {
     expect(childQuery).toContain("parent_location { id name parent_location");
   });
 
-  it("caps direct child areas at 25 and leaves the list incomplete", async () => {
+  it("paginates direct children independently of climb pages", async () => {
+    const calls: { offset: number; query: string }[] = [];
     server.use(
-      http.post(endpoint, () =>
-        HttpResponse.json({
+      http.post(endpoint, async ({ request }) => {
+        const body = z
+          .object({ query: z.string(), variables: z.object({ offset: z.number() }) })
+          .parse(await request.json());
+        calls.push({ offset: body.variables.offset, query: body.query });
+        return HttpResponse.json({
           data: {
-            webClimbsForLocation: [],
-            webLocationsForLocation: Array.from({ length: 30 }, (_, index) => ({
-              ...area(String(index + 1), { parent_location: { id: "100", name: "Parent" } }),
-            })),
+            ...(body.query.includes("webClimbsForLocation") ? { webClimbsForLocation: [] } : {}),
+            ...(body.query.includes("webLocationsForLocation")
+              ? {
+                  webLocationsForLocation: Array.from(
+                    { length: body.variables.offset === 0 ? 25 : 10 },
+                    (_, index) => {
+                      const childIndex = body.variables.offset + index;
+                      return area(String(childIndex + 1), {
+                        parent_location: { id: "100", name: "Parent" },
+                      });
+                    },
+                  ),
+                }
+              : {}),
           },
-        }),
-      ),
+        });
+      }),
     );
     const result = await adapter().getAreaRoutes("100", { includeChildren: true });
-    expect(result.childAreas?.areas).toHaveLength(25);
+    expect(calls.map(({ offset }) => offset)).toEqual([0, 25]);
+    expect(calls[0]?.query).toContain("webClimbsForLocation");
+    expect(calls[0]?.query).toContain("webLocationsForLocation");
+    expect(calls[1]?.query).not.toContain("webClimbsForLocation");
+    expect(result.childAreas?.areas).toHaveLength(35);
+    expect(result.childAreas?.areas[24]?.externalId).toBe("25");
+    expect(result.childAreas?.areas[25]?.externalId).toBe("26");
     expect(result.childAreas?.complete).toBe(false);
+  });
+
+  it("still throws when the initial combined area request fails", async () => {
+    server.use(http.post(endpoint, () => new HttpResponse(null, { status: 503 })));
+    await expect(adapter().getAreaRoutes("100", { includeChildren: true })).rejects.toThrow(
+      "Kaya catalogue request failed (HTTP 503)",
+    );
   });
 });

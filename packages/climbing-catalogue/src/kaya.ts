@@ -140,11 +140,23 @@ const areasSchema = z.object({
 const climbsForLocationSchema = z.object({
   data: z.object({
     webClimbsForLocation: z.array(climbSchema),
-    webLocationsForLocation: z.array(areaSchema).optional(),
   }),
   errors: z.array(z.unknown()).optional(),
 });
+const climbsAndChildrenForLocationSchema = z.object({
+  data: z.object({
+    webClimbsForLocation: z.array(climbSchema),
+    webLocationsForLocation: z.array(areaSchema),
+  }),
+  errors: z.array(z.unknown()).optional(),
+});
+const locationChildrenSchema = z.object({
+  data: z.object({ webLocationsForLocation: z.array(areaSchema) }),
+  errors: z.array(z.unknown()).optional(),
+});
 const parentLocationSelection = `parent_location { id name parent_location { id name parent_location { id name } } }`;
+const locationChildSelection = `id name slug latitude longitude location_type { id name } ${parentLocationSelection}`;
+const kayaPageSize = 25;
 const locationQuery = `query CatalogueLocations($name:String!,$offset:Int!,$count:Int!) { webSearchForLocation(name:$name,offset:$offset,count:$count) { id name slug latitude longitude location_type { id name } ${parentLocationSelection} } }`;
 // Native Location rejects the public WebLocation short-description fields.
 const nativeLocationFields = `id slug name latitude longitude description description_bouldering description_routes access_description_bouldering access_description_routes access_issues_description_bouldering access_issues_description_routes location_type { id name } parent_location { id slug name } is_access_sensitive is_closed closed_date`;
@@ -153,7 +165,8 @@ const publicLocationFields = `id slug name latitude longitude description descri
 const publicClimbFields = `id slug name climb_type { name } grade { name } gym { id slug name latitude longitude address city postal_code region country website is_official } board { id name } destination { ${publicLocationFields} } area { ${publicLocationFields} } subarea { ${publicLocationFields} } angle`;
 const query = `query CatalogueClimbs($name:String!,$offset:Int!,$count:Int!) { webSearchForClimb(name:$name,offset:$offset,count:$count) { ${publicClimbFields} } }`;
 const locationClimbsQuery = `query CatalogueLocationClimbs($location_id:ID!,$offset:Int!,$count:Int!) { webClimbsForLocation(location_id:$location_id,offset:$offset,count:$count) { ${publicClimbFields} } }`;
-const locationClimbsWithChildrenQuery = `query CatalogueLocationClimbs($location_id:ID!,$offset:Int!,$count:Int!) { webClimbsForLocation(location_id:$location_id,offset:$offset,count:$count) { ${publicClimbFields} } webLocationsForLocation(location_id:$location_id,offset:0,count:25) { id name slug latitude longitude location_type { id name } ${parentLocationSelection} } }`;
+const locationClimbsWithChildrenQuery = `query CatalogueLocationClimbs($location_id:ID!,$offset:Int!,$count:Int!) { webClimbsForLocation(location_id:$location_id,offset:$offset,count:$count) { ${publicClimbFields} } webLocationsForLocation(location_id:$location_id,offset:$offset,count:$count) { ${locationChildSelection} } }`;
+const locationChildrenQuery = `query CatalogueLocationChildren($location_id:ID!,$offset:Int!,$count:Int!) { webLocationsForLocation(location_id:$location_id,offset:$offset,count:$count) { ${locationChildSelection} } }`;
 const nativeSchema = z.object({
   data: z.object({
     climb: climbSchema.extend({
@@ -316,6 +329,13 @@ export class KayaCatalogueUnavailableError extends Error {
     super("Kaya catalogue is temporarily unavailable. Try again later.");
     this.name = "KayaCatalogueUnavailableError";
   }
+}
+
+function isInterruptedKayaPage(error: unknown): boolean {
+  return (
+    error instanceof KayaCatalogueUnavailableError ||
+    (error instanceof Error && ["AbortError", "TimeoutError"].includes(error.name))
+  );
 }
 
 type KayaNativeDiagnostic =
@@ -522,7 +542,11 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
   async searchAreas(input: string): Promise<CatalogueAreaResult> {
     const name = areaNameSchema.parse(input);
     const token = await this.#getAccessToken();
-    const body = await this.#request(locationQuery, { name, offset: 0, count: 25 }, token);
+    const body = await this.#request(
+      locationQuery,
+      { name, offset: 0, count: kayaPageSize },
+      token,
+    );
     const parsed = areasSchema.safeParse(body);
     if (!parsed.success || parsed.data.errors?.length)
       throwKayaResponseError(body, "Kaya returned an invalid area search response; retry later.");
@@ -542,11 +566,11 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
         url: `${origin}/location/${encodeURIComponent(item.slug)}`,
         ancestors: parentNames(item.parent_location),
       });
-      if (areas.size === 25) break;
+      if (areas.size === kayaPageSize) break;
     }
     return {
       areas: [...areas.values()],
-      complete: rows.length < 25 && areas.size === rows.length,
+      complete: rows.length < kayaPageSize && areas.size === rows.length,
     };
   }
 
@@ -557,46 +581,74 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
     if (!/^\d+$/.test(areaId)) throw new Error("Kaya area ID must be numeric.");
     const token = await this.#getAccessToken();
     const matching = new Map<string, ClassifiedClimb>();
+    const children = new Map<string, CatalogueAreaResult["areas"][number]>();
+    const seenClimbs = new Set<string>();
+    const seenChildIds = new Set<string>();
     let sourceArea: CatalogueLocation | undefined;
     let offset = 0;
-    let childRows: ReturnType<
-      typeof climbsForLocationSchema.parse
-    >["data"]["webLocationsForLocation"];
-    const seen = new Set<string>();
-    while (true) {
-      const climbsBody = await this.#request(
-        options?.includeChildren && offset === 0
-          ? locationClimbsWithChildrenQuery
-          : locationClimbsQuery,
-        { location_id: areaId, offset, count: 25 },
-        token,
-      );
-      const climbs = climbsForLocationSchema.safeParse(climbsBody);
-      if (!climbs.success || climbs.data.errors?.length)
-        throwKayaResponseError(climbsBody, "Kaya returned invalid area routes; retry later.");
-      if (offset === 0) childRows = climbs.data.data.webLocationsForLocation;
-      const rows = climbs.data.data.webClimbsForLocation;
-      let added = 0;
-      for (const climb of rows) {
-        if (seen.has(climb.id)) continue;
-        seen.add(climb.id);
-        added += 1;
-        if (climb.gym || climb.board) continue;
-        for (const place of [climb.destination, climb.area, climb.subarea])
-          if (place?.id === areaId && place.name) sourceArea ??= catalogueLocation(place, false);
-        const deepest = climb.subarea?.id ?? climb.area?.id ?? climb.destination?.id;
-        if (deepest === areaId) matching.set(climb.id, climb);
+    let climbsActive = true;
+    let childrenActive = options?.includeChildren === true;
+    while (climbsActive || childrenActive) {
+      let climbRows: z.infer<typeof climbSchema>[] = [];
+      let childRows: z.infer<typeof areaSchema>[] = [];
+      try {
+        const queryText =
+          climbsActive && childrenActive
+            ? locationClimbsWithChildrenQuery
+            : climbsActive
+              ? locationClimbsQuery
+              : locationChildrenQuery;
+        const body = await this.#request(
+          queryText,
+          { location_id: areaId, offset, count: kayaPageSize },
+          token,
+        );
+        if (climbsActive && childrenActive) {
+          const parsed = climbsAndChildrenForLocationSchema.safeParse(body);
+          if (!parsed.success || parsed.data.errors?.length)
+            throwKayaResponseError(body, "Kaya returned invalid area routes; retry later.");
+          climbRows = parsed.data.data.webClimbsForLocation;
+          childRows = parsed.data.data.webLocationsForLocation;
+        } else if (climbsActive) {
+          const parsed = climbsForLocationSchema.safeParse(body);
+          if (!parsed.success || parsed.data.errors?.length)
+            throwKayaResponseError(body, "Kaya returned invalid area routes; retry later.");
+          climbRows = parsed.data.data.webClimbsForLocation;
+        } else {
+          const parsed = locationChildrenSchema.safeParse(body);
+          if (!parsed.success || parsed.data.errors?.length)
+            throwKayaResponseError(body, "Kaya returned invalid area children; retry later.");
+          childRows = parsed.data.data.webLocationsForLocation;
+        }
+      } catch (error) {
+        if (offset > 0 && isInterruptedKayaPage(error)) break;
+        throw error;
       }
-      if (rows.length < 25 || added === 0) break;
-      offset += rows.length;
-    }
-    const candidates = [...matching.values()].map(candidate);
-    const children = new Map<string, CatalogueAreaResult["areas"][number]>();
-    if (options?.includeChildren)
-      for (const item of childRows ?? []) {
-        if (item.parent_location?.id !== areaId || !["2", "3", "4"].includes(item.location_type.id))
-          continue;
-        if (!children.has(item.id))
+      if (climbsActive) {
+        let added = 0;
+        for (const climb of climbRows) {
+          if (seenClimbs.has(climb.id)) continue;
+          seenClimbs.add(climb.id);
+          added += 1;
+          if (climb.gym || climb.board) continue;
+          for (const place of [climb.destination, climb.area, climb.subarea])
+            if (place?.id === areaId && place.name) sourceArea ??= catalogueLocation(place, false);
+          const deepest = climb.subarea?.id ?? climb.area?.id ?? climb.destination?.id;
+          if (deepest === areaId) matching.set(climb.id, climb);
+        }
+        if (climbRows.length < kayaPageSize || added === 0) climbsActive = false;
+      }
+      if (childrenActive) {
+        let added = 0;
+        for (const item of childRows) {
+          if (seenChildIds.has(item.id)) continue;
+          seenChildIds.add(item.id);
+          added += 1;
+          if (
+            item.parent_location?.id !== areaId ||
+            !["2", "3", "4"].includes(item.location_type.id)
+          )
+            continue;
           children.set(item.id, {
             externalId: item.id,
             name: item.name,
@@ -608,8 +660,13 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
             url: `${origin}/location/${encodeURIComponent(item.slug)}`,
             ancestors: parentNames(item.parent_location),
           });
-        if (children.size === 25) break;
+        }
+        if (childRows.length < kayaPageSize || added === 0) childrenActive = false;
       }
+      if (!climbsActive && !childrenActive) break;
+      offset += climbsActive ? climbRows.length : childRows.length;
+    }
+    const candidates = [...matching.values()].map(candidate);
     return {
       candidates,
       complete: false,

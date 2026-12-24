@@ -186,10 +186,10 @@ Both area searches return one result per configured adapter in input order.
 `getAreaRoutes` returns one result for the specified provider. Each result
 identifies the provider. Check `status` before reading its data.
 The optional third argument `{ includeChildren: true }` asks for direct child
-areas in the same result. Children are capped at 200, deduplicated by native ID,
-and validated against their provider before returning. Providers that cannot
-list children omit `childAreas`; default calls retain their existing request
-budgets.
+areas in the same result. Shared validation deduplicates children by native ID
+and checks each child against its provider before returning it. Interrupted
+pagination can return a partial listing. Providers that cannot list children
+omit `childAreas`.
 
 - `ok` carries `areas` or `candidates` with `searchArea`. Check `complete` even
   when the list is empty. Areas include the native ID, URL, name, root-to-parent
@@ -200,21 +200,21 @@ budgets.
 - `failed` carries the provider error. Successful results from other providers
   remain available. Invalid area names or nearby inputs reject before dispatch.
 
-Kaya uses the public GraphQL `webSearchForLocation` and
-`webClimbsForLocation` operations in the [observed web client bundle](https://kaya-app.kayaclimb.com/static/js/main.43b335fd.chunk.js).
-It recognizes destination, area, and subarea location type IDs `2`, `3`, and
-`4`; other types are excluded. Area route lookup sends only the requested ID,
-filters climbs to the deepest matching outdoor location, paginates in batches
-of 25, and deduplicates by climb ID. Pagination advances across filtered rows
-and stops on a short page or when a page adds no new climb IDs. It echoes the
-requested area with null name/coordinates when no returned climb confirms it.
-Area route lookup remains incomplete because public result totals are
-unavailable. Area search returns at most 25 results.
-The public climb shape omits wallarea data. Nearby discovery is unsupported.
-KAYA child areas come from `webLocationsForLocation` in the same public GraphQL
-request and remain incomplete because the response has no verified total.
-Area search and child results include the reported parent chain, bounded to
-three parent levels; missing parent data remains an empty ancestry.
+Kaya uses the public GraphQL `webSearchForLocation`, `webClimbsForLocation`, and
+`webLocationsForLocation` operations in the [observed web client bundle](https://kaya-app.kayaclimb.com/static/js/main.43b335fd.chunk.js).
+Area routes are filtered to the deepest matching outdoor location and
+deduplicated by climb ID. When children are requested, climb and child pages
+share an offset and are fetched together while both lists continue to progress.
+Each list stops independently on a short page or when a page adds no new raw
+IDs. Later-page unavailability or cancellation returns collected data as
+incomplete. First-page errors, authentication failures, malformed responses,
+and other errors still throw. There are no retries or fixed page limits, and
+results remain incomplete because public totals are unavailable. Area search
+returns at most 25 results. Destination, area, and subarea type IDs `2`, `3`,
+and `4` are included while other types are excluded. The public climb shape
+omits wallarea data and nearby discovery is unsupported. Area results include
+the reported parent chain, bounded to three levels. Missing parent data remains
+an empty ancestry.
 The caller supplies the token resolver; access and consent remain governed by
 Kaya's permissions.
 
@@ -325,9 +325,12 @@ Kaya's token resolver returns `Promise<string | null>`; return null for public
 metadata or resolve the current user's access token for authenticated details.
 Supply your own rate-limited fetch, request deadlines, or specialized transport.
 The library does not load credentials or set up sessions.
-The Kaya adapter throws `KayaCatalogueUnavailableError` when every error in a
-GraphQL response has code `INTERNAL_SERVER_ERROR`, including responses with
-HTTP 200. The error contains a safe message for the caller's retry policy.
+The Kaya adapter classifies a GraphQL response as
+`KayaCatalogueUnavailableError` when every error has code
+`INTERNAL_SERVER_ERROR`, including responses with HTTP 200. Initial requests
+throw this error with a safe message for the caller's retry policy. During area
+pagination, a classified error on a later page returns collected routes and
+children as incomplete data.
 
 Vertical-Life uses the `eight-a` provider namespace and public outdoor route
 search. Native detail lookup uses an 8a.nu route URL and validates its unified
