@@ -363,10 +363,11 @@ export const readCrag = (adapterId: string, methods: Partial<ClimbingCatalogueAd
     ...methods,
   });
 
-export function locatedClimbAdapter(
+function locatedClimbAdapter(
   providerId: CatalogueProviderId,
   adapterId: string,
   latitude: number,
+  referenceId?: string,
 ) {
   const locations: CatalogueSeed["locations"] = [
     {
@@ -378,9 +379,38 @@ export function locatedClimbAdapter(
   ];
   const candidate = climb(providerId, providerId === "thecrag" ? "42" : "100", "Test Route", {
     locations,
+    references: referenceId ? [{ providerId: "openbeta", externalId: referenceId }] : undefined,
   });
   return adapter(providerId, {
     adapterId,
     search: async () => ({ candidates: [candidate], complete: true }),
   });
+}
+
+export const nativeSource = (
+  mode: string,
+  childId: string,
+  nativeSeeds: string[],
+): ClimbingCatalogueAdapter => ({
+  adapterId: `thecrag-${mode}`,
+  providerId: "thecrag",
+  search: async (input) => {
+    nativeSeeds.push(`${mode}:${input.externalId}`);
+    return { candidates: [climb("thecrag", "42", "Native Route")], complete: true };
+  },
+  getAreaRoutes: async (externalId) => ({
+    candidates: [climb("thecrag", childId, "Child")],
+    complete: false,
+    searchArea: { externalId, name: "Test Area", scope: "area", coordinates: null },
+  }),
+});
+
+export function locationOrders(latitude: number, references?: [string, string]) {
+  const web = locatedClimbAdapter("thecrag", "thecrag-web", 37, references?.[0]);
+  const api = locatedClimbAdapter("thecrag", "thecrag-api", latitude, references?.[1]);
+  const other = locatedClimbAdapter("openbeta", "openbeta", 36.9992);
+  return [
+    [web, api, other],
+    [api, web, other],
+  ];
 }

@@ -10,6 +10,7 @@ import {
   climb,
   conflictingAreas,
   crag,
+  locationOrders,
   logbook,
   mountainProjectId,
   openBetaId,
@@ -792,63 +793,61 @@ describe("ClimbingCatalogue", () => {
     });
     const result = await catalogue.searchClimbs("Route");
     const write = await catalogue.postTick(required(result.climbs[0]), attemptTick);
+    const outcomes = [
+      {
+        sourceLabel: "Mountain Project",
+        providerId: "mountain-project",
+        status: "missing",
+        message: "No unique, conflict-free reference was available.",
+      },
+      {
+        sourceLabel: "KAYA",
+        providerId: "kaya",
+        status: "skipped",
+        message: "This configured logbook requires manual entry.",
+      },
+      {
+        sourceLabel: "theCrag",
+        providerId: "thecrag",
+        status: "failed",
+        message: "Could not confirm this tick. Check the logbook before retrying.",
+      },
+      {
+        sourceLabel: "8a.nu",
+        providerId: "eight-a",
+        status: "unresolved",
+        message: "No unique, conflict-free reference was available.",
+      },
+    ];
     expect(write).toEqual({
       complete: false,
       summary: { posted: 0, failed: 1, unresolved: 1, missing: 1, skipped: 1 },
-      outcomes: [
-        {
-          sourceLabel: "Mountain Project",
-          providerId: "mountain-project",
-          status: "missing",
-          message: "No unique, conflict-free reference was available.",
-        },
-        {
-          sourceLabel: "KAYA",
-          providerId: "kaya",
-          status: "skipped",
-          message: "This configured logbook requires manual entry.",
-        },
-        {
-          sourceLabel: "theCrag",
-          providerId: "thecrag",
-          status: "failed",
-          message: "Could not confirm this tick. Check the logbook before retrying.",
-        },
-        {
-          sourceLabel: "8a.nu",
-          providerId: "eight-a",
-          status: "unresolved",
-          message: "No unique, conflict-free reference was available.",
-        },
-      ],
-      issues: [
-        {
-          sourceLabel: "Mountain Project",
-          providerId: "mountain-project",
-          status: "incomplete",
-          message: "No unique, conflict-free reference was available.",
-        },
-        {
-          sourceLabel: "KAYA",
-          providerId: "kaya",
-          status: "incomplete",
-          message: "This configured logbook requires manual entry.",
-        },
-        {
-          sourceLabel: "theCrag",
-          providerId: "thecrag",
-          status: "failed",
-          message: "Could not confirm this tick. Check the logbook before retrying.",
-        },
-        {
-          sourceLabel: "8a.nu",
-          providerId: "eight-a",
-          status: "incomplete",
-          message: "No unique, conflict-free reference was available.",
-        },
-      ],
+      outcomes,
+      issues: outcomes.map((outcome) => ({
+        ...outcome,
+        status: outcome.status === "failed" ? "failed" : "incomplete",
+      })),
     });
     expect(failing).toHaveBeenCalledOnce();
+  });
+
+  it.each([37, 37.0008, 38])(
+    "checks all display locations in both orders at %s",
+    async (latitude) => {
+      for (const adapters of locationOrders(latitude)) {
+        const { climbs } = await new ClimbingCatalogue({ adapters }).searchClimbs("Test Route");
+        expect(climbs.map((item) => item.sources.length)).toEqual(latitude === 37 ? [3] : [2, 1]);
+      }
+    },
+  );
+
+  it("retains independent sources with colon-delimited IDs", async () => {
+    const adapters = [
+      readCrag("x", { searchAreas: searchAreas({ ...crag, externalId: "a:thecrag:42" }) }),
+      readCrag("x:thecrag:a"),
+    ];
+    const { areas } = await new ClimbingCatalogue({ adapters }).searchAreas(crag.name);
+    expect(areas).toHaveLength(2);
   });
 
   it("returns one result per native climb ID", async () => {

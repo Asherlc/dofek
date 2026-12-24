@@ -210,6 +210,11 @@ read or refresh. Strengths also loads authorized seeds in bulk and queues missin
 context through the existing worker; requests read cached evidence rather than
 performing provider HTTP reads. v7 cache keys include the user and source facts,
 excluding the occurrence log ID, so repeated logs share matching source context.
+The [refresh worker](../src/jobs/climbing-catalogue-job.ts) writes its own
+cache version. During a rollout or rollback, a worker using a different
+version can finish a refresh while the reader still sees missing evidence.
+Confirm that the server and worker run the same image, then refresh the
+affected climb. A subsequent strengths request can also queue missing context.
 Clearing the cache removes disposable evidence and leaves recorded facts intact.
 See the [bulk seed query](../src/db/climbing-catalogue-seed.ts),
 [enrichment repository](../packages/server/src/repositories/climbing-strengths-enrichment-repository.ts)

@@ -46,7 +46,7 @@ export function climbIdentityKey(description: ClimbIdentityDescription): string 
 
 export function groupClimbs<T>(
   items: readonly T[],
-  describe: (item: T) => ClimbIdentityDescription,
+  describe: (item: T) => ClimbIdentityDescription | ClimbIdentityDescription[],
 ): T[][] {
   const occurrences = new Map<
     string,
@@ -54,34 +54,37 @@ export function groupClimbs<T>(
   >();
   const groups: T[][] = [];
   for (const item of items) {
-    const descriptor = describe(item);
-    const key = climbIdentityKey(descriptor);
-    if (key === null) {
+    const description = describe(item);
+    const observations = Array.isArray(description) ? description : [description];
+    const first = observations[0];
+    const key = first && climbIdentityKey(first);
+    const pins = observations.flatMap(({ coordinates }) => (coordinates ? [coordinates] : []));
+    const nearby = (left: GpsCoordinates, right: GpsCoordinates) =>
+      catalogueAreasAreNearby({ coordinates: left }, { coordinates: right });
+    if (
+      !first ||
+      !key ||
+      observations.some((other) => climbIdentityKey(other) !== key) ||
+      pins.some((pin, index) => pins.slice(index + 1).some((other) => !nearby(pin, other)))
+    ) {
       groups.push([item]);
       continue;
     }
     const buckets = occurrences.get(key) ?? [];
     const bucket = buckets.find(
       (candidate) =>
-        !candidate.providers.has(descriptor.providerId) &&
-        (!descriptor.coordinates ||
-          candidate.coordinates.every((coordinates) =>
-            catalogueAreasAreNearby(
-              { coordinates: descriptor.coordinates },
-              { coordinates },
-              CATALOGUE_LOCAL_AREA_METRES,
-            ),
-          )),
+        !candidate.providers.has(first.providerId) &&
+        pins.every((pin) => candidate.coordinates.every((other) => nearby(pin, other))),
     );
     if (bucket) {
       bucket.items.push(item);
-      bucket.providers.add(descriptor.providerId);
-      if (descriptor.coordinates) bucket.coordinates.push(descriptor.coordinates);
+      bucket.providers.add(first.providerId);
+      bucket.coordinates.push(...pins);
     } else {
       const created = {
         items: [item],
-        providers: new Set([descriptor.providerId]),
-        coordinates: descriptor.coordinates ? [descriptor.coordinates] : [],
+        providers: new Set([first.providerId]),
+        coordinates: pins,
       };
       buckets.push(created);
       occurrences.set(key, buckets);

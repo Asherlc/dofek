@@ -7,10 +7,11 @@ import {
   kayaBishopSearchRows,
   kayaParentChildren,
   kayaShortAreaPages,
-  locatedClimbAdapter,
+  locationOrders,
   mountainProjectCragmontArea,
   mountainProjectParentArea,
   native,
+  nativeSource,
   openBetaParentArea,
   readCrag,
   seed,
@@ -915,20 +916,10 @@ describe("adapter identity", () => {
 
   it("queries both theCrag adapters natively and dispatches area routes by adapter", async () => {
     const nativeSeeds: string[] = [];
-    const source = (mode: string, childId: string): ClimbingCatalogueAdapter => ({
-      adapterId: `thecrag-${mode}`,
-      providerId: "thecrag",
-      search: async (input) => {
-        nativeSeeds.push(`${mode}:${input.externalId}`);
-        return { candidates: [climb("thecrag", "42", "Native Route")], complete: true };
-      },
-      getAreaRoutes: async (externalId) => ({
-        candidates: [climb("thecrag", childId, "Child")],
-        complete: false,
-        searchArea: { externalId, name: "Test Area", scope: "area", coordinates: null },
-      }),
-    });
-    const catalogue = new ClimbingCatalogueSearch([source("web", "99"), source("api", "100")]);
+    const catalogue = new ClimbingCatalogueSearch([
+      nativeSource("web", "99", nativeSeeds),
+      nativeSource("api", "100", nativeSeeds),
+    ]);
     const sources = await catalogue.search({
       ...seed,
       providerId: "thecrag",
@@ -962,13 +953,7 @@ describe("adapter identity", () => {
   ])(
     "checks native climb locations in both orders at $latitude",
     async ({ latitude, confidence }) => {
-      const web = locatedClimbAdapter("thecrag", "thecrag-web", 37);
-      const api = locatedClimbAdapter("thecrag", "thecrag-api", latitude);
-      const other = locatedClimbAdapter("openbeta", "openbeta", 36.9992);
-      for (const adapters of [
-        [web, api, other],
-        [api, web, other],
-      ]) {
+      for (const adapters of locationOrders(latitude)) {
         const result = await new ClimbingCatalogueSearch(adapters).search({
           ...seed,
           providerId: "thecrag",
@@ -983,6 +968,16 @@ describe("adapter identity", () => {
     },
   );
 
+  it("retains competing native references in both orders", async () => {
+    for (const adapters of locationOrders(37, ["100", "101"])) {
+      const result = await new ClimbingCatalogueSearch(adapters).search({
+        ...seed,
+        providerId: "thecrag",
+        externalId: "42",
+      });
+      expect(result[2]?.matches[0]?.confidence).toBe("possible");
+    }
+  });
   it("keeps single-provider area route calls working", async () => {
     const catalogue = new ClimbingCatalogueSearch([readCrag("thecrag-web")]);
     expect(await catalogue.getAreaRoutes("thecrag", "42")).toMatchObject({

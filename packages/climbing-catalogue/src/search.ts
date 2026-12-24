@@ -228,15 +228,15 @@ export class ClimbingCatalogueSearch {
             ...new Set([
               ...(seed.name ? [seed.name] : []),
               ...(seed.aliases ?? []),
-              ...(native.aliases ?? []),
+              ...observations.flatMap((observation) => observation.aliases ?? []),
             ]),
           ],
           references: [
             ...new Map(
-              [...(seed.references ?? []), ...(native.references ?? [])].map((reference) => [
-                `${reference.providerId}:${reference.externalId}`,
-                reference,
-              ]),
+              [
+                ...(seed.references ?? []),
+                ...observations.flatMap((observation) => observation.references ?? []),
+              ].map((reference) => [`${reference.providerId}:${reference.externalId}`, reference]),
             ).values(),
           ],
           kind: seed.kind ?? native.kind,

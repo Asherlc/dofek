@@ -180,7 +180,11 @@ function groupAreas(
 ): ClimbingCatalogueArea[] {
   const unique = new Map<string, AreaMember>();
   for (const member of members) {
-    const adapterQualifiedId = `${member.adapterId ?? member.attribution.providerId}:${nativeAreaKey(member)}`;
+    const adapterQualifiedId = JSON.stringify([
+      member.adapterId,
+      member.attribution.providerId,
+      member.area.externalId,
+    ]);
     if (unique.has(adapterQualifiedId)) continue;
     unique.set(adapterQualifiedId, member);
   }
@@ -429,12 +433,14 @@ function groupClimbMembers(
       groups.push(group);
     }
   }
-  const identityProviders = new Map<string, Map<string, number>>();
-  for (const member of unique) {
+  const identityProviders = new Map<string, Map<string, Set<string>>>();
+  for (const member of members) {
     const identity = climbIdentityKey(climbDescriptor(member));
     if (!identity) continue;
-    const providers = identityProviders.get(identity) ?? new Map<string, number>();
-    providers.set(member.climb.providerId, (providers.get(member.climb.providerId) ?? 0) + 1);
+    const providers = identityProviders.get(identity) ?? new Map<string, Set<string>>();
+    const ids = providers.get(member.climb.providerId) ?? new Set<string>();
+    ids.add(member.climb.externalId);
+    providers.set(member.climb.providerId, ids);
     identityProviders.set(identity, providers);
   }
   const displayable = unique.filter((member) => {
@@ -442,14 +448,18 @@ function groupClimbMembers(
     const identity = climbIdentityKey(climbDescriptor(member));
     return (
       !identity ||
-      [...(identityProviders.get(identity)?.values() ?? [])].every((count) => count === 1)
+      [...(identityProviders.get(identity)?.values() ?? [])].every((ids) => ids.size === 1)
     );
   });
   const ambiguous = unique.filter(
     (member) => !linked.has(candidateKey(member.climb)) && !displayable.includes(member),
   );
   groups.push(...ambiguous.map((member) => [member]));
-  groups.push(...groupClimbs(displayable, climbDescriptor).map((group) => [...group]));
+  groups.push(
+    ...groupClimbs(displayable, (member) =>
+      (byNativeId.get(candidateKey(member.climb)) ?? [member]).map(climbDescriptor),
+    ),
+  );
   groups.sort((left, right) => {
     const leftFirst = left[0];
     const rightFirst = right[0];
