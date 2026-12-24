@@ -1,7 +1,9 @@
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { ClimbingCatalogue } from "./catalogue.ts";
 import { MountainProjectCatalogueAdapter } from "./mountain-project.ts";
+import { ClimbingCatalogueSearch } from "./search.ts";
 
 const endpoint = "https://www.mountainproject.com/api/v2/areas/123";
 const server = setupServer();
@@ -101,5 +103,257 @@ describe("Mountain Project catalogue area details", () => {
       includeChildren: true,
     });
     expect(result.childAreas?.areas[0]?.ancestors).toEqual(["USA", "Park", "Park"]);
+  });
+});
+
+const californiaId = "105708959";
+const yosemiteId = "105833381";
+const valleyId = "105833388";
+const yosemiteChildren = [
+  { type: "Area" as const, id: 105833388, title: "Yosemite Valley", child_areas_count: 4 },
+  { type: "Area" as const, id: 2, title: "Tuolumne Meadows", child_areas_count: 3 },
+  { type: "Area" as const, id: 3, title: "Hetch Hetchy", child_areas_count: 1 },
+  { type: "Area" as const, id: 4, title: "Wawona", child_areas_count: 1 },
+  { type: "Area" as const, id: 5, title: "Chilnualna", child_areas_count: 0 },
+  { type: "Area" as const, id: 6, title: "Peregoy", child_areas_count: 1 },
+  { type: "Area" as const, id: 7, title: "Bridalveil", child_areas_count: 1 },
+];
+function mountainProjectArea(id: number, title: string, extra: Record<string, unknown> = {}) {
+  return {
+    id,
+    title,
+    breadcrumbs: "California",
+    parent: { id: 105708959, name: "California" },
+    coordinates: [-119.5, 37.7],
+    sections: [],
+    access_notes: [],
+    route_type_counts: { total: 0 },
+    is_leaf: false,
+    children: [],
+    ...extra,
+  };
+}
+function yosemiteHandlers(overrides: Record<string, Record<string, unknown>> = {}) {
+  const bodies: Record<string, Record<string, unknown>> = {
+    [californiaId]: mountainProjectArea(105708959, "California", {
+      parent: null,
+      breadcrumbs: "",
+      child_areas_count: 1,
+      children: [
+        {
+          type: "Area",
+          id: 105833381,
+          title: "Yosemite National Park",
+          child_areas_count: 7,
+        },
+      ],
+    }),
+    [yosemiteId]: mountainProjectArea(105833381, "Yosemite National Park", {
+      children: yosemiteChildren,
+    }),
+    [valleyId]: mountainProjectArea(105833388, "Yosemite Valley", {
+      breadcrumbs: "California > Yosemite National Park",
+      parent: { id: 105833381, name: "Yosemite National Park" },
+      children: [
+        { type: "Area", id: 11, title: "Camp 4" },
+        { type: "Area", id: 12, title: "El Capitan" },
+        { type: "Area", id: 13, title: "Half Dome" },
+        { type: "Area", id: 14, title: "Sentinel" },
+      ],
+    }),
+    ...overrides,
+  };
+  return Object.entries(bodies).map(([id, body]) =>
+    http.get(`https://www.mountainproject.com/api/v2/areas/${id}`, () => HttpResponse.json(body)),
+  );
+}
+
+describe("Mountain Project parent listing child counts", () => {
+  it("preserves a parent listing count and uses it when the child detail omits its own", async () => {
+    server.use(...yosemiteHandlers());
+    const adapter = new MountainProjectCatalogueAdapter(fetch);
+    const california = await adapter.getAreaRoutes(californiaId, { includeChildren: true });
+    expect(california.childAreas).toMatchObject({
+      complete: true,
+      areas: [{ externalId: yosemiteId, childAreasCount: 7 }],
+    });
+    const omitted = await adapter.getAreaRoutes(yosemiteId, { includeChildren: true });
+    expect(omitted.childAreas?.complete).toBe(false);
+    expect(omitted.childAreas?.areas).toHaveLength(7);
+    expect(omitted.childAreas?.areas[0]).toMatchObject({
+      externalId: valleyId,
+      childAreasCount: 4,
+    });
+    const carried = await adapter.getAreaRoutes(yosemiteId, {
+      includeChildren: true,
+      expectedChildAreasCount: california.childAreas?.areas[0]?.childAreasCount,
+    });
+    expect(carried.complete).toBe(false);
+    expect(carried.childAreas?.complete).toBe(true);
+    const valley = await adapter.getAreaRoutes(valleyId, {
+      includeChildren: true,
+      expectedChildAreasCount: carried.childAreas?.areas[0]?.childAreasCount,
+    });
+    expect(valley.childAreas).toMatchObject({ complete: true });
+    expect(valley.childAreas?.areas).toHaveLength(4);
+  });
+
+  it("lets catalogue and search callers reuse the same parent listing count", async () => {
+    server.use(...yosemiteHandlers());
+    const adapter = new MountainProjectCatalogueAdapter(fetch);
+    const search = new ClimbingCatalogueSearch([adapter]);
+    const listed = await search.getAreaRoutes("mountain-project", californiaId, {
+      includeChildren: true,
+    });
+    expect(listed).toMatchObject({
+      status: "ok",
+      childAreas: { areas: [{ externalId: yosemiteId, childAreasCount: 7 }] },
+    });
+    if (listed.status !== "ok") throw new Error("Expected listed California children.");
+    const searched = await search.getAreaRoutes("mountain-project", yosemiteId, {
+      includeChildren: true,
+      expectedChildAreasCount: listed.childAreas?.areas[0]?.childAreasCount,
+    });
+    expect(searched).toMatchObject({ status: "ok", childAreas: { complete: true } });
+
+    const catalogue = new ClimbingCatalogue({ adapters: [adapter] });
+    const california = {
+      externalId: californiaId,
+      name: "California",
+      scope: "area" as const,
+      coordinates: null,
+      url: `https://www.mountainproject.com/area/${californiaId}`,
+      ancestors: [],
+    };
+    const attribution = {
+      sourceLabel: "Mountain Project",
+      providerId: "mountain-project" as const,
+      externalId: californiaId,
+      url: california.url,
+    };
+    const children = await catalogue.getAreaRoutes({
+      area: california,
+      attribution,
+      sources: [{ area: california, attribution }],
+    });
+    expect(children.childAreas[0]?.sources[0]?.area).toMatchObject({
+      externalId: yosemiteId,
+      childAreasCount: 7,
+    });
+    const yosemite = children.childAreas[0];
+    if (!yosemite) throw new Error("Expected Yosemite child area.");
+    const followed = await catalogue.getAreaRoutes(yosemite);
+    expect(followed.childAreas).toHaveLength(7);
+    expect(followed.issues.map((issue) => issue.message)).toEqual([
+      "The provider did not confirm a complete route list.",
+    ]);
+    const valleyArea = followed.childAreas[0];
+    if (!valleyArea) throw new Error("Expected Yosemite Valley child area.");
+    const valley = await catalogue.getAreaRoutes(valleyArea);
+    expect(valley.childAreas).toHaveLength(4);
+    expect(valley.issues.map((issue) => issue.message)).toEqual([
+      "The provider did not confirm a complete route list.",
+    ]);
+  });
+
+  it("keeps unknown, mismatched, duplicate, truncated, and conflicting child lists incomplete", async () => {
+    server.use(...yosemiteHandlers());
+    const adapter = new MountainProjectCatalogueAdapter(fetch);
+    expect(
+      (await adapter.getAreaRoutes(yosemiteId, { includeChildren: true })).childAreas?.complete,
+    ).toBe(false);
+    expect(
+      (
+        await adapter.getAreaRoutes(yosemiteId, {
+          includeChildren: true,
+          expectedChildAreasCount: 6,
+        })
+      ).childAreas?.complete,
+    ).toBe(false);
+
+    server.use(
+      ...yosemiteHandlers({
+        [yosemiteId]: mountainProjectArea(105833381, "Yosemite National Park", {
+          child_areas_count: 6,
+          children: yosemiteChildren,
+        }),
+      }),
+    );
+    expect(
+      (
+        await adapter.getAreaRoutes(yosemiteId, {
+          includeChildren: true,
+          expectedChildAreasCount: 7,
+        })
+      ).childAreas?.complete,
+    ).toBe(false);
+
+    server.use(
+      ...yosemiteHandlers({
+        [yosemiteId]: mountainProjectArea(105833381, "Yosemite National Park", {
+          children: [...yosemiteChildren, yosemiteChildren[0]],
+        }),
+      }),
+    );
+    expect(
+      (
+        await adapter.getAreaRoutes(yosemiteId, {
+          includeChildren: true,
+          expectedChildAreasCount: 7,
+        })
+      ).childAreas?.complete,
+    ).toBe(false);
+
+    const truncated = Array.from({ length: 201 }, (_, index) => ({
+      type: "Area" as const,
+      id: index + 1000,
+      title: `Child ${index}`,
+    }));
+    server.use(
+      ...yosemiteHandlers({
+        [yosemiteId]: mountainProjectArea(105833381, "Yosemite National Park", {
+          children: truncated,
+        }),
+      }),
+    );
+    const capped = await adapter.getAreaRoutes(yosemiteId, {
+      includeChildren: true,
+      expectedChildAreasCount: 201,
+    });
+    expect(capped.childAreas?.areas).toHaveLength(200);
+    expect(capped.childAreas?.complete).toBe(false);
+  });
+
+  it("preserves a listed zero count and does not reuse another area's evidence", async () => {
+    server.use(
+      ...yosemiteHandlers({
+        [californiaId]: mountainProjectArea(105708959, "California", {
+          parent: null,
+          breadcrumbs: "",
+          child_areas_count: 1,
+          children: [
+            { type: "Area", id: 105833381, title: "Yosemite National Park", child_areas_count: 0 },
+          ],
+        }),
+        [yosemiteId]: mountainProjectArea(105833381, "Yosemite National Park", {
+          is_leaf: false,
+          children: [],
+        }),
+      }),
+    );
+    const adapter = new MountainProjectCatalogueAdapter(fetch);
+    const california = await adapter.getAreaRoutes(californiaId, { includeChildren: true });
+    expect(california.childAreas?.areas[0]?.childAreasCount).toBe(0);
+    expect(
+      (
+        await adapter.getAreaRoutes(yosemiteId, {
+          includeChildren: true,
+          expectedChildAreasCount: 0,
+        })
+      ).childAreas,
+    ).toEqual({ areas: [], complete: true });
+    expect(
+      (await adapter.getAreaRoutes(valleyId, { includeChildren: true })).childAreas?.complete,
+    ).toBe(false);
   });
 });

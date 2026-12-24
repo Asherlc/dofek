@@ -89,12 +89,27 @@ const routeList = areaSchema.extend({
         title: z.string().trim().min(1),
         coordinates: coordinates.nullish(),
         breadcrumbs: z.string().nullish(),
+        child_areas_count: z.number().int().nonnegative().optional(),
       }),
     ]),
   ),
 });
 function ancestry(breadcrumbs?: string | null) {
   return breadcrumbs?.split(" > ").filter(Boolean) ?? [];
+}
+function confirmedChildAreas(
+  listedCount: number | undefined,
+  carriedCount: number | undefined,
+  rowCount: number,
+  uniqueCount: number,
+  isLeaf: boolean,
+) {
+  if (rowCount > 200 || uniqueCount !== rowCount) return false;
+  if (listedCount !== undefined && carriedCount !== undefined && listedCount !== carriedCount)
+    return false;
+  const expectedCount = listedCount ?? carriedCount;
+  if (expectedCount !== undefined) return rowCount === expectedCount;
+  return isLeaf;
 }
 function areaLocation(area: z.infer<typeof areaSchema>): CatalogueLocation {
   const sections: NonNullable<CatalogueLocation["context"]>["sections"] = [];
@@ -238,9 +253,15 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
 
   async getAreaRoutes(
     areaId: string,
-    options?: { includeChildren?: boolean },
+    options?: { includeChildren?: boolean; expectedChildAreasCount?: number },
   ): Promise<CatalogueSearchResult> {
     if (!/^[1-9]\d*$/.test(areaId)) throw new Error("Mountain Project area ID must be numeric.");
+    const expectedChildAreasCount = options?.expectedChildAreasCount;
+    if (
+      expectedChildAreasCount !== undefined &&
+      (!Number.isInteger(expectedChildAreasCount) || expectedChildAreasCount < 0)
+    )
+      throw new Error("Mountain Project expected child area count must be a nonnegative integer.");
     const area = routeList.parse(await this.#request(`${origin}/api/v2/areas/${areaId}`));
     if (String(area.id) !== areaId) throw new Error("Unexpected Mountain Project area identity.");
     const searchArea = areaLocation(area);
@@ -291,18 +312,24 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
           url: `${origin}/area/${child.id}`,
           ancestors:
             !parentIsBreadcrumb && names.at(-1) === area.title ? names : [...names, area.title],
+          ...(child.child_areas_count !== undefined
+            ? { childAreasCount: child.child_areas_count }
+            : {}),
         },
       ]),
     );
+    const listedChildAreasCount = area.child_areas_count;
+    const carriedChildAreasCount = options?.includeChildren ? expectedChildAreasCount : undefined;
     const childAreas = options?.includeChildren
       ? {
           areas: [...childAreaResults.values()].slice(0, 200),
-          complete:
-            childAreaRows.length <= 200 &&
-            childAreaResults.size === childAreaRows.length &&
-            (area.child_areas_count !== undefined
-              ? childAreaRows.length === area.child_areas_count
-              : area.is_leaf),
+          complete: confirmedChildAreas(
+            listedChildAreasCount,
+            carriedChildAreasCount,
+            childAreaRows.length,
+            childAreaResults.size,
+            area.is_leaf,
+          ),
         }
       : undefined;
     return { searchArea, candidates, complete, ...(childAreas ? { childAreas } : {}) };

@@ -147,6 +147,7 @@ export const catalogueAreaResultSchema = z.strictObject({
       coordinates: gpsCoordinatesSchema.nullable(),
       url: z.url(),
       ancestors: z.array(z.string().min(1)),
+      childAreasCount: z.number().int().nonnegative().optional(),
     }),
   ),
   complete: z.boolean(),
@@ -181,7 +182,7 @@ export interface ClimbingCatalogueAdapter {
   searchAreas?(name: string): Promise<CatalogueAreaResult>;
   getAreaRoutes?(
     areaId: string,
-    options?: { includeChildren?: boolean },
+    options?: { includeChildren?: boolean; expectedChildAreasCount?: number },
   ): Promise<CatalogueSearchResult>;
   readonly providerId: CatalogueProviderId;
   search(
