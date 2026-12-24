@@ -230,8 +230,11 @@ describe("Kaya catalogue areas", () => {
           const rowIndex = start + index;
           return {
             ...kayaClimb,
-            id: String(rowIndex === 50 ? 49 : rowIndex + 1),
-            area: { id: rowIndex % 2 === 0 ? "100" : "999", name: "Parent" },
+            id: String(rowIndex === 50 ? 1 : rowIndex + 1),
+            area: {
+              id: rowIndex >= 25 && rowIndex < 50 ? "999" : "100",
+              name: "Parent",
+            },
             subarea: null,
           };
         });
@@ -240,8 +243,9 @@ describe("Kaya catalogue areas", () => {
     );
     const result = await adapter().getAreaRoutes("100");
     expect(offsets).toEqual([0, 25, 50, 75, 100, 125]);
-    expect(result.candidates).toHaveLength(65);
-    expect(new Set(result.candidates.map(({ externalId }) => externalId)).size).toBe(65);
+    expect(result.candidates).toHaveLength(106);
+    expect(new Set(result.candidates.map(({ externalId }) => externalId)).size).toBe(106);
+    expect(result.candidates.at(-1)?.externalId).toBe("132");
     expect(result.complete).toBe(false);
   });
 
