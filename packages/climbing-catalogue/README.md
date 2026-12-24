@@ -206,8 +206,9 @@ It recognizes destination, area, and subarea location type IDs `2`, `3`, and
 `4`; other types are excluded. Area route lookup sends only the requested ID,
 filters climbs to the deepest matching outdoor location, deduplicates by climb
 ID, and echoes the requested area with null name/coordinates when no returned
-climb confirms it. Route lists are capped at 100 and remain incomplete because
-public result totals are unavailable. Area search returns at most 25 results.
+climb confirms it. Area route lookup requests at most 25 climbs and remains
+incomplete because public result totals are unavailable. Area search returns at
+most 25 results.
 The public climb shape omits wallarea data. Nearby discovery is unsupported.
 KAYA child areas come from `webLocationsForLocation` in the same public GraphQL
 request and remain incomplete because the response has no verified total.

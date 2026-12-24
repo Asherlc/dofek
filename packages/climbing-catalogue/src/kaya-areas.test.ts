@@ -153,6 +153,69 @@ describe("Kaya catalogue areas", () => {
     expect(requests).toBe(0);
   });
 
+  it.each([undefined, { includeChildren: true }] as const)(
+    "returns Camp 4 Columbia climbs when Kaya rejects counts above 25 (%j)",
+    async (options) => {
+      const midnightLightning = {
+        ...kayaClimb,
+        id: "1062269",
+        slug: "Midnight-Lightning",
+        name: "Midnight Lightning",
+        climb_type: { name: "Bouldering" },
+        grade: { name: "V8" },
+        destination: { id: "1721", name: "Yosemite" },
+        area: { id: "39994", name: "Camp 4 Columbia" },
+        subarea: null,
+      };
+      let authorization: string | null = null;
+      let requestedCount: unknown;
+      server.use(
+        http.post(endpoint, async ({ request }) => {
+          authorization = request.headers.get("authorization");
+          const body = await request.json();
+          requestedCount =
+            typeof body === "object" &&
+            body !== null &&
+            "variables" in body &&
+            typeof body.variables === "object" &&
+            body.variables !== null &&
+            "count" in body.variables
+              ? body.variables.count
+              : undefined;
+          if (requestedCount !== 25)
+            return HttpResponse.json({
+              errors: [{ message: "Count Limit Exceeded" }],
+              data: { webClimbsForLocation: null },
+            });
+          return HttpResponse.json({
+            data: {
+              webClimbsForLocation: [midnightLightning],
+              ...(options?.includeChildren
+                ? {
+                    webLocationsForLocation: [
+                      area("40001", {
+                        name: "Columbia Boulder",
+                        parent_location: { id: "39994", name: "Camp 4 Columbia" },
+                      }),
+                    ],
+                  }
+                : {}),
+            },
+          });
+        }),
+      );
+      const result = await adapter().getAreaRoutes("39994", options);
+      expect(authorization).toBe("Bearer test-token");
+      expect(requestedCount).toBe(25);
+      expect(result.complete).toBe(false);
+      expect(result.candidates.map((candidate) => candidate.name)).toEqual(["Midnight Lightning"]);
+      if (options?.includeChildren) {
+        expect(result.childAreas?.complete).toBe(false);
+        expect(result.childAreas?.areas.map((child) => child.externalId)).toEqual(["40001"]);
+      } else expect(result.childAreas).toBeUndefined();
+    },
+  );
+
   it("requests direct children, filters unrelated parents and types, and retains direct route IDs", async () => {
     let body: unknown;
     const direct = { ...kayaClimb, area: { id: "100", name: "Parent" }, subarea: null };
@@ -190,7 +253,7 @@ describe("Kaya catalogue areas", () => {
       }),
     );
     const result = await adapter().getAreaRoutes("100", { includeChildren: true });
-    expect(body).toMatchObject({ variables: { location_id: "100", offset: 0, count: 100 } });
+    expect(body).toMatchObject({ variables: { location_id: "100", offset: 0, count: 25 } });
     expect(body).toHaveProperty("query");
     expect(result.candidates.map((candidate) => candidate.externalId)).toEqual([kayaClimb.id]);
     expect(result.childAreas?.areas).toEqual([

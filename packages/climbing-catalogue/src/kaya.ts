@@ -558,7 +558,7 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
     const token = await this.#getAccessToken();
     const climbsBody = await this.#request(
       options?.includeChildren ? locationClimbsWithChildrenQuery : locationClimbsQuery,
-      { location_id: areaId, offset: 0, count: 100 },
+      { location_id: areaId, offset: 0, count: 25 },
       token,
     );
     const climbs = climbsForLocationSchema.safeParse(climbsBody);
@@ -573,7 +573,7 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
         if (place?.id === areaId && place.name) sourceArea ??= catalogueLocation(place, false);
       const deepest = climb.subarea?.id ?? climb.area?.id ?? climb.destination?.id;
       if (deepest !== areaId) continue;
-      if (matching.size >= 100) break;
+      if (matching.size >= 25) break;
       matching.set(climb.id, climb);
     }
     const candidates = [...matching.values()].map(candidate);
