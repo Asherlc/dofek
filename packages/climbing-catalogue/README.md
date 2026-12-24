@@ -35,17 +35,18 @@ if (selected) {
 
 `searchNearby(latitude, longitude, radiusMeters)` uses the same area result
 shape. `getAreaRoutes` asks each source represented by the selected area for
-direct child areas and direct routes. Child areas are returned as selectable
-area items; following one does not recursively load its descendants. When a
-provider source recorded `childAreasCount` from a parent listing, the facade
-reuses that count for the matching source if the child area response omits its
-own count.
+direct child areas and direct routes. A lookup that cannot resolve one source
+produces a failure for that source. Routes from the other sources remain.
+Child areas are returned as selectable area items; following one does not
+recursively load its descendants. When a source recorded `childAreasCount`
+from a parent listing, the facade reuses that count for the matching source
+if the child area response omits its own count.
 
 When upper hierarchies differ, [matching names and immediate parents](https://github.com/Asherlc/dofek/blob/main/packages/climbing-catalogue/src/matching.ts)
 can identify one area if both pins are within 100 metres. Direct children of a
 unified area can match without both pins. Each entry in
 [`sources`](https://github.com/Asherlc/dofek/blob/main/packages/climbing-catalogue/src/catalogue.ts)
-retains its provider ID, external ID, URL, and original ancestry.
+retains its adapter ID, provider ID, external ID, URL, and original ancestry.
 
 `searchClimbs(name)` returns grouped suggestions with each candidate's original
 provider result, match evidence, URL, provider ID, and external ID. Check
@@ -109,9 +110,11 @@ for (const source of sources) {
 }
 ```
 
-The native provider is queried first when the seed has an external ID. Its
-current name, aliases, references, and locations inform subsequent discovery;
-the original seed is unchanged. Provider results validate before matching.
+When a seed has an external ID, all its provider's adapters run first. The
+current name, aliases, references, and locations inform subsequent discovery
+without changing the original seed. A location conflict between native
+observations or with another provider's candidate prevents confirmation.
+Provider results validate before matching.
 An unsuccessful provider request rejects with `CatalogueSearchError`, an
 [`AggregateError`](https://tc39.es/ecma262/multipage/control-abstraction-objects.html#sec-aggregate-error-objects)
 whose `errors` retains the original failures, whose `sources` retains successful
@@ -131,8 +134,10 @@ remain distinct observations.
 
 ### Optional theCrag route search
 
-Choose one adapter from `@dofek/climbing-catalogue/thecrag`. Both use the
-`thecrag` provider ID and accept `{ request, environment }`.
+Both adapters from `@dofek/climbing-catalogue/thecrag` can be configured
+together. They keep the canonical `thecrag` provider ID for native route URLs,
+references, attribution, identity, and ticks, and expose distinct adapter IDs
+`thecrag-web` and `thecrag-api`. Both accept `{ request, environment }`.
 
 - `TheCragCatalogueAdapter` uses the [website's JSON autocomplete endpoint](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/docs/research/api.md).
   Both autocomplete and route details use [same-origin credentials](https://developer.mozilla.org/en-US/docs/Web/API/Request/credentials).
@@ -145,6 +150,21 @@ Choose one adapter from `@dofek/climbing-catalogue/thecrag`. Both use the
   with a route filter and fuzzy name matching. Supply a request function that
   adds the approved application key in `X-CData-Key` on every request.
   This adapter sets `credentials: "omit"` for both search and details.
+
+```ts
+import { ClimbingCatalogue } from "@dofek/climbing-catalogue/catalogue";
+import {
+  TheCragApiCatalogueAdapter,
+  TheCragCatalogueAdapter,
+} from "@dofek/climbing-catalogue/thecrag";
+
+const catalogue = new ClimbingCatalogue({
+  adapters: [
+    new TheCragCatalogueAdapter({ request: webRequest, environment: "production" }),
+    new TheCragApiCatalogueAdapter({ request: apiRequest, environment: "production" }),
+  ],
+});
+```
 
 Select `"sandpit"` or `"production"` explicitly. Check the provider's access
 terms for the selected endpoints. Neither adapter retries via the other.
@@ -213,7 +233,7 @@ for (const source of sources) {
   if (source.status !== "ok") continue;
   const area = source.areas[0];
   if (!area) continue;
-  const routes = await search.getAreaRoutes(source.providerId, area.externalId, {
+  const routes = await search.getAreaRoutes(source.adapterId, area.externalId, {
     includeChildren: true,
   });
   if (routes.status === "ok") {
@@ -225,8 +245,13 @@ for (const source of sources) {
 ```
 
 Both area searches return one result per configured adapter in input order.
-`getAreaRoutes` returns one result for the specified provider. Each result
-identifies the provider. Check `status` before reading its data.
+Each result identifies the adapter and the canonical provider. Check `status`
+before reading its data. `getAreaRoutes` accepts an adapter ID, or a provider
+ID when exactly one configured adapter uses that provider. When both theCrag
+adapters are configured, pass `thecrag-web` or `thecrag-api`; a bare `thecrag`
+lookup is ambiguous and throws. An unknown adapter returns `failed` with a null
+`providerId`. The facade uses the original source attribution to report that
+failure and retains results from the other sources.
 The optional third argument `{ includeChildren: true }` asks for direct child
 areas in the same result. Children are capped at 200, deduplicated by native ID,
 and validated against their provider before returning. Providers that cannot
@@ -355,9 +380,20 @@ See the [matching implementation](src/matching.ts) and its [regressions](src/mat
 ## Provider adapters and transport
 
 Each adapter implements `ClimbingCatalogueAdapter` with a `providerId` and
-`search(seed, recordedLocations?): Promise<CatalogueSearchResult>`. The optional
-locations preserve the logged ancestry when native lookup enriches the search
-seed. Direct adapter calls can omit them. Use a subset of providers or supply
+`search(seed, recordedLocations?): Promise<CatalogueSearchResult>`. Optional
+`adapterId` defaults to `providerId`. Catalogue registration rejects empty or
+duplicate adapter IDs and allows adapters that share a provider ID, including
+both theCrag adapters. Provider IDs are reserved for the provider's sole
+adapter. When several adapters share a provider, give each a distinct ID
+outside the provider namespace. Climb and area lookup results, failures, and
+facade issues include `adapterId` so partial successes stay distinguishable.
+The facade keeps one climb per native ID with separate adapter observations
+and a single tick target.
+Areas with the same native ID stay together. Every located observation must
+support a match before areas from different providers can be grouped.
+
+The optional `recordedLocations` preserve the logged ancestry when native
+lookup enriches the search seed. Direct adapter calls can omit them. Use a subset of providers or supply
 your own adapter for one of the supported provider namespaces.
 [Adapter contract](src/contracts.ts) · [Search implementation](src/search.ts)
 

@@ -46,7 +46,7 @@ export function climbIdentityKey(description: ClimbIdentityDescription): string 
 
 export function groupClimbs<T>(
   items: readonly T[],
-  describe: (item: T) => ClimbIdentityDescription,
+  describe: (item: T) => ClimbIdentityDescription | ClimbIdentityDescription[],
 ): T[][] {
   const occurrences = new Map<
     string,
@@ -54,34 +54,37 @@ export function groupClimbs<T>(
   >();
   const groups: T[][] = [];
   for (const item of items) {
-    const descriptor = describe(item);
-    const key = climbIdentityKey(descriptor);
-    if (key === null) {
+    const description = describe(item);
+    const observations = Array.isArray(description) ? description : [description];
+    const first = observations[0];
+    const key = first && climbIdentityKey(first);
+    const pins = observations.flatMap(({ coordinates }) => (coordinates ? [coordinates] : []));
+    const nearby = (left: GpsCoordinates, right: GpsCoordinates) =>
+      catalogueAreasAreNearby({ coordinates: left }, { coordinates: right });
+    if (
+      !first ||
+      !key ||
+      observations.some((other) => climbIdentityKey(other) !== key) ||
+      pins.some((pin, index) => pins.slice(index + 1).some((other) => !nearby(pin, other)))
+    ) {
       groups.push([item]);
       continue;
     }
     const buckets = occurrences.get(key) ?? [];
     const bucket = buckets.find(
       (candidate) =>
-        !candidate.providers.has(descriptor.providerId) &&
-        (!descriptor.coordinates ||
-          candidate.coordinates.every((coordinates) =>
-            catalogueAreasAreNearby(
-              { coordinates: descriptor.coordinates },
-              { coordinates },
-              CATALOGUE_LOCAL_AREA_METRES,
-            ),
-          )),
+        !candidate.providers.has(first.providerId) &&
+        pins.every((pin) => candidate.coordinates.every((other) => nearby(pin, other))),
     );
     if (bucket) {
       bucket.items.push(item);
-      bucket.providers.add(descriptor.providerId);
-      if (descriptor.coordinates) bucket.coordinates.push(descriptor.coordinates);
+      bucket.providers.add(first.providerId);
+      bucket.coordinates.push(...pins);
     } else {
       const created = {
         items: [item],
-        providers: new Set([descriptor.providerId]),
-        coordinates: descriptor.coordinates ? [descriptor.coordinates] : [],
+        providers: new Set([first.providerId]),
+        coordinates: pins,
       };
       buckets.push(created);
       occurrences.set(key, buckets);
@@ -194,14 +197,17 @@ function areasAgree(
 }
 
 export function groupCatalogueAreas(
-  areas: ReadonlyMap<string, LocatedArea>,
+  areas: ReadonlyMap<string, LocatedArea | [LocatedArea, ...LocatedArea[]]>,
   context?: "search" | "children",
 ): Map<string, string> {
-  const nodes = [...areas.entries()];
+  const nodes = [...areas].map(
+    ([key, value]) => [key, Array.isArray(value) ? value : ([value] as const)] as const,
+  );
   const neighbors = new Map(nodes.map(([key]) => [key, new Set<string>()]));
   nodes.forEach(([leftKey, left], index) => {
     for (const [rightKey, right] of nodes.slice(index + 1)) {
-      if (!areasAgree(left, right, context)) continue;
+      if (!left.every((first) => right.every((second) => areasAgree(first, second, context))))
+        continue;
       neighbors.get(leftKey)?.add(rightKey);
       neighbors.get(rightKey)?.add(leftKey);
     }
@@ -221,8 +227,8 @@ export function groupCatalogueAreas(
     const unambiguous = members.every(
       ([memberKey]) => neighbors.get(memberKey)?.size === members.length - 1,
     );
-    const anchorId = unambiguous ? members.map(([, node]) => node.area.id).sort()[0] : undefined;
-    for (const [memberKey, member] of members) groups.set(memberKey, anchorId ?? member.area.id);
+    const anchorId = unambiguous ? members.map(([, node]) => node[0].area.id).sort()[0] : undefined;
+    for (const [memberKey, member] of members) groups.set(memberKey, anchorId ?? member[0].area.id);
   }
   return groups;
 }
@@ -366,13 +372,18 @@ export function matchCatalogueCandidates(
   seed: CatalogueSeed,
   found: CatalogueSearchResult,
   recordedLocations: CatalogueLocation[],
+  otherNativeLocations: CatalogueLocation[][] = [],
 ): AttributedMatch[] {
   const areaConflict = (left: CatalogueLocation[], right: CatalogueLocation[]) =>
     `Nearest local areas conflict: ${catalogueLocalArea(left)?.name} / ${catalogueLocalArea(right)?.name}.`;
-  const sourceConflict =
-    geography(recordedLocations, seed.locations, true) === "conflict"
-      ? areaConflict(recordedLocations, seed.locations)
-      : null;
+  const sources = [recordedLocations, seed.locations, ...otherNativeLocations];
+  const sourceConflicts: string[] = [];
+  for (const [index, left] of sources.entries()) {
+    for (const right of sources.slice(index + 1)) {
+      if (geography(left, right, true) === "conflict")
+        sourceConflicts.push(areaConflict(left, right));
+    }
+  }
   const candidates = [
     ...new Map(
       found.candidates.map((candidate) => [
@@ -394,8 +405,11 @@ export function matchCatalogueCandidates(
       const place = currentPlace === "unknown" ? recordedPlace : currentPlace;
       const supportingLocations =
         currentPlace === "compatible" ? seed.locations : recordedLocations;
-      const conflicts = [...references.conflicts];
-      if (sourceConflict) conflicts.push(sourceConflict);
+      const conflicts = [...references.conflicts, ...sourceConflicts];
+      for (const locations of otherNativeLocations) {
+        if (geography(locations, candidate.locations, sameProvider) === "conflict")
+          conflicts.push(areaConflict(locations, candidate.locations));
+      }
       if (seed.kind && candidate.kind && seed.kind !== candidate.kind)
         conflicts.push("Known route/boulder kinds conflict.");
       if (seed.setting && candidate.setting && seed.setting !== candidate.setting)

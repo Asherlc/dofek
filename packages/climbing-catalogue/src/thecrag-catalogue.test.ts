@@ -27,6 +27,13 @@ const detail = {
 };
 
 describe("TheCragCatalogueAdapter", () => {
+  it("keeps theCrag provider identity while exposing distinct adapter IDs", () => {
+    const request = vi.fn<typeof fetch>();
+    const web = new TheCragCatalogueAdapter({ request, environment: "production" });
+    const api = new TheCragApiCatalogueAdapter({ request, environment: "production" });
+    expect(web).toMatchObject({ adapterId: "thecrag-web", providerId: "thecrag" });
+    expect(api).toMatchObject({ adapterId: "thecrag-api", providerId: "thecrag" });
+  });
   it("exposes bounded browser area prefix search and nearby lookup", async () => {
     const request = vi
       .fn<typeof fetch>()

@@ -296,6 +296,19 @@ describe("catalogue contracts", () => {
     expect(contracts.catalogueCandidateSchema.safeParse({ ...candidate, url }).success).toBe(false);
   });
 
+  it("accepts adapter IDs longer than one character and rejects empty adapter IDs", () => {
+    const result = {
+      providerId: "thecrag" as const,
+      adapterId: "thecrag-web",
+      searchComplete: true,
+      matches: [],
+    };
+    expect(contracts.catalogueSourceResultSchema.parse(result)).toEqual(result);
+    expect(
+      contracts.catalogueSourceResultSchema.safeParse({ ...result, adapterId: "" }).success,
+    ).toBe(false);
+  });
+
   it("preserves attributed evidence and incomplete local search coverage", () => {
     const result = {
       providerId: "openbeta",

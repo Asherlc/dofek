@@ -498,6 +498,37 @@ describe("ClimbingCatalogueService", () => {
     return { service, search, cache };
   };
 
+  it("uses a v7 cache key so older readers cannot decode adapter-aware sources", () => {
+    expect(catalogueSeedCacheKey(seed)).toContain(":climbing.catalogueContext:v7:");
+  });
+  it("keeps both same-provider adapter sources when a later refresh fails", async () => {
+    const cache = new MemoryCacheStore();
+    const webCandidate = { ...candidate, externalId: "web-route", name: "Web Route" };
+    const apiCandidate = { ...candidate, externalId: "api-route", name: "API Route" };
+    const service = new ClimbingCatalogueService(cache, [
+      {
+        adapterId: "thecrag-web",
+        providerId: "thecrag",
+        search: async () => ({ candidates: [webCandidate], complete: true }),
+      },
+      {
+        adapterId: "thecrag-api",
+        providerId: "thecrag",
+        search: async () => ({ candidates: [apiCandidate], complete: true }),
+      },
+      {
+        providerId: "openbeta",
+        search: async () => {
+          throw new Error("OpenBeta API service unavailable (502). Try again later.");
+        },
+      },
+    ]);
+    await expect(service.refresh(seed)).rejects.toBeInstanceOf(AggregateError);
+    expect((await service.read(seed)).sources.map((source) => source.adapterId)).toEqual([
+      "thecrag-web",
+      "thecrag-api",
+    ]);
+  });
   it("reads a missing cache without making an upstream request", async () => {
     const { service, search } = setup();
     expect(await service.read(seed)).toEqual({
