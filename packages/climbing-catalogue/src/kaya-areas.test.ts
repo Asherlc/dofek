@@ -7,6 +7,14 @@ import { KayaCatalogueAdapter } from "./kaya.ts";
 
 const endpoint = "https://kaya-beta.kayaclimb.com/graphql";
 const server = setupServer();
+function californiaSitemap(onRequest?: () => void) {
+  return http.get("https://kayaclimb.com/s3_sitemap/destination_sitemap_master_0.xml", () => {
+    onRequest?.();
+    return HttpResponse.text(
+      "<urlset><url><loc>https://kaya-app.kayaclimb.com/location/California-1015733</loc></url></urlset>",
+    );
+  });
+}
 beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
 afterEach(() => server.resetHandlers());
 afterAll(() => server.close());
@@ -29,6 +37,224 @@ function adapter() {
 }
 
 describe("Kaya catalogue areas", () => {
+  it("recovers California from the public sitemap when exact search has no destination", async () => {
+    let sitemapRequests = 0;
+    let detailVariables: unknown;
+    server.use(
+      http.post(endpoint, async ({ request }) => {
+        const body = z
+          .object({ query: z.string(), variables: z.unknown() })
+          .parse(await request.json());
+        if (body.query.includes("webSearchForLocation"))
+          return HttpResponse.json({
+            data: {
+              webSearchForLocation: [
+                area("6504", {
+                  slug: "California-1015734",
+                  name: "California",
+                  location_type: { id: "3", name: "Area" },
+                  parent_location: { id: "239", name: "United States", slug: "United-States-239" },
+                }),
+                area("6505", {
+                  slug: "California-1015735",
+                  name: "California",
+                  location_type: { id: "2", name: "Destination" },
+                  parent_location: null,
+                }),
+              ],
+            },
+          });
+        detailVariables = body.variables;
+        return HttpResponse.json({
+          data: {
+            webLocation: area("6503", {
+              slug: "California-1015733",
+              name: "California",
+              location_type: { id: "2", name: "Destination" },
+              parent_location: { id: "239", name: "United States", slug: "United-States-239" },
+            }),
+          },
+        });
+      }),
+      http.get("https://kayaclimb.com/s3_sitemap/destination_sitemap_master_0.xml", () => {
+        sitemapRequests += 1;
+        return HttpResponse.text(`<urlset>
+          <url><loc>  https://kaya-app.kayaclimb.com/location/California-1015733  </loc></url>
+          <url><loc>https://kaya-app.kayaclimb.com/location/Texas-44</loc></url>
+          <url><loc>https://other.kayaclimb.com/location/California-33</loc></url>
+          <url><loc>https://kaya-app.kayaclimb.com/location/subdir/California-22</loc></url>
+          <url><loc>https://kaya-app.kayaclimb.com/location/California-55/trailing</loc></url>
+        </urlset>`);
+      }),
+    );
+    const result = await adapter().searchAreas("California");
+    expect(sitemapRequests).toBe(1);
+    expect(detailVariables).toEqual({ slug: "California-1015733" });
+    expect(result.areas).toMatchObject([
+      {
+        externalId: "6503",
+        name: "California",
+        ancestors: ["United States"],
+        regionKind: "us-state",
+      },
+      { externalId: "6504", name: "California" },
+      { externalId: "6505", name: "California" },
+    ]);
+    expect(result.areas.slice(1).map((item) => item.regionKind)).toEqual([undefined, undefined]);
+    expect(result.complete).toBe(false);
+  });
+
+  it("matches lowercase state names with multiple words against canonical hyphenated sitemap slugs", async () => {
+    let detailVariables: unknown;
+    server.use(
+      http.post(endpoint, async ({ request }) => {
+        const body = z
+          .object({ query: z.string(), variables: z.unknown() })
+          .parse(await request.json());
+        if (body.query.includes("webSearchForLocation"))
+          return HttpResponse.json({ data: { webSearchForLocation: [] } });
+        detailVariables = body.variables;
+        return HttpResponse.json({
+          data: {
+            webLocation: area("9001", {
+              slug: "New-York-4455",
+              name: "New York",
+              location_type: { id: "2", name: "Destination" },
+              parent_location: { id: "239", name: "United States", slug: "United-States-239" },
+            }),
+          },
+        });
+      }),
+      http.get("https://kayaclimb.com/s3_sitemap/destination_sitemap_master_0.xml", () =>
+        HttpResponse.text(
+          "<urlset><url><loc>https://kaya-app.kayaclimb.com/location/New-York-4455</loc></url></urlset>",
+        ),
+      ),
+    );
+    const result = await adapter().searchAreas("new york");
+    expect(detailVariables).toEqual({ slug: "New-York-4455" });
+    expect(result.areas).toMatchObject([
+      { externalId: "9001", name: "New York", regionKind: "us-state" },
+    ]);
+  });
+
+  it("does not inspect the sitemap for non-states or fetch duplicate sitemap slugs", async () => {
+    let sitemapRequests = 0;
+    let detailRequests = 0;
+    server.use(
+      http.post(endpoint, async ({ request }) => {
+        const body = z.object({ query: z.string() }).parse(await request.json());
+        if (body.query.includes("webSearchForLocation"))
+          return HttpResponse.json({ data: { webSearchForLocation: [] } });
+        detailRequests += 1;
+        return HttpResponse.json({ data: { webLocation: null } });
+      }),
+      http.get("https://kayaclimb.com/s3_sitemap/destination_sitemap_master_0.xml", () => {
+        sitemapRequests += 1;
+        return HttpResponse.text(
+          "<urlset><url><loc>https://kaya-app.kayaclimb.com/location/California-1015733</loc></url><url><loc>https://kaya-app.kayaclimb.com/location/California-999</loc></url></urlset>",
+        );
+      }),
+    );
+    await adapter().searchAreas("Yosemite");
+    const ambiguous = await adapter().searchAreas("California");
+    expect(sitemapRequests).toBe(1);
+    expect(detailRequests).toBe(0);
+    expect(ambiguous.complete).toBe(false);
+  });
+
+  it("rejects a state detail whose direct parent is not the United States", async () => {
+    server.use(
+      http.post(endpoint, async ({ request }) => {
+        const body = z.object({ query: z.string() }).parse(await request.json());
+        return body.query.includes("webSearchForLocation")
+          ? HttpResponse.json({ data: { webSearchForLocation: [] } })
+          : HttpResponse.json({
+              data: {
+                webLocation: area("6503", {
+                  slug: "California-1015733",
+                  name: "California",
+                  location_type: { id: "2", name: "Destination" },
+                  parent_location: { id: "239", name: "Canada", slug: "Canada-239" },
+                }),
+              },
+            });
+      }),
+      californiaSitemap(),
+    );
+    await expect(adapter().searchAreas("California")).resolves.toMatchObject({
+      areas: [],
+      complete: false,
+    });
+  });
+
+  it("does not treat a state with a US grandparent as a verified root", async () => {
+    let sitemapRequests = 0;
+    server.use(
+      http.post(endpoint, async ({ request }) => {
+        const body = z.object({ query: z.string() }).parse(await request.json());
+        if (body.query.includes("webSearchForLocation"))
+          return HttpResponse.json({
+            data: {
+              webSearchForLocation: [
+                area("6503", {
+                  name: "California",
+                  slug: "California-1015733",
+                  location_type: { id: "2", name: "Destination" },
+                  parent_location: {
+                    id: "239",
+                    name: "United States",
+                    slug: "United-States-239",
+                    parent_location: { id: "1", name: "North America", slug: "North-America-1" },
+                  },
+                }),
+              ],
+            },
+          });
+        return HttpResponse.json({ data: { webLocation: null } });
+      }),
+      californiaSitemap(() => {
+        sitemapRequests += 1;
+      }),
+    );
+    const result = await adapter().searchAreas("California");
+    expect(sitemapRequests).toBe(1);
+    expect(result.complete).toBe(false);
+  });
+
+  it("surfaces sitemap and state-detail provider failures", async () => {
+    server.use(
+      http.post(endpoint, () => HttpResponse.json({ data: { webSearchForLocation: [] } })),
+      http.get(
+        "https://kayaclimb.com/s3_sitemap/destination_sitemap_master_0.xml",
+        () => new HttpResponse("unavailable", { status: 503 }),
+      ),
+    );
+    await expect(adapter().searchAreas("California")).rejects.toThrow(/sitemap request failed/);
+
+    server.use(
+      californiaSitemap(),
+      http.post(endpoint, async ({ request }) => {
+        const body = z.object({ query: z.string() }).parse(await request.json());
+        return body.query.includes("webSearchForLocation")
+          ? HttpResponse.json({ data: { webSearchForLocation: [] } })
+          : HttpResponse.json({ data: { webLocation: null }, errors: [{ message: "upstream" }] });
+      }),
+    );
+    await expect(adapter().searchAreas("California")).rejects.toThrow();
+    server.use(
+      http.post(endpoint, async ({ request }) => {
+        const body = z.object({ query: z.string() }).parse(await request.json());
+        return body.query.includes("webSearchForLocation")
+          ? HttpResponse.json({ data: { webSearchForLocation: [] } })
+          : HttpResponse.json({ data: { webLocation: null } });
+      }),
+    );
+    await expect(adapter().searchAreas("California")).resolves.toMatchObject({
+      areas: [],
+      complete: false,
+    });
+  });
   it("sends the exact area search variables and converts native area details", async () => {
     let body: unknown;
     server.use(

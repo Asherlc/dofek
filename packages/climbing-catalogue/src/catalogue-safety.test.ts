@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { ClimbingCatalogue } from "./catalogue.ts";
 import type { CatalogueCandidate, ClimbingCatalogueAdapter } from "./contracts.ts";
+import { adapter as makeAdapter, area as makeArea } from "./fixtures/test-helpers.ts";
 import { MountainProjectTicks } from "./ticks.ts";
 
 const openBetaId = "00000000-0000-4000-8000-000000000021";
@@ -214,5 +215,150 @@ describe("catalogue tick reference safety", () => {
       name: primary.name,
       ...tick,
     });
+  });
+});
+
+describe("catalogue state-root grouping", () => {
+  it("groups unlocated state roots in named search but retains an unmarked local", async () => {
+    const kayaState = {
+      ...makeArea("kaya", "6503", "California", ["United States"]),
+      regionKind: "us-state" as const,
+    };
+    const mountainProjectState = {
+      ...makeArea("mountain-project", "105708959", "California"),
+      regionKind: "us-state" as const,
+    };
+    const unmarkedLocal = makeArea("openbeta", openBetaId, "California");
+    const result = await new ClimbingCatalogue({
+      adapters: [
+        makeAdapter("kaya", { searchAreas: async () => ({ areas: [kayaState], complete: true }) }),
+        makeAdapter("mountain-project", {
+          searchAreas: async () => ({ areas: [mountainProjectState], complete: true }),
+        }),
+        makeAdapter("openbeta", {
+          searchAreas: async () => ({ areas: [unmarkedLocal], complete: true }),
+        }),
+      ],
+    }).searchAreas("California");
+
+    expect(result.areas).toHaveLength(2);
+    expect(
+      result.areas
+        .find((entry) => entry.sources.length === 2)
+        ?.sources.map((source) => source.attribution.providerId),
+    ).toEqual(["kaya", "mountain-project"]);
+    expect(
+      result.areas.find((entry) => entry.attribution.providerId === "openbeta")?.area.name,
+    ).toBe("California");
+  });
+
+  it("groups evidenced state roots across distant pins, keeping local and Welsh names separate", async () => {
+    const stateArea = {
+      ...makeArea("kaya", "6503", "California", ["United States"], {
+        latitude: 36.7,
+        longitude: -119.4,
+      }),
+      regionKind: "us-state" as const,
+    };
+    const otherStateArea = {
+      ...makeArea("mountain-project", "105708959", "California", [], {
+        latitude: 38.5,
+        longitude: -121.5,
+      }),
+      regionKind: "us-state" as const,
+    };
+    const welshArea = makeArea("openbeta", "california-wales", "California", ["Wales"], {
+      latitude: 52.1,
+      longitude: -3.8,
+    });
+    const unverifiedLocal = makeArea("eight-a", "100", "California", ["United States"], {
+      latitude: 38.5,
+      longitude: -121.5,
+    });
+    const result = await new ClimbingCatalogue({
+      adapters: [
+        makeAdapter("kaya", { searchAreas: async () => ({ areas: [stateArea], complete: true }) }),
+        makeAdapter("mountain-project", {
+          searchAreas: async () => ({ areas: [otherStateArea], complete: true }),
+        }),
+        makeAdapter("openbeta", {
+          searchAreas: async () => ({ areas: [welshArea], complete: true }),
+        }),
+        makeAdapter("eight-a", {
+          searchAreas: async () => ({ areas: [unverifiedLocal], complete: true }),
+        }),
+      ],
+    }).searchAreas("California");
+    expect(result.areas).toHaveLength(3);
+    expect(result.areas.find((entry) => entry.area.regionKind)?.sources).toHaveLength(2);
+  });
+
+  it("does not apply state-root grouping to nearby discovery", async () => {
+    const kayaState = {
+      ...makeArea("kaya", "6503", "California", ["United States"], {
+        latitude: 36.7,
+        longitude: -119.4,
+      }),
+      regionKind: "us-state" as const,
+    };
+    const mountainProjectState = {
+      ...makeArea("mountain-project", "105708959", "California", ["United States"], {
+        latitude: 38.5,
+        longitude: -121.5,
+      }),
+      regionKind: "us-state" as const,
+    };
+    const result = await new ClimbingCatalogue({
+      adapters: [
+        makeAdapter("kaya", { searchNearby: async () => ({ areas: [kayaState], complete: true }) }),
+        makeAdapter("mountain-project", {
+          searchNearby: async () => ({ areas: [mountainProjectState], complete: true }),
+        }),
+      ],
+    }).searchNearby(37, -120, 50_000);
+    expect(result.areas).toHaveLength(2);
+  });
+
+  it("blocks cross-provider state grouping when duplicate KAYA IDs conflict", async () => {
+    const kayaSouth = {
+      ...makeArea("kaya", "6503", "California", ["United States"], {
+        latitude: 36.7,
+        longitude: -119.4,
+      }),
+      regionKind: "us-state" as const,
+    };
+    const kayaNorth = {
+      ...makeArea("kaya", "6503", "California", ["United States"], {
+        latitude: 38.5,
+        longitude: -121.5,
+      }),
+      regionKind: "us-state" as const,
+    };
+    const mountainProjectState = {
+      ...makeArea("mountain-project", "105708959", "California", ["United States"], {
+        latitude: 38.5,
+        longitude: -121.5,
+      }),
+      regionKind: "us-state" as const,
+    };
+    const result = await new ClimbingCatalogue({
+      adapters: [
+        makeAdapter("kaya", {
+          adapterId: "kaya-one",
+          searchAreas: async () => ({ areas: [kayaSouth], complete: true }),
+        }),
+        makeAdapter("kaya", {
+          adapterId: "kaya-two",
+          searchAreas: async () => ({ areas: [kayaNorth], complete: true }),
+        }),
+        makeAdapter("mountain-project", {
+          searchAreas: async () => ({ areas: [mountainProjectState], complete: true }),
+        }),
+      ],
+    }).searchAreas("California");
+    expect(result.areas).toHaveLength(2);
+    expect(
+      result.areas.find((entry) => entry.attribution.providerId === "mountain-project")?.sources,
+    ).toHaveLength(1);
   });
 });

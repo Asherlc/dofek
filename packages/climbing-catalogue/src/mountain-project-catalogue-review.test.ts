@@ -25,6 +25,105 @@ const area = {
 };
 
 describe("Mountain Project catalogue area details", () => {
+  it("marks a named state root only when breadcrumbs are explicitly empty", async () => {
+    server.use(
+      http.post("https://www.mountainproject.com/api/v2/search", () =>
+        HttpResponse.json({
+          total: { value: 1, relation: "eq" },
+          hits: [
+            {
+              _source: {
+                id: "areas.105708959",
+                type: "Area",
+                title: "California",
+                url: "https://www.mountainproject.com/area/105708959/california",
+                breadcrumbs: "",
+                location: [-119.5, 37.2],
+              },
+            },
+          ],
+        }),
+      ),
+    );
+    const result = await new MountainProjectCatalogueAdapter(fetch).searchAreas("California");
+    expect(result.areas[0]?.regionKind).toBe("us-state");
+  });
+
+  it("does not mark non-states or state namesakes without empty root breadcrumbs", async () => {
+    server.use(
+      http.post("https://www.mountainproject.com/api/v2/search", () =>
+        HttpResponse.json({
+          total: { value: 3, relation: "eq" },
+          hits: [
+            {
+              _source: {
+                id: "areas.1",
+                type: "Area",
+                title: "Yosemite",
+                url: "https://www.mountainproject.com/area/1/yosemite",
+                breadcrumbs: "",
+                location: [-119.5, 37.2],
+              },
+            },
+            {
+              _source: {
+                id: "areas.2",
+                type: "Area",
+                title: "California",
+                url: "https://www.mountainproject.com/area/2/california",
+                breadcrumbs: "United States > California",
+                location: [-119.5, 37.2],
+              },
+            },
+            {
+              _source: {
+                id: "areas.3",
+                type: "Area",
+                title: "New York",
+                url: "https://www.mountainproject.com/area/3/new-york",
+                location: [-74, 40.7],
+              },
+            },
+          ],
+        }),
+      ),
+    );
+    const result = await new MountainProjectCatalogueAdapter(fetch).searchAreas("states");
+    expect(result.areas.map((item) => item.regionKind)).toEqual([undefined, undefined, undefined]);
+  });
+
+  it("treats the empty root sentinel as no parent and retains child ancestry", async () => {
+    server.use(
+      http.get("https://www.mountainproject.com/api/v2/areas/105708959", () =>
+        HttpResponse.json({
+          ...area,
+          id: 105708959,
+          title: "California",
+          breadcrumbs: "",
+          parent: { id: 0, name: "" },
+          children: [{ type: "Area", id: 105708960, title: "Yosemite" }],
+        }),
+      ),
+    );
+    const result = await new MountainProjectCatalogueAdapter(fetch).getAreaRoutes("105708959", {
+      includeChildren: true,
+    });
+    expect(result.childAreas?.areas).toMatchObject([
+      { externalId: "105708960", name: "Yosemite", ancestors: ["California"] },
+    ]);
+  });
+
+  it("rejects a root sentinel with a nonempty parent name", async () => {
+    server.use(
+      http.get("https://www.mountainproject.com/api/v2/areas/105708959", () =>
+        HttpResponse.json({ ...area, id: 105708959, parent: { id: 0, name: "United States" } }),
+      ),
+    );
+    await expect(
+      new MountainProjectCatalogueAdapter(fetch).getAreaRoutes("105708959"),
+    ).rejects.toThrow();
+  });
+
   it("uses child_areas_count when present even on a leaf", async () => {
     server.use(
       http.get(endpoint, () =>

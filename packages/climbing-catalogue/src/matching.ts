@@ -24,6 +24,7 @@ export type LocatedArea = {
   owner: string;
   setting: "indoor" | "outdoor" | null;
   conflictingSettings: boolean;
+  regionKind?: "us-state";
 };
 
 export function normalizeClimbIdentity(value: string): string {
@@ -145,10 +146,12 @@ function gymsAgree(firstArea: LocatedArea, secondArea: LocatedArea): boolean {
 function outdoorAreasAgree(
   firstArea: LocatedArea,
   secondArea: LocatedArea,
-  context?: "search" | "children",
+  context?: "search" | "nearby" | "children",
 ): boolean {
   const firstName = normalizeCatalogueName(firstArea.area.name);
   if (!firstName || firstName !== normalizeCatalogueName(secondArea.area.name)) return false;
+  if (context === "search" && (firstArea.regionKind || secondArea.regionKind))
+    return firstArea.regionKind === "us-state" && secondArea.regionKind === "us-state";
   const nearby = catalogueAreasAreNearby(firstArea.area, secondArea.area);
   if (firstArea.area.coordinates && secondArea.area.coordinates && !nearby) return false;
   const firstParents = firstArea.parents.map((parent) => normalizeCatalogueName(parent.name));
@@ -160,7 +163,7 @@ function outdoorAreasAgree(
     return true;
   const parent = firstParents.at(-1);
   if (
-    (context === "children" || (context === "search" && nearby)) &&
+    (context === "children" || ((context === "search" || context === "nearby") && nearby)) &&
     parent &&
     parent === secondParents.at(-1)
   )
@@ -180,7 +183,7 @@ function outdoorAreasAgree(
 function areasAgree(
   firstArea: LocatedArea,
   secondArea: LocatedArea,
-  context?: "search" | "children",
+  context?: "search" | "nearby" | "children",
 ): boolean {
   if (
     firstArea.owner !== secondArea.owner ||
@@ -198,7 +201,7 @@ function areasAgree(
 
 export function groupCatalogueAreas(
   areas: ReadonlyMap<string, LocatedArea | [LocatedArea, ...LocatedArea[]]>,
-  context?: "search" | "children",
+  context?: "search" | "nearby" | "children",
 ): Map<string, string> {
   const nodes = [...areas].map(
     ([key, value]) => [key, Array.isArray(value) ? value : ([value] as const)] as const,
