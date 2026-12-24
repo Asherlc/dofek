@@ -31,6 +31,7 @@ private final class DiagnosticModel {
     @ObservationIgnored private var latestArrivalUptime: TimeInterval?
     @ObservationIgnored private var lastPublishUptime: TimeInterval?
     @ObservationIgnored private var sessionActive = false
+    @ObservationIgnored private var pendingConnection = false
 
     private(set) var capture = MotionCapture()
     private(set) var status = "Ready to scan"
@@ -61,6 +62,7 @@ private final class DiagnosticModel {
         guard canStart else { return }
         canStart = false
         sessionActive = true
+        pendingConnection = true
         pendingCapture = MotionCapture()
         capture = pendingCapture
         latestArrivalUptime = nil
@@ -78,6 +80,7 @@ private final class DiagnosticModel {
                 }
                 self?.status = "Connecting"
                 try await client.connect(to: device)
+                self?.pendingConnection = false
                 self?.logConnection(event: "connect_succeeded")
                 try await client.startImuStreaming()
                 self?.status = "Waiting for motion"
@@ -125,6 +128,10 @@ private final class DiagnosticModel {
     }
 
     private func fail(_ message: String) {
+        if pendingConnection {
+            pendingConnection = false
+            logConnection(event: "connect_failed")
+        }
         sessionActive = false
         streamTask?.cancel()
         streamTask = nil
@@ -132,7 +139,6 @@ private final class DiagnosticModel {
         status = message
         canStart = true
         canDisconnect = false
-        logConnection(event: "connect_failed")
         log.error("Connection failed: \(message, privacy: .private)")
     }
 
@@ -145,6 +151,10 @@ private final class DiagnosticModel {
         case .connected:
             return
         case .disconnected:
+            if pendingConnection {
+                pendingConnection = false
+                logConnection(event: "connect_failed", occurredAt: Self.nativeTimestamp(from: occurredAt))
+            }
             finishSession(event: event.rawValue, occurredAt: occurredAt, tearDownClient: true)
         case .intentionallyDisconnected:
             finishSession(event: event.rawValue, occurredAt: occurredAt, tearDownClient: false)
@@ -154,6 +164,7 @@ private final class DiagnosticModel {
     private func finishSession(event: String, occurredAt: Date, tearDownClient: Bool) {
         let timestamp = Self.nativeTimestamp(from: occurredAt)
         sessionActive = false
+        pendingConnection = false
         streamTask?.cancel()
         streamTask = nil
         if tearDownClient {

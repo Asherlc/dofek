@@ -262,8 +262,8 @@ public class WhoopBleModule: Module {
                     diagnosticId: diagnosticId
                 )
                 if bindingChanged {
-                    self.dropRetainedHistorySummaries()
                     self.connectionManager.syncOnBleQueue {
+                        self.connectionManager.clearHistorySummaries()
                         self.captureDiagnostics.discardCaptureKind()
                     }
                 }

@@ -131,6 +131,68 @@ final class WhoopBleClientTests: XCTestCase {
         }
     }
 
+    func testConnectionManagerDidBecomeReadyResetsCaptureCounts() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let manager = WhoopBleConnectionManager(
+            connectionDiagnostics: WhoopBleConnectionDiagnostics(diagnosticDefaults: defaults)
+        )
+        let client = WhoopBleClient(
+            connectionManager: manager,
+            watchdog: WhoopBleDataWatchdog(queue: manager.bleQueue)
+        )
+        let peripheral = TestWhoopPeripheralConnection()
+        let command = CBMutableCharacteristic(
+            type: CBUUID(string: "FD4B"), properties: .write, value: nil, permissions: .writeable
+        )
+        manager.syncOnBleQueue {
+            manager.setConnectedPeripheral(peripheral)
+            manager.setDiscoveredCharacteristics(
+                cmdCharacteristic: command, cmdResponseCharacteristic: nil, dataCharacteristic: nil
+            )
+            manager.setState(.ready)
+        }
+
+        try await client.startImuStreaming()
+        manager.syncOnBleQueue {
+            client.connectionManager(manager, didReceiveData: Self.imuFrame(type: 0x33))
+            XCTAssertEqual(client.captureKindSummary["liveImuPacketCount"] as? Int, 1)
+        }
+
+        // Capture a summary before disconnect (count = 1).
+        manager.syncOnBleQueue {
+            client.connectionManagerDidDisconnect(
+                manager, peripheralId: "11111111-1111-4111-8111-111111111111", error: nil
+            )
+        }
+
+        // Simulate reconnect becoming ready with wasStreaming:true.
+        manager.syncOnBleQueue {
+            client.connectionManagerDidBecomeReady(
+                manager, peripheral: peripheral, cmdCharacteristic: command, wasStreaming: true
+            )
+        }
+        manager.syncOnBleQueue {
+            // After reset with wasStreaming:true, counts are 0.
+            XCTAssertEqual(client.captureKindSummary["liveImuPacketCount"] as? Int, 0)
+            XCTAssertEqual(client.captureKindSummary["historicalImuPacketCount"] as? Int, 0)
+        }
+
+        // After reset, new frames accumulate cleanly.
+        manager.syncOnBleQueue {
+            client.connectionManager(manager, didReceiveData: Self.imuFrame(type: 0x33))
+            XCTAssertEqual(client.captureKindSummary["liveImuPacketCount"] as? Int, 1)
+            client.connectionManager(manager, didReceiveData: Self.imuFrame(type: 0x33))
+            client.connectionManagerDidDisconnect(
+                manager, peripheralId: "11111111-1111-4111-8111-111111111111", error: nil
+            )
+            let events = manager.connectionDiagnostics.payload["events"] as? [[String: Any]] ?? []
+            let counts = events.compactMap {
+                ($0["captureSummary"] as? [String: Any])?["liveImuPacketCount"] as? Int
+            }
+            XCTAssertEqual(counts, [1, 2])
+        }
+    }
+
     private static func commandPayloads(_ peripheral: TestWhoopPeripheralConnection, after count: Int) -> [[UInt8]] {
         peripheral.writes.dropFirst(count).map { Array($0.0.dropFirst(10).prefix(6)) }
     }

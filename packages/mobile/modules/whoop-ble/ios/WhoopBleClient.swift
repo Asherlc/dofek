@@ -360,6 +360,7 @@ extension WhoopBleClient: WhoopBleConnectionManagerDelegate {
         cmdCharacteristic _: CBCharacteristic,
         wasStreaming: Bool
     ) {
+        captureDiagnostics.resetCaptureKind()
         if wasStreaming || isImuStreaming {
             sendActivationCommands(includeImu: true)
             _ = manager.startStreaming()
