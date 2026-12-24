@@ -1,6 +1,7 @@
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { kayaClimb } from "./fixtures/kaya.ts";
 import { KayaCatalogueAdapter } from "./kaya.ts";
 
@@ -215,6 +216,56 @@ describe("Kaya catalogue areas", () => {
       } else expect(result.childAreas).toBeUndefined();
     },
   );
+
+  it("paginates all raw area rows, including filtered pages, and deduplicates climbs", async () => {
+    const offsets: number[] = [];
+    server.use(
+      http.post(endpoint, async ({ request }) => {
+        const body = z
+          .object({ variables: z.object({ offset: z.number() }) })
+          .parse(await request.json());
+        offsets.push(body.variables.offset);
+        const start = body.variables.offset;
+        const rows = Array.from({ length: start < 125 ? 25 : 7 }, (_, index) => {
+          const rowIndex = start + index;
+          return {
+            ...kayaClimb,
+            id: String(rowIndex === 50 ? 49 : rowIndex + 1),
+            area: { id: rowIndex % 2 === 0 ? "100" : "999", name: "Parent" },
+            subarea: null,
+          };
+        });
+        return HttpResponse.json({ data: { webClimbsForLocation: rows } });
+      }),
+    );
+    const result = await adapter().getAreaRoutes("100");
+    expect(offsets).toEqual([0, 25, 50, 75, 100, 125]);
+    expect(result.candidates).toHaveLength(65);
+    expect(new Set(result.candidates.map(({ externalId }) => externalId)).size).toBe(65);
+    expect(result.complete).toBe(false);
+  });
+
+  it("stops when a full page adds no new climb IDs", async () => {
+    const offsets: number[] = [];
+    const rows = Array.from({ length: 25 }, (_, index) => ({
+      ...kayaClimb,
+      id: String(index + 1),
+      area: { id: "100", name: "Parent" },
+      subarea: null,
+    }));
+    server.use(
+      http.post(endpoint, async ({ request }) => {
+        const body = z
+          .object({ variables: z.object({ offset: z.number() }) })
+          .parse(await request.json());
+        offsets.push(body.variables.offset);
+        return HttpResponse.json({ data: { webClimbsForLocation: rows } });
+      }),
+    );
+    const result = await adapter().getAreaRoutes("100");
+    expect(offsets).toEqual([0, 25]);
+    expect(result.candidates).toHaveLength(25);
+  });
 
   it("requests direct children, filters unrelated parents and types, and retains direct route IDs", async () => {
     let body: unknown;

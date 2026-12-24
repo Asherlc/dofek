@@ -629,21 +629,6 @@ describe("ClimbingCatalogueSearch", () => {
     });
   });
 
-  it("caps oversized Kaya area routes at 25 unique climbs", async () => {
-    const rows = Array.from({ length: 30 }, (_, index) => ({
-      ...kayaClimb,
-      id: String(20000 + index),
-    }));
-    const request = vi
-      .fn<typeof fetch>()
-      .mockResolvedValue(Response.json({ data: { webClimbsForLocation: rows } }));
-    const result = await new ClimbingCatalogueSearch([
-      new KayaCatalogueAdapter(request, async () => null),
-    ]).getAreaRoutes("kaya", "46806");
-    expect(result).toMatchObject({ status: "ok", complete: false });
-    if (result.status === "ok") expect(result.candidates).toHaveLength(25);
-  });
-
   it("hydrates the matching native ID first, reuses that lookup, and preserves local coverage", async () => {
     const events: string[] = [];
     const queries: CatalogueSeed[] = [];

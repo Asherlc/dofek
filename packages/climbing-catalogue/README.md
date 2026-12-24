@@ -204,11 +204,12 @@ Kaya uses the public GraphQL `webSearchForLocation` and
 `webClimbsForLocation` operations in the [observed web client bundle](https://kaya-app.kayaclimb.com/static/js/main.43b335fd.chunk.js).
 It recognizes destination, area, and subarea location type IDs `2`, `3`, and
 `4`; other types are excluded. Area route lookup sends only the requested ID,
-filters climbs to the deepest matching outdoor location, deduplicates by climb
-ID, and echoes the requested area with null name/coordinates when no returned
-climb confirms it. Area route lookup requests at most 25 climbs and remains
-incomplete because public result totals are unavailable. Area search returns at
-most 25 results.
+filters climbs to the deepest matching outdoor location, paginates in batches
+of 25, and deduplicates by climb ID. Pagination advances across filtered rows
+and stops on a short page or when a page adds no new climb IDs. It echoes the
+requested area with null name/coordinates when no returned climb confirms it.
+Area route lookup remains incomplete because public result totals are
+unavailable. Area search returns at most 25 results.
 The public climb shape omits wallarea data. Nearby discovery is unsupported.
 KAYA child areas come from `webLocationsForLocation` in the same public GraphQL
 request and remain incomplete because the response has no verified total.

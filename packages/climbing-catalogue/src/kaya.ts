@@ -556,28 +556,41 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
   ): Promise<CatalogueSearchResult> {
     if (!/^\d+$/.test(areaId)) throw new Error("Kaya area ID must be numeric.");
     const token = await this.#getAccessToken();
-    const climbsBody = await this.#request(
-      options?.includeChildren ? locationClimbsWithChildrenQuery : locationClimbsQuery,
-      { location_id: areaId, offset: 0, count: 25 },
-      token,
-    );
-    const climbs = climbsForLocationSchema.safeParse(climbsBody);
-    if (!climbs.success || climbs.data.errors?.length)
-      throwKayaResponseError(climbsBody, "Kaya returned invalid area routes; retry later.");
-    const rows = climbs.data.data.webClimbsForLocation;
     const matching = new Map<string, ClassifiedClimb>();
     let sourceArea: CatalogueLocation | undefined;
-    for (const climb of rows) {
-      if (climb.gym || climb.board) continue;
-      for (const place of [climb.destination, climb.area, climb.subarea])
-        if (place?.id === areaId && place.name) sourceArea ??= catalogueLocation(place, false);
-      const deepest = climb.subarea?.id ?? climb.area?.id ?? climb.destination?.id;
-      if (deepest !== areaId) continue;
-      if (matching.size >= 25) break;
-      matching.set(climb.id, climb);
+    let offset = 0;
+    let childRows: ReturnType<
+      typeof climbsForLocationSchema.parse
+    >["data"]["webLocationsForLocation"];
+    const seen = new Set<string>();
+    while (true) {
+      const climbsBody = await this.#request(
+        options?.includeChildren && offset === 0
+          ? locationClimbsWithChildrenQuery
+          : locationClimbsQuery,
+        { location_id: areaId, offset, count: 25 },
+        token,
+      );
+      const climbs = climbsForLocationSchema.safeParse(climbsBody);
+      if (!climbs.success || climbs.data.errors?.length)
+        throwKayaResponseError(climbsBody, "Kaya returned invalid area routes; retry later.");
+      if (offset === 0) childRows = climbs.data.data.webLocationsForLocation;
+      const rows = climbs.data.data.webClimbsForLocation;
+      let added = 0;
+      for (const climb of rows) {
+        if (seen.has(climb.id)) continue;
+        seen.add(climb.id);
+        added += 1;
+        if (climb.gym || climb.board) continue;
+        for (const place of [climb.destination, climb.area, climb.subarea])
+          if (place?.id === areaId && place.name) sourceArea ??= catalogueLocation(place, false);
+        const deepest = climb.subarea?.id ?? climb.area?.id ?? climb.destination?.id;
+        if (deepest === areaId) matching.set(climb.id, climb);
+      }
+      if (rows.length < 25 || added === 0) break;
+      offset += rows.length;
     }
     const candidates = [...matching.values()].map(candidate);
-    const childRows = climbs.data.data.webLocationsForLocation;
     const children = new Map<string, CatalogueAreaResult["areas"][number]>();
     if (options?.includeChildren)
       for (const item of childRows ?? []) {
