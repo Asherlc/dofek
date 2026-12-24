@@ -136,18 +136,18 @@ const yosemitePolygon = {
     [-119.3595886230469, 37.87322735724644],
   ],
 };
-const pachanga = {
+const mismatchedClimb = {
   ...row,
-  zlaggableName: "Pachanga",
-  zlaggableSlug: "pachanga",
+  zlaggableName: "Other Climb",
+  zlaggableSlug: "other-climb",
   zlaggableId: 137485,
-  cragName: "Rila Monastery",
-  cragSlug: "rila-monastery",
+  cragName: "Other Crag",
+  cragSlug: "other-crag",
   cragId: 36685,
   countrySlug: "bulgaria",
   countryName: "Bulgaria",
-  areaName: "Rila",
-  areaSlug: "rila",
+  areaName: "Other Area",
+  areaSlug: "other-area",
   sectorName: "Camp 4",
   sectorSlug: "camp-4",
   sectorId: 57204,
@@ -839,7 +839,7 @@ describe("VerticalLifeCatalogueAdapter", () => {
       url: "https://www.8a.nu/areas/united-states/scotland/speyside-moray",
     });
     expect(await adapter.searchAreas("Yosemite")).toMatchObject({ complete: false });
-    expect(await adapter.searchAreas("zzzznotanarea999")).toEqual({ areas: [], complete: true });
+    expect(await adapter.searchAreas("No matching area")).toEqual({ areas: [], complete: true });
     const capped = await adapter.searchAreas("Wall");
     expect(capped.areas).toHaveLength(25);
     expect(capped.complete).toBe(false);
@@ -1053,7 +1053,7 @@ describe("Vertical-Life nearby and area routes", () => {
   });
 
   it("discovers Camp 4 climbs from one public name page and drops mismatched hits", async () => {
-    const fetchFn = client([{ items: [row, pachanga, row, eastArete] }]);
+    const fetchFn = client([{ items: [row, mismatchedClimb, row, eastArete] }]);
     const result = await catalogue(fetchFn).getAreaRoutes(selected(camp4Area));
     expect(result.complete).toBe(false);
     expect(result.childAreas).toEqual([]);
