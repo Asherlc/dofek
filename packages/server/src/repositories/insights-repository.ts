@@ -177,7 +177,7 @@ export class InsightsRepository {
         outcome: success ? "success" : "failure",
         durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
         ...(success ? { databaseDurationMs: Math.round(databaseDurationMs) } : {}),
-        ...(!success && postgresBackendPid !== undefined ? { postgresBackendPid } : {}),
+        ...(postgresBackendPid !== undefined ? { postgresBackendPid } : {}),
       });
     }
   }

@@ -159,7 +159,7 @@ describe("InsightsRepository", () => {
         ]);
         const repo = new InsightsRepository(db, "user-1", "UTC", makeSensorStore());
         await repo.computeInsights(90, "2024-06-01");
-        expect(vi.mocked(logger.info).mock.calls).toEqual([
+        expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
           [
             "insights.nutrition_read",
             {
@@ -197,7 +197,7 @@ describe("InsightsRepository", () => {
         await repo.computeInsights(30, "2024-06-01");
 
         expect(computeInsights).toHaveBeenCalledWith([], [], [], [], []);
-        expect(vi.mocked(logger.info).mock.calls).toEqual([
+        expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
           [
             "insights.nutrition_read",
             {
@@ -222,7 +222,7 @@ describe("InsightsRepository", () => {
         };
         const repo = new InsightsRepository(db, "user-1", "UTC", makeSensorStore());
         await expect(repo.computeInsights(90, "2024-06-01")).rejects.toBe(failure);
-        expect(vi.mocked(logger.info).mock.calls).toEqual([
+        expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
           [
             "insights.nutrition_read",
             {
@@ -247,7 +247,7 @@ describe("InsightsRepository", () => {
         };
         const repo = new InsightsRepository(db, "user-1", "UTC", makeSensorStore());
         await expect(repo.computeInsights(90, "2024-06-01")).rejects.toBe(failure);
-        expect(vi.mocked(logger.info).mock.calls).toEqual([
+        expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
           [
             "insights.nutrition_read",
             {
