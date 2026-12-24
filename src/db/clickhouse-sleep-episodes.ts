@@ -92,7 +92,7 @@ function buildSleepSelectSql(
 `
       : "";
   const prefix = `WITH ${episodeAnalysis ? "" : "RECURSIVE"}
-${chartBounds}active_sleep AS ${durationOnly ? "" : materialized}(
+${chartBounds}active_sleep AS (
   SELECT *
   FROM postgres_fitness.sleep_session FINAL
   WHERE _peerdb_is_deleted = 0
@@ -142,7 +142,7 @@ active_device_priority AS (
   WHERE _peerdb_is_deleted = 0
 ),
 ${
-  durationOnly
+  episodeAnalysis
     ? ""
     : `device_priority_match AS (
   SELECT sleep_id, sleep_priority, priority
@@ -208,7 +208,7 @@ ranked AS ${materialized}(
   LEFT JOIN active_provider_priority
     ON active_provider_priority.provider_id = active_sleep.provider_id
   ${
-    durationOnly
+    episodeAnalysis
       ? `LEFT JOIN active_device_priority AS device_priority_match
     ON device_priority_match.provider_id = active_sleep.provider_id
    AND active_sleep.source_name LIKE device_priority_match.source_name_pattern
