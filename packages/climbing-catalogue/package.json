@@ -1,6 +1,6 @@
 {
   "name": "@dofek/climbing-catalogue",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "description": "Cross-provider climbing route search and conservative identity matching with attributed evidence",
   "type": "module",
   "license": "MIT",
@@ -119,7 +119,9 @@
     "graphql": "17.1.0"
   },
   "peerDependenciesMeta": {
-    "graphql": { "optional": true }
+    "graphql": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "graphql": "17.1.0",

@@ -1,6 +1,6 @@
 {
   "name": "@dofek/trainerroad",
-  "version": "0.1.75",
+  "version": "0.1.76",
   "description": "Unofficial TrainerRoad API client using reverse-engineered cookie-based authentication",
   "type": "module",
   "license": "MIT",
