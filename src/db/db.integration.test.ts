@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { createDatabase, createDatabaseFromEnv, getPostgresBackendPid } from "./index.ts";
 import { setupTestDatabase, type TestContext } from "./test-helpers.ts";
+import { executeWithSchema } from "./typed-sql.ts";
 
 let ctx: TestContext;
 const developerClientOwnerId = "00000000-0000-4000-8000-000000000096";
@@ -34,7 +36,11 @@ describe("createDatabase", () => {
   it("associates a real PostgreSQL backend termination with its backend PID", async () => {
     const db = createDatabase(ctx.connectionString);
     try {
-      const [backend] = await db.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+      const [backend] = await executeWithSchema(
+        db,
+        z.object({ pid: z.number().int().positive() }),
+        sql`SELECT pg_backend_pid() AS pid`,
+      );
       let failure: unknown;
       try {
         await db.execute(sql`SELECT pg_terminate_backend(pg_backend_pid())`);

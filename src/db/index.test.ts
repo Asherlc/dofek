@@ -171,6 +171,7 @@ describe("db/index", () => {
       const { createDatabase, getPostgresBackendPid } = await import("./index.ts");
       const firstError = new Error("first query failure");
       const secondError = new Error("second query failure");
+      const missingPidError = new Error("client without PID");
 
       createDatabase("postgres://localhost:5432/test");
       const releaseHandler = mockPoolInstance.on.mock.calls.find(
@@ -179,12 +180,13 @@ describe("db/index", () => {
       expect(releaseHandler).toBeTypeOf("function");
 
       releaseHandler?.(firstError, { processID: 481 });
-      releaseHandler?.(new Error("client without PID"), {});
+      releaseHandler?.(missingPidError, {});
       releaseHandler?.("non-error release", { processID: 482 });
       releaseHandler?.(secondError, { processID: 482 });
 
       expect(getPostgresBackendPid(firstError)).toBe(481);
       expect(getPostgresBackendPid(secondError)).toBe(482);
+      expect(getPostgresBackendPid(missingPidError)).toBeUndefined();
       expect(getPostgresBackendPid(new Error("unassociated"))).toBeUndefined();
       expect(getPostgresBackendPid(null)).toBeUndefined();
       expect(getPostgresBackendPid("non-error")).toBeUndefined();
