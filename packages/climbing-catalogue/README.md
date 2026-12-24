@@ -80,6 +80,36 @@ incomplete data; `complete` records only what their responses establish.
 `ClimbingCatalogueSearch` and the provider adapters remain available for callers
 that need their lower-level source-specific results.
 
+## Region search
+
+`searchAreas` is a name lookup. It returns same-named places anywhere, so a
+query like `"California"` can include crags in Wales, Nevada, or Mexico that
+happen to share the name. `searchRegions` resolves a region name instead:
+
+```ts
+const { regions } = await catalogue.searchRegions("California");
+const picked = regions[0];
+if (picked) {
+  console.log(picked.region.area.name);
+  console.log(picked.areas.map((area) => area.area.name));
+  console.log(picked.unlocatedAreas.map((area) => area.area.name));
+}
+```
+
+More than one region means the name is ambiguous and the consumer should ask
+(for example Georgia the US state versus Georgia the country). Names that are
+not a US state or country return every name match as candidates, ordered by how
+many other matches they contain.
+
+Each entry holds the matched area as `region`. `areas` contains other name hits
+confirmed inside that region. `unlocatedAreas` contains name hits whose location
+is not established; they must not be presented as being in the region (KAYA
+often omits the state). To list the places inside a region, call
+`getAreaRoutes(region.region)` and use `childAreas`. Name hits are only matches
+on the name, not the region's contents.
+
+Mountain Project breadcrumbs for US areas start at the state, and other countries sit under `International` (for example <https://www.mountainproject.com/area/105708959>), so region resolution normalizes those paths before comparing them.
+
 ## Optional GraphQL reads
 
 Install the optional peer `graphql@17.1.0` to import

@@ -21,6 +21,7 @@ import {
   matchCatalogueCandidates,
   normalizeCatalogueName,
 } from "./matching.ts";
+import { findCatalogueRegions, type ClimbingCatalogueRegion as RegionResult } from "./regions.ts";
 import { CatalogueSearchError, ClimbingCatalogueSearch, type DiscoveryResult } from "./search.ts";
 import {
   ClimbingTicks,
@@ -116,6 +117,14 @@ export type ClimbingCatalogueTickResult = {
     skipped: number;
   };
   outcomes: ClimbingCatalogueTickOutcome[];
+  issues: ClimbingCatalogueIssue[];
+};
+
+export type ClimbingCatalogueRegion = RegionResult<ClimbingCatalogueArea>;
+
+export type ClimbingCatalogueRegionsResult = {
+  regions: ClimbingCatalogueRegion[];
+  complete: boolean;
   issues: ClimbingCatalogueIssue[];
 };
 
@@ -614,6 +623,15 @@ export class ClimbingCatalogue {
       complete:
         results.length > 0 && results.every((result) => result.status === "ok" && result.complete),
       issues,
+    };
+  }
+
+  async searchRegions(name: string): Promise<ClimbingCatalogueRegionsResult> {
+    const result = await this.searchAreas(name);
+    return {
+      regions: findCatalogueRegions(result.areas, name),
+      complete: result.complete,
+      issues: result.issues,
     };
   }
 

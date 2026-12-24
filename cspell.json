@@ -919,6 +919,33 @@
       "words": ["trailhead", "movementcolumbia"]
     },
     {
+      "filename": [
+        "packages/climbing-catalogue/src/fixtures/california-region.ts",
+        "packages/climbing-catalogue/src/regions.test.ts"
+      ],
+      "words": [
+        "AFPA",
+        "Aiguilles",
+        "Alcantera",
+        "Baja",
+        "Bozeman",
+        "Buena",
+        "Dani",
+        "Eastside",
+        "Eppulator",
+        "Eryri",
+        "Felton",
+        "Grapefield",
+        "Llanberis",
+        "Norte",
+        "Pequeño",
+        "Planpraz",
+        "Scafe",
+        "Woodson",
+        "yose"
+      ]
+    },
+    {
       "filename": ["packages/server/src/services/climbing-catalogue-traits.ts", "packages/server/src/services/climbing-catalogue-traits.test.ts"],
       "words": ["slopey", "juggy", "cruxy"]
     },
