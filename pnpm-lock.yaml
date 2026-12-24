@@ -412,6 +412,9 @@ importers:
       fuse.js:
         specifier: 7.5.0
         version: 7.5.0
+      tough-cookie:
+        specifier: 6.1.1
+        version: 6.1.1
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -16663,6 +16666,10 @@ packages:
 
   tough-cookie@6.0.2:
     resolution: {integrity: sha512-exgYmnmL/sJpR3upZfXG5PoatXQii55xAiXGXzY+sROLZ/Y+SLcp9PgJNI9Vz37HpQ74WvDcLT8eqm+kV3FzrA==}
+    engines: {node: '>=16'}
+
+  tough-cookie@6.1.1:
+    resolution: {integrity: sha512-rc1lW5ADTz0l5vDXcz/9SU9ud2n5c3eNyDHOaQjf1Qxiu6F4s/DcyCDRsRQ1E2jrgxrS9ig3WhK50nZtuoQ0Dw==}
     engines: {node: '>=16'}
 
   tr46@0.0.3:
@@ -36339,6 +36346,10 @@ snapshots:
       tldts: 6.1.86
 
   tough-cookie@6.0.2:
+    dependencies:
+      tldts: 7.4.18
+
+  tough-cookie@6.1.1:
     dependencies:
       tldts: 7.4.18
 
