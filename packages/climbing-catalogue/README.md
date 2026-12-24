@@ -36,7 +36,10 @@ if (selected) {
 `searchNearby(latitude, longitude, radiusMeters)` uses the same area result
 shape. `getAreaRoutes` asks each source represented by the selected area for
 direct child areas and direct routes. Child areas are returned as selectable
-area items; following one does not recursively load its descendants.
+area items; following one does not recursively load its descendants. When a
+provider source recorded `childAreasCount` from a parent listing, the facade
+reuses that count for the matching source if the child area response omits its
+own count.
 
 When upper hierarchies differ, [matching names and immediate parents](https://github.com/Asherlc/dofek/blob/main/packages/climbing-catalogue/src/matching.ts)
 can identify one area if both pins are within 100 metres. Direct children of a
@@ -158,6 +161,45 @@ ancestors are included when supplied by the detail response. Route kind and
 setting remain unknown unless explicit source evidence is available. No theCrag
 catalogue response is cached by this package.
 
+### Optional theCrag website sign-in (Node.js)
+
+Use this unofficial flow only with permission to automate the account and
+access the selected endpoints. Check [theCrag's usage policy](https://www.thecrag.com/en/terms)
+and [API access requirements](https://www.thecrag.com/article/API) first.
+Website sign-in does not grant application API access.
+
+```ts
+import { signInToTheCrag } from "@dofek/climbing-catalogue/thecrag";
+
+// Supply credentials from the caller's secure input.
+const adapter = await signInToTheCrag({
+  request: fetch,
+  environment: "production",
+  username,
+  password,
+});
+const result = await adapter.searchAreas("Cragmont Park");
+```
+
+Pass the returned adapter to `ClimbingCatalogue` like any other read adapter.
+Use Node's fetch or a trusted equivalent that respects redirect settings,
+exposes response cookies, and never logs or stores headers or bodies. Each
+call uses a fresh [in-memory cookie jar](https://github.com/salesforce/tough-cookie)
+scoped to one environment. Keep the adapter private to that user. Discard it
+when finished. This releases the local session reference without logging out
+on the server. The adapter retains no password and never signs in again
+automatically. If the session expires, ask the user to sign in again.
+Pass `onDiagnostic` to receive a sanitized error if the transport cannot
+release the login response body. Cleanup does not block account verification.
+
+The [observed form submission and account check](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/app/src/main/kotlin/xyz/intiluha/thecrag/data/auth/AuthRepository.kt#L50-L72)
+use a per-session form token and verify the account after a redirect.
+[Catalogue reads](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/app/src/main/kotlin/xyz/intiluha/thecrag/data/remote/SessionInterceptor.kt#L89-L108)
+send the [`ApacheSessionID` session cookie](https://github.com/intiluha/thecrag-android-unofficial/blob/4fac383c953b3f45a5356adfec7e639aea6a8208/app/src/main/kotlin/xyz/intiluha/thecrag/data/remote/PersistentCookieJar.kt#L48-L54)
+with `cookieAuth=1`. This flow has only been tested
+with simulated responses. Changes to the form or additional interactive
+checks can prevent sign-in. It does not configure tick writes or logbook imports.
+
 ## Discover areas and routes
 
 Use the same `search` instance for public discovery. Nearby search accepts
@@ -189,7 +231,10 @@ The optional third argument `{ includeChildren: true }` asks for direct child
 areas in the same result. Children are capped at 200, deduplicated by native ID,
 and validated against their provider before returning. Providers that cannot
 list children omit `childAreas`; default calls retain their existing request
-budgets.
+budgets. Area records may include optional `childAreasCount` from a parent
+listing. Pass that value as `expectedChildAreasCount` on a later
+`getAreaRoutes` call for the same provider and area ID when the detail response
+omits its own count.
 
 - `ok` carries `areas` or `candidates` with `searchArea`. Check `complete` even
   when the list is empty. Areas include the native ID, URL, name, root-to-parent
@@ -241,7 +286,13 @@ and [published API samples](https://github.com/intiluha/thecrag-android-unoffici
 (POST with type `Area`) or one
 [area read](https://www.mountainproject.com/api/v2/areas/105734057).
 It reads direct route and area children from that same area response; child-area
-completeness is asserted only when the response's child count confirms the list.
+completeness is asserted only when a child count confirms the list. Parent
+listings keep each child's optional `child_areas_count` on that provider area
+record as `childAreasCount`, including zero. Direct `getAreaRoutes` callers can
+pass the same value as `expectedChildAreasCount` when a later area response
+omits its own count. Catalogue selection forwards the count from the matching
+provider source only. Conflicting counts, mismatches, duplicates, truncation,
+and unknown non-leaves stay incomplete. Direct-route completeness is unchanged.
 No verified radius query is available.
 The observed [multi-pitch route JSON](https://www.mountainproject.com/api/v2/routes/105833505)
 provides a pitch count and a summary grade, which cannot establish pitch grades.
@@ -322,7 +373,8 @@ your own adapter for one of the supported provider namespaces.
 Kaya's token resolver returns `Promise<string | null>`; return null for public
 metadata or resolve the current user's access token for authenticated details.
 Supply your own rate-limited fetch, request deadlines, or specialized transport.
-The library does not load credentials or set up sessions.
+The caller supplies credentials. Only the optional theCrag sign-in helper
+establishes a session.
 The Kaya adapter throws `KayaCatalogueUnavailableError` when every error in a
 GraphQL response has code `INTERNAL_SERVER_ERROR`, including responses with
 HTTP 200. The error contains a safe message for the caller's retry policy.

@@ -107,7 +107,7 @@ export class ClimbingCatalogueSearch {
   async getAreaRoutes(
     providerId: CatalogueProviderId,
     areaId: string,
-    options?: { includeChildren?: boolean },
+    options?: { includeChildren?: boolean; expectedChildAreasCount?: number },
   ): Promise<DiscoveryResult<CatalogueSearchResult>> {
     const adapter = this.#adapters.find((source) => source.providerId === providerId);
     return discover(providerId, () =>

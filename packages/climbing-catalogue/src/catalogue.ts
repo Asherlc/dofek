@@ -560,6 +560,9 @@ export class ClimbingCatalogue {
       area.sources.map((source) =>
         this.#search.getAreaRoutes(source.attribution.providerId, source.area.externalId, {
           includeChildren: true,
+          ...(source.area.childAreasCount !== undefined
+            ? { expectedChildAreasCount: source.area.childAreasCount }
+            : {}),
         }),
       ),
     );
