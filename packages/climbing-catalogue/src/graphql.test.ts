@@ -350,3 +350,322 @@ describe("catalogue GraphQL", () => {
     expect(result.errors?.[0]?.path).toEqual(["area", "description"]);
   });
 });
+
+describe("provider field isolation", () => {
+  it("isolates invalid inputs, corrupt rows and duplicates in one theCrag batch", async () => {
+    const request = vi.fn(async () =>
+      Response.json({
+        data: [
+          {
+            type: "route",
+            id: "91",
+            name: "Face",
+            grade: "16",
+            stars: 3,
+            beta: [
+              {
+                name: "Description",
+                markupHTML: "Slab",
+                attribute: { publication: { name: "Guide" } },
+              },
+              { name: "Blank", markupHTML: "<br>" },
+            ],
+          },
+          { type: "route", id: "92", name: 42 },
+          { type: "area", id: 93, name: "Other" },
+          { type: "route", id: 94, name: "One" },
+          { type: "route", id: 94, name: "Two" },
+        ],
+      }),
+    );
+    const result = await query(
+      new TheCragCatalogueAdapter({ request, environment: "production" }),
+      `{
+      good:climb(provider:THECRAG,id:"91"){url name grade rating sections{credit text inheritedFrom}}
+      bad:climb(provider:THECRAG,id:"bad"){name}
+      corrupt:climb(provider:THECRAG,id:"92"){name}
+      wrong:climb(provider:THECRAG,id:"93"){name}
+      duplicate:climb(provider:THECRAG,id:"94"){name}
+    }`,
+    );
+    expect(result.data?.good).toEqual({
+      url: "https://www.thecrag.com/route/91",
+      name: "Face",
+      grade: "16",
+      rating: 3,
+      sections: [{ credit: "Guide", text: "Slab", inheritedFrom: null }],
+    });
+    expect(result.errors?.map((error) => error.path?.[0]).sort()).toEqual([
+      "bad",
+      "corrupt",
+      "duplicate",
+      "wrong",
+    ]);
+    expect(request).toHaveBeenCalledWith(
+      "https://www.thecrag.com/api/node/ids?id=91%2C92%2C93%2C94&show=info%2Ctopo&markupType=html",
+      expect.anything(),
+    );
+  });
+  it("keeps OpenBeta area and climb directions in access and their labeled sections", async () => {
+    const uuid = "9e9f275c-859b-5612-aa78-4fb21dad6d8f";
+    const parent = { uuid, area_name: "Wall", metadata: {} };
+    const request = vi.fn(async () =>
+      Response.json({
+        data: {
+          area: {
+            ...parent,
+            totalClimbs: 1,
+            content: { description: "Rock", areaLocation: "Trail" },
+          },
+          climb: {
+            uuid,
+            name: "Face",
+            fa: "1960",
+            metadata: {},
+            grades: { yds: "5.9" },
+            type: { sport: true },
+            parent,
+            content: { description: "Slab", location: "Base", protection: "Bolts" },
+          },
+        },
+      }),
+    );
+    expect(
+      await query(
+        new OpenBetaCatalogueAdapter(request),
+        `{
+      area(provider:OPENBETA,id:"${uuid}"){name access description url}
+      climb(provider:OPENBETA,id:"${uuid}"){name url grade access description protection firstAscent sections{sourceKey text}}
+    }`,
+      ),
+    ).toEqual({
+      data: {
+        area: {
+          name: "Wall",
+          access: "Trail",
+          description: "Rock",
+          url: `https://openbeta.io/area/${uuid}`,
+        },
+        climb: {
+          name: "Face",
+          url: `https://openbeta.io/climb/${uuid}`,
+          grade: "5.9",
+          description: "Slab",
+          access: "Base",
+          protection: "Bolts",
+          firstAscent: "1960",
+          sections: [
+            { sourceKey: "content.description", text: "Slab" },
+            { sourceKey: "content.location", text: "Base" },
+            { sourceKey: "content.protection", text: "Bolts" },
+          ],
+        },
+      },
+    });
+  });
+});
+
+describe("catalogue query bounds and completion", () => {
+  const area = {
+    scope: "area" as const,
+    name: "Wall",
+    externalId: "1",
+    url: "https://www.mountainproject.com/area/1",
+    ancestors: [],
+    coordinates: null,
+  };
+  const candidates = ["2", "3"].map((externalId) => ({
+    providerId: "mountain-project" as const,
+    externalId,
+    name: "Face",
+    kind: "route" as const,
+    setting: "outdoor" as const,
+    locations: [],
+    grade: "5.9",
+    angle: null,
+    tags: [],
+    url: `https://www.mountainproject.com/route/${externalId}`,
+  }));
+  const adapter: ClimbingCatalogueAdapter = {
+    providerId: "mountain-project",
+    search: async () => ({ candidates, complete: true }),
+    searchNearby: async () => ({ areas: [area], complete: true }),
+    getAreaRoutes: async () => ({
+      searchArea: { name: "Wall", externalId: "1", coordinates: null, scope: "area" },
+      candidates,
+      complete: true,
+    }),
+  };
+  it("preserves provider sources and distinct limits for repeated searches", async () => {
+    const search = vi.fn(adapter.search);
+    const searchNearby = vi.fn(async () => ({ areas: [area], complete: true }));
+    const result = await query(
+      { ...adapter, search, searchNearby },
+      `{
+      nearby:searchNearby(latitude:37,longitude:-120,radiusMeters:500,first:1){complete areas{name url id provider}}
+      all:searchClimbs(name:"Face",first:50){complete climbs{id sources{externalId}}}
+      limited:searchClimbs(name:"Face",first:1){complete climbs{name provider}}
+    }`,
+    );
+    expect(result).toEqual({
+      data: {
+        nearby: {
+          complete: true,
+          areas: [{ name: "Wall", url: area.url, id: "1", provider: "MOUNTAIN_PROJECT" }],
+        },
+        all: {
+          complete: true,
+          climbs: candidates.map(({ externalId }) => ({
+            id: externalId,
+            sources: [{ externalId }],
+          })),
+        },
+        limited: { complete: false, climbs: [{ name: "Face", provider: "MOUNTAIN_PROJECT" }] },
+      },
+    });
+    expect(searchNearby).toHaveBeenCalledWith(37, -120, 500);
+    expect(search).toHaveBeenCalledTimes(1);
+  });
+  it("shares the underlying route list and distinguishes unknown, limited and complete lists", async () => {
+    const getAreaRoutes = vi.fn(async () => ({
+      searchArea: { name: "Wall", externalId: "1", coordinates: null, scope: "area" as const },
+      candidates,
+      complete: true,
+    }));
+    const source =
+      '{area(provider:MOUNTAIN_PROJECT,id:"1"){climbs(first:1){id sources{externalId}} all:climbsComplete(first:2) limited:climbsComplete(first:1)}}';
+    expect(await query({ ...adapter, getAreaRoutes }, source)).toEqual({
+      data: {
+        area: { climbs: [{ id: "2", sources: [{ externalId: "2" }] }], all: true, limited: false },
+      },
+    });
+    expect(getAreaRoutes).toHaveBeenCalledTimes(1);
+    expect(await query({ ...adapter, getAreaRoutes: undefined }, source)).toEqual({
+      data: { area: { climbs: null, all: null, limited: null } },
+    });
+    const failure = await query(
+      {
+        ...adapter,
+        getAreaRoutes: async () => {
+          throw new Error("offline");
+        },
+      },
+      source,
+    );
+    expect(failure.errors?.[0]?.message).toBe("Area route lookup failed.");
+  });
+  it("returns unavailable fields and rejects invalid limits independently", async () => {
+    const result = await query(
+      adapter,
+      `{
+      good:climb(provider:MOUNTAIN_PROJECT,id:"2"){id url name grade sections{text} rating firstAscent photoCount topos{id} photos{url} sources{url}}
+      unknown:area(provider:KAYA,id:"12"){id}
+      invalid:searchClimbs(name:"Face",first:0){complete}
+      oversized:searchAreas(name:"Wall",first:51){complete}
+    }`,
+    );
+    expect(result.data?.good).toEqual({
+      id: "2",
+      url: null,
+      name: null,
+      grade: null,
+      sections: null,
+      rating: null,
+      firstAscent: null,
+      photoCount: null,
+      topos: null,
+      photos: null,
+      sources: [],
+    });
+    expect(result.errors?.map((error) => error.message).sort()).toEqual([
+      "Catalogue provider is not configured.",
+      "first must be between 1 and 50.",
+      "first must be between 1 and 50.",
+    ]);
+  });
+  it("shares post photos with comments and preserves provider errors", async () => {
+    const getPosts = vi.fn(async () => [
+      { postId: "1", text: "Text" },
+      { postId: "2", photoUrl: "https://images.example/send" },
+    ]);
+    const result = await query(
+      {
+        ...adapter,
+        getPosts,
+        getDetails: async () => {
+          throw new Error("private");
+        },
+      },
+      '{climb(provider:MOUNTAIN_PROJECT,id:"2"){photos{url} comments{postId} name}}',
+    );
+    expect(result.data).toEqual({
+      climb: {
+        photos: [{ url: "https://images.example/send" }],
+        comments: [{ postId: "1" }, { postId: "2" }],
+        name: null,
+      },
+    });
+    expect(result.errors?.[0]?.extensions.code).toBe("PROVIDER_FAILED");
+    expect(getPosts).toHaveBeenCalledTimes(1);
+    const malformed = await query(
+      new MountainProjectCatalogueAdapter(async () => Response.json({})),
+      '{area(provider:MOUNTAIN_PROJECT,id:"1"){name}}',
+    );
+    expect(malformed.errors?.[0]?.extensions.code).toBe("INVALID_PROVIDER_DATA");
+  });
+});
+
+it("limits OpenBeta photos, preserves target areas and rejects errors or missing media", async () => {
+  const uuid = "9e9f275c-859b-5612-aa78-4fb21dad6d8f";
+  const node = { id: "1", mediaUrl: "/photo", username: "credit" };
+  const edges = [
+    { node },
+    { node: { ...node, id: "2", entityTags: [{ targetId: uuid, type: 1 }] } },
+    { node },
+  ];
+  const data = { climb: { uuid, mediaPagination: { mediaConnection: { edges } } } };
+  const request = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ data }))
+    .mockResolvedValueOnce(Response.json({ data: {} }))
+    .mockResolvedValueOnce(Response.json({ data, errors: [{}] }));
+  const adapter = new OpenBetaCatalogueAdapter(request);
+  const source = `{climb(provider:OPENBETA,id:"${uuid}"){photos(first:2){id url credit targets{id type}}}}`;
+  expect(await query(adapter, source)).toEqual({
+    data: {
+      climb: {
+        photos: [
+          { id: "1", url: "https://media.openbeta.io/photo", credit: "credit", targets: null },
+          {
+            id: "2",
+            url: "https://media.openbeta.io/photo",
+            credit: "credit",
+            targets: [{ id: uuid, type: "area" }],
+          },
+        ],
+      },
+    },
+  });
+  const body = JSON.parse(String(request.mock.calls[0]?.[1]?.body));
+  expect(body.query).toContain("climb(uuid:");
+  expect(body.variables).toEqual({ uuid, first: 2 });
+  expect((await query(adapter, source)).errors?.[0]?.extensions.code).toBe("PROVIDER_FAILED");
+  expect((await query(adapter, source)).errors?.[0]?.extensions.code).toBe("INVALID_PROVIDER_DATA");
+});
+it("keeps unverified caller URLs out of attribution when details are unavailable", async () => {
+  const result = await query(
+    { providerId: "kaya", search: async () => ({ candidates: [], complete: false }) },
+    '{climb(provider:KAYA,id:"1",url:"https://other.example/unverified"){url sources{url}}}',
+  );
+  expect(result).toEqual({ data: { climb: { url: null, sources: [] } } });
+});
+
+it("does not dispatch an all-invalid theCrag batch", async () => {
+  const request = vi.fn<typeof fetch>();
+  const result = await query(
+    new TheCragCatalogueAdapter({ request, environment: "production" }),
+    '{area(provider:THECRAG,id:"bad"){name} climb(provider:THECRAG,id:"0"){name}}',
+  );
+  expect(result.errors?.map((error) => error.path?.[0]).sort()).toEqual(["area", "climb"]);
+  expect(request).not.toHaveBeenCalled();
+});

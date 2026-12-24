@@ -160,7 +160,7 @@ export function createCatalogueRoot(adapters: readonly ClimbingCatalogueAdapter[
       name: async () => (summary ? summary.name : (await detail())?.name),
       grade: async () => (summary ? summary.grade : (await detail())?.grade),
       description: () => section(/description/i),
-      access: () => section(/access|approach|getting there/i),
+      access: () => section(/access|approach|getting there|^content\.(area)?location$/i),
       protection: () => section(/protection/i),
       sections: async () => (await detail())?.sections,
       rating: async () => (await detail())?.rating,

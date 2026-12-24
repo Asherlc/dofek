@@ -958,3 +958,43 @@ describe("Mountain Project areas", () => {
     expect(fetchFn).not.toHaveBeenCalled();
   });
 });
+
+describe("Mountain Project rich content", () => {
+  const record = {
+    id: 123,
+    title: "Wall",
+    sections: [],
+    access_notes: [{ title: "Closure", html: "Spring" }],
+    rating: 4,
+  };
+  it.each(["area", "climb"] as const)(
+    "checks the %s endpoint and produces the matching source link",
+    async (scope) => {
+      const request = vi.fn(async () => Response.json(record));
+      const adapter = new MountainProjectCatalogueAdapter(request);
+      const result = await adapter.getDetails({ scope, id: "123" });
+      const resource = scope === "area" ? "area" : "route";
+      expect(request).toHaveBeenCalledWith(
+        `https://www.mountainproject.com/api/v2/${resource}s/123`,
+        expect.anything(),
+      );
+      expect(result).toMatchObject({
+        name: "Wall",
+        url: `https://www.mountainproject.com/${resource}/123`,
+        photos: [],
+        rating: 4,
+        sections: [{ label: "Closure", text: "Spring" }],
+      });
+    },
+  );
+  it("rejects invalid and mismatched IDs", async () => {
+    const request = vi.fn(async () => Response.json(record));
+    const adapter = new MountainProjectCatalogueAdapter(request);
+    for (const id of ["x123", "123/", "0"])
+      await expect(adapter.getDetails({ scope: "area", id })).rejects.toThrow(
+        "Invalid Mountain Project ID",
+      );
+    expect(request).not.toHaveBeenCalled();
+    await expect(adapter.getDetails({ scope: "climb", id: "1" })).rejects.toThrow("identity");
+  });
+});

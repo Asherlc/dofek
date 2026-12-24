@@ -254,11 +254,13 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
   async getDetailsBatch(
     targets: readonly CatalogueTarget[],
   ): Promise<(CatalogueDetails | Error)[]> {
-    const ids = z
-      .array(identifier)
-      .min(1)
-      .max(50)
-      .parse(targets.map((target) => target.id));
+    const ids = [
+      ...new Set(
+        targets.map((target) => target.id).filter((id) => identifier.safeParse(id).success),
+      ),
+    ];
+    if (ids.length === 0 || ids.length > 50)
+      return targets.map(() => new TheCragCatalogueError("invalid_response"));
     const url = new URL(
       ids.length === 1 ? `/api/node/id/${ids[0]}` : "/api/node/ids",
       this.#origin,
@@ -292,9 +294,13 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
         )
         .optional(),
     });
-    const { data: rows } = z
-      .object({ data: ids.length === 1 ? record.transform((row) => [row]) : z.array(record) })
-      .parse(await this.#get(url));
+    const { data: payload } = z.object({ data: z.unknown() }).parse(await this.#get(url));
+    const rows = (ids.length === 1 ? [payload] : z.array(z.unknown()).parse(payload)).flatMap(
+      (value) => {
+        const row = record.safeParse(value);
+        return row.success ? [row.data] : [];
+      },
+    );
     return targets.map(({ id, scope }) => {
       const area = scope === "area";
       const matches = rows.filter((row) => row.id === id && row.type === (area ? "area" : "route"));
