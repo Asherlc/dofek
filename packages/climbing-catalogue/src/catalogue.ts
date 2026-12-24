@@ -21,7 +21,7 @@ import {
   matchCatalogueCandidates,
   normalizeCatalogueName,
 } from "./matching.ts";
-import { findCatalogueRegions } from "./regions.ts";
+import { findCatalogueRegions, type ClimbingCatalogueRegion as RegionResult } from "./regions.ts";
 import { CatalogueSearchError, ClimbingCatalogueSearch, type DiscoveryResult } from "./search.ts";
 import {
   ClimbingTicks,
@@ -120,11 +120,7 @@ export type ClimbingCatalogueTickResult = {
   issues: ClimbingCatalogueIssue[];
 };
 
-export type ClimbingCatalogueRegion = {
-  region: ClimbingCatalogueArea;
-  areas: ClimbingCatalogueArea[];
-  unlocatedAreas: ClimbingCatalogueArea[];
-};
+export type ClimbingCatalogueRegion = RegionResult<ClimbingCatalogueArea>;
 
 export type ClimbingCatalogueRegionsResult = {
   regions: ClimbingCatalogueRegion[];

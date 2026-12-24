@@ -1,6 +1,19 @@
-import type { ClimbingCatalogueArea, ClimbingCatalogueRegion } from "./catalogue.ts";
 import { normalizeCatalogueName } from "./matching.ts";
 import { isUsStateName } from "./us-states.ts";
+
+/** The fields region resolution reads; keeps this module independent of catalogue.ts. */
+type RegionArea = {
+  sources: readonly {
+    area: { name: string; ancestors: readonly string[] };
+    attribution: { providerId: string };
+  }[];
+};
+
+export type ClimbingCatalogueRegion<T extends RegionArea = RegionArea> = {
+  region: T;
+  areas: T[];
+  unlocatedAreas: T[];
+};
 
 const continents = new Set([
   "africa",
@@ -11,7 +24,7 @@ const continents = new Set([
   "oceania",
 ]);
 
-function isKnownSource(source: ClimbingCatalogueArea["sources"][number]): boolean {
+function isKnownSource(source: RegionArea["sources"][number]): boolean {
   if (source.area.ancestors.length > 0) return true;
   return (
     source.attribution.providerId === "mountain-project" ||
@@ -19,7 +32,7 @@ function isKnownSource(source: ClimbingCatalogueArea["sources"][number]): boolea
   );
 }
 
-function canonicalPath(source: ClimbingCatalogueArea["sources"][number]): string[] {
+function canonicalPath(source: RegionArea["sources"][number]): string[] {
   let path = [...source.area.ancestors, source.area.name].map(normalizeCatalogueName);
 
   if (source.attribution.providerId === "mountain-project") {
@@ -39,15 +52,15 @@ function canonicalPath(source: ClimbingCatalogueArea["sources"][number]): string
   return path;
 }
 
-function knownPaths(area: ClimbingCatalogueArea): string[][] {
+function knownPaths(area: RegionArea): string[][] {
   return area.sources.filter(isKnownSource).map(canonicalPath);
 }
 
-function isExact(area: ClimbingCatalogueArea, query: string): boolean {
+function isExact(area: RegionArea, query: string): boolean {
   return area.sources.some((source) => normalizeCatalogueName(source.area.name) === query);
 }
 
-function isNamed(area: ClimbingCatalogueArea, query: string): boolean {
+function isNamed(area: RegionArea, query: string): boolean {
   return area.sources.some((source) => {
     const name = normalizeCatalogueName(source.area.name);
     // Whole-word containment: query appears as contiguous whole words in the name.
@@ -55,7 +68,7 @@ function isNamed(area: ClimbingCatalogueArea, query: string): boolean {
   });
 }
 
-function topLevelPath(area: ClimbingCatalogueArea, query: string): string[] | null {
+function topLevelPath(area: RegionArea, query: string): string[] | null {
   if (!isExact(area, query)) return null;
   for (const path of knownPaths(area)) {
     if (path.length === 1) return path;
@@ -66,7 +79,7 @@ function topLevelPath(area: ClimbingCatalogueArea, query: string): string[] | nu
   return null;
 }
 
-function shortestKnownPathLength(area: ClimbingCatalogueArea): number {
+function shortestKnownPathLength(area: RegionArea): number {
   const lengths = knownPaths(area).map((path) => path.length);
   return lengths.length === 0 ? Number.POSITIVE_INFINITY : Math.min(...lengths);
 }
@@ -76,7 +89,7 @@ function startsWithPath(path: string[], prefix: string[]): boolean {
   return prefix.every((part, index) => path[index] === part);
 }
 
-function isInside(area: ClimbingCatalogueArea, region: ClimbingCatalogueArea): boolean {
+function isInside(area: RegionArea, region: RegionArea): boolean {
   const regionPaths = knownPaths(region);
   return knownPaths(area).some((path) =>
     regionPaths.some(
@@ -102,7 +115,7 @@ function pathsConflict(path: string[], regionPath: string[]): boolean {
   );
 }
 
-function isOutside(area: ClimbingCatalogueArea, region: ClimbingCatalogueArea): boolean {
+function isOutside(area: RegionArea, region: RegionArea): boolean {
   const areaPaths = knownPaths(area);
   const regionPaths = knownPaths(region);
   if (areaPaths.length === 0 || regionPaths.length === 0) return false;
@@ -111,17 +124,17 @@ function isOutside(area: ClimbingCatalogueArea, region: ClimbingCatalogueArea): 
   );
 }
 
-function sharesSource(left: ClimbingCatalogueArea, right: ClimbingCatalogueArea): boolean {
+function sharesSource(left: RegionArea, right: RegionArea): boolean {
   const rightSources = new Set(right.sources);
   return left.sources.some((source) => rightSources.has(source));
 }
 
-function placeAreas(
-  region: ClimbingCatalogueArea,
-  areas: readonly ClimbingCatalogueArea[],
-): ClimbingCatalogueRegion {
-  const inside: ClimbingCatalogueArea[] = [];
-  const unlocatedAreas: ClimbingCatalogueArea[] = [];
+function placeAreas<T extends RegionArea>(
+  region: T,
+  areas: readonly T[],
+): ClimbingCatalogueRegion<T> {
+  const inside: T[] = [];
+  const unlocatedAreas: T[] = [];
   for (const area of areas) {
     if (area === region || sharesSource(area, region)) continue;
     if (isInside(area, region)) {
@@ -134,13 +147,13 @@ function placeAreas(
   return { region, areas: inside, unlocatedAreas };
 }
 
-export function findCatalogueRegions(
-  areas: readonly ClimbingCatalogueArea[],
+export function findCatalogueRegions<T extends RegionArea>(
+  areas: readonly T[],
   name: string,
-): ClimbingCatalogueRegion[] {
+): ClimbingCatalogueRegion<T>[] {
   const query = normalizeCatalogueName(name);
   // Providers file one country under different parents; those rows are one region.
-  const topLevel = new Map<string, ClimbingCatalogueArea>();
+  const topLevel = new Map<string, T>();
   for (const area of areas) {
     const key = topLevelPath(area, query)?.join("/");
     if (!key) continue;
