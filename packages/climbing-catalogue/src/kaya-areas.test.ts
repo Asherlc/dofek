@@ -503,7 +503,7 @@ describe("Kaya catalogue areas", () => {
       }),
     );
     const result = await adapter().getAreaRoutes("100");
-    expect(offsets).toEqual([0, 25, 50, 75, 100]);
+    expect(offsets).toEqual([0, 25, 50, 75, 100, 100]);
     expect(result.candidates).toHaveLength(100);
     expect(result.candidates.at(-1)?.externalId).toBe("100");
     expect(result.complete).toBe(false);
@@ -602,7 +602,7 @@ describe("Kaya catalogue areas", () => {
       }),
     );
     const result = await adapter().getAreaRoutes("100", { includeChildren: true });
-    expect(offsets).toEqual([0, 25]);
+    expect(offsets).toEqual([0, 25, 25]);
     expect(result.childAreas?.areas).toHaveLength(25);
     expect(result.childAreas?.complete).toBe(false);
   });
@@ -655,7 +655,7 @@ describe("Kaya catalogue areas", () => {
       }),
     );
     const result = await adapter().getAreaRoutes("2417", { includeChildren: true });
-    expect(calls.map(({ offset }) => offset)).toEqual([0, 25, 50]);
+    expect(calls.map(({ offset }) => offset)).toEqual([0, 25, 50, 50]);
     expect(calls[0]?.query).toContain("webLocationsForLocation");
     expect(calls[1]?.query).toContain("webLocationsForLocation");
     expect(calls[2]?.query).not.toContain("webLocationsForLocation");

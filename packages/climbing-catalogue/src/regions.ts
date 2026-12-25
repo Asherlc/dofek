@@ -187,24 +187,48 @@ function placeAreas<AreaType extends RegionArea>(
   return { region, areas: inside, unlocatedAreas };
 }
 
+/** Guides file one place under the same full path. A guide with two places there keeps them apart. */
+function mergeSamePlaces<AreaType extends RegionArea>(areas: readonly AreaType[]): AreaType[] {
+  const entries = areas.map((area) => {
+    const key = knownPaths(area)
+      .find((path) => path.rooted)
+      ?.path.join("/");
+    const providers = new Set(area.sources.map((source) => source.attribution.providerId));
+    return { area, claims: key ? [...providers].map((provider) => `${provider} ${key}`) : [], key };
+  });
+  const claimed = new Set<string>();
+  const repeated = new Set<string>();
+  for (const claim of entries.flatMap((entry) => entry.claims))
+    (claimed.has(claim) ? repeated : claimed).add(claim);
+  const places = new Map<string | AreaType, AreaType>();
+  for (const { area, claims, key } of entries) {
+    const slot = !key || claims.some((claim) => repeated.has(claim)) ? area : key;
+    const found = places.get(slot);
+    places.set(slot, found ? { ...found, sources: [...found.sources, ...area.sources] } : area);
+  }
+  return [...places.values()];
+}
+
 export function findCatalogueRegions<AreaType extends RegionArea>(
   areas: readonly AreaType[],
   name: string,
 ): ClimbingCatalogueRegion<AreaType>[] {
   const query = normalizeCatalogueName(name);
+  const mergedAreas = mergeSamePlaces(areas);
   // Providers file one country under different parents; those rows are one region.
   const topLevel = new Map<string, AreaType>();
-  for (const area of areas) {
+  for (const area of mergedAreas) {
     const key = topLevelPath(area, query)?.join("/");
     if (!key) continue;
     const found = topLevel.get(key);
     topLevel.set(key, found ? { ...found, sources: [...found.sources, ...area.sources] } : area);
   }
-  if (topLevel.size > 0) return [...topLevel.values()].map((region) => placeAreas(region, areas));
+  if (topLevel.size > 0)
+    return [...topLevel.values()].map((region) => placeAreas(region, mergedAreas));
   // No state or country has this name: offer every match, best-populated first.
-  return areas
+  return mergedAreas
     .filter((area) => isNamed(area, query))
-    .map((area) => placeAreas(area, areas))
+    .map((area) => placeAreas(area, mergedAreas))
     .sort(
       (left, right) =>
         right.areas.length - left.areas.length ||

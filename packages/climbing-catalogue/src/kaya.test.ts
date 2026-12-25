@@ -995,4 +995,116 @@ describe("Kaya authenticated catalogue classification", () => {
     ).rejects.toThrow(/Kaya.*(?:401|reconnect)/);
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
+  it("retries once on internal server errors and returns the retried result", async () => {
+    const fetchFn = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({
+          data: null,
+          errors: [{ message: "unavailable", extensions: { code: "INTERNAL_SERVER_ERROR" } }],
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ data: { climb: { ...climb, lead: true, is_trad: false } } }),
+      );
+    const result = await new KayaCatalogueAdapter(fetchFn, async () => "token").search(nativeSeed);
+    expect(result).toMatchObject({
+      complete: true,
+      candidates: [{ externalId: climb.id, name: climb.name }],
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+  it("surfaces internal server errors after exactly one retry", async () => {
+    const unavailable = () =>
+      Response.json({
+        data: null,
+        errors: [{ message: "unavailable", extensions: { code: "INTERNAL_SERVER_ERROR" } }],
+      });
+    const fetchFn = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(unavailable())
+      .mockResolvedValueOnce(unavailable());
+    await expect(
+      new KayaCatalogueAdapter(fetchFn, async () => "token").search(nativeSeed),
+    ).rejects.toMatchObject({ name: "KayaCatalogueUnavailableError" });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+  it("does not retry mixed-code GraphQL errors or fetch failures", async () => {
+    const fetchFn = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({
+          data: null,
+          errors: [
+            { message: "half down", extensions: { code: "INTERNAL_SERVER_ERROR" } },
+            { message: "denied", extensions: { code: "FORBIDDEN" } },
+          ],
+        }),
+      )
+      .mockRejectedValueOnce(new Error("network down"));
+    await expect(
+      new KayaCatalogueAdapter(fetchFn, async () => "token").search(nativeSeed),
+    ).rejects.toMatchObject({ name: "KayaNativeResponseError" });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    await expect(
+      new KayaCatalogueAdapter(fetchFn, async () => "token").search(nativeSeed),
+    ).rejects.toThrow(/network down/);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+  it("retries getAreaRoutes once on internal server errors and preserves request body", async () => {
+    const requests: unknown[] = [];
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async (_input, init) => {
+      requests.push(JSON.parse(String(init?.body)));
+      if (requests.length === 1) {
+        return Response.json({
+          data: null,
+          errors: [{ message: "unavailable", extensions: { code: "INTERNAL_SERVER_ERROR" } }],
+        });
+      }
+      return Response.json({
+        data: {
+          webClimbsForLocation: [],
+          webLocationsForLocation: [
+            {
+              id: "200",
+              slug: "child-200",
+              name: "Child 200",
+              latitude: "37.89",
+              longitude: "-122.27",
+              location_type: { id: "3", name: "Area" },
+              parent_location: { id: "100", name: "Parent", slug: "parent-100" },
+            },
+          ],
+        },
+      });
+    });
+    const result = await new KayaCatalogueAdapter(fetchFn, async () => "token").getAreaRoutes(
+      "100",
+      { includeChildren: true },
+    );
+    expect(result.childAreas?.areas).toMatchObject([{ externalId: "200", name: "Child 200" }]);
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).toEqual(requests[1]);
+  });
+
+  it("aborts a retry when the caller signal is aborted after the first response", async () => {
+    const controller = new AbortController();
+    const underlyingMock = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        data: null,
+        errors: [{ message: "unavailable", extensions: { code: "INTERNAL_SERVER_ERROR" } }],
+      }),
+    );
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+      controller.signal.throwIfAborted();
+      const response = await underlyingMock(input, init);
+      controller.abort();
+      return response;
+    });
+
+    await expect(
+      new KayaCatalogueAdapter(fetchFn, async () => "token").search(nativeSeed),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(underlyingMock).toHaveBeenCalledTimes(1);
+  });
 });

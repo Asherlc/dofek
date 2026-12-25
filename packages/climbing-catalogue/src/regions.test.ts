@@ -388,4 +388,121 @@ describe("ClimbingCatalogue.searchRegions", () => {
     ).toEqual(["openbeta:ob-ca-wall", "openbeta:ob-ca-wall"]);
     expect(sourceIds(region.areas)).toEqual([]);
   });
+
+  it("offers a place two guides file under the same path once", async () => {
+    const catalogue = new ClimbingCatalogue({
+      adapters: [
+        adapter("mountain-project", [
+          {
+            ...area("mountain-project", "mp-yv", "Yosemite Valley", [
+              "California",
+              "Yosemite National Park",
+            ]),
+            // The guides' real pins are 1.7 km apart, so proximity does not join them.
+            coordinates: { latitude: 37.72349, longitude: -119.63452 },
+          },
+          area("mountain-project", "mp-el-cap", "El Cap Boulders", [
+            "California",
+            "Yosemite National Park",
+            "Yosemite Valley",
+          ]),
+        ]),
+        adapter("openbeta", [
+          {
+            ...area("openbeta", "ob-yv", "Yosemite Valley", [
+              "USA",
+              "California",
+              "Yosemite National Park",
+            ]),
+            coordinates: { latitude: 37.72807, longitude: -119.61611 },
+          },
+          area("openbeta", "ob-el-cap", "El Cap Boulders", [
+            "USA",
+            "California",
+            "Yosemite National Park",
+            "Yosemite Valley",
+          ]),
+        ]),
+      ],
+    });
+    const result = await catalogue.searchRegions("Yosemite");
+    expect(result.regions).toHaveLength(1);
+    const region = onlyRegion(result);
+    expect(sourceIds([region.region])).toEqual(["mp-yv", "ob-yv"]);
+    expect(region.areas).toHaveLength(1);
+    expect(sourceIds(region.areas)).toEqual(["mp-el-cap", "ob-el-cap"]);
+  });
+
+  it("never merges same-named places without a full path", async () => {
+    const catalogue = new ClimbingCatalogue({
+      adapters: [
+        adapter("kaya", [area("kaya", "kaya-yw", "Yosemite Wall", ["Berkeley"])]),
+        adapter("thecrag", [area("thecrag", "tc-yw", "Yosemite Wall", [])]),
+      ],
+    });
+    const result = await catalogue.searchRegions("Yosemite");
+    expect(result.regions).toHaveLength(2);
+    expect(result.regions.map((entry) => sourceIds([entry.region]).sort())).toEqual([
+      ["kaya-yw"],
+      ["tc-yw"],
+    ]);
+  });
+
+  it("keeps two places from one guide apart", async () => {
+    const catalogue = new ClimbingCatalogue({
+      adapters: [
+        adapter("openbeta", [
+          area("openbeta", "ob-1", "Yosemite Slab", ["USA", "California"]),
+          area("openbeta", "ob-2", "Yosemite Slab", ["USA", "California"]),
+        ]),
+        adapter("mountain-project", [
+          area("mountain-project", "mp-1", "Yosemite Slab", ["California"]),
+        ]),
+        adapter("eight-a", [
+          area("eight-a", "8a-1", "Yosemite Slab", ["United States of America", "California"]),
+        ]),
+      ],
+    });
+    const result = await catalogue.searchRegions("Yosemite");
+    expect(result.regions).toHaveLength(3);
+    const byIds = result.regions.map((entry) => sourceIds([entry.region]).sort());
+    expect(byIds).toContainEqual(["8a-1", "mp-1"]);
+    expect(byIds).toContainEqual(["ob-1"]);
+    expect(byIds).toContainEqual(["ob-2"]);
+  });
+
+  it("merges an entry that already holds two sources from one guide", async () => {
+    const openBetaA: ClimbingCatalogueAdapter = {
+      adapterId: "openbeta-a",
+      providerId: "openbeta",
+      search: async () => ({ candidates: [], complete: true }),
+      searchAreas: async () => ({
+        areas: [area("openbeta", "ob-1", "Yosemite Slab", ["USA", "California"])],
+        complete: true,
+      }),
+    };
+    const openBetaB: ClimbingCatalogueAdapter = {
+      adapterId: "openbeta-b",
+      providerId: "openbeta",
+      search: async () => ({ candidates: [], complete: true }),
+      searchAreas: async () => ({
+        areas: [area("openbeta", "ob-1", "Yosemite Slab", ["USA", "California"])],
+        complete: true,
+      }),
+    };
+    const catalogue = new ClimbingCatalogue({
+      adapters: [
+        openBetaA,
+        openBetaB,
+        adapter("mountain-project", [
+          area("mountain-project", "mp-1", "Yosemite Slab", ["California"]),
+        ]),
+      ],
+    });
+    const result = await catalogue.searchRegions("Yosemite");
+    expect(result.regions).toHaveLength(1);
+    const region = onlyRegion(result);
+    expect(region.region.sources).toHaveLength(3);
+    expect(sourceIds([region.region])).toEqual(["mp-1", "ob-1", "ob-1"]);
+  });
 });

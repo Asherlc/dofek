@@ -358,24 +358,25 @@ export class KayaNativeResponseError extends Error {
   }
 }
 
+/** The shape Kaya intermittently answers whole requests with; #request retries once before surfacing it. */
+const kayaInternalServiceErrorSchema = z.object({
+  errors: z
+    .array(
+      z.object({
+        message: z.string(),
+        extensions: z.object({ code: z.literal("INTERNAL_SERVER_ERROR") }),
+      }),
+    )
+    .nonempty(),
+});
+
 function throwKayaResponseError(
   body: unknown,
   message: string,
   issues?: z.ZodError["issues"],
 ): never {
-  const internalError = z
-    .object({
-      errors: z
-        .array(
-          z.object({
-            message: z.string(),
-            extensions: z.object({ code: z.literal("INTERNAL_SERVER_ERROR") }),
-          }),
-        )
-        .nonempty(),
-    })
-    .safeParse(body);
-  if (internalError.success) throw new KayaCatalogueUnavailableError();
+  if (kayaInternalServiceErrorSchema.safeParse(body).success)
+    throw new KayaCatalogueUnavailableError();
   if (issues !== undefined) {
     const errors = z.object({ errors: z.array(z.unknown()).nonempty() }).safeParse(body);
     if (errors.success) {
@@ -417,6 +418,20 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
   }
 
   async #request(
+    queryText: string,
+    variables: Record<string, unknown>,
+    token: string | null = null,
+  ): Promise<unknown> {
+    const body = await this.#requestOnce(queryText, variables, token);
+    // Kaya intermittently answers with INTERNAL_SERVER_ERROR; retry once. The retry goes through the
+    // caller-supplied fetch so their rate limiter and abort signal still apply.
+    if (kayaInternalServiceErrorSchema.safeParse(body).success) {
+      return this.#requestOnce(queryText, variables, token);
+    }
+    return body;
+  }
+
+  async #requestOnce(
     queryText: string,
     variables: Record<string, unknown>,
     token: string | null = null,
