@@ -319,4 +319,19 @@ describe("catalogueRegionPlacement", () => {
     };
     expect(catalogueRegionPlacement(climbPlace, "California")).toBe("inside");
   });
+
+  it("does not place a Mountain Project climb that only has its leaf breadcrumb", () => {
+    const leafOnly = (label: string) => ({
+      sources: [
+        {
+          attribution: { providerId: "mountain-project" },
+          climb: { locations: [locationName(label)] },
+        },
+      ],
+    });
+    // Climbs cached from 0.1.12 kept the leaf alone: here a Welsh crag and a Yosemite wall.
+    expect(catalogueRegionPlacement(leafOnly("California"), "California")).toBe("unlocated");
+    expect(catalogueRegionPlacement(leafOnly("Northeast Face"), "California")).toBe("unlocated");
+    expect(catalogueRegionPlacement(leafOnly("Yosemite Valley"), "Yosemite")).toBe("inside");
+  });
 });

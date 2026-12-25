@@ -151,7 +151,9 @@ const inYosemite = climbs.filter(
 It returns `"inside"`, `"unlocated"`, or `"outside"` and makes no provider
 requests. It accepts catalogue areas and climbs, including one cached provider
 record wrapped as `{ sources: [{ attribution: { providerId }, area }] }` (or
-`climb` in place of `area`). Do not present `"unlocated"` results as being in the
+`climb` in place of `area`). Mountain Project climbs cached from 0.1.12 or
+earlier hold only their last breadcrumb, so they cannot be placed in a state or
+country. Do not present `"unlocated"` results as being in the
 region. US state and country names are judged by each source's location path.
 Any other name is matched as whole words against area names, ancestors, and climb
 locations, so a same-named place elsewhere also counts. Country spellings come
@@ -592,7 +594,8 @@ The Kaya adapter classifies a GraphQL response as
 `KayaCatalogueUnavailableError` when every error has code
 `INTERNAL_SERVER_ERROR`, including responses with HTTP 200. Each KAYA read that
 returns this server error is sent once more immediately through the caller's
-fetch; if it fails again, the existing behavior applies. There are no other
+fetch; if it fails again, or the retry gets an HTTP 5xx status, the existing
+behavior for this server error applies. There are no other
 retries. Initial requests throw this error with a safe message for the caller's
 retry policy. During area pagination, a classified error on a later page
 returns collected routes and children as `truncated`.

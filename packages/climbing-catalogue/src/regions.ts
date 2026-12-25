@@ -28,6 +28,15 @@ export type RegionPlaceSource =
 
 export type CatalogueRegionPlacement = Placement;
 
+/** Mountain Project climbs cached from 0.1.12 and earlier kept the leaf breadcrumb, not a root. */
+function isLeafOnlyClimb(source: RegionPlaceSource): boolean {
+  return (
+    "climb" in source &&
+    source.attribution.providerId === "mountain-project" &&
+    source.climb.locations.filter((location) => location.scope === "area").length === 1
+  );
+}
+
 /** A place's sources in area shape: climb sources contribute their area-scoped location labels. */
 function placeSources(place: RegionPlace): RegionArea["sources"][number][] {
   return place.sources.flatMap((source) => {
@@ -56,7 +65,9 @@ export function catalogueRegionPlacement(
 ): CatalogueRegionPlacement {
   const query = normalizeCatalogueName(regionName);
   const sources = placeSources(place);
-  const paths = knownPaths({ sources });
+  // A lone leaf still names the place, but says nothing about where it is.
+  const withAncestry = place.sources.filter((source) => !isLeafOnlyClimb(source));
+  const paths = knownPaths({ sources: placeSources({ sources: withAncestry }) });
   if (isStateOrCountryQuery(query)) {
     const regionPaths: KnownPath[] = [];
     if (isUsStateName(query)) regionPaths.push({ path: ["usa", query], rooted: true });

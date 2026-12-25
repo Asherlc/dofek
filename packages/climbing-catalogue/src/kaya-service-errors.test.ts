@@ -198,4 +198,27 @@ describe("Kaya catalogue GraphQL service errors", () => {
     await expect(nativeSearch(request)).rejects.toMatchObject({ name: "AbortError" });
     expect(requests).toHaveLength(1);
   });
+
+  it("keeps collected pages when the retry of a later page meets HTTP 503", async () => {
+    const rows = Array.from({ length: 25 }, (_, index) => ({
+      ...climb,
+      id: String(index + 1),
+      destination: { ...climb.destination, id: "100" },
+      area: null,
+    }));
+    const requests = answers(
+      () => HttpResponse.json({ data: { webClimbsForLocation: rows } }),
+      unavailable,
+      () => new HttpResponse(null, { status: 503 }),
+    );
+    const result = await new KayaCatalogueAdapter(fetch, async () => "token").getAreaRoutes("100");
+    expect(result.coverage).toBe("truncated");
+    expect(result.candidates).toHaveLength(25);
+    expect(requests).toHaveLength(3);
+  });
+
+  it("still rejects a retry that is refused", async () => {
+    answers(unavailable, () => new HttpResponse(null, { status: 401 }));
+    await expect(nativeSearch()).rejects.toThrow("HTTP 401");
+  });
 });

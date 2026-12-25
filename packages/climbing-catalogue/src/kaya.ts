@@ -427,7 +427,7 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
     // Kaya intermittently answers with INTERNAL_SERVER_ERROR; retry once. The retry goes through the
     // caller-supplied fetch so their rate limiter and abort signal still apply.
     if (kayaInternalServiceErrorSchema.safeParse(body).success) {
-      return this.#requestOnce(queryText, variables, token);
+      return this.#requestOnce(queryText, variables, token, body);
     }
     return body;
   }
@@ -436,6 +436,7 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
     queryText: string,
     variables: Record<string, unknown>,
     token: string | null = null,
+    firstAnswer?: unknown,
   ): Promise<unknown> {
     const response = await this.#fetchFn(endpoint, {
       method: "POST",
@@ -448,10 +449,13 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
       },
       body: JSON.stringify({ query: queryText, variables }),
     });
-    if (!response.ok)
+    if (!response.ok) {
+      // A retry that meets an outage adds nothing: keep the first answer, so later pages survive.
+      if (firstAnswer !== undefined && response.status >= 500) return firstAnswer;
       throw new Error(
         `Kaya catalogue request failed (HTTP ${response.status}); ${token ? "sync or reconnect Kaya and retry catalogue enrichment." : "retry catalogue enrichment later."}`,
       );
+    }
     if (
       response.redirected ||
       (response.url && new URL(response.url).origin !== new URL(endpoint).origin)
