@@ -21,6 +21,9 @@ const identifier = z
   .union([z.string().regex(/^[1-9]\d*$/), z.number().int().positive().safe()])
   .transform(String);
 const lookupPageSize = 25;
+function lookupTruncated(hits: readonly { id: string }[]) {
+  return hits.length >= lookupPageSize || new Set(hits.map((hit) => hit.id)).size < hits.length;
+}
 const lookupResponse = z.object({
   data: z.array(
     z.object({
@@ -391,7 +394,7 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
     }
     return {
       areas: [...areas.values()].slice(0, 25),
-      ...coverageResult(parsed.data.data.length >= lookupPageSize ? "truncated" : "unverified"),
+      ...coverageResult(lookupTruncated(parsed.data.data) ? "truncated" : "unverified"),
     };
   }
 
@@ -418,6 +421,7 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
     const pending: { node: unknown; parent: MapAncestor | null }[] = parsed.data.data.visible.map(
       (node) => ({ node, parent: null }),
     );
+    let repeated = false;
     while (pending.length > 0) {
       const current = pending.pop();
       if (!current) break;
@@ -439,15 +443,17 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
           url: `https://www.thecrag.com/en/climbing/world/area/${node.data.id}`,
           ancestors,
         };
-        if (catalogueAreasAreNearby(area, { coordinates: { latitude, longitude } }, radiusMeters))
+        if (catalogueAreasAreNearby(area, { coordinates: { latitude, longitude } }, radiusMeters)) {
+          if (areas.has(area.externalId)) repeated = true;
           areas.set(area.externalId, area);
+        }
       }
       for (const child of node.data.children ?? [])
         pending.push({ node: child, parent: { name: node.data.name, parent: current.parent } });
     }
     return {
       areas: [...areas.values()].slice(0, 25),
-      ...coverageResult(areas.size > 25 ? "truncated" : "unverified"),
+      ...coverageResult(repeated || areas.size > 25 ? "truncated" : "unverified"),
     };
   }
 
@@ -563,7 +569,7 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
       if (!lookupUrl) continue;
       const parsed = lookupResponse.safeParse(await this.#get(lookupUrl));
       if (!parsed.success) throw new TheCragCatalogueError("invalid_response");
-      if (parsed.data.data.length >= lookupPageSize) truncated = true;
+      if (lookupTruncated(parsed.data.data)) truncated = true;
       for (const hit of parsed.data.data) {
         if (hit.type === "route" && catalogueNameMatch(name, hit) !== null) ids.add(hit.id);
         if (ids.size >= 5) break;

@@ -421,25 +421,30 @@ describe("Mountain Project parent listing child counts", () => {
   });
 
   it.each([
-    [200, "unverified"],
-    [201, "truncated"],
-  ] as const)("reports %i direct routes of a non-leaf area as %s", async (count, coverage) => {
-    server.use(
-      ...yosemiteHandlers({
-        [yosemiteId]: mountainProjectArea(105833381, "Yosemite National Park", {
-          children: Array.from({ length: count }, (_, index) => ({
-            type: "Route",
-            id: index + 1000,
-            title: `Route ${index}`,
-            route_types: ["Trad"],
-          })),
+    [200, 200, "unverified"],
+    [200, 199, "truncated"],
+    [201, 201, "truncated"],
+  ] as const)(
+    "reports %i direct non-leaf routes with a total of %i as %s",
+    async (count, total, coverage) => {
+      server.use(
+        ...yosemiteHandlers({
+          [yosemiteId]: mountainProjectArea(105833381, "Yosemite National Park", {
+            route_type_counts: { total },
+            children: Array.from({ length: count }, (_, index) => ({
+              type: "Route",
+              id: index + 1000,
+              title: `Route ${index}`,
+              route_types: ["Trad"],
+            })),
+          }),
         }),
-      }),
-    );
-    const result = await new MountainProjectCatalogueAdapter(fetch).getAreaRoutes(yosemiteId);
-    expect(result.candidates).toHaveLength(200);
-    expect(result).toMatchObject({ complete: false, coverage });
-  });
+      );
+      const result = await new MountainProjectCatalogueAdapter(fetch).getAreaRoutes(yosemiteId);
+      expect(result.candidates).toHaveLength(200);
+      expect(result).toMatchObject({ complete: false, coverage });
+    },
+  );
 
   it("preserves a listed zero count and does not reuse another area's evidence", async () => {
     server.use(

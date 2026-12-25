@@ -182,6 +182,11 @@ describe("OpenBeta coverage limits", () => {
     },
   );
 
+  it("reports repeated nearby areas as truncated", async () => {
+    const adapter = respond({ data: { cragsWithin: [...areas(1), ...areas(1)] } });
+    expect((await adapter.searchNearby(37.2283, -122.108, 1000)).coverage).toBe("truncated");
+  });
+
   it("reports a partial nearby response as truncated", async () => {
     const adapter = respond({
       data: { cragsWithin: areas(1) },

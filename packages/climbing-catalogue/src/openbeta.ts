@@ -521,7 +521,11 @@ export class OpenBetaCatalogueAdapter implements ClimbingCatalogueAdapter {
     return {
       areas: areas.slice(0, 25),
       ...coverageResult(
-        areas.length > 25 || result.data.errors?.length ? "truncated" : "unverified",
+        areas.length > 25 ||
+          new Set(areas.map((area) => area.externalId)).size < areas.length ||
+          result.data.errors?.length
+          ? "truncated"
+          : "unverified",
       ),
     };
   }

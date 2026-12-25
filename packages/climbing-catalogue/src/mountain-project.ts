@@ -343,9 +343,12 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
     const countsAgree =
       candidates.length === area.children.length &&
       candidates.length === area.route_type_counts.total;
-    // A non-leaf total includes descendants, so it cannot check the direct route list.
+    // A non-leaf total includes descendants, so it can only contradict the direct route list.
+    const countsConflict = area.is_leaf
+      ? !countsAgree
+      : (area.route_type_counts.total ?? Number.POSITIVE_INFINITY) < routeRows.length;
     const coverage: CatalogueCoverage =
-      routeRows.length > 200 || repeatedRoutes || (area.is_leaf && !countsAgree)
+      routeRows.length > 200 || repeatedRoutes || countsConflict
         ? "truncated"
         : area.is_leaf
           ? "confirmed"
