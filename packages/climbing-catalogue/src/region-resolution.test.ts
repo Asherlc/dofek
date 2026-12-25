@@ -547,6 +547,25 @@ describe("searchRegions resolved and country names", () => {
     expect(catalogueRegionPlacement(areaById(gaAreas, "mp-jt-crag"), "Georgia")).toBe("outside");
   });
 
+  it("Georgia the country excludes a crag filed under USA > Georgia", async () => {
+    const catalogue = new ClimbingCatalogue({
+      adapters: [
+        adapter("mountain-project", [
+          area("mountain-project", "mp-ga-country", "Georgia", ["International", "Asia"]),
+        ]),
+        adapter("openbeta", [
+          area("openbeta", "ob-ga-us", "Georgia", ["USA"], "us-state"),
+          area("openbeta", "ob-wall", "Georgia Wall", ["USA", "Georgia"]),
+        ]),
+      ],
+    });
+    const { regions } = await catalogue.searchRegions("Georgia");
+    const country = regionById(regions, "mp-ga-country");
+    expect(sourceIds(country.areas)).toEqual([]);
+    expect(sourceIds(country.unlocatedAreas)).toEqual([]);
+    expect(sourceIds(regionById(regions, "ob-ga-us").areas)).toEqual(["ob-wall"]);
+  });
+
   it("Mexico excludes New Mexico; Virginia excludes West Virginia (placement and searchRegions)", async () => {
     const mx = new ClimbingCatalogue({
       adapters: [

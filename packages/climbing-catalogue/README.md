@@ -153,10 +153,12 @@ requests. It accepts catalogue areas and climbs, including one cached provider
 record wrapped as `{ sources: [{ attribution: { providerId }, area }] }` (or
 `climb` in place of `area`). For a US state or country, one guide placing a
 result elsewhere makes it `"outside"` even if another gives only a country or a
-crag name; it is `"unlocated"` when another places it in the region. Mountain Project climbs cached from 0.1.12 or
-earlier hold only their last breadcrumb, so they cannot be placed in a state or
-country. Do not present `"unlocated"` results as being in the
-region. US state and country names are judged by each source's location path.
+crag name. It is `"unlocated"` when another places it in the region, or files
+the region under its sovereign (China > Hong Kong). A climb with only one area
+label from Mountain Project (cached from 0.1.12 or earlier) or OpenBeta (no
+[path tokens](https://raw.githubusercontent.com/OpenBeta/openbeta-graphql/develop/src/graphql/schema/Climb.gql))
+does not establish a state or country. Do not present `"unlocated"` results as
+being in the region. US state and country names are judged by each source's location path.
 Any other name is matched as whole words against area names, ancestors, and climb
 locations, so a same-named place elsewhere also counts. Country spellings come
 from [`Intl.DisplayNames`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl/DisplayNames)

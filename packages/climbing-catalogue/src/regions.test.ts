@@ -284,6 +284,21 @@ describe("catalogueRegionPlacement", () => {
     expect(catalogueRegionPlacement(merged, "Hong Kong")).toBe("inside");
   });
 
+  it("does not put a territory filed under the USA outside its own region", () => {
+    const filedUnderUsa = {
+      attribution: { providerId: "openbeta" },
+      area: { name: "Some Crag", ancestors: ["USA", "Puerto Rico"] },
+    };
+    const territoryRoot = {
+      attribution: { providerId: "mountain-project" },
+      area: { name: "Some Crag", ancestors: ["International", "North America", "Puerto Rico"] },
+    };
+    expect(catalogueRegionPlacement({ sources: [filedUnderUsa] }, "Puerto Rico")).toBe("unlocated");
+    expect(
+      catalogueRegionPlacement({ sources: [filedUnderUsa, territoryRoot] }, "Puerto Rico"),
+    ).toBe("inside");
+  });
+
   it("8a.nu Unknown > ... => unlocated for California", () => {
     const unknown = {
       sources: [
@@ -333,6 +348,20 @@ describe("catalogueRegionPlacement", () => {
     expect(catalogueRegionPlacement(leafOnly("California"), "California")).toBe("unlocated");
     expect(catalogueRegionPlacement(leafOnly("Northeast Face"), "California")).toBe("unlocated");
     expect(catalogueRegionPlacement(leafOnly("Yosemite Valley"), "Yosemite")).toBe("inside");
+  });
+
+  it("does not read an OpenBeta climb's lone parent name as a country", () => {
+    // OpenBeta climbs without path tokens carry only their parent's name, which may be a crag.
+    const climb = {
+      sources: [
+        {
+          attribution: { providerId: "openbeta" },
+          climb: { locations: [locationName("France")] },
+        },
+      ],
+    };
+    expect(catalogueRegionPlacement(climb, "France")).toBe("unlocated");
+    expect(catalogueRegionPlacement(climb, "Germany")).toBe("unlocated");
   });
 
   /** A crag called "Wall" under the given ancestors. */

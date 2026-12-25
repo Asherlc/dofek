@@ -28,11 +28,14 @@ export type RegionPlaceSource =
 
 export type CatalogueRegionPlacement = Placement;
 
-/** Mountain Project climbs cached from 0.1.12 and earlier kept the leaf breadcrumb, not a root. */
+/**
+ * A lone area label need not be a root: Mountain Project climbs cached from 0.1.12 and earlier kept
+ * the leaf breadcrumb, and OpenBeta climbs without path tokens carry only their parent's name.
+ */
 function isLeafOnlyClimb(source: RegionPlaceSource): boolean {
   return (
     "climb" in source &&
-    source.attribution.providerId === "mountain-project" &&
+    ["mountain-project", "openbeta"].includes(source.attribution.providerId) &&
     source.climb.locations.filter((location) => location.scope === "area").length === 1
   );
 }

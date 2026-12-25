@@ -147,13 +147,14 @@ function startsWithPath(path: string[], prefix: string[]): boolean {
 }
 
 /**
- * A territory filed under its sovereign (China > Hong Kong for region "Hong Kong"). Never under
- * "usa": a region name that is also a US state (Georgia) must keep US-state paths conflicting.
+ * A territory filed under its sovereign (China > Hong Kong for region "Hong Kong"). Never a US state
+ * under "usa": Georgia the country must keep conflicting with the state.
  */
 function isFiledUnderSovereign(path: KnownPath, regionPath: KnownPath): boolean {
   const [pathCountry, second] = path.path;
   const regionCountry = regionPath.path[0];
-  if (!pathCountry || !second || !regionCountry || pathCountry === "usa") return false;
+  if (!pathCountry || !second || !regionCountry) return false;
+  if (pathCountry === "usa" && isUsStateName(second)) return false;
   if (canonicalCountryKey(pathCountry) === null) return false;
   return second === regionCountry || canonicalCountryKey(second) === regionCountry;
 }
