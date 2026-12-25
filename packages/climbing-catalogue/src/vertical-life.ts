@@ -10,6 +10,7 @@ import {
   type CatalogueTarget,
   type ClimbingCatalogueAdapter,
   catalogueCandidateSchema,
+  coverageResult,
 } from "./contracts.ts";
 import {
   catalogueLocalArea,
@@ -317,12 +318,12 @@ export class VerticalLifeCatalogueAdapter implements ClimbingCatalogueAdapter {
         throw new Error("Vertical-Life catalogue detail ID does not match the recorded climb.");
       return {
         candidates: await this.#hydrate(new Map([[zlaggable.unifiedId, zlaggable]])),
-        complete: true,
+        ...coverageResult("confirmed"),
       };
     }
     const names = catalogueSearchNames(seed);
     const pending = names.map((name) => ({ name, page: 0, seen: new Set<number>() }));
-    if (!pending.length) return { candidates: [], complete: false };
+    if (!pending.length) return { candidates: [], ...coverageResult("unverified") };
     const recorded = catalogueLocalArea(recordedLocations)?.name;
     const recordedArea = recorded ? normalizeCatalogueName(recorded) || null : null;
     const candidates = new Map<number, Climb>();
@@ -362,7 +363,7 @@ export class VerticalLifeCatalogueAdapter implements ClimbingCatalogueAdapter {
     }
     return {
       candidates: await this.#hydrate(candidates),
-      complete: !partial && pending.length === 0,
+      ...coverageResult(partial || pending.length > 0 ? "truncated" : "confirmed"),
     };
   }
 
@@ -485,6 +486,7 @@ export class VerticalLifeCatalogueAdapter implements ClimbingCatalogueAdapter {
     });
     const { items } = pageSchema.parse(await this.#request(`/collection/v1/web/search?${params}`));
     const climbs = new Map<number, Climb>();
+    let repeated = false;
     for (const item of items) {
       if (
         item.cragId !== crag.unifiedId ||
@@ -493,7 +495,8 @@ export class VerticalLifeCatalogueAdapter implements ClimbingCatalogueAdapter {
         item.cragSlug !== crag.cragSlug
       )
         continue;
-      if (!climbs.has(item.zlaggableId)) climbs.set(item.zlaggableId, item);
+      if (climbs.has(item.zlaggableId)) repeated = true;
+      else climbs.set(item.zlaggableId, item);
     }
     return {
       candidates: [...climbs.entries()].map(([externalId, climb]) => {
@@ -504,7 +507,7 @@ export class VerticalLifeCatalogueAdapter implements ClimbingCatalogueAdapter {
           parentCragPath,
         );
       }),
-      complete: false,
+      ...coverageResult(repeated || items.length >= 20 ? "truncated" : "unverified"),
       searchArea: {
         externalId: areaId,
         name: crag.cragName,

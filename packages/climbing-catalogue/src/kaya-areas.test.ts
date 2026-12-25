@@ -101,7 +101,7 @@ describe("Kaya catalogue areas", () => {
       { externalId: "6505", name: "California" },
     ]);
     expect(result.areas.slice(1).map((item) => item.regionKind)).toEqual([undefined, undefined]);
-    expect(result.complete).toBe(false);
+    expect(result.coverage).toBe("unverified");
   });
 
   it("matches lowercase state names with multiple words against canonical hyphenated sitemap slugs", async () => {
@@ -296,7 +296,7 @@ describe("Kaya catalogue areas", () => {
         ancestors: ["Berkeley"],
       },
     ]);
-    expect(result.complete).toBe(false);
+    expect(result.coverage).toBe("unverified");
   });
 
   it("keeps coordinates null when either coordinate is missing", async () => {
@@ -361,7 +361,7 @@ describe("Kaya catalogue areas", () => {
     );
     const result = await adapter().searchAreas("Crag");
     expect(result.areas).toHaveLength(25);
-    expect(result.complete).toBe(false);
+    expect(result.coverage).toBe("truncated");
   });
 
   it("rejects nonnumeric area IDs before making a request", async () => {
@@ -434,10 +434,10 @@ describe("Kaya catalogue areas", () => {
       const result = await adapter().getAreaRoutes("39994", options);
       expect(authorization).toBe("Bearer test-token");
       expect(requestedCount).toBe(25);
-      expect(result.complete).toBe(false);
+      expect(result.coverage).toBe("unverified");
       expect(result.candidates.map((candidate) => candidate.name)).toEqual(["Midnight Lightning"]);
       if (options?.includeChildren) {
-        expect(result.childAreas?.complete).toBe(false);
+        expect(result.childAreas?.coverage).toBe("unverified");
         expect(result.childAreas?.areas.map((child) => child.externalId)).toEqual(["40001"]);
       } else expect(result.childAreas).toBeUndefined();
     },
@@ -472,7 +472,7 @@ describe("Kaya catalogue areas", () => {
     expect(result.candidates).toHaveLength(106);
     expect(new Set(result.candidates.map(({ externalId }) => externalId)).size).toBe(106);
     expect(result.candidates.at(-1)?.externalId).toBe("132");
-    expect(result.complete).toBe(false);
+    expect(result.coverage).toBe("truncated");
   });
 
   it("returns collected routes when a later page reports Kaya unavailable", async () => {
@@ -506,7 +506,7 @@ describe("Kaya catalogue areas", () => {
     expect(offsets).toEqual([0, 25, 50, 75, 100]);
     expect(result.candidates).toHaveLength(100);
     expect(result.candidates.at(-1)?.externalId).toBe("100");
-    expect(result.complete).toBe(false);
+    expect(result.coverage).toBe("truncated");
   });
 
   it.each(["AbortError", "TimeoutError"] as const)(
@@ -555,7 +555,7 @@ describe("Kaya catalogue areas", () => {
       await expect(bodyRejection).resolves.toMatchObject({ name });
       expect(offsets).toEqual([0, 25]);
       expect(result.candidates).toHaveLength(25);
-      expect(result.complete).toBe(false);
+      expect(result.coverage).toBe("truncated");
     },
   );
 
@@ -604,7 +604,7 @@ describe("Kaya catalogue areas", () => {
     const result = await adapter().getAreaRoutes("100", { includeChildren: true });
     expect(offsets).toEqual([0, 25]);
     expect(result.childAreas?.areas).toHaveLength(25);
-    expect(result.childAreas?.complete).toBe(false);
+    expect(result.childAreas?.coverage).toBe("truncated");
   });
 
   it("paginates Red Rock climbs and children together until children finish", async () => {
@@ -662,7 +662,7 @@ describe("Kaya catalogue areas", () => {
     expect(result.candidates).toHaveLength(50);
     expect(result.childAreas?.areas).toHaveLength(35);
     expect(result.childAreas?.areas.at(-1)?.name).toBe("Windy Canyon");
-    expect(result.childAreas?.complete).toBe(false);
+    expect(result.childAreas?.coverage).toBe("unverified");
   });
 
   it("stops child paging when a full page repeats only filtered raw child IDs", async () => {
@@ -685,7 +685,8 @@ describe("Kaya catalogue areas", () => {
     );
     const result = await adapter().getAreaRoutes("100", { includeChildren: true });
     expect(offsets).toEqual([0, 25]);
-    expect(result.childAreas?.areas).toEqual([]);
+    expect(result.childAreas).toEqual({ areas: [], complete: false, coverage: "truncated" });
+    expect(result.coverage).toBe("unverified");
   });
 
   it("stops when a full page adds no new climb IDs", async () => {
@@ -708,6 +709,7 @@ describe("Kaya catalogue areas", () => {
     const result = await adapter().getAreaRoutes("100");
     expect(offsets).toEqual([0, 25]);
     expect(result.candidates).toHaveLength(25);
+    expect(result.coverage).toBe("truncated");
   });
 
   it("requests direct children, filters unrelated parents and types, and retains direct route IDs", async () => {
@@ -877,7 +879,7 @@ describe("Kaya catalogue areas", () => {
     expect(result.childAreas?.areas).toHaveLength(35);
     expect(result.childAreas?.areas[24]?.externalId).toBe("25");
     expect(result.childAreas?.areas[25]?.externalId).toBe("26");
-    expect(result.childAreas?.complete).toBe(false);
+    expect(result.childAreas?.coverage).toBe("unverified");
   });
 
   it("still throws when the initial combined area request fails", async () => {

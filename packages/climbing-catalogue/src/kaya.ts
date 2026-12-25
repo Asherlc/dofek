@@ -11,6 +11,7 @@ import {
   type CatalogueTarget,
   type ClimbingCatalogueAdapter,
   catalogueCandidateSchema,
+  coverageResult,
 } from "./contracts.ts";
 import { decodeKayaClimbingTags } from "./kaya-tags.ts";
 import { kayaGraphqlEndpoint as endpoint, postKayaTick } from "./kaya-ticks.ts";
@@ -498,7 +499,10 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
     }
     const token = await this.#getAccessToken();
     if (token && seed.providerId === this.providerId && seed.externalId)
-      return { candidates: [await this.#native(seed.externalId, token)], complete: true };
+      return {
+        candidates: [await this.#native(seed.externalId, token)],
+        ...coverageResult("confirmed"),
+      };
     const candidates: CatalogueCandidate[] = [];
     const seen = new Set<string>();
     const pending = catalogueSearchNames(seed).map((name) => ({
@@ -543,7 +547,10 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
       if (repeated) partial = true;
       else if (rows.length >= 20) pending.push(current);
     }
-    return { candidates, complete: !partial && pending.length === 0 };
+    return {
+      candidates,
+      ...coverageResult(partial || pending.length ? "truncated" : "confirmed"),
+    };
   }
 
   async getDetails(target: CatalogueTarget): Promise<CatalogueDetails> {
@@ -771,7 +778,13 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
     }
     return {
       areas: [...areas.values()],
-      complete: !stateRecoveryNeeded && rows.length < kayaPageSize && areas.size === rows.length,
+      ...coverageResult(
+        rows.length >= kayaPageSize || new Set(rows.map((row) => row.id)).size < rows.length
+          ? "truncated"
+          : !stateRecoveryNeeded && areas.size === rows.length
+            ? "confirmed"
+            : "unverified",
+      ),
     };
   }
 
@@ -789,6 +802,8 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
     let offset = 0;
     let climbsActive = true;
     let childrenActive = options?.includeChildren === true;
+    let climbsTruncated = false;
+    let childrenTruncated = false;
     while (climbsActive || childrenActive) {
       let climbRows: z.infer<typeof climbSchema>[] = [];
       let childRows: z.infer<typeof areaSchema>[] = [];
@@ -822,8 +837,10 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
           childRows = parsed.data.data.webLocationsForLocation;
         }
       } catch (error) {
-        if (offset > 0 && isInterruptedKayaPage(error)) break;
-        throw error;
+        if (offset === 0 || !isInterruptedKayaPage(error)) throw error;
+        climbsTruncated ||= climbsActive;
+        childrenTruncated ||= childrenActive;
+        break;
       }
       if (climbsActive) {
         let added = 0;
@@ -837,6 +854,8 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
           const deepest = climb.subarea?.id ?? climb.area?.id ?? climb.destination?.id;
           if (deepest === areaId) matching.set(climb.id, climb);
         }
+        // Repeated rows shift offset pages, so other rows may have been skipped.
+        if (added < climbRows.length) climbsTruncated = true;
         if (climbRows.length < kayaPageSize || added === 0) climbsActive = false;
       }
       if (childrenActive) {
@@ -862,6 +881,7 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
             ancestors: parentNames(item.parent_location),
           });
         }
+        if (added < childRows.length) childrenTruncated = true;
         if (childRows.length < kayaPageSize || added === 0) childrenActive = false;
       }
       if (!climbsActive && !childrenActive) break;
@@ -870,9 +890,15 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
     const candidates = [...matching.values()].map(candidate);
     return {
       candidates,
-      complete: false,
+      // KAYA exposes no public totals, so finishing every page still proves nothing.
+      ...coverageResult(climbsTruncated ? "truncated" : "unverified"),
       ...(options?.includeChildren
-        ? { childAreas: { areas: [...children.values()], complete: false } }
+        ? {
+            childAreas: {
+              areas: [...children.values()],
+              ...coverageResult(childrenTruncated ? "truncated" : "unverified"),
+            },
+          }
         : {}),
       searchArea: sourceArea ?? {
         externalId: areaId,

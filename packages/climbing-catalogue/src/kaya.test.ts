@@ -397,7 +397,7 @@ describe("KayaCatalogueAdapter", () => {
         ...seed,
         aliases: ["Up", "Down", "Left start"],
       }),
-    ).toEqual({ candidates: [], complete: false });
+    ).toEqual({ candidates: [], complete: false, coverage: "truncated" });
     expect(fetchFn).toHaveBeenCalledTimes(3);
   });
   it.each([false, true])(

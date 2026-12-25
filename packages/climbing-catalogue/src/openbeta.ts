@@ -10,7 +10,7 @@ import type {
   CatalogueTarget,
   ClimbingCatalogueAdapter,
 } from "./contracts.ts";
-import { areaNameSchema, nearbySchema } from "./contracts.ts";
+import { areaNameSchema, coverageResult, nearbySchema } from "./contracts.ts";
 import {
   CATALOGUE_LOCAL_AREA_METRES,
   catalogueAreasAreNearby,
@@ -476,9 +476,10 @@ export class OpenBetaCatalogueAdapter implements ClimbingCatalogueAdapter {
           { name: areaNameSchema.parse(name) },
         ),
       );
+    const isComplete = !page.errors?.length && page.data.areas.length <= 25;
     return {
       areas: page.data.areas.slice(0, 25).map(discoveredArea),
-      complete: !page.errors?.length && page.data.areas.length <= 25,
+      ...coverageResult(isComplete ? "confirmed" : "truncated"),
     };
   }
 
@@ -517,7 +518,16 @@ export class OpenBetaCatalogueAdapter implements ClimbingCatalogueAdapter {
         catalogueAreasAreNearby(area, { coordinates: { latitude, longitude } }, radiusMeters),
       );
     // cragsWithin exposes no total, so even an empty viewport is not exhaustive.
-    return { areas: areas.slice(0, 25), complete: false };
+    return {
+      areas: areas.slice(0, 25),
+      ...coverageResult(
+        areas.length > 25 ||
+          new Set(areas.map((area) => area.externalId)).size < areas.length ||
+          result.data.errors?.length
+          ? "truncated"
+          : "unverified",
+      ),
+    };
   }
 
   async getAreaRoutes(
@@ -529,13 +539,29 @@ export class OpenBetaCatalogueAdapter implements ClimbingCatalogueAdapter {
     const childAreas = options?.includeChildren
       ? {
           areas: (area.children ?? []).slice(0, 200).map(discoveredArea),
-          complete: area.metadata.leaf === true && (area.children?.length ?? 0) <= 200,
+          ...coverageResult(
+            (area.children?.length ?? 0) > 200
+              ? "truncated"
+              : area.metadata.leaf === true
+                ? "confirmed"
+                : "unverified",
+          ),
         }
       : undefined;
     if (area.metadata.leaf !== true || area.totalClimbs > 200)
-      return { candidates: [], complete: false, searchArea, ...(childAreas ? { childAreas } : {}) };
+      return {
+        candidates: [],
+        ...coverageResult(area.metadata.leaf === true ? "truncated" : "unverified"),
+        searchArea,
+        ...(childAreas ? { childAreas } : {}),
+      };
     const { candidates, complete } = await this.#routes(area, 200);
-    return { candidates, complete, searchArea, ...(childAreas ? { childAreas } : {}) };
+    return {
+      candidates,
+      ...coverageResult(complete ? "confirmed" : "truncated"),
+      searchArea,
+      ...(childAreas ? { childAreas } : {}),
+    };
   }
 
   async #routes(area: z.infer<typeof contextAreaSchema>, remaining: number) {
@@ -599,11 +625,12 @@ export class OpenBetaCatalogueAdapter implements ClimbingCatalogueAdapter {
     ];
     const candidates = new Map<string, CatalogueCandidate>();
     let hydratedClimbs = 0;
-    let complete = areas.length > 0 && areas.length <= 3;
+    let truncated = areas.length > 3;
+    let unverified = areas.length === 0;
     let searchArea: CatalogueLocation = local;
     for (const selected of areas.slice(0, 3)) {
       if (hydratedClimbs >= 200) {
-        complete = false;
+        truncated = true;
         break;
       }
       const summary = z
@@ -626,8 +653,12 @@ export class OpenBetaCatalogueAdapter implements ClimbingCatalogueAdapter {
           "OpenBeta catalogue area identity does not match the selected local area. Retry later.",
         );
       if (areas.length === 1) searchArea = areaLocation(area);
-      if (area.metadata.leaf !== true || area.totalClimbs > 200 - hydratedClimbs) {
-        complete = false;
+      if (area.metadata.leaf !== true) {
+        unverified = true;
+        continue;
+      }
+      if (area.totalClimbs > 200 - hydratedClimbs) {
+        truncated = true;
         continue;
       }
       const result = await this.#routes(area, 200 - hydratedClimbs);
@@ -636,10 +667,14 @@ export class OpenBetaCatalogueAdapter implements ClimbingCatalogueAdapter {
           "OpenBeta catalogue area identity does not match the selected local area. Retry later.",
         );
       hydratedClimbs += result.count;
-      if (!result.complete) complete = false;
+      if (!result.complete) truncated = true;
       for (const route of result.candidates) candidates.set(route.externalId, route);
     }
-    return { candidates: [...candidates.values()], complete, searchArea };
+    return {
+      candidates: [...candidates.values()],
+      ...coverageResult(truncated ? "truncated" : unverified ? "unverified" : "confirmed"),
+      searchArea,
+    };
   }
 
   async #context(
@@ -711,7 +746,11 @@ export class OpenBetaCatalogueAdapter implements ClimbingCatalogueAdapter {
   async search(seed: CatalogueSeed): Promise<CatalogueSearchResult> {
     const cache = new Map<string, z.infer<typeof contextAreaSchema>>();
     const id = sourceId(seed);
-    if (id) return this.#context({ candidates: [await this.#climb(id)], complete: false }, cache);
+    if (id)
+      return this.#context(
+        { candidates: [await this.#climb(id)], ...coverageResult("unverified") },
+        cache,
+      );
     const local = catalogueLocalArea(seed.locations);
     const areaResult = local?.coordinates
       ? await this.#local(seed, { ...local, coordinates: local.coordinates }, cache)
@@ -777,7 +816,13 @@ export class OpenBetaCatalogueAdapter implements ClimbingCatalogueAdapter {
     return this.#context(
       {
         candidates: [...candidates.values()],
-        complete: areaResult === null && !partial && pending.length === 0,
+        ...coverageResult(
+          partial || pending.length > 0 || areaResult?.coverage === "truncated"
+            ? "truncated"
+            : areaResult === null
+              ? "confirmed"
+              : "unverified",
+        ),
       },
       cache,
     );
