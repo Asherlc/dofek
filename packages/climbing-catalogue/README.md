@@ -133,6 +133,8 @@ on the name, not the region's contents.
 
 Mountain Project breadcrumbs for US areas start at the state, and other countries sit under `International` (for example <https://www.mountainproject.com/area/105708959>), so region resolution normalizes those paths before comparing them.
 
+Entries that different guides file under the same full path are one place with every source. A guide with two places at one path keeps them separate, and places without a full path, or whose sources disagree about it, are never merged by name.
+
 ## Optional GraphQL reads
 
 Install the optional peer `graphql@17.1.0` to import
@@ -271,7 +273,11 @@ references, attribution, identity, and ticks, and expose distinct adapter IDs
   `fetch` as `request` and select `environment: "production"`. The browser
   manages the session. A page on another origin or a Node process cannot
   inherit that login. Outside the page, supply a request function bound
-  to an authorized session. Anonymous requests can fail.
+  to an authorized session. Anonymous requests can fail: on 2026-12-25,
+  anonymous Node requests to the autocomplete endpoint received a Cloudflare
+  "Sorry, you have been blocked" page with HTTP 403. That is a refusal of the
+  client, not a malformed request; use approved
+  [API access](https://www.thecrag.com/article/API) rather than working around it.
 - `TheCragApiCatalogueAdapter` uses [theCrag's documented facet search](https://www.thecrag.com/article/API)
   with a route filter and fuzzy name matching. Supply a request function that
   adds the approved application key in `X-CData-Key` on every request.
@@ -412,7 +418,8 @@ independently on a short page or when a page adds no new raw IDs. Later-page
 unavailability or cancellation returns collected data as `truncated`, as do
 repeated rows. First-page
 errors, authentication failures, malformed responses, and other errors still
-throw. There are no retries or fixed page limits, and fully paged results are
+throw. Apart from one immediate retry for an `INTERNAL_SERVER_ERROR` response,
+there are no retries or fixed page limits, and fully paged results are
 `unverified` because public totals are unavailable. Area search returns at most 25 results.
 Destination, area, and subarea type IDs `2`, `3`, and `4` are included while
 other types are excluded. The public climb shape omits wallarea data and nearby
@@ -551,10 +558,13 @@ The caller supplies credentials. Only the optional theCrag sign-in helper
 establishes a session.
 The Kaya adapter classifies a GraphQL response as
 `KayaCatalogueUnavailableError` when every error has code
-`INTERNAL_SERVER_ERROR`, including responses with HTTP 200. Initial requests
-throw this error with a safe message for the caller's retry policy. During area
-pagination, a classified error on a later page returns collected routes and
-children as `truncated`.
+`INTERNAL_SERVER_ERROR`, including responses with HTTP 200. Each KAYA read that
+returns this server error is sent once more immediately through the caller's
+fetch. If that retry fails, the first server error stands, although
+cancellation still surfaces as cancellation. There are no other
+retries. Initial requests throw this error with a safe message for the caller's
+retry policy. During area pagination, a classified error on a later page
+returns collected routes and children as `truncated`.
 
 Vertical-Life uses the `eight-a` provider namespace and public outdoor route
 search. Area name search uses one
