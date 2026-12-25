@@ -62,6 +62,52 @@ function onlyRegion<T>(result: { regions: readonly T[] }): T {
   return region;
 }
 
+function areaById(
+  items: { sources: readonly { area: { externalId: string } }[] }[],
+  externalId: string,
+) {
+  return must(
+    items.find((item) => sourceIds([item]).includes(externalId)),
+    externalId,
+  );
+}
+
+function regionById<T extends { region: { sources: readonly { area: { externalId: string } }[] } }>(
+  items: readonly T[],
+  externalId: string,
+): T {
+  return must(
+    items.find((item) => sourceIds([item.region]).includes(externalId)),
+    externalId,
+  );
+}
+
+function climbCandidate(
+  providerId: "mountain-project" | "kaya",
+  externalId: string,
+  url: string,
+  name: string,
+  locationNames: string[],
+  extra?: { grade?: string | null; kind?: "route" | "boulder" },
+) {
+  return {
+    providerId,
+    externalId,
+    url,
+    name,
+    kind: extra?.kind ?? "route",
+    setting: "outdoor" as const,
+    grade: extra?.grade ?? null,
+    angle: null,
+    tags: [],
+    locations: locationNames.map((location) => ({
+      ...locationName(location),
+      externalId: null,
+      coordinates: null,
+    })),
+  };
+}
+
 describe("ClimbingCatalogue.searchRegions", () => {
   it("groups the California state rows into a single region", async () => {
     const result = await new ClimbingCatalogue({ adapters: californiaAdapters }).searchRegions(
@@ -202,8 +248,7 @@ describe("ClimbingCatalogue.searchRegions", () => {
     expect(regionKeys).toContain("mp-ga-country-asia|mp-ga-country-europe|ob-ga-none");
     expect(regionKeys).not.toContain("mp-jt-crag");
 
-    const us = result.regions.find((entry) => sourceIds([entry.region]).includes("mp-ga-us"));
-    if (!us) throw new Error("Expected US Georgia region.");
+    const us = regionById(result.regions, "mp-ga-us");
     expect(sourceIds(us.areas)).toEqual(["mp-nw"]);
     const usAll = new Set([
       ...sourceIds([us.region]),
@@ -214,10 +259,7 @@ describe("ClimbingCatalogue.searchRegions", () => {
     expect(usAll.has("mp-jt-crag")).toBe(false);
     expect(usAll.has("mp-ga-country-asia")).toBe(false);
 
-    const country = result.regions.find((entry) =>
-      sourceIds([entry.region]).includes("mp-ga-country-asia"),
-    );
-    if (!country) throw new Error("Expected Georgia country region.");
+    const country = regionById(result.regions, "mp-ga-country-asia");
     const countryAll = new Set([
       ...sourceIds([country.region]),
       ...sourceIds(country.areas),
@@ -417,41 +459,12 @@ describe("catalogueRegionPlacement", () => {
       else expect(placement, ids.join(",")).toBe("outside");
     }
 
+    expect(catalogueRegionPlacement(areaById(areas, "106225181"), "California")).toBe("outside");
+    expect(catalogueRegionPlacement(areaById(areas, "107778437"), "California")).toBe("outside");
+    expect(catalogueRegionPlacement(areaById(areas, "107334816"), "California")).toBe("outside");
     expect(
       catalogueRegionPlacement(
-        must(
-          areas.find((areaItem) => sourceIds([areaItem]).includes("106225181")),
-          "Baja California MP",
-        ),
-        "California",
-      ),
-    ).toBe("outside");
-    expect(
-      catalogueRegionPlacement(
-        must(
-          areas.find((areaItem) => sourceIds([areaItem]).includes("107778437")),
-          "Baja California OB",
-        ),
-        "California",
-      ),
-    ).toBe("outside");
-    expect(
-      catalogueRegionPlacement(
-        must(
-          areas.find((areaItem) => sourceIds([areaItem]).includes("107334816")),
-          "Welsh crag",
-        ),
-        "California",
-      ),
-    ).toBe("outside");
-    expect(
-      catalogueRegionPlacement(
-        must(
-          areas.find((areaItem) =>
-            sourceIds([areaItem]).includes("682891f3-fccd-553c-891f-b2eec8994a87"),
-          ),
-          "CA area",
-        ),
+        areaById(areas, "682891f3-fccd-553c-891f-b2eec8994a87"),
         "California",
       ),
     ).toBe("inside");
@@ -477,15 +490,7 @@ describe("catalogueRegionPlacement", () => {
         "California",
       ),
     ).toBe("outside");
-    expect(
-      catalogueRegionPlacement(
-        must(
-          areas.find((areaItem) => sourceIds([areaItem]).includes("105733968")),
-          "Yosemite Valley",
-        ),
-        "California",
-      ),
-    ).toBe("inside");
+    expect(catalogueRegionPlacement(areaById(areas, "105733968"), "California")).toBe("inside");
   });
 
   it("Climb names: Welsh-crag/Baja outside California; real CA inside; partial KAYA unlocated", async () => {
@@ -496,62 +501,35 @@ describe("catalogueRegionPlacement", () => {
           search: async () => ({
             complete: true,
             candidates: [
-              {
-                providerId: "mountain-project",
-                externalId: "106823282",
-                url: "https://www.mountainproject.com/route/106823282/california",
-                name: "California",
-                kind: "route",
-                setting: "outdoor",
-                grade: "HVS 5a",
-                angle: null,
-                tags: [],
-                locations: [
-                  { externalId: null, name: "United Kingdom", scope: "area", coordinates: null },
-                  { externalId: null, name: "Wales", scope: "area", coordinates: null },
-                  { externalId: null, name: "South Wales", scope: "area", coordinates: null },
-                  {
-                    externalId: null,
-                    name: "Llanberis Slate Quarries",
-                    scope: "area",
-                    coordinates: null,
-                  },
-                  { externalId: null, name: "California", scope: "area", coordinates: null },
+              climbCandidate(
+                "mountain-project",
+                "106823282",
+                "https://www.mountainproject.com/route/106823282/california",
+                "California",
+                [
+                  "United Kingdom",
+                  "Wales",
+                  "South Wales",
+                  "Llanberis Slate Quarries",
+                  "California",
                 ],
-              },
-              {
-                providerId: "mountain-project",
-                externalId: "107778595",
-                url: "https://www.mountainproject.com/route/107778595/california-baja",
-                name: "California",
-                kind: "route",
-                setting: "outdoor",
-                grade: null,
-                angle: null,
-                tags: [],
-                locations: [
-                  { externalId: null, name: "International", scope: "area", coordinates: null },
-                  { externalId: null, name: "North America", scope: "area", coordinates: null },
-                  { externalId: null, name: "Mexico", scope: "area", coordinates: null },
-                  { externalId: null, name: "Baja California", scope: "area", coordinates: null },
-                ],
-              },
-              {
-                providerId: "mountain-project",
-                externalId: "105733991",
-                url: "https://www.mountainproject.com/route/105733991/california-dreamin",
-                name: "California Dreamin",
-                kind: "route",
-                setting: "outdoor",
-                grade: "5.10b",
-                angle: null,
-                tags: [],
-                locations: [
-                  { externalId: null, name: "California", scope: "area", coordinates: null },
-                  { externalId: null, name: "Yosemite Valley", scope: "area", coordinates: null },
-                  { externalId: null, name: "El Capitan", scope: "area", coordinates: null },
-                ],
-              },
+                { grade: "HVS 5a" },
+              ),
+              climbCandidate(
+                "mountain-project",
+                "107778595",
+                "https://www.mountainproject.com/route/107778595/california-baja",
+                "California",
+                ["International", "North America", "Mexico", "Baja California"],
+              ),
+              climbCandidate(
+                "mountain-project",
+                "105733991",
+                "https://www.mountainproject.com/route/105733991/california-dreamin",
+                "California Dreamin",
+                ["California", "Yosemite Valley", "El Capitan"],
+                { grade: "5.10b" },
+              ),
             ],
           }),
           searchAreas: async () => ({ areas: [], complete: true }),
@@ -561,21 +539,14 @@ describe("catalogueRegionPlacement", () => {
           search: async () => ({
             complete: true,
             candidates: [
-              {
-                providerId: "kaya",
-                externalId: "kaya-ca-crack",
-                url: "https://kaya-app.kayaclimb.com/climb/kaya-ca-crack",
-                name: "Center route / California Crack",
-                kind: "boulder",
-                setting: "outdoor",
-                grade: "V0",
-                angle: null,
-                tags: [],
-                locations: [
-                  { externalId: null, name: "Yosemite Valley", scope: "area", coordinates: null },
-                  { externalId: null, name: "Camp 4", scope: "area", coordinates: null },
-                ],
-              },
+              climbCandidate(
+                "kaya",
+                "kaya-ca-crack",
+                "https://kaya-app.kayaclimb.com/climb/kaya-ca-crack",
+                "Center route / California Crack",
+                ["Yosemite Valley", "Camp 4"],
+                { kind: "boulder", grade: "V0" },
+              ),
             ],
           }),
           searchAreas: async () => ({ areas: [], complete: true }),
@@ -590,7 +561,6 @@ describe("catalogueRegionPlacement", () => {
       "Welsh climb",
     );
     expect(catalogueRegionPlacement(welsh, "California")).toBe("outside");
-
     const baja = must(
       climbs.find((climbItem) =>
         climbItem.climb.url.includes("mountainproject.com/route/107778595"),
@@ -598,7 +568,6 @@ describe("catalogueRegionPlacement", () => {
       "Baja climb",
     );
     expect(catalogueRegionPlacement(baja, "California")).toBe("outside");
-
     const realCa = must(
       climbs.find((climbItem) =>
         climbItem.climb.url.includes("mountainproject.com/route/105733991"),
@@ -606,7 +575,6 @@ describe("catalogueRegionPlacement", () => {
       "CA climb",
     );
     expect(catalogueRegionPlacement(realCa, "California")).toBe("inside");
-
     const kayaPartial = must(
       climbs.find(
         (climbItem) =>
@@ -702,6 +670,22 @@ describe("catalogueRegionPlacement", () => {
     expect(catalogueRegionPlacement(hk, "Hong Kong")).toBe("unlocated");
   });
 
+  it('merged Hong Kong territory root and sovereign-filed path is "inside" "Hong Kong"', () => {
+    const merged = {
+      sources: [
+        {
+          attribution: { providerId: "openbeta" },
+          area: { name: "Some Crag", ancestors: ["Hong Kong"] },
+        },
+        {
+          attribution: { providerId: "mountain-project" },
+          area: { name: "Some Crag", ancestors: ["International", "Asia", "China", "Hong Kong"] },
+        },
+      ],
+    };
+    expect(catalogueRegionPlacement(merged, "Hong Kong")).toBe("inside");
+  });
+
   it("8a.nu Unknown > ... => unlocated for California", () => {
     const unknown = {
       sources: [
@@ -774,31 +758,12 @@ describe("searchRegions resolved and country names", () => {
     expect(result.regions).toHaveLength(2);
     expect(result.regions.every((regionEntry) => regionEntry.resolved === true)).toBe(true);
 
-    const us = must(
-      result.regions.find((regionEntry) => sourceIds([regionEntry.region]).includes("mp-ga-us")),
-      "US Georgia",
-    );
+    const us = regionById(result.regions, "mp-ga-us");
     expect(sourceIds(us.areas)).toContain("mp-nw");
     const gaAreas = (await catalogue.searchAreas("Georgia")).areas;
-    expect(
-      catalogueRegionPlacement(
-        must(
-          gaAreas.find((areaItem) => sourceIds([areaItem]).includes("mp-nw")),
-          "NW Georgia",
-        ),
-        "Georgia",
-      ),
-    ).toBe("inside");
-    const strait = must(
-      gaAreas.find((areaItem) => sourceIds([areaItem]).includes("mp-strait")),
-      "Strait",
-    );
-    const jtCrag = must(
-      gaAreas.find((areaItem) => sourceIds([areaItem]).includes("mp-jt-crag")),
-      "JT crag",
-    );
-    expect(catalogueRegionPlacement(strait, "Georgia")).toBe("outside");
-    expect(catalogueRegionPlacement(jtCrag, "Georgia")).toBe("outside");
+    expect(catalogueRegionPlacement(areaById(gaAreas, "mp-nw"), "Georgia")).toBe("inside");
+    expect(catalogueRegionPlacement(areaById(gaAreas, "mp-strait"), "Georgia")).toBe("outside");
+    expect(catalogueRegionPlacement(areaById(gaAreas, "mp-jt-crag"), "Georgia")).toBe("outside");
   });
 
   it("Mexico excludes New Mexico; Virginia excludes West Virginia (placement and searchRegions)", async () => {
@@ -816,12 +781,7 @@ describe("searchRegions resolved and country names", () => {
     const mxRegion = onlyRegion(mxResult);
     expect(sourceIds(mxRegion.areas)).not.toContain("nm");
     expect(sourceIds(mxRegion.areas)).not.toContain("nm-ob");
-    const nmArea = must(
-      (await mx.searchAreas("New Mexico")).areas.find((areaItem) =>
-        sourceIds([areaItem]).includes("nm"),
-      ),
-      "New Mexico",
-    );
+    const nmArea = areaById((await mx.searchAreas("New Mexico")).areas, "nm");
     expect(catalogueRegionPlacement(nmArea, "Mexico")).toBe("outside");
 
     const va = new ClimbingCatalogue({
@@ -836,12 +796,7 @@ describe("searchRegions resolved and country names", () => {
     expect(vaResult.regions).toHaveLength(1);
     const vaRegion = onlyRegion(vaResult);
     expect(sourceIds(vaRegion.areas)).not.toContain("wv");
-    const wvArea = must(
-      (await va.searchAreas("West Virginia")).areas.find((areaItem) =>
-        sourceIds([areaItem]).includes("wv"),
-      ),
-      "West Virginia",
-    );
+    const wvArea = areaById((await va.searchAreas("West Virginia")).areas, "wv");
     expect(catalogueRegionPlacement(wvArea, "Virginia")).toBe("outside");
   });
 
@@ -973,13 +928,8 @@ describe("searchRegions resolved and country names", () => {
       ...sourceIds(cnRegion.unlocatedAreas),
     ]);
     expect(allCn.has("tw")).toBe(false);
-    const tw = must(
-      (await cn.searchAreas("China")).areas.find((areaItem) =>
-        sourceIds([areaItem]).includes("tw"),
-      ),
-      "Taiwan",
-    );
-    expect(catalogueRegionPlacement(tw, "China")).toBe("outside");
+    const cnAreas = (await cn.searchAreas("China")).areas;
+    expect(catalogueRegionPlacement(areaById(cnAreas, "tw"), "China")).toBe("outside");
 
     const la = new ClimbingCatalogue({
       adapters: [
@@ -992,12 +942,7 @@ describe("searchRegions resolved and country names", () => {
     const laResult = await la.searchRegions("Laos");
     expect(laResult.regions).toHaveLength(1);
     const laRegion = onlyRegion(laResult);
-    const laOb = must(
-      (await la.searchAreas("Laos")).areas.find((areaItem) =>
-        sourceIds([areaItem]).includes("la-ob"),
-      ),
-      "Lao PDR",
-    );
+    const laOb = areaById((await la.searchAreas("Laos")).areas, "la-ob");
     expect(catalogueRegionPlacement(laOb, "Laos")).toBe("inside");
     expect(sourceIds([laRegion.region])).toContain("la-mp");
   });
@@ -1024,12 +969,20 @@ describe("searchRegions resolved and country names", () => {
     expect(all.has("ss")).toBe(false);
     expect(all.has("ss-ob")).toBe(false);
 
-    const ss = must(
-      (await catalogue.searchAreas("Sudan")).areas.find((areaItem) =>
-        sourceIds([areaItem]).includes("ss"),
-      ),
-      "South Sudan",
-    );
+    const ss = areaById((await catalogue.searchAreas("Sudan")).areas, "ss");
     expect(catalogueRegionPlacement(ss, "Sudan")).toBe("outside");
+  });
+
+  it('searchRegions("Congo") returns both Congos unresolved', async () => {
+    const result = await new ClimbingCatalogue({
+      adapters: [
+        adapter("openbeta", [
+          area("openbeta", "cd", "Democratic Republic of the Congo", []),
+          area("openbeta", "cg", "Republic of the Congo", []),
+        ]),
+      ],
+    }).searchRegions("Congo");
+    expect(sourceIds(result.regions.map((entry) => entry.region))).toEqual(["cd", "cg"]);
+    expect(result.regions.every((entry) => entry.resolved === false)).toBe(true);
   });
 });

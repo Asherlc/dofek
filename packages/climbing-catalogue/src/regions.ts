@@ -81,6 +81,8 @@ function buildCountryAliases(): Map<string, string> {
   }
   add("United States", "usa");
   add("United States of America", "usa");
+  // Both Congos list this name, so it names neither.
+  aliases.delete("congo");
   return aliases;
 }
 
@@ -217,6 +219,9 @@ function pathsConflict(path: KnownPath, regionPath: KnownPath): boolean {
     // (China > Hong Kong for region "Hong Kong") does not conflict; it is unlocated.
     // Not when the path is under "usa": the region name being also a US state
     // (Georgia) must keep US-state paths conflicting.
+    // Deliberately also applies when an area is merged from a territory root
+    // ("Hong Kong") and a sovereign-filed path ("China" > "Hong Kong"): the
+    // sovereign path must not demote the merged place from inside to unlocated.
     const second = path.path[1];
     const secondCountryKey = second ? canonicalCountryKey(second) : null;
     if (
