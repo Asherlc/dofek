@@ -825,3 +825,28 @@ describe("searchRegions merged places", () => {
     expect(entry.resolved).toBe(true);
   });
 });
+
+describe("searchRegions contradicted places", () => {
+  it("drops a place one guide puts in another state and another leaves vague", async () => {
+    const pin = { latitude: 42.73, longitude: -108.85 };
+    const catalogue = new ClimbingCatalogue({
+      adapters: [
+        adapter("mountain-project", [
+          area("mountain-project", "mp-ca", "California", [], "us-state"),
+          {
+            ...area("mountain-project", "mp-wall", "California Wall", ["Wyoming", "Lander"]),
+            coordinates: pin,
+          },
+        ]),
+        adapter("kaya", [
+          { ...area("kaya", "kaya-wall", "California Wall", ["Lander"]), coordinates: pin },
+        ]),
+      ],
+    });
+    const { areas } = await catalogue.searchAreas("California");
+    expect(areas.map((entry) => sourceIds([entry]))).toContainEqual(["kaya-wall", "mp-wall"]);
+    const region = onlyRegion(await catalogue.searchRegions("California"));
+    expect(sourceIds(region.areas)).toEqual([]);
+    expect(sourceIds(region.unlocatedAreas)).toEqual([]);
+  });
+});

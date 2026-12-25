@@ -151,7 +151,9 @@ const inYosemite = climbs.filter(
 It returns `"inside"`, `"unlocated"`, or `"outside"` and makes no provider
 requests. It accepts catalogue areas and climbs, including one cached provider
 record wrapped as `{ sources: [{ attribution: { providerId }, area }] }` (or
-`climb` in place of `area`). Mountain Project climbs cached from 0.1.12 or
+`climb` in place of `area`). For a US state or country, one guide placing a
+result elsewhere makes it `"outside"` even if another gives only a country or a
+crag name; it is `"unlocated"` when another places it in the region. Mountain Project climbs cached from 0.1.12 or
 earlier hold only their last breadcrumb, so they cannot be placed in a state or
 country. Do not present `"unlocated"` results as being in the
 region. US state and country names are judged by each source's location path.

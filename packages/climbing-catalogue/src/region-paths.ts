@@ -146,27 +146,26 @@ function startsWithPath(path: string[], prefix: string[]): boolean {
   return prefix.every((part, index) => path[index] === part);
 }
 
+/**
+ * A territory filed under its sovereign (China > Hong Kong for region "Hong Kong"). Never under
+ * "usa": a region name that is also a US state (Georgia) must keep US-state paths conflicting.
+ */
+function isFiledUnderSovereign(path: KnownPath, regionPath: KnownPath): boolean {
+  const [pathCountry, second] = path.path;
+  const regionCountry = regionPath.path[0];
+  if (!pathCountry || !second || !regionCountry || pathCountry === "usa") return false;
+  if (canonicalCountryKey(pathCountry) === null) return false;
+  return second === regionCountry || canonicalCountryKey(second) === regionCountry;
+}
+
 function pathsConflict(path: KnownPath, regionPath: KnownPath): boolean {
   const pathCountry = path.path[0];
   const regionCountry = regionPath.path[0];
   if (!pathCountry || !regionCountry) return false;
   if (pathCountry !== regionCountry) {
-    // A rooted path under another country whose second segment is the region country
-    // (China > Hong Kong for region "Hong Kong") does not conflict; it is unlocated.
-    // Not when the path is under "usa": the region name being also a US state
-    // (Georgia) must keep US-state paths conflicting.
-    // Deliberately also applies when an area is merged from a territory root
-    // ("Hong Kong") and a sovereign-filed path ("China" > "Hong Kong"): the
-    // sovereign path must not demote the merged place from inside to unlocated.
-    const second = path.path[1];
-    const secondCountryKey = second ? canonicalCountryKey(second) : null;
-    if (
-      second &&
-      (second === regionCountry || secondCountryKey === regionCountry) &&
-      pathCountry !== "usa" &&
-      canonicalCountryKey(pathCountry) !== null
-    )
-      return false;
+    // A sovereign filing does not conflict; alone it is unlocated. An area merged from a territory
+    // root and a sovereign filing therefore stays inside.
+    if (isFiledUnderSovereign(path, regionPath)) return false;
     return path.rooted && regionPath.rooted;
   }
   const pathState = path.path[1];
@@ -187,18 +186,11 @@ function conflictsAllRegionPaths(path: KnownPath, regionPaths: readonly KnownPat
   );
 }
 
-function isOutside(areaPaths: readonly KnownPath[], regionPaths: readonly KnownPath[]): boolean {
-  return (
-    areaPaths.length > 0 &&
-    regionPaths.length > 0 &&
-    areaPaths.every((path) => conflictsAllRegionPaths(path, regionPaths))
-  );
-}
-
 /**
- * The shared placement judgement: classify paths against the region's paths.
- * placeAreas requires a strictly longer path for "inside"; the public predicate
- * also accepts a path equal to the region path.
+ * The shared placement judgement: classify paths against the region's paths. One path that
+ * places it elsewhere makes it outside, however vague the others are, unless another puts it
+ * at or under the region. placeAreas requires a strictly longer path for "inside"; the public
+ * predicate also accepts a path equal to the region path.
  */
 export function classifyPaths(
   areaPaths: readonly KnownPath[],
@@ -206,20 +198,21 @@ export function classifyPaths(
   allowEqual: boolean,
 ): Placement {
   if (regionPaths.length === 0) return "unlocated";
-  const outside = isOutside(areaPaths, regionPaths);
-  const insideRegion = areaPaths.some((path) =>
+  const contradicted = areaPaths.some((path) => conflictsAllRegionPaths(path, regionPaths));
+  const inside = areaPaths.some((path) =>
     regionPaths.some(
       (regionPath) =>
         startsWithPath(path.path, regionPath.path) &&
-        (allowEqual
-          ? path.path.length >= regionPath.path.length
-          : path.path.length > regionPath.path.length),
+        (allowEqual || path.path.length > regionPath.path.length),
     ),
   );
-  const hasPathConflictingEveryRegionPath = areaPaths.some((path) =>
-    conflictsAllRegionPaths(path, regionPaths),
+  if (inside && !contradicted) return "inside";
+  if (!contradicted) return "unlocated";
+  const supported = areaPaths.some((path) =>
+    regionPaths.some(
+      (regionPath) =>
+        startsWithPath(path.path, regionPath.path) || isFiledUnderSovereign(path, regionPath),
+    ),
   );
-  if (insideRegion && !hasPathConflictingEveryRegionPath) return "inside";
-  if (!outside) return "unlocated";
-  return "outside";
+  return supported ? "unlocated" : "outside";
 }

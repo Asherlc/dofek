@@ -334,4 +334,40 @@ describe("catalogueRegionPlacement", () => {
     expect(catalogueRegionPlacement(leafOnly("Northeast Face"), "California")).toBe("unlocated");
     expect(catalogueRegionPlacement(leafOnly("Yosemite Valley"), "Yosemite")).toBe("inside");
   });
+
+  /** A crag called "Wall" under the given ancestors. */
+  const filed = (providerId: string, ...ancestors: string[]) => ({
+    attribution: { providerId },
+    area: { name: "Wall", ancestors },
+  });
+
+  it.each([
+    [[filed("mountain-project", "Wyoming")], "outside"],
+    [[filed("mountain-project", "Wyoming"), filed("kaya", "United States")], "outside"],
+    [[filed("mountain-project", "Wyoming", "Lander"), filed("kaya", "Lander")], "outside"],
+    [[filed("mountain-project", "Wyoming"), filed("openbeta", "USA", "California")], "unlocated"],
+    [[filed("kaya", "United States")], "unlocated"],
+  ])("places %j as %s for California", (sources, placement) => {
+    expect(catalogueRegionPlacement({ sources }, "California")).toBe(placement);
+  });
+
+  it("applies the same rule to a merged climb", () => {
+    const climbed = (providerId: string, ...labels: string[]) => ({
+      attribution: { providerId },
+      climb: { locations: labels.map(locationName) },
+    });
+    const sources = [
+      climbed("mountain-project", "Wyoming", "Lander", "Wall"),
+      climbed("kaya", "United States", "Wall"),
+    ];
+    expect(catalogueRegionPlacement({ sources }, "California")).toBe("outside");
+  });
+
+  it("does not let a vague country move a sovereign-filed territory outside", () => {
+    const sources = [
+      filed("mountain-project", "International", "Asia", "China", "Hong Kong"),
+      filed("kaya", "China"),
+    ];
+    expect(catalogueRegionPlacement({ sources }, "Hong Kong")).toBe("unlocated");
+  });
 });
