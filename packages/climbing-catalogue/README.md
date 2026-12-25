@@ -594,8 +594,8 @@ The Kaya adapter classifies a GraphQL response as
 `KayaCatalogueUnavailableError` when every error has code
 `INTERNAL_SERVER_ERROR`, including responses with HTTP 200. Each KAYA read that
 returns this server error is sent once more immediately through the caller's
-fetch; if it fails again, or the retry gets an HTTP 5xx status, the existing
-behavior for this server error applies. There are no other
+fetch. If that retry fails, the first server error stands, although
+cancellation still surfaces as cancellation. There are no other
 retries. Initial requests throw this error with a safe message for the caller's
 retry policy. During area pagination, a classified error on a later page
 returns collected routes and children as `truncated`.

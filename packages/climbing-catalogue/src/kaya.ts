@@ -424,19 +424,20 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
     token: string | null = null,
   ): Promise<unknown> {
     const body = await this.#requestOnce(queryText, variables, token);
+    if (!kayaInternalServiceErrorSchema.safeParse(body).success) return body;
     // Kaya intermittently answers with INTERNAL_SERVER_ERROR; retry once. The retry goes through the
-    // caller-supplied fetch so their rate limiter and abort signal still apply.
-    if (kayaInternalServiceErrorSchema.safeParse(body).success) {
-      return this.#requestOnce(queryText, variables, token, body);
-    }
-    return body;
+    // caller-supplied fetch so their rate limiter and abort signal still apply. If it fails, the
+    // first answer stands, so pagination keeps the pages it already has.
+    return this.#requestOnce(queryText, variables, token).catch((error: unknown) => {
+      if (isInterruptedKayaPage(error)) throw error;
+      return body;
+    });
   }
 
   async #requestOnce(
     queryText: string,
     variables: Record<string, unknown>,
     token: string | null = null,
-    firstAnswer?: unknown,
   ): Promise<unknown> {
     const response = await this.#fetchFn(endpoint, {
       method: "POST",
@@ -449,13 +450,10 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
       },
       body: JSON.stringify({ query: queryText, variables }),
     });
-    if (!response.ok) {
-      // A retry that meets an outage adds nothing: keep the first answer, so later pages survive.
-      if (firstAnswer !== undefined && response.status >= 500) return firstAnswer;
+    if (!response.ok)
       throw new Error(
         `Kaya catalogue request failed (HTTP ${response.status}); ${token ? "sync or reconnect Kaya and retry catalogue enrichment." : "retry catalogue enrichment later."}`,
       );
-    }
     if (
       response.redirected ||
       (response.url && new URL(response.url).origin !== new URL(endpoint).origin)
