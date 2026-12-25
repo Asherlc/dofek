@@ -185,6 +185,35 @@ describe("Kaya catalogue GraphQL service errors", () => {
     expect(requests[0]).toEqual(requests[1]);
   });
 
+  const failedRetries = [
+    ["an HTTP error", () => new HttpResponse("unavailable", { status: 503 })],
+    ["a network failure", () => HttpResponse.error()],
+  ] as const;
+
+  it.each(failedRetries)("keeps the first error when the retry hits %s", async (_, failure) => {
+    const requests = answers(unavailable, failure);
+    await expect(nativeSearch()).rejects.toMatchObject({ name: "KayaCatalogueUnavailableError" });
+    expect(requests).toHaveLength(2);
+  });
+
+  it.each(failedRetries)("keeps collected pages when the retry hits %s", async (_, failure) => {
+    const page = Array.from({ length: 25 }, (_, index) => ({
+      ...climb,
+      id: String(index + 1),
+      area: { id: "100", name: "Parent" },
+      subarea: null,
+    }));
+    const requests = answers(
+      () => HttpResponse.json({ data: { webClimbsForLocation: page } }),
+      unavailable,
+      failure,
+    );
+    const result = await new KayaCatalogueAdapter(fetch, async () => "token").getAreaRoutes("100");
+    expect(result.candidates).toHaveLength(25);
+    expect(result.coverage).toBe("truncated");
+    expect(requests).toHaveLength(3);
+  });
+
   it("aborts a retry when the caller signal is aborted after the first response", async () => {
     const controller = new AbortController();
     const requests = answers(unavailable);
