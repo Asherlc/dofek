@@ -11,6 +11,7 @@ import {
   type CatalogueTarget,
   type ClimbingCatalogueAdapter,
   catalogueCandidateSchema,
+  coverageResult,
   nearbySchema,
 } from "./contracts.ts";
 import { catalogueAreasAreNearby, catalogueNameMatch, catalogueSearchNames } from "./matching.ts";
@@ -19,6 +20,10 @@ import type { ClimbTick, TickProvider } from "./ticks.ts";
 const identifier = z
   .union([z.string().regex(/^[1-9]\d*$/), z.number().int().positive().safe()])
   .transform(String);
+const lookupPageSize = 25;
+function lookupTruncated(hits: readonly { id: string }[]) {
+  return hits.length >= lookupPageSize || new Set(hits.map((hit) => hit.id)).size < hits.length;
+}
 const lookupResponse = z.object({
   data: z.array(
     z.object({
@@ -360,7 +365,7 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
     const url = new URL("/api/lookup/node", origin);
     url.searchParams.set("search", name);
     url.searchParams.set("ancestor", "7546063");
-    url.searchParams.set("page-size", "25");
+    url.searchParams.set("page-size", String(lookupPageSize));
     return url;
   }
 
@@ -373,7 +378,7 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
     if (!safe) throw new TheCragCatalogueError("invalid_response");
     const areas = new Map<string, CatalogueAreaResult["areas"][number]>();
     const url = this.areaLookupUrl(safe, this.#origin);
-    if (!url) return { areas: [], complete: false };
+    if (!url) return { areas: [], ...coverageResult("unverified") };
     const parsed = lookupResponse.safeParse(await this.#get(url));
     if (!parsed.success) throw new TheCragCatalogueError("invalid_response");
     for (const hit of parsed.data.data) {
@@ -387,7 +392,10 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
         ancestors: [],
       });
     }
-    return { areas: [...areas.values()].slice(0, 25), complete: false };
+    return {
+      areas: [...areas.values()].slice(0, 25),
+      ...coverageResult(lookupTruncated(parsed.data.data) ? "truncated" : "unverified"),
+    };
   }
 
   async searchNearby(
@@ -413,6 +421,7 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
     const pending: { node: unknown; parent: MapAncestor | null }[] = parsed.data.data.visible.map(
       (node) => ({ node, parent: null }),
     );
+    let repeated = false;
     while (pending.length > 0) {
       const current = pending.pop();
       if (!current) break;
@@ -434,15 +443,17 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
           url: `https://www.thecrag.com/en/climbing/world/area/${node.data.id}`,
           ancestors,
         };
-        if (catalogueAreasAreNearby(area, { coordinates: { latitude, longitude } }, radiusMeters))
+        if (catalogueAreasAreNearby(area, { coordinates: { latitude, longitude } }, radiusMeters)) {
+          if (areas.has(area.externalId)) repeated = true;
           areas.set(area.externalId, area);
+        }
       }
       for (const child of node.data.children ?? [])
         pending.push({ node: child, parent: { name: node.data.name, parent: current.parent } });
     }
     return {
       areas: [...areas.values()].slice(0, 25),
-      complete: false,
+      ...coverageResult(repeated || areas.size > 25 ? "truncated" : "unverified"),
     };
   }
 
@@ -516,13 +527,21 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
                   detail.data.data.name,
                 ],
               });
-          childAreas = { areas: [...unique.values()].slice(0, 200), complete: false };
+          childAreas = {
+            areas: [...unique.values()].slice(0, 200),
+            ...coverageResult(
+              unique.size > 200 || unique.size < children.data.data.length
+                ? "truncated"
+                : "unverified",
+            ),
+          };
         }
       }
     }
     return {
       candidates,
-      complete: false,
+      // Fewer routes than rows means the cap was reached or rows were repeated.
+      ...coverageResult(seen.size < routes.data.data.length ? "truncated" : "unverified"),
       searchArea: { externalId: id, name: detail.data.data.name, scope: "area", coordinates: null },
       ...(childAreas ? { childAreas } : {}),
       ...(childAreasFailed ? { childAreasFailed: true } : {}),
@@ -538,25 +557,31 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
     if (nativeId) {
       const id = identifier.safeParse(nativeId);
       if (!id.success) throw new Error("theCrag route ID must be a positive numeric ID.");
-      return { candidates: [await this.#route(id.data)], complete: true };
+      return { candidates: [await this.#route(id.data)], ...coverageResult("confirmed") };
     }
 
-    const names = catalogueSearchNames(seed).slice(0, 3);
+    const allNames = catalogueSearchNames(seed);
+    const names = allNames.slice(0, 3);
+    let truncated = allNames.length > names.length;
     const ids = new Set<string>();
     for (const name of names) {
       const lookupUrl = this.lookupUrl(name, this.#origin);
       if (!lookupUrl) continue;
       const parsed = lookupResponse.safeParse(await this.#get(lookupUrl));
       if (!parsed.success) throw new TheCragCatalogueError("invalid_response");
+      if (lookupTruncated(parsed.data.data)) truncated = true;
       for (const hit of parsed.data.data) {
         if (hit.type === "route" && catalogueNameMatch(name, hit) !== null) ids.add(hit.id);
         if (ids.size >= 5) break;
       }
-      if (ids.size >= 5) break;
+      if (ids.size >= 5) {
+        truncated = true;
+        break;
+      }
     }
     const candidates: CatalogueCandidate[] = [];
     for (const id of ids) candidates.push(await this.#route(id));
-    return { candidates, complete: false };
+    return { candidates, ...coverageResult(truncated ? "truncated" : "unverified") };
   }
 }
 
@@ -581,7 +606,7 @@ export class TheCragApiCatalogueAdapter extends TheCragCatalogueAdapter {
       origin,
     );
     url.searchParams.set("page", "1");
-    url.searchParams.set("perPage", "25");
+    url.searchParams.set("perPage", String(lookupPageSize));
     return url;
   }
 }

@@ -274,6 +274,7 @@ export const kayaShortAreaPages = [
       },
     ],
     complete: true,
+    coverage: "confirmed" as const,
   },
   {
     label: "duplicate area ID",
@@ -298,6 +299,7 @@ export const kayaShortAreaPages = [
       },
     ],
     complete: false,
+    coverage: "truncated" as const,
   },
   {
     label: "unsupported location type",
@@ -322,6 +324,7 @@ export const kayaShortAreaPages = [
       },
     ],
     complete: false,
+    coverage: "unverified" as const,
   },
 ];
 

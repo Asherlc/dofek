@@ -57,7 +57,7 @@ describe("MountainProjectCatalogueAdapter", () => {
         ...seed,
         aliases: ["Up", "Down", "Left start"],
       }),
-    ).toEqual({ candidates: [], complete: false });
+    ).toEqual({ candidates: [], complete: false, coverage: "truncated" });
     expect(fetchFn).toHaveBeenCalledTimes(3);
   });
   it.each([false, true])(
@@ -373,7 +373,7 @@ describe("MountainProjectCatalogueAdapter", () => {
         ...seed,
         name: "Crack & Corner",
       }),
-    ).toEqual({ candidates: [], complete: true });
+    ).toEqual({ candidates: [], complete: true, coverage: "confirmed" });
   });
   it("normalizes Unicode compatibility, surrounding whitespace, case, and repeated whitespace", async () => {
     const fetchFn = vi
@@ -641,6 +641,7 @@ describe("MountainProjectCatalogueAdapter", () => {
     expect(await adapter(fetchFn).search(seed)).toEqual({
       candidates: [],
       complete: false,
+      coverage: "truncated",
     });
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });

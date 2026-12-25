@@ -4,6 +4,7 @@ import {
   areaNameSchema,
   type CatalogueAreaResult,
   type CatalogueCandidate,
+  type CatalogueCoverage,
   type CatalogueDetails,
   type CatalogueLocation,
   type CatalogueSearchResult,
@@ -11,6 +12,7 @@ import {
   type CatalogueTarget,
   type ClimbingCatalogueAdapter,
   catalogueCandidateSchema,
+  coverageResult,
 } from "./contracts.ts";
 import { catalogueNameMatch, catalogueSearchNames } from "./matching.ts";
 import { isUsStateName } from "./us-states.ts";
@@ -106,19 +108,19 @@ const routeList = areaSchema.extend({
 function ancestry(breadcrumbs?: string | null) {
   return breadcrumbs?.split(" > ").filter(Boolean) ?? [];
 }
-function confirmedChildAreas(
+function childAreasCoverage(
   listedCount: number | undefined,
   carriedCount: number | undefined,
   rowCount: number,
   uniqueCount: number,
   isLeaf: boolean,
-) {
-  if (rowCount > 200 || uniqueCount !== rowCount) return false;
+): CatalogueCoverage {
+  if (rowCount > 200 || uniqueCount !== rowCount) return "truncated";
   if (listedCount !== undefined && carriedCount !== undefined && listedCount !== carriedCount)
-    return false;
+    return "truncated";
   const expectedCount = listedCount ?? carriedCount;
-  if (expectedCount !== undefined) return rowCount === expectedCount;
-  return isLeaf;
+  if (expectedCount !== undefined) return rowCount === expectedCount ? "confirmed" : "truncated";
+  return isLeaf ? "confirmed" : "unverified";
 }
 function mountainProjectSections(
   area: Pick<z.infer<typeof areaSchema>, "sections" | "access_notes">,
@@ -282,10 +284,13 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
     });
     return {
       areas,
-      complete:
+      ...coverageResult(
         page.total.relation === "eq" &&
-        areas.length === page.total.value &&
-        new Set(areas.map((area) => area.externalId)).size === areas.length,
+          areas.length === page.total.value &&
+          new Set(areas.map((area) => area.externalId)).size === areas.length
+          ? "confirmed"
+          : "truncated",
+      ),
     };
   }
 
@@ -316,28 +321,36 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
       }),
     );
     locations.push(searchArea);
-    const candidates = area.children
-      .filter((child) => child.type === "Route")
-      .slice(0, 200)
-      .map((route) =>
-        catalogueCandidateSchema.parse({
-          providerId: this.providerId,
-          externalId: String(route.id),
-          url: `${origin}/route/${route.id}`,
-          name: route.title,
-          kind: route.route_types.includes("Boulder") ? "boulder" : "route",
-          setting: "outdoor",
-          grade: route.difficulty ?? null,
-          angle: null,
-          tags: tags(route.route_types),
-          locations,
-        }),
-      );
-    const complete =
-      area.is_leaf &&
+    const routeRows = area.children.filter((child) => child.type === "Route");
+    const candidates = routeRows.slice(0, 200).map((route) =>
+      catalogueCandidateSchema.parse({
+        providerId: this.providerId,
+        externalId: String(route.id),
+        url: `${origin}/route/${route.id}`,
+        name: route.title,
+        kind: route.route_types.includes("Boulder") ? "boulder" : "route",
+        setting: "outdoor",
+        grade: route.difficulty ?? null,
+        angle: null,
+        tags: tags(route.route_types),
+        locations,
+      }),
+    );
+    const repeatedRoutes =
+      new Set(candidates.map((route) => route.externalId)).size !== candidates.length;
+    const countsAgree =
       candidates.length === area.children.length &&
-      candidates.length === area.route_type_counts.total &&
-      new Set(candidates.map((route) => route.externalId)).size === candidates.length;
+      candidates.length === area.route_type_counts.total;
+    // A non-leaf total includes descendants, so it can only contradict the direct route list.
+    const countsConflict = area.is_leaf
+      ? !countsAgree
+      : (area.route_type_counts.total ?? Number.POSITIVE_INFINITY) < routeRows.length;
+    const coverage: CatalogueCoverage =
+      routeRows.length > 200 || repeatedRoutes || countsConflict
+        ? "truncated"
+        : area.is_leaf
+          ? "confirmed"
+          : "unverified";
     const childAreaRows = area.children.filter((child) => child.type === "Area");
     const childAreaResults = new Map<string, CatalogueAreaResult["areas"][number]>();
     for (const child of childAreaRows) {
@@ -369,16 +382,23 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
     const childAreas = options?.includeChildren
       ? {
           areas: [...childAreaResults.values()].slice(0, 200),
-          complete: confirmedChildAreas(
-            listedChildAreasCount,
-            carriedChildAreasCount,
-            childAreaRows.length,
-            childAreaResults.size,
-            area.is_leaf,
+          ...coverageResult(
+            childAreasCoverage(
+              listedChildAreasCount,
+              carriedChildAreasCount,
+              childAreaRows.length,
+              childAreaResults.size,
+              area.is_leaf,
+            ),
           ),
         }
       : undefined;
-    return { searchArea, candidates, complete, ...(childAreas ? { childAreas } : {}) };
+    return {
+      searchArea,
+      candidates,
+      ...coverageResult(coverage),
+      ...(childAreas ? { childAreas } : {}),
+    };
   }
 
   async search(seed: CatalogueSeed): Promise<CatalogueSearchResult> {
@@ -450,7 +470,7 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
           ),
           ...locations,
         ];
-        return { candidates: [candidate], complete: true };
+        return { candidates: [candidate], ...coverageResult("confirmed") };
       }
     }
     const candidates: CatalogueCandidate[] = [];
@@ -496,6 +516,9 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
       else if (!hits.length) partial = true;
       else pending.push(current);
     }
-    return { candidates, complete: !partial && pending.length === 0 };
+    return {
+      candidates,
+      ...coverageResult(!partial && pending.length === 0 ? "confirmed" : "truncated"),
+    };
   }
 }

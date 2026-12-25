@@ -8,9 +8,11 @@ import {
   type CatalogueSourceResult,
   type ClimbingCatalogueAdapter,
   catalogueAdapterId,
+  catalogueCoverage,
   catalogueProviderSchema,
   catalogueSearchResultSchema,
   catalogueSeedSchema,
+  coverageResult,
   nearbySchema,
   validateAreaResult,
 } from "./contracts.ts";
@@ -55,7 +57,7 @@ function checkedRoutes(adapter: ClimbingCatalogueAdapter, result: CatalogueSearc
   const found = catalogueSearchResultSchema.parse(result);
   if (found.candidates.some((candidate) => candidate.providerId !== adapter.providerId))
     throw new Error(`Unexpected provider in ${adapter.providerId} catalogue response.`);
-  return found;
+  return { ...found, coverage: catalogueCoverage(found) };
 }
 
 export type DiscoveryResult<Result> = {
@@ -184,7 +186,9 @@ export class ClimbingCatalogueSearch {
           ...checked,
           childAreas: {
             areas: unique,
-            complete: childAreas.complete && unique.length === childAreas.areas.length,
+            ...coverageResult(
+              unique.length === childAreas.areas.length ? childAreas.coverage : "truncated",
+            ),
           },
         };
       }),
@@ -257,6 +261,7 @@ export class ClimbingCatalogueSearch {
           adapterId: catalogueAdapterId(adapter),
           providerId: adapter.providerId,
           searchComplete: found.complete,
+          searchCoverage: found.coverage,
           ...(found.searchArea ? { searchArea: found.searchArea } : {}),
           matches: matchCatalogueCandidates(discoverySeed, found, seed.locations, otherLocations),
         };

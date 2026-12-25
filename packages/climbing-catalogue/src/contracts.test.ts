@@ -341,7 +341,34 @@ describe("discovery contracts", () => {
         areas: [{ ...area, name: "  North Face  " }],
         complete: false,
       }),
-    ).toEqual({ areas: [area], complete: false });
+    ).toEqual({ areas: [area], complete: false, coverage: "unverified" });
+  });
+  it("derives coverage from legacy results and rejects contradictory coverage", () => {
+    expect(contracts.catalogueCoverage({ complete: true })).toBe("confirmed");
+    expect(contracts.catalogueCoverage({ complete: false })).toBe("unverified");
+    expect(contracts.coverageResult("confirmed").complete).toBe(true);
+    expect(contracts.coverageResult("truncated").complete).toBe(false);
+    for (const [complete, coverage] of [
+      [true, "truncated"],
+      [true, "unverified"],
+      [false, "confirmed"],
+    ] as const) {
+      const flags = { complete, coverage };
+      expect(contracts.catalogueAreaResultSchema.safeParse({ areas: [], ...flags }).success).toBe(
+        false,
+      );
+      expect(
+        contracts.catalogueSearchResultSchema.safeParse({ candidates: [], ...flags }).success,
+      ).toBe(false);
+      expect(
+        contracts.catalogueSourceResultSchema.safeParse({
+          providerId: "kaya",
+          matches: [],
+          searchComplete: complete,
+          searchCoverage: coverage,
+        }).success,
+      ).toBe(false);
+    }
   });
   it.each([
     "https://example.org/area/north-face",

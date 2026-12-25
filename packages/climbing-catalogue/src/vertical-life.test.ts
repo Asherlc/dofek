@@ -500,7 +500,7 @@ describe("VerticalLifeCatalogueAdapter", () => {
   it("does not query without a name or source URL", async () => {
     const fetchFn = client([]);
     expect(await new VerticalLifeCatalogueAdapter(fetchFn).search({ ...seed, name: null })).toEqual(
-      { candidates: [], complete: false },
+      { candidates: [], complete: false, coverage: "unverified" },
     );
     expect(fetchFn).not.toHaveBeenCalled();
   });

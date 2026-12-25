@@ -2,6 +2,7 @@ import {
   areaNameSchema,
   type CatalogueAreaResult,
   type CatalogueCandidate,
+  type CatalogueCoverage,
   type CatalogueMatch,
   type CatalogueProviderId,
   type CatalogueSearchResult,
@@ -9,6 +10,8 @@ import {
   type CatalogueSourceResult,
   type ClimbingCatalogueAdapter,
   catalogueAdapterId,
+  catalogueCoverage,
+  coverageResult,
   nearbySchema,
 } from "./contracts.ts";
 import {
@@ -82,6 +85,8 @@ export type ClimbingCatalogueClimb = {
 
 export type ClimbingCatalogueAreasResult = {
   areas: ClimbingCatalogueArea[];
+  coverage: CatalogueCoverage;
+  /** @deprecated Use `coverage`; true only when it is `confirmed`. */
   complete: boolean;
   issues: ClimbingCatalogueIssue[];
 };
@@ -89,12 +94,16 @@ export type ClimbingCatalogueAreasResult = {
 export type ClimbingCatalogueRoutesResult = {
   climbs: ClimbingCatalogueClimb[];
   childAreas: ClimbingCatalogueArea[];
+  coverage: CatalogueCoverage;
+  /** @deprecated Use `coverage`; true only when it is `confirmed`. */
   complete: boolean;
   issues: ClimbingCatalogueIssue[];
 };
 
 export type ClimbingCatalogueClimbsResult = {
   climbs: ClimbingCatalogueClimb[];
+  coverage: CatalogueCoverage;
+  /** @deprecated Use `coverage`; true only when it is `confirmed`. */
   complete: boolean;
   issues: ClimbingCatalogueIssue[];
 };
@@ -124,6 +133,8 @@ export type ClimbingCatalogueRegion = RegionResult<ClimbingCatalogueArea>;
 
 export type ClimbingCatalogueRegionsResult = {
   regions: ClimbingCatalogueRegion[];
+  coverage: CatalogueCoverage;
+  /** @deprecated Use `coverage`; true only when it is `confirmed`. */
   complete: boolean;
   issues: ClimbingCatalogueIssue[];
 };
@@ -236,6 +247,22 @@ function groupAreas(
   });
 }
 
+/** Combines provider coverage; failed and unsupported lookups count as unverified. */
+function combinedCoverage(coverages: readonly CatalogueCoverage[]) {
+  if (coverages.includes("truncated")) return coverageResult("truncated");
+  return coverageResult(
+    coverages.length > 0 && coverages.every((coverage) => coverage === "confirmed")
+      ? "confirmed"
+      : "unverified",
+  );
+}
+
+function areasCoverage(results: readonly DiscoveryResult<CatalogueAreaResult>[]) {
+  return combinedCoverage(
+    results.map((result) => (result.status === "ok" ? catalogueCoverage(result) : "unverified")),
+  );
+}
+
 function areaIssues(
   results: readonly DiscoveryResult<CatalogueAreaResult>[],
 ): ClimbingCatalogueIssue[] {
@@ -247,12 +274,12 @@ function areaIssues(
       issues.push(
         issue(result.providerId, "unsupported", "Area discovery is unsupported.", result.adapterId),
       );
-    else if (!result.complete)
+    else if (catalogueCoverage(result) === "truncated")
       issues.push(
         issue(
           result.providerId,
           "incomplete",
-          "The provider did not confirm a complete area list.",
+          "The provider returned a partial area list.",
           result.adapterId,
         ),
       );
@@ -550,12 +577,12 @@ function searchIssues(
 ): ClimbingCatalogueIssue[] {
   return [
     ...sources
-      .filter((source) => !source.searchComplete)
+      .filter((source) => source.searchCoverage === "truncated")
       .map((source) =>
         issue(
           source.providerId,
           "incomplete",
-          "The provider did not confirm a complete climb list.",
+          "The provider returned a partial climb list.",
           source.adapterId ?? source.providerId,
         ),
       ),
@@ -620,8 +647,7 @@ export class ClimbingCatalogue {
     const issues = areaIssues(results);
     return {
       areas: groupAreas(areaMembers(results)),
-      complete:
-        results.length > 0 && results.every((result) => result.status === "ok" && result.complete),
+      ...areasCoverage(results),
       issues,
     };
   }
@@ -630,7 +656,7 @@ export class ClimbingCatalogue {
     const result = await this.searchAreas(name);
     return {
       regions: findCatalogueRegions(result.areas, name),
-      complete: result.complete,
+      ...coverageResult(result.coverage),
       issues: result.issues,
     };
   }
@@ -645,8 +671,7 @@ export class ClimbingCatalogue {
     const issues = areaIssues(results);
     return {
       areas: groupAreas(areaMembers(results), "nearby"),
-      complete:
-        results.length > 0 && results.every((result) => result.status === "ok" && result.complete),
+      ...areasCoverage(results),
       issues,
     };
   }
@@ -698,12 +723,12 @@ export class ClimbingCatalogue {
           issue(result.providerId, "unsupported", "Area routes are unsupported.", result.adapterId),
         );
       else {
-        if (!result.complete)
+        if (catalogueCoverage(result) === "truncated")
           issues.push(
             issue(
               result.providerId,
               "incomplete",
-              "The provider did not confirm a complete route list.",
+              "The provider returned a partial route list.",
               result.adapterId,
             ),
           );
@@ -726,12 +751,12 @@ export class ClimbingCatalogue {
             ),
           );
         else {
-          if (!result.childAreas.complete)
+          if (catalogueCoverage(result.childAreas) === "truncated")
             issues.push(
               issue(
                 result.providerId,
                 "incomplete",
-                "The provider did not confirm a complete child-area list.",
+                "The provider returned a partial child-area list.",
                 result.adapterId,
               ),
             );
@@ -747,15 +772,18 @@ export class ClimbingCatalogue {
     return {
       climbs: groupClimbMembers(results.flatMap(routeMembers)),
       childAreas: groupAreas(children, "children"),
-      complete:
-        results.length > 0 &&
-        results.every(
-          (result) =>
-            result.status === "ok" &&
-            result.complete &&
-            !result.childAreasFailed &&
-            result.childAreas?.complete,
+      ...combinedCoverage(
+        results.flatMap((result) =>
+          result.status === "ok"
+            ? [
+                catalogueCoverage(result),
+                result.childAreas && !result.childAreasFailed
+                  ? catalogueCoverage(result.childAreas)
+                  : "unverified",
+              ]
+            : ["unverified"],
         ),
+      ),
       issues,
     };
   }
@@ -785,11 +813,10 @@ export class ClimbingCatalogue {
     }
     return {
       climbs: groupClimbMembers(climbSearchMembers(sources), returnedCandidates),
-      complete:
-        failures.length === 0 &&
-        sources.length === this.#adapters.length &&
-        sources.length > 0 &&
-        sources.every((source) => source.searchComplete),
+      ...combinedCoverage([
+        ...sources.map((source) => source.searchCoverage ?? "unverified"),
+        ...failures.map(() => "unverified" as const),
+      ]),
       issues: searchIssues(sources, failures),
     };
   }
