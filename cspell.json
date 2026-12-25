@@ -921,7 +921,8 @@
     {
       "filename": [
         "packages/climbing-catalogue/src/fixtures/california-region.ts",
-        "packages/climbing-catalogue/src/regions.test.ts"
+        "packages/climbing-catalogue/src/regions.test.ts",
+        "packages/climbing-catalogue/src/region-resolution.test.ts"
       ],
       "words": [
         "AFPA",
