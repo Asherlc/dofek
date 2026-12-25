@@ -601,7 +601,9 @@ describe("Vertical-Life nearby and area routes", () => {
         HttpResponse.json(crag()),
       ),
       http.get(`${api}/collection/v1/web/search`, () =>
-        HttpResponse.json({ items: Array.from({ length: 20 }, () => row) }),
+        HttpResponse.json({
+          items: Array.from({ length: 20 }, (_, index) => ({ ...row, zlaggableId: index + 1 })),
+        }),
       ),
     );
     const adapter = new VerticalLifeCatalogueAdapter(fetch);
@@ -609,8 +611,20 @@ describe("Vertical-Life nearby and area routes", () => {
     expect(nearby.areas).toHaveLength(1);
     expect(nearby.coverage).toBe("truncated");
     const routes = await adapter.getAreaRoutes(camp4Area.externalId);
-    expect(routes.candidates).toHaveLength(1);
+    expect(routes.candidates).toHaveLength(20);
     expect(routes.coverage).toBe("truncated");
+  });
+
+  it("reports a short crag page without repeated climbs as unverified", async () => {
+    server.use(
+      http.get(`${api}/outdoor/v1/web/crags/bouldering/united-states/camp-4`, () =>
+        HttpResponse.json(crag()),
+      ),
+      http.get(`${api}/collection/v1/web/search`, () => HttpResponse.json({ items: [row] })),
+    );
+    const result = await catalogue().getAreaRoutes(selected(camp4Area));
+    expect(result.coverage).toBe("unverified");
+    expect(result.issues).toEqual([expect.objectContaining({ status: "unsupported" })]);
   });
 
   it("stops at 25 nearby crags and reports the list as truncated", async () => {
@@ -833,8 +847,9 @@ describe("Vertical-Life nearby and area routes", () => {
       }),
     );
     const result = await catalogue().getAreaRoutes(selected(camp4Area));
-    expect(result).toMatchObject({ complete: false, coverage: "unverified", childAreas: [] });
+    expect(result).toMatchObject({ complete: false, coverage: "truncated", childAreas: [] });
     expect(result.issues).toEqual([
+      expect.objectContaining({ providerId: "eight-a", status: "incomplete" }),
       expect.objectContaining({
         providerId: "eight-a",
         status: "unsupported",

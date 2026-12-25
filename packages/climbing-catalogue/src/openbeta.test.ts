@@ -967,24 +967,6 @@ describe("OpenBeta bounded local-area discovery", () => {
     expect(fetchFn).toHaveBeenCalledTimes(3);
   });
 
-  it("separates unread non-leaf areas from areas cut off by the shared climb budget", async () => {
-    const discover = async (areas: (typeof goatRockArea)[]) =>
-      testAdapter(
-        client([
-          nearby(areas),
-          ...areas.flatMap((area) =>
-            area.metadata.leaf && area.totalClimbs <= 200
-              ? [summary(area), { data: { area } }]
-              : [summary(area)],
-          ),
-          page(0, 1, []),
-        ]),
-      ).search(localSeed);
-    const nonLeaf = { ...goatRockArea, metadata: { ...goatRockArea.metadata, leaf: false } };
-    expect((await discover([nonLeaf])).coverage).toBe("unverified");
-    expect((await discover([goatRockArea])).coverage).toBe("confirmed");
-  });
-
   it("bounds local hydration to three areas and name discovery to three pages across aliases", async () => {
     const areas = [goatRockArea.uuid, areaId, id, "00000000-0000-4000-8000-000000000001"].map(
       (uuid) => ({
@@ -1324,30 +1306,6 @@ describe("OpenBeta area discovery", () => {
     const request = JSON.parse(String(fetchFn.mock.calls[0]?.[1]?.body));
     expect(request.variables.bbox[2]).toBeCloseTo(0.008993, 5);
     expect(fetchFn).toHaveBeenCalledTimes(1);
-  });
-  it("reports nearby areas past the limit or partial responses as truncated", async () => {
-    const cragsWithin = Array.from({ length: 26 }, (_, index) => ({
-      ...area,
-      uuid: `0045f7bf-6b6c-5d8a-bc9a-${String(index + 1).padStart(12, "0")}`,
-    }));
-    const fetchFn = client([
-      { data: { cragsWithin } },
-      { data: { cragsWithin: [area] }, errors: [{ message: "partial" }] },
-    ]);
-    const adapter = new OpenBetaCatalogueAdapter(fetchFn);
-    const capped = await adapter.searchNearby(0, 0, 1000);
-    expect(capped.areas).toHaveLength(25);
-    expect(capped.coverage).toBe("truncated");
-    expect((await adapter.searchNearby(0, 0, 1000)).coverage).toBe("truncated");
-  });
-  it.each([
-    [25, "confirmed"],
-    [26, "truncated"],
-  ] as const)("reports %i named areas as %s", async (count, coverage) => {
-    const fetchFn = client([{ data: { areas: Array.from({ length: count }, () => area) } }]);
-    const result = await new OpenBetaCatalogueAdapter(fetchFn).searchAreas("Wall");
-    expect(result.areas).toHaveLength(25);
-    expect(result.coverage).toBe(coverage);
   });
   it("retains usable GraphQL results when the source reports errors", async () => {
     const fetchFn = client([{ data: { areas: [area] }, errors: [{ message: "partial" }] }]);

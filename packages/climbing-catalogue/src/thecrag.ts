@@ -477,13 +477,9 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
       throw new TheCragCatalogueError("invalid_response");
     const candidates: CatalogueCandidate[] = [];
     const seen = new Set<string>();
-    let routesTruncated = false;
     for (const route of routes.data.data)
       if (!seen.has(route.id)) {
-        if (seen.size === 200) {
-          routesTruncated = true;
-          break;
-        }
+        if (seen.size === 200) break;
         seen.add(route.id);
         candidates.push(
           routeCandidate({
@@ -527,14 +523,19 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
               });
           childAreas = {
             areas: [...unique.values()].slice(0, 200),
-            ...coverageResult(unique.size > 200 ? "truncated" : "unverified"),
+            ...coverageResult(
+              unique.size > 200 || unique.size < children.data.data.length
+                ? "truncated"
+                : "unverified",
+            ),
           };
         }
       }
     }
     return {
       candidates,
-      ...coverageResult(routesTruncated ? "truncated" : "unverified"),
+      // Fewer routes than rows means the cap was reached or rows were repeated.
+      ...coverageResult(seen.size < routes.data.data.length ? "truncated" : "unverified"),
       searchArea: { externalId: id, name: detail.data.data.name, scope: "area", coordinates: null },
       ...(childAreas ? { childAreas } : {}),
       ...(childAreasFailed ? { childAreasFailed: true } : {}),

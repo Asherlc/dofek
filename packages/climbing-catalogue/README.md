@@ -439,7 +439,7 @@ children, preserves ancestor names, range-checks centers, deduplicates IDs, and
 filters by distance. Area URLs use the site's
 [`/en/climbing/world/area/{id}`](https://www.thecrag.com/en/climbing/world/area/11740915)
 form. Area route reads validate direct parent IDs and route types, reuse route
-detail conversion, and are `unverified`, or `truncated` past the 200-route cap. See the [official API overview](https://www.thecrag.com/article/API)
+detail conversion, and are `unverified`, or `truncated` past the 200-route cap or when rows repeat. See the [official API overview](https://www.thecrag.com/article/API)
 and [published API samples](https://github.com/intiluha/thecrag-android-unofficial/tree/4fac383c953b3f45a5356adfec7e639aea6a8208/docs/api-samples).
 
 [Mountain Project](src/mountain-project.ts) uses one
@@ -454,7 +454,8 @@ pass the same value as `expectedChildAreasCount` when a later area response
 omits its own count. Catalogue selection forwards the count from the matching
 provider source only. Conflicting counts, mismatches, duplicates, and capped
 lists are `truncated`; non-leaves without a count are `unverified`. Direct routes
-of a non-leaf are `unverified` because its route total includes descendants.
+of a non-leaf are `unverified` because its route total includes descendants, or
+`truncated` past 200 routes.
 No verified radius query is available.
 The observed [multi-pitch route JSON](https://www.mountainproject.com/api/v2/routes/105833505)
 provides a pitch count and a summary grade, which cannot establish pitch grades.
@@ -592,7 +593,7 @@ by the confirmed crag name, keep hits whose `cragId`, category, country slug
 and crag slug match, reuse the existing candidate ancestry, and attach the
 loaded crag coordinates and context without another request. That list is
 `unverified` because the full crag climb list requires login, or `truncated`
-when the single public search page is full. Crag reads omit child areas because there is no verified public
+when the single public search page is full or repeats a climb. Crag reads omit child areas because there is no verified public
 sector listing. Native detail lookup
 uses an 8a.nu route URL and validates its unified ID against the recorded ID. Discovery shares a
 three-page budget across names; incomplete results remain suggestions. Hits are

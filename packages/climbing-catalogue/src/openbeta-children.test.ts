@@ -1,6 +1,7 @@
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { goatRockArea } from "./fixtures/openbeta.ts";
 import { OpenBetaCatalogueAdapter } from "./openbeta.ts";
 
 const areaId = "7120fcf9-ae19-5adc-ab0d-d04f749c2e91";
@@ -149,5 +150,71 @@ describe("OpenBeta direct child area lookup", () => {
           : { complete: false, coverage: "truncated" },
       );
     }
+  });
+});
+
+describe("OpenBeta coverage limits", () => {
+  const areas = (count: number) =>
+    Array.from({ length: count }, (_, index) =>
+      child(`0045f7bf-6b6c-5d8a-bc9a-${String(index + 1).padStart(12, "0")}`),
+    );
+  function respond(...bodies: Record<string, unknown>[]) {
+    server.use(http.post("https://api.openbeta.io", () => HttpResponse.json(bodies.shift())));
+    return new OpenBetaCatalogueAdapter(fetch);
+  }
+
+  it.each([
+    [25, "confirmed", "unverified"],
+    [26, "truncated", "truncated"],
+  ] as const)(
+    "reports %i named areas as %s and nearby areas as %s",
+    async (count, named, nearby) => {
+      const adapter = respond(
+        { data: { areas: areas(count) } },
+        { data: { cragsWithin: areas(count) } },
+      );
+      const search = await adapter.searchAreas("Child");
+      expect(search.areas).toHaveLength(25);
+      expect(search.coverage).toBe(named);
+      const around = await adapter.searchNearby(37.2283, -122.108, 1000);
+      expect(around.areas).toHaveLength(25);
+      expect(around.coverage).toBe(nearby);
+    },
+  );
+
+  it("reports a partial nearby response as truncated", async () => {
+    const adapter = respond({
+      data: { cragsWithin: areas(1) },
+      errors: [{ message: "partial" }],
+    });
+    expect((await adapter.searchNearby(37.2283, -122.108, 1000)).coverage).toBe("truncated");
+  });
+
+  it("reports an unread non-leaf local area as unverified", async () => {
+    const { climbs: _climbs, ...facts } = goatRockArea;
+    const area = { ...facts, metadata: { ...facts.metadata, leaf: false } };
+    const adapter = respond({ data: { cragsWithin: [area] } }, { data: { area } });
+    server.use(
+      http.get("https://typesense-01.openbeta.io/*", () =>
+        HttpResponse.json({ found: 0, page: 1, hits: [], search_cutoff: false }),
+      ),
+    );
+    const result = await adapter.search({
+      providerId: "mountain-project",
+      externalId: "105736399",
+      sourceUrl: null,
+      name: "Cheddar Corner",
+      kind: "route",
+      setting: "outdoor",
+      locations: [
+        {
+          externalId: "105734054",
+          name: "Goat Rock",
+          scope: "area",
+          coordinates: { latitude: 37.2282, longitude: -122.1079 },
+        },
+      ],
+    });
+    expect(result).toMatchObject({ candidates: [], complete: false, coverage: "unverified" });
   });
 });

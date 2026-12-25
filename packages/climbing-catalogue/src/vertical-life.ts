@@ -486,6 +486,7 @@ export class VerticalLifeCatalogueAdapter implements ClimbingCatalogueAdapter {
     });
     const { items } = pageSchema.parse(await this.#request(`/collection/v1/web/search?${params}`));
     const climbs = new Map<number, Climb>();
+    let repeated = false;
     for (const item of items) {
       if (
         item.cragId !== crag.unifiedId ||
@@ -494,7 +495,8 @@ export class VerticalLifeCatalogueAdapter implements ClimbingCatalogueAdapter {
         item.cragSlug !== crag.cragSlug
       )
         continue;
-      if (!climbs.has(item.zlaggableId)) climbs.set(item.zlaggableId, item);
+      if (climbs.has(item.zlaggableId)) repeated = true;
+      else climbs.set(item.zlaggableId, item);
     }
     return {
       candidates: [...climbs.entries()].map(([externalId, climb]) => {
@@ -505,7 +507,7 @@ export class VerticalLifeCatalogueAdapter implements ClimbingCatalogueAdapter {
           parentCragPath,
         );
       }),
-      ...coverageResult(items.length >= 20 ? "truncated" : "unverified"),
+      ...coverageResult(repeated || items.length >= 20 ? "truncated" : "unverified"),
       searchArea: {
         externalId: areaId,
         name: crag.cragName,

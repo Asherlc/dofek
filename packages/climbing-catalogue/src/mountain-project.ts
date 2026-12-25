@@ -323,23 +323,21 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
       }),
     );
     locations.push(searchArea);
-    const candidates = area.children
-      .filter((child) => child.type === "Route")
-      .slice(0, 200)
-      .map((route) =>
-        catalogueCandidateSchema.parse({
-          providerId: this.providerId,
-          externalId: String(route.id),
-          url: `${origin}/route/${route.id}`,
-          name: route.title,
-          kind: route.route_types.includes("Boulder") ? "boulder" : "route",
-          setting: "outdoor",
-          grade: route.difficulty ?? null,
-          angle: null,
-          tags: tags(route.route_types),
-          locations,
-        }),
-      );
+    const routeRows = area.children.filter((child) => child.type === "Route");
+    const candidates = routeRows.slice(0, 200).map((route) =>
+      catalogueCandidateSchema.parse({
+        providerId: this.providerId,
+        externalId: String(route.id),
+        url: `${origin}/route/${route.id}`,
+        name: route.title,
+        kind: route.route_types.includes("Boulder") ? "boulder" : "route",
+        setting: "outdoor",
+        grade: route.difficulty ?? null,
+        angle: null,
+        tags: tags(route.route_types),
+        locations,
+      }),
+    );
     const repeatedRoutes =
       new Set(candidates.map((route) => route.externalId)).size !== candidates.length;
     const countsAgree =
@@ -347,7 +345,7 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
       candidates.length === area.route_type_counts.total;
     // A non-leaf total includes descendants, so it cannot check the direct route list.
     const coverage: CatalogueCoverage =
-      repeatedRoutes || (area.is_leaf && !countsAgree)
+      routeRows.length > 200 || repeatedRoutes || (area.is_leaf && !countsAgree)
         ? "truncated"
         : area.is_leaf
           ? "confirmed"
