@@ -3,6 +3,7 @@ import {
   areaNameSchema,
   type CatalogueAreaResult,
   type CatalogueSearchResult,
+  coverageResult,
   nearbySchema,
 } from "./contracts.ts";
 import { gpsCoordinatesSchema } from "./geometry.ts";
@@ -44,6 +45,7 @@ const areaSearchPageSchema = z.object({
   totalAreas: z.number().int().nonnegative(),
   totalCrags: z.number().int().nonnegative(),
 });
+const mapPageSize = 50;
 const mapPageSchema = z.object({ items: z.array(z.unknown()) });
 const mapCragSchema = z.object({
   type: z.literal(0),
@@ -230,7 +232,7 @@ function mapItemsPath(box: MapBox): string {
     north_east_longitude: String(box.east),
     zoom: "14",
     page_index: "0",
-    page_size: "50",
+    page_size: String(mapPageSize),
   });
   return `/collection/v1/web/map/items?${params}`;
 }
@@ -255,9 +257,11 @@ export async function searchVerticalLifeAreas(
     if (areas.size === 25) break;
   }
   const unique = areas.size === page.items.length;
+  const complete =
+    unique && page.items.length <= 25 && areas.size === page.totalAreas + page.totalCrags;
   return {
     areas: [...areas.values()],
-    complete: unique && page.items.length <= 25 && areas.size === page.totalAreas + page.totalCrags,
+    ...coverageResult(complete ? "confirmed" : "truncated"),
   };
 }
 
@@ -269,8 +273,10 @@ export async function searchVerticalLifeNearby(
 ): Promise<CatalogueAreaResult> {
   nearbySchema.parse({ latitude, longitude, radiusMeters });
   const areas = new Map<string, CatalogueAreaResult["areas"][number]>();
+  let fullPage = false;
   for (const box of nearbyMapBoxes(latitude, longitude, radiusMeters)) {
     const page = mapPageSchema.parse(await request(mapItemsPath(box)));
+    if (page.items.length >= mapPageSize) fullPage = true;
     for (const item of page.items) {
       if (!item || typeof item !== "object" || !("unified_id" in item) || !("type" in item))
         continue;
@@ -296,10 +302,15 @@ export async function searchVerticalLifeNearby(
         !areas.has(area.externalId)
       )
         areas.set(area.externalId, area);
-      if (areas.size === 25) return { areas: [...areas.values()], complete: false };
+      if (areas.size === 25) {
+        return { areas: [...areas.values()], ...coverageResult("truncated") };
+      }
     }
   }
-  return { areas: [...areas.values()], complete: false };
+  return {
+    areas: [...areas.values()],
+    ...coverageResult(fullPage ? "truncated" : "unverified"),
+  };
 }
 
 export async function readVerticalLifeAreaRoutes(
@@ -323,7 +334,8 @@ export async function readVerticalLifeAreaRoutes(
     scope: "area" as const,
     coordinates: null,
   };
-  if (!options?.includeChildren) return { candidates: [], complete: false, searchArea };
+  if (!options?.includeChildren)
+    return { candidates: [], ...coverageResult("unverified"), searchArea };
   const params = new URLSearchParams({
     pageIndex: "0",
     sortField: "totalascents",
@@ -350,11 +362,11 @@ export async function readVerticalLifeAreaRoutes(
   }
   return {
     candidates: [],
-    complete: false,
+    ...coverageResult("unverified"),
     searchArea,
     childAreas: {
       areas: [...children.values()],
-      complete: !dropped && !page.pagination.hasNext,
+      ...coverageResult(dropped || page.pagination.hasNext ? "truncated" : "confirmed"),
     },
   };
 }

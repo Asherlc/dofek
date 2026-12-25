@@ -157,7 +157,7 @@ describe("ClimbingCatalogueSearch", () => {
     const result = await catalogue.getAreaRoutes("openbeta", "20", { includeChildren: true });
     expect(result).toMatchObject({
       status: "ok",
-      childAreas: { areas: manyChildren.slice(0, 201), complete: false },
+      childAreas: { areas: manyChildren.slice(0, 201), complete: false, coverage: "truncated" },
     });
     expect(await catalogue.getAreaRoutes("openbeta", "20")).toMatchObject({ status: "ok" });
   });
@@ -258,7 +258,7 @@ describe("ClimbingCatalogueSearch", () => {
       new KayaCatalogueAdapter(request, getAccessToken),
     ]);
     const result = await catalogue.searchAreas("Bishop");
-    expect(result[0]).toMatchObject({ status: "ok", providerId: "kaya", complete: false });
+    expect(result[0]).toMatchObject({ status: "ok", providerId: "kaya", coverage: "truncated" });
     if (result[0]?.status === "ok") {
       expect(result[0].areas).toHaveLength(25);
       expect(new Set(result[0].areas.map((area) => area.externalId)).size).toBe(25);
@@ -300,6 +300,7 @@ describe("ClimbingCatalogueSearch", () => {
       providerId: "kaya",
       status: "ok",
       complete: false,
+      coverage: "unverified",
       areas: [],
     });
   });
@@ -735,7 +736,14 @@ describe("area discovery", () => {
       { providerId: "kaya", search },
     ]);
     expect(await catalogue.searchAreas("Rock")).toEqual([
-      { adapterId: "openbeta", providerId: "openbeta", status: "ok", areas: [], complete: false },
+      {
+        adapterId: "openbeta",
+        providerId: "openbeta",
+        status: "ok",
+        areas: [],
+        complete: false,
+        coverage: "unverified",
+      },
       {
         adapterId: "mountain-project",
         providerId: "mountain-project",
@@ -854,6 +862,7 @@ describe("adapter identity", () => {
         status: "ok",
         areas: [theCragArea],
         complete: false,
+        coverage: "unverified",
       },
       {
         adapterId: "thecrag-api",

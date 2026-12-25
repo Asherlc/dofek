@@ -39,6 +39,7 @@ describe("catalogue GraphQL", () => {
         },
       ],
       complete: false,
+      coverage: "truncated" as const,
     }));
     const result = await query(
       {
@@ -46,11 +47,11 @@ describe("catalogue GraphQL", () => {
         searchAreas,
         search: async () => ({ candidates: [], complete: true }),
       },
-      '{a:searchAreas(name:"Rock"){areas{name sources{sourceLabel externalId}}} b:searchAreas(name:"Rock"){complete issues{status}}}',
+      '{a:searchAreas(name:"Rock"){areas{name sources{sourceLabel externalId}}} b:searchAreas(name:"Rock"){complete coverage issues{status}}}',
     );
     expect(result.data).toEqual({
       a: { areas: [{ name: "Rock", sources: [{ sourceLabel: "OpenBeta", externalId: "7" }] }] },
-      b: { complete: false, issues: [{ status: "incomplete" }] },
+      b: { complete: false, coverage: "truncated", issues: [{ status: "incomplete" }] },
     });
     expect(searchAreas).toHaveBeenCalledTimes(1);
   });
@@ -610,7 +611,7 @@ describe("catalogue query bounds and completion", () => {
       `{
       nearby:searchNearby(latitude:37,longitude:-120,radiusMeters:500,first:1){complete areas{name url id provider}}
       all:searchClimbs(name:"Face",first:50){complete climbs{id sources{externalId}}}
-      limited:searchClimbs(name:"Face",first:1){complete climbs{name provider}}
+      limited:searchClimbs(name:"Face",first:1){complete coverage climbs{name provider}}
     }`,
     );
     expect(result).toEqual({
@@ -626,7 +627,11 @@ describe("catalogue query bounds and completion", () => {
             sources: [{ externalId }],
           })),
         },
-        limited: { complete: false, climbs: [{ name: "Face", provider: "MOUNTAIN_PROJECT" }] },
+        limited: {
+          complete: false,
+          coverage: "truncated",
+          climbs: [{ name: "Face", provider: "MOUNTAIN_PROJECT" }],
+        },
       },
     });
     expect(searchNearby).toHaveBeenCalledWith(37, -120, 500);
@@ -639,15 +644,23 @@ describe("catalogue query bounds and completion", () => {
       complete: true,
     }));
     const source =
-      '{area(provider:MOUNTAIN_PROJECT,id:"1"){climbs(first:1){id sources{externalId}} all:climbsComplete(first:2) limited:climbsComplete(first:1)}}';
+      '{area(provider:MOUNTAIN_PROJECT,id:"1"){climbs(first:1){id sources{externalId}} all:climbsComplete(first:2) limited:climbsComplete(first:1) allCoverage:climbsCoverage(first:2) limitedCoverage:climbsCoverage(first:1)}}';
     expect(await query({ ...adapter, getAreaRoutes }, source)).toEqual({
       data: {
-        area: { climbs: [{ id: "2", sources: [{ externalId: "2" }] }], all: true, limited: false },
+        area: {
+          climbs: [{ id: "2", sources: [{ externalId: "2" }] }],
+          all: true,
+          limited: false,
+          allCoverage: "confirmed",
+          limitedCoverage: "truncated",
+        },
       },
     });
     expect(getAreaRoutes).toHaveBeenCalledTimes(1);
     expect(await query({ ...adapter, getAreaRoutes: undefined }, source)).toEqual({
-      data: { area: { climbs: null, all: null, limited: null } },
+      data: {
+        area: { climbs: null, all: null, limited: null, allCoverage: null, limitedCoverage: null },
+      },
     });
     const cause = Object.assign(new Error("offline"), {
       extensions: { diagnostic: "unpublished" },

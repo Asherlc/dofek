@@ -10,6 +10,7 @@ import {
   type CatalogueTarget,
   type ClimbingCatalogueAdapter,
   catalogueCandidateSchema,
+  coverageResult,
 } from "./contracts.ts";
 import {
   catalogueLocalArea,
@@ -317,12 +318,12 @@ export class VerticalLifeCatalogueAdapter implements ClimbingCatalogueAdapter {
         throw new Error("Vertical-Life catalogue detail ID does not match the recorded climb.");
       return {
         candidates: await this.#hydrate(new Map([[zlaggable.unifiedId, zlaggable]])),
-        complete: true,
+        ...coverageResult("confirmed"),
       };
     }
     const names = catalogueSearchNames(seed);
     const pending = names.map((name) => ({ name, page: 0, seen: new Set<number>() }));
-    if (!pending.length) return { candidates: [], complete: false };
+    if (!pending.length) return { candidates: [], ...coverageResult("unverified") };
     const recorded = catalogueLocalArea(recordedLocations)?.name;
     const recordedArea = recorded ? normalizeCatalogueName(recorded) || null : null;
     const candidates = new Map<number, Climb>();
@@ -362,7 +363,7 @@ export class VerticalLifeCatalogueAdapter implements ClimbingCatalogueAdapter {
     }
     return {
       candidates: await this.#hydrate(candidates),
-      complete: !partial && pending.length === 0,
+      ...coverageResult(partial || pending.length > 0 ? "truncated" : "confirmed"),
     };
   }
 
@@ -504,7 +505,7 @@ export class VerticalLifeCatalogueAdapter implements ClimbingCatalogueAdapter {
           parentCragPath,
         );
       }),
-      complete: false,
+      ...coverageResult(items.length >= 20 ? "truncated" : "unverified"),
       searchArea: {
         externalId: areaId,
         name: crag.cragName,

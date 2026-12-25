@@ -259,6 +259,7 @@ describe("Vertical-Life area discovery", () => {
     const result = await adapter().searchAreas("  Yosemite ");
     expect(result).toEqual({
       complete: true,
+      coverage: "confirmed",
       areas: [
         {
           externalId: "area:2902:united-states:yosemite-ca",
@@ -358,7 +359,11 @@ describe("Vertical-Life area discovery", () => {
       url: "https://www.8a.nu/areas/united-states/scotland/speyside-moray",
     });
     expect(await search.searchAreas("Yosemite")).toMatchObject({ complete: false });
-    expect(await search.searchAreas("No matching area")).toEqual({ areas: [], complete: true });
+    expect(await search.searchAreas("No matching area")).toEqual({
+      areas: [],
+      complete: true,
+      coverage: "confirmed",
+    });
     const capped = await search.searchAreas("Wall");
     expect(capped.areas).toHaveLength(25);
     expect(capped.complete).toBe(false);
@@ -418,10 +423,7 @@ describe("Vertical-Life nearby and area routes", () => {
       }),
     );
     const result = await catalogue().searchNearby(latitude, longitude, radiusMeters);
-    expect(result.complete).toBe(false);
-    expect(result.issues).toEqual([
-      expect.objectContaining({ providerId: "eight-a", status: "incomplete" }),
-    ]);
+    expect(result).toMatchObject({ complete: false, coverage: "unverified", issues: [] });
     expect(result.areas).toHaveLength(1);
     expect(result.areas[0]).toMatchObject({
       area: camp4Area,
@@ -585,6 +587,27 @@ describe("Vertical-Life nearby and area routes", () => {
     });
   });
 
+  it("reports a full nearby map page or crag search page as truncated", async () => {
+    server.use(
+      http.get(`${api}/collection/v1/web/map/items`, () =>
+        HttpResponse.json({ items: Array.from({ length: 50 }, () => camp4) }),
+      ),
+      http.get(`${api}/outdoor/v1/web/crags/bouldering/united-states/camp-4`, () =>
+        HttpResponse.json(crag()),
+      ),
+      http.get(`${api}/collection/v1/web/search`, () =>
+        HttpResponse.json({ items: Array.from({ length: 20 }, () => row) }),
+      ),
+    );
+    const adapter = new VerticalLifeCatalogueAdapter(fetch);
+    const nearby = await adapter.searchNearby(37.741609, -119.603679, 1000);
+    expect(nearby.areas).toHaveLength(1);
+    expect(nearby.coverage).toBe("truncated");
+    const routes = await adapter.getAreaRoutes(camp4Area.externalId);
+    expect(routes.candidates).toHaveLength(1);
+    expect(routes.coverage).toBe("truncated");
+  });
+
   it("lists matching Yosemite child crags with null coordinates and no direct climbs", async () => {
     const requests: URL[] = [];
     server.use(
@@ -640,7 +663,7 @@ describe("Vertical-Life nearby and area routes", () => {
         expect.objectContaining({
           providerId: "eight-a",
           status: "incomplete",
-          message: "The provider did not confirm a complete child-area list.",
+          message: "The provider returned a partial child-area list.",
         }),
       ]),
     );
@@ -682,7 +705,7 @@ describe("Vertical-Life nearby and area routes", () => {
     expect(completeChildren.issues).not.toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          message: "The provider did not confirm a complete child-area list.",
+          message: "The provider returned a partial child-area list.",
         }),
       ]),
     );
@@ -719,7 +742,7 @@ describe("Vertical-Life nearby and area routes", () => {
         expect.objectContaining({
           providerId: "eight-a",
           status: "incomplete",
-          message: "The provider did not confirm a complete child-area list.",
+          message: "The provider returned a partial child-area list.",
         }),
       ]),
     );
@@ -763,18 +786,14 @@ describe("Vertical-Life nearby and area routes", () => {
       }),
     );
     const result = await catalogue().getAreaRoutes(selected(camp4Area));
-    expect(result.complete).toBe(false);
-    expect(result.childAreas).toEqual([]);
-    expect(result.issues).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ status: "incomplete" }),
-        expect.objectContaining({
-          providerId: "eight-a",
-          status: "unsupported",
-          message: "Direct child areas are unsupported.",
-        }),
-      ]),
-    );
+    expect(result).toMatchObject({ complete: false, coverage: "unverified", childAreas: [] });
+    expect(result.issues).toEqual([
+      expect.objectContaining({
+        providerId: "eight-a",
+        status: "unsupported",
+        message: "Direct child areas are unsupported.",
+      }),
+    ]);
     expect(result.climbs.map((climb) => climb.climb.externalId)).toEqual(["36615", "40001"]);
     expect(result.climbs[0]?.climb).toMatchObject({
       name: "Midnight Lightning",

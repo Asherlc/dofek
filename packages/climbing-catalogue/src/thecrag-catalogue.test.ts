@@ -43,10 +43,12 @@ describe("TheCragCatalogueAdapter", () => {
     await expect(adapter.searchAreas("Test")).resolves.toMatchObject({
       areas: [],
       complete: false,
+      coverage: "unverified",
     });
     await expect(adapter.searchNearby(37, -122, 1000)).resolves.toMatchObject({
       areas: [],
       complete: false,
+      coverage: "unverified",
     });
   });
   it("returns only direct child routes after confirming the area ID", async () => {
@@ -93,6 +95,37 @@ describe("TheCragCatalogueAdapter", () => {
       "Test Area",
     ]);
     expect(request).toHaveBeenCalledTimes(2);
+  });
+  it.each([
+    [200, "unverified"],
+    [201, "truncated"],
+  ] as const)("reports %i direct routes and child areas as %s", async (count, coverage) => {
+    const rows = Array.from({ length: count }, (_, index) => ({
+      id: String(index + 100),
+      name: `Row ${index}`,
+      parentID: "42",
+    }));
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ data: { id: "42", type: "area", name: "Test Area", ancestors: [] } }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ data: rows.map((row) => ({ ...row, type: "route" })) }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          query: { id: "42" },
+          data: rows.map((row) => ({ ...row, type: "area" })),
+        }),
+      );
+    const result = await new TheCragCatalogueAdapter({
+      request,
+      environment: "production",
+    }).getAreaRoutes("42", { includeChildren: true });
+    expect(result.candidates).toHaveLength(200);
+    expect(result.childAreas?.areas).toHaveLength(200);
+    expect(result).toMatchObject({ complete: false, coverage, childAreas: { coverage } });
   });
   it("rejects a child route response containing an unrelated parent", async () => {
     const request = vi
@@ -164,7 +197,6 @@ describe("TheCragCatalogueAdapter", () => {
       complete: false,
       climbs: [{ climb: { externalId: "99" } }],
       issues: [
-        { providerId: "thecrag", status: "incomplete" },
         {
           providerId: "thecrag",
           status: "failed",
@@ -214,7 +246,6 @@ describe("TheCragCatalogueAdapter", () => {
       climbs: [{ climb: { externalId: "99" } }],
       childAreas: [],
       issues: [
-        { providerId: "thecrag", status: "incomplete" },
         {
           providerId: "thecrag",
           status: "failed",
@@ -242,6 +273,30 @@ describe("TheCragCatalogueAdapter", () => {
       expect.stringContaining("/api/lookup/node?search=Area&ancestor=7546063&page-size=25"),
       expect.anything(),
     );
+  });
+  it("reports a full lookup page as truncated for areas and routes", async () => {
+    const request = vi.fn<typeof fetch>().mockImplementation(async () =>
+      Response.json({
+        data: Array.from({ length: 25 }, (_, index) => ({
+          id: index + 1,
+          name: `Area ${index}`,
+          type: "area",
+        })),
+      }),
+    );
+    const adapter = new TheCragCatalogueAdapter({ request, environment: "production" });
+    expect((await adapter.searchAreas("Area")).coverage).toBe("truncated");
+    expect(
+      await adapter.search({
+        providerId: "openbeta",
+        externalId: null,
+        sourceUrl: null,
+        name: "Area",
+        kind: null,
+        setting: null,
+        locations: [],
+      }),
+    ).toMatchObject({ candidates: [], coverage: "truncated" });
   });
   it("walks nested map areas, preserves ancestry and filters by radius", async () => {
     const request = vi.fn<typeof fetch>().mockResolvedValue(
@@ -308,6 +363,7 @@ describe("TheCragCatalogueAdapter", () => {
       environment: "production",
     }).searchNearby(37, -122, 1000);
     expect(result.areas).toHaveLength(25);
+    expect(result.coverage).toBe("truncated");
     expect(new Set(result.areas.map((item) => item.externalId)).size).toBe(25);
     expect(result.areas[0]?.ancestors).toEqual([]);
   });
@@ -553,7 +609,7 @@ describe("TheCragCatalogueAdapter", () => {
     const adapter = new TheCragApiCatalogueAdapter({ request, environment: "production" });
     const result = await adapter.search({ ...seed, name });
     expect(request).not.toHaveBeenCalled();
-    expect(result).toEqual({ candidates: [], complete: false });
+    expect(result).toEqual({ candidates: [], complete: false, coverage: "unverified" });
   });
 
   it("uses native IDs directly in API mode and sanitizes request failures", async () => {

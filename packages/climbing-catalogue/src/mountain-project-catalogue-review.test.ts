@@ -165,7 +165,7 @@ describe("Mountain Project catalogue area details", () => {
     const positive = await new MountainProjectCatalogueAdapter(fetch).getAreaRoutes("123", {
       includeChildren: true,
     });
-    expect(positive.childAreas).toEqual({ areas: [], complete: false });
+    expect(positive.childAreas).toEqual({ areas: [], complete: false, coverage: "truncated" });
 
     server.use(
       http.get(endpoint, () => HttpResponse.json({ ...area, children: [], child_areas_count: 0 })),
@@ -343,32 +343,29 @@ describe("Mountain Project parent listing child counts", () => {
     if (!yosemite) throw new Error("Expected Yosemite child area.");
     const followed = await catalogue.getAreaRoutes(yosemite);
     expect(followed.childAreas).toHaveLength(7);
-    expect(followed.issues.map((issue) => issue.message)).toEqual([
-      "The provider did not confirm a complete route list.",
-    ]);
+    // Non-leaf route totals include descendants, so nothing shows the direct list is partial.
+    expect(followed).toMatchObject({ complete: false, coverage: "unverified", issues: [] });
     const valleyArea = followed.childAreas[0];
     if (!valleyArea) throw new Error("Expected Yosemite Valley child area.");
     const valley = await catalogue.getAreaRoutes(valleyArea);
     expect(valley.childAreas).toHaveLength(4);
-    expect(valley.issues.map((issue) => issue.message)).toEqual([
-      "The provider did not confirm a complete route list.",
-    ]);
+    expect(valley).toMatchObject({ complete: false, coverage: "unverified", issues: [] });
   });
 
-  it("keeps unknown, mismatched, duplicate, truncated, and conflicting child lists incomplete", async () => {
+  it("reports unknown child lists as unverified and contradicted, repeated or capped ones as truncated", async () => {
     server.use(...yosemiteHandlers());
     const adapter = new MountainProjectCatalogueAdapter(fetch);
     expect(
-      (await adapter.getAreaRoutes(yosemiteId, { includeChildren: true })).childAreas?.complete,
-    ).toBe(false);
+      (await adapter.getAreaRoutes(yosemiteId, { includeChildren: true })).childAreas?.coverage,
+    ).toBe("unverified");
     expect(
       (
         await adapter.getAreaRoutes(yosemiteId, {
           includeChildren: true,
           expectedChildAreasCount: 6,
         })
-      ).childAreas?.complete,
-    ).toBe(false);
+      ).childAreas?.coverage,
+    ).toBe("truncated");
 
     server.use(
       ...yosemiteHandlers({
@@ -384,8 +381,8 @@ describe("Mountain Project parent listing child counts", () => {
           includeChildren: true,
           expectedChildAreasCount: 7,
         })
-      ).childAreas?.complete,
-    ).toBe(false);
+      ).childAreas?.coverage,
+    ).toBe("truncated");
 
     server.use(
       ...yosemiteHandlers({
@@ -400,8 +397,8 @@ describe("Mountain Project parent listing child counts", () => {
           includeChildren: true,
           expectedChildAreasCount: 7,
         })
-      ).childAreas?.complete,
-    ).toBe(false);
+      ).childAreas?.coverage,
+    ).toBe("truncated");
 
     const truncated = Array.from({ length: 201 }, (_, index) => ({
       type: "Area" as const,
@@ -420,7 +417,7 @@ describe("Mountain Project parent listing child counts", () => {
       expectedChildAreasCount: 201,
     });
     expect(capped.childAreas?.areas).toHaveLength(200);
-    expect(capped.childAreas?.complete).toBe(false);
+    expect(capped.childAreas).toMatchObject({ complete: false, coverage: "truncated" });
   });
 
   it("preserves a listed zero count and does not reuse another area's evidence", async () => {
@@ -450,7 +447,7 @@ describe("Mountain Project parent listing child counts", () => {
           expectedChildAreasCount: 0,
         })
       ).childAreas,
-    ).toEqual({ areas: [], complete: true });
+    ).toEqual({ areas: [], complete: true, coverage: "confirmed" });
     expect(
       (await adapter.getAreaRoutes(valleyId, { includeChildren: true })).childAreas?.complete,
     ).toBe(false);
@@ -486,7 +483,7 @@ describe("Mountain Project parent listing child counts", () => {
           expectedChildAreasCount: california.childAreas?.areas[0]?.childAreasCount,
         })
       ).childAreas,
-    ).toEqual({ areas: [], complete: false });
+    ).toEqual({ areas: [], complete: false, coverage: "unverified" });
   });
 });
 

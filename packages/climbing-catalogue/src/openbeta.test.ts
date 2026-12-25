@@ -88,7 +88,7 @@ describe("OpenBetaCatalogueAdapter", () => {
         ...seed,
         aliases: ["Up", "Down", "Left start"],
       }),
-    ).toEqual({ candidates: [], complete: false });
+    ).toEqual({ candidates: [], complete: false, coverage: "truncated" });
     expect(fetchFn).toHaveBeenCalledTimes(3);
   });
   it.each([false, true])(
@@ -191,6 +191,7 @@ describe("OpenBetaCatalogueAdapter", () => {
     expect(await testAdapter(fetchFn).search(seed)).toEqual({
       candidates: [],
       complete: true,
+      coverage: "confirmed",
     });
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
@@ -200,6 +201,7 @@ describe("OpenBetaCatalogueAdapter", () => {
     expect(await testAdapter(fetchFn).search({ ...seed, name: "Straße" })).toEqual({
       candidates: [],
       complete: true,
+      coverage: "confirmed",
     });
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
@@ -226,7 +228,7 @@ describe("OpenBetaCatalogueAdapter", () => {
         externalId: "other-provider-id",
         sourceUrl: "https://other.example/route/123",
       }),
-    ).toEqual({ candidates: [], complete: true });
+    ).toEqual({ candidates: [], complete: true, coverage: "confirmed" });
     expect(String(fetchFn.mock.calls[0]?.[0])).toContain("typesense-01.openbeta.io");
   });
 
@@ -434,6 +436,7 @@ describe("OpenBetaCatalogueAdapter", () => {
     expect(await testAdapter(fetchFn).search(seed)).toEqual({
       candidates: [],
       complete: false,
+      coverage: "truncated",
     });
     expect(fetchFn).toHaveBeenCalledTimes(2);
   });
@@ -443,6 +446,7 @@ describe("OpenBetaCatalogueAdapter", () => {
     expect(await testAdapter(fetchFn).search(seed)).toEqual({
       candidates: [],
       complete: true,
+      coverage: "confirmed",
     });
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
@@ -918,7 +922,7 @@ describe("OpenBeta bounded local-area discovery", () => {
         ...localSeed,
         locations: [{ ...localArea, externalId: "999" }],
       }),
-    ).toMatchObject({ candidates: [], complete: false });
+    ).toMatchObject({ candidates: [], complete: false, coverage: "unverified" });
     expect(fetchFn).toHaveBeenCalledTimes(2);
   });
 
@@ -942,6 +946,7 @@ describe("OpenBeta bounded local-area discovery", () => {
     const result = await testAdapter(fetchFn).search(localSeed);
     expect(result).toMatchObject({
       complete: false,
+      coverage: "truncated",
       candidates: [{ externalId: "0e68c732-da31-510e-8986-948d65689d45" }],
     });
     expect(result.searchArea).toBeUndefined();
@@ -957,8 +962,27 @@ describe("OpenBeta bounded local-area discovery", () => {
     expect(await testAdapter(fetchFn).search(localSeed)).toMatchObject({
       candidates: [],
       complete: false,
+      coverage: "truncated",
     });
     expect(fetchFn).toHaveBeenCalledTimes(3);
+  });
+
+  it("separates unread non-leaf areas from areas cut off by the shared climb budget", async () => {
+    const discover = async (areas: (typeof goatRockArea)[]) =>
+      testAdapter(
+        client([
+          nearby(areas),
+          ...areas.flatMap((area) =>
+            area.metadata.leaf && area.totalClimbs <= 200
+              ? [summary(area), { data: { area } }]
+              : [summary(area)],
+          ),
+          page(0, 1, []),
+        ]),
+      ).search(localSeed);
+    const nonLeaf = { ...goatRockArea, metadata: { ...goatRockArea.metadata, leaf: false } };
+    expect((await discover([nonLeaf])).coverage).toBe("unverified");
+    expect((await discover([goatRockArea])).coverage).toBe("confirmed");
   });
 
   it("bounds local hydration to three areas and name discovery to three pages across aliases", async () => {
@@ -982,7 +1006,7 @@ describe("OpenBeta bounded local-area discovery", () => {
       providerId: "kaya",
       aliases: ["Up", "Down", "Left start"],
     });
-    expect(result).toMatchObject({ candidates: [], complete: false });
+    expect(result).toMatchObject({ candidates: [], complete: false, coverage: "truncated" });
     expect(fetchFn).toHaveBeenCalledTimes(10);
     expect(
       fetchFn.mock.calls.slice(7).map(([input]) => new URL(String(input)).searchParams.get("q")),
@@ -996,7 +1020,7 @@ describe("OpenBeta bounded local-area discovery", () => {
         ...localSeed,
         locations: [{ ...localArea, coordinates: null }],
       }),
-    ).toEqual({ candidates: [], complete: true });
+    ).toEqual({ candidates: [], complete: true, coverage: "confirmed" });
     expect(String(fetchFn.mock.calls[0]?.[0])).toContain("typesense");
   });
 
@@ -1294,16 +1318,33 @@ describe("OpenBeta area discovery", () => {
     ]);
     expect(await new OpenBetaCatalogueAdapter(fetchFn).searchNearby(0, 0, 1000)).toMatchObject({
       complete: false,
+      coverage: "unverified",
       areas: [{ scope: "area", externalId: areaId, url: `https://openbeta.io/area/${areaId}` }],
     });
     const request = JSON.parse(String(fetchFn.mock.calls[0]?.[1]?.body));
     expect(request.variables.bbox[2]).toBeCloseTo(0.008993, 5);
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
+  it("reports nearby areas past the limit or partial responses as truncated", async () => {
+    const cragsWithin = Array.from({ length: 26 }, (_, index) => ({
+      ...area,
+      uuid: `0045f7bf-6b6c-5d8a-bc9a-${String(index + 1).padStart(12, "0")}`,
+    }));
+    const fetchFn = client([
+      { data: { cragsWithin } },
+      { data: { cragsWithin: [area] }, errors: [{ message: "partial" }] },
+    ]);
+    const adapter = new OpenBetaCatalogueAdapter(fetchFn);
+    const capped = await adapter.searchNearby(0, 0, 1000);
+    expect(capped.areas).toHaveLength(25);
+    expect(capped.coverage).toBe("truncated");
+    expect((await adapter.searchNearby(0, 0, 1000)).coverage).toBe("truncated");
+  });
   it("retains usable GraphQL results when the source reports errors", async () => {
     const fetchFn = client([{ data: { areas: [area] }, errors: [{ message: "partial" }] }]);
     expect(await new OpenBetaCatalogueAdapter(fetchFn).searchAreas("Wall")).toMatchObject({
       complete: false,
+      coverage: "truncated",
       areas: [{ name: "Wall" }],
     });
     expect(JSON.parse(String(fetchFn.mock.calls[0]?.[1]?.body)).variables.name).toEqual("Wall");
@@ -1346,6 +1387,7 @@ describe("OpenBeta area discovery", () => {
     const fetchFn = client([{ data: { area: { ...area, metadata: { leaf }, totalClimbs } } }]);
     expect(await new OpenBetaCatalogueAdapter(fetchFn).getAreaRoutes(areaId)).toMatchObject({
       complete: false,
+      coverage: leaf ? "truncated" : "unverified",
       candidates: [],
     });
     expect(fetchFn).toHaveBeenCalledTimes(1);

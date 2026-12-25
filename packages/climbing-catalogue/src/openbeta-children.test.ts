@@ -116,6 +116,7 @@ describe("OpenBeta direct child area lookup", () => {
         },
       ],
       complete: true,
+      coverage: "confirmed",
     });
   });
 
@@ -130,7 +131,7 @@ describe("OpenBeta direct child area lookup", () => {
     for (const children of [[], undefined]) {
       const { adapter } = setup(children);
       const result = await adapter.getAreaRoutes(areaId, { includeChildren: true });
-      expect(result.childAreas).toEqual({ areas: [], complete: true });
+      expect(result.childAreas).toEqual({ areas: [], complete: true, coverage: "confirmed" });
     }
   });
 
@@ -142,7 +143,11 @@ describe("OpenBeta direct child area lookup", () => {
       const { adapter } = setup(children);
       const result = await adapter.getAreaRoutes(areaId, { includeChildren: true });
       expect(result.childAreas?.areas).toHaveLength(200);
-      expect(result.childAreas?.complete).toBe(count === 200);
+      expect(result.childAreas).toMatchObject(
+        count === 200
+          ? { complete: true, coverage: "confirmed" }
+          : { complete: false, coverage: "truncated" },
+      );
     }
   });
 });
