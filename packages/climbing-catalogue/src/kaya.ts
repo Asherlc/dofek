@@ -371,6 +371,12 @@ const kayaInternalServiceErrorSchema = z.object({
     .nonempty(),
 });
 
+/** What every caller needs of an answer: data and no errors. */
+const kayaUsableAnswerSchema = z.object({
+  data: z.record(z.string(), z.unknown()),
+  errors: z.array(z.unknown()).max(0).optional(),
+});
+
 function throwKayaResponseError(
   body: unknown,
   message: string,
@@ -426,12 +432,16 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
     const body = await this.#requestOnce(queryText, variables, token);
     if (!kayaInternalServiceErrorSchema.safeParse(body).success) return body;
     // Kaya intermittently answers with INTERNAL_SERVER_ERROR; retry once. The retry goes through the
-    // caller-supplied fetch so their rate limiter and abort signal still apply. If it fails, the
-    // first answer stands, so pagination keeps the pages it already has.
-    return this.#requestOnce(queryText, variables, token).catch((error: unknown) => {
-      if (isInterruptedKayaPage(error)) throw error;
-      return body;
-    });
+    // caller-supplied fetch so their rate limiter and abort signal still apply. If it fails or
+    // answers with something no caller accepts, the first answer stands, so pagination keeps the
+    // pages it already has.
+    return this.#requestOnce(queryText, variables, token).then(
+      (retried) => (kayaUsableAnswerSchema.safeParse(retried).success ? retried : body),
+      (error: unknown) => {
+        if (isInterruptedKayaPage(error)) throw error;
+        return body;
+      },
+    );
   }
 
   async #requestOnce(
