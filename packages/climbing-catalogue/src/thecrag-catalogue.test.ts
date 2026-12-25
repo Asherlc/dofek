@@ -1,4 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import { HttpResponse, http } from "msw";
+import { setupServer } from "msw/node";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ClimbingCatalogue } from "./catalogue.ts";
 import type { CatalogueSeed } from "./contracts.ts";
 import { TheCragApiCatalogueAdapter, TheCragCatalogueAdapter } from "./thecrag.ts";
@@ -43,10 +45,12 @@ describe("TheCragCatalogueAdapter", () => {
     await expect(adapter.searchAreas("Test")).resolves.toMatchObject({
       areas: [],
       complete: false,
+      coverage: "unverified",
     });
     await expect(adapter.searchNearby(37, -122, 1000)).resolves.toMatchObject({
       areas: [],
       complete: false,
+      coverage: "unverified",
     });
   });
   it("returns only direct child routes after confirming the area ID", async () => {
@@ -164,7 +168,6 @@ describe("TheCragCatalogueAdapter", () => {
       complete: false,
       climbs: [{ climb: { externalId: "99" } }],
       issues: [
-        { providerId: "thecrag", status: "incomplete" },
         {
           providerId: "thecrag",
           status: "failed",
@@ -214,7 +217,6 @@ describe("TheCragCatalogueAdapter", () => {
       climbs: [{ climb: { externalId: "99" } }],
       childAreas: [],
       issues: [
-        { providerId: "thecrag", status: "incomplete" },
         {
           providerId: "thecrag",
           status: "failed",
@@ -308,6 +310,7 @@ describe("TheCragCatalogueAdapter", () => {
       environment: "production",
     }).searchNearby(37, -122, 1000);
     expect(result.areas).toHaveLength(25);
+    expect(result.coverage).toBe("truncated");
     expect(new Set(result.areas.map((item) => item.externalId)).size).toBe(25);
     expect(result.areas[0]?.ancestors).toEqual([]);
   });
@@ -319,7 +322,11 @@ describe("TheCragCatalogueAdapter", () => {
       expect.stringContaining("/api/facet/areas/at/7546063/prefix-search/Area/?page=1&perPage=25"),
       expect.anything(),
     );
-    await adapter.searchAreas("..");
+    expect(await adapter.searchAreas("..")).toEqual({
+      areas: [],
+      complete: false,
+      coverage: "unverified",
+    });
     expect(request).toHaveBeenCalledOnce();
   });
   it("caps area prefix results at 25 and deduplicates IDs", async () => {
@@ -508,6 +515,7 @@ describe("TheCragCatalogueAdapter", () => {
     const adapter = new TheCragCatalogueAdapter({ request, environment: "production" });
     const result = await adapter.search({ ...seed, aliases: ["Second Alias", "Third Alias"] });
     expect(result.candidates).toHaveLength(5);
+    expect(result.coverage).toBe("truncated");
     expect(request).toHaveBeenCalledTimes(6);
     expect(
       request.mock.calls.filter(([input]) => String(input).includes("/api/lookup/node")),
@@ -553,7 +561,7 @@ describe("TheCragCatalogueAdapter", () => {
     const adapter = new TheCragApiCatalogueAdapter({ request, environment: "production" });
     const result = await adapter.search({ ...seed, name });
     expect(request).not.toHaveBeenCalled();
-    expect(result).toEqual({ candidates: [], complete: false });
+    expect(result).toEqual({ candidates: [], complete: false, coverage: "unverified" });
   });
 
   it("uses native IDs directly in API mode and sanitizes request failures", async () => {
@@ -573,5 +581,119 @@ describe("TheCragCatalogueAdapter", () => {
       "https://www.thecrag.com/api/node/id/42?show=ancestors",
     );
     expect(request.mock.calls[0]?.[1]).toMatchObject({ credentials: "omit", redirect: "error" });
+  });
+});
+
+const api = "https://www.thecrag.com/api";
+const server = setupServer();
+beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
+afterEach(() => server.resetHandlers());
+afterAll(() => server.close());
+
+const coverageSeed: CatalogueSeed = {
+  providerId: "openbeta",
+  externalId: null,
+  sourceUrl: null,
+  name: "One",
+  kind: null,
+  setting: null,
+  locations: [],
+};
+
+function coverageAdapter() {
+  return new TheCragCatalogueAdapter({ request: fetch, environment: "production" });
+}
+
+describe("theCrag coverage", () => {
+  it.each([
+    { label: "200 unique rows", count: 200, repeated: 0, coverage: "unverified" },
+    { label: "201 unique rows", count: 201, repeated: 0, coverage: "truncated" },
+    { label: "a repeated row", count: 2, repeated: 1, coverage: "truncated" },
+  ])("reports $label as $coverage", async ({ count, repeated, coverage }) => {
+    const unique = Array.from({ length: count }, (_, index) => ({
+      id: String(index + 100),
+      name: `Row ${index}`,
+      parentID: "42",
+    }));
+    const rows = [...unique, ...unique.slice(0, repeated)];
+    server.use(
+      http.get(`${api}/node/id/42`, () =>
+        HttpResponse.json({ data: { id: "42", type: "area", name: "Test Area", ancestors: [] } }),
+      ),
+      http.get(`${api}/node/id/42/children/route`, () =>
+        HttpResponse.json({ data: rows.map((row) => ({ ...row, type: "route" })) }),
+      ),
+      http.get(`${api}/node/id/42/children/area`, () =>
+        HttpResponse.json({
+          query: { id: "42" },
+          data: rows.map((row) => ({ ...row, type: "area" })),
+        }),
+      ),
+    );
+    const result = await coverageAdapter().getAreaRoutes("42", { includeChildren: true });
+    expect(result.candidates).toHaveLength(Math.min(count, 200));
+    expect(result.childAreas?.areas).toHaveLength(Math.min(count, 200));
+    expect(result).toMatchObject({ complete: false, coverage, childAreas: { coverage } });
+  });
+
+  it("reports a full lookup page as truncated for areas and routes", async () => {
+    server.use(
+      http.get(`${api}/lookup/node`, () =>
+        HttpResponse.json({
+          data: Array.from({ length: 25 }, (_, index) => ({
+            id: index + 1,
+            name: `Area ${index}`,
+            type: "area",
+          })),
+        }),
+      ),
+    );
+    expect((await coverageAdapter().searchAreas("Area")).coverage).toBe("truncated");
+    expect(await coverageAdapter().search(coverageSeed)).toMatchObject({
+      candidates: [],
+      coverage: "truncated",
+    });
+  });
+
+  it("reports repeated lookup and map rows as truncated", async () => {
+    let hits = ["1", "2"];
+    server.use(
+      http.get(`${api}/lookup/node`, () =>
+        HttpResponse.json({
+          data: hits.map((id) => ({ id, name: "Area", type: "area" })),
+        }),
+      ),
+      http.get(`${api}/map/bbox/heirachy`, () =>
+        HttpResponse.json({
+          data: { visible: hits.map((id) => ({ id, name: "Area", center: [-122, 37] })) },
+        }),
+      ),
+    );
+    const coverages = async () => [
+      (await coverageAdapter().searchAreas("Area")).coverage,
+      (await coverageAdapter().searchNearby(37, -122, 500)).coverage,
+      (await coverageAdapter().search(coverageSeed)).coverage,
+    ];
+    expect(await coverages()).toEqual(["unverified", "unverified", "unverified"]);
+    hits = ["1", "1"];
+    expect(await coverages()).toEqual(["truncated", "truncated", "truncated"]);
+  });
+
+  it("reports names beyond the three-lookup budget as truncated", async () => {
+    const searched: (string | null)[] = [];
+    server.use(
+      http.get(`${api}/lookup/node`, ({ request }) => {
+        searched.push(new URL(request.url).searchParams.get("search"));
+        return HttpResponse.json({ data: [] });
+      }),
+    );
+    const within = await coverageAdapter().search({ ...coverageSeed, aliases: ["Two", "Three"] });
+    expect(within.coverage).toBe("unverified");
+    const beyond = await coverageAdapter().search({
+      ...coverageSeed,
+      aliases: ["Two", "Three", "Four"],
+    });
+    expect(beyond.coverage).toBe("truncated");
+    expect(searched).toHaveLength(6);
   });
 });

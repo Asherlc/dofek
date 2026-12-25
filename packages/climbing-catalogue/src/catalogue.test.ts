@@ -562,8 +562,9 @@ describe("ClimbingCatalogue", () => {
     });
     expect(mixedNearby).toMatchObject({
       complete: false,
+      coverage: "unverified",
       areas: [{ area: foundArea }],
-      issues: [{ sourceLabel: "KAYA", status: "incomplete" }],
+      issues: [],
     });
     expect(mixedClimbs).toMatchObject({
       complete: false,
@@ -581,16 +582,19 @@ describe("ClimbingCatalogue", () => {
     expect(await empty.searchAreas("Shared Wall")).toEqual({
       areas: [],
       complete: false,
+      coverage: "unverified",
       issues: [],
     });
     expect(await empty.searchNearby(37.89, -122.26, 500)).toEqual({
       areas: [],
       complete: false,
+      coverage: "unverified",
       issues: [],
     });
     expect(await empty.searchClimbs("Cragmont Crack")).toEqual({
       climbs: [],
       complete: false,
+      coverage: "unverified",
       issues: [],
     });
     expect(
@@ -604,7 +608,7 @@ describe("ClimbingCatalogue", () => {
         },
         sources: [],
       }),
-    ).toEqual({ climbs: [], childAreas: [], complete: false, issues: [] });
+    ).toEqual({ climbs: [], childAreas: [], complete: false, coverage: "unverified", issues: [] });
   });
 
   it("merges only area names supported by ancestry or equal pins and follows both merged sources", async () => {
@@ -650,6 +654,7 @@ describe("ClimbingCatalogue", () => {
                   ]),
                 ],
                 complete: false,
+                coverage: "truncated",
               },
             };
           },
@@ -676,7 +681,7 @@ describe("ClimbingCatalogue", () => {
         adapterId: "openbeta",
         providerId: "openbeta",
         status: "incomplete",
-        message: "The provider did not confirm a complete child-area list.",
+        message: "The provider returned a partial child-area list.",
       },
       {
         sourceLabel: "Mountain Project",
@@ -870,13 +875,59 @@ describe("ClimbingCatalogue", () => {
   const web = "thecrag-web";
   const api = "thecrag-api";
 
+  it("exposes unverified lists as coverage and reports only truncated lists as issues", async () => {
+    const run = async (coverage: "truncated" | "unverified") => {
+      const flags = { complete: false, coverage };
+      const catalogue = new ClimbingCatalogue({
+        adapters: [
+          readCrag(web, {
+            searchAreas: async () => ({ areas: [crag], ...flags }),
+            searchNearby: async () => ({ areas: [crag], ...flags }),
+            search: async () => ({ candidates: [shared], ...flags }),
+            getAreaRoutes: async (id) => ({
+              ...(await routesFor(shared)(id)),
+              ...flags,
+              childAreas: { areas: [], ...flags },
+            }),
+          }),
+        ],
+      });
+      const areas = await catalogue.searchAreas(crag.name);
+      return [
+        areas,
+        await catalogue.searchRegions(crag.name),
+        await catalogue.searchNearby(37, -122, 500),
+        await catalogue.searchClimbs("Route"),
+        await catalogue.getAreaRoutes(required(areas.areas[0])),
+      ].map((result) => ({
+        complete: result.complete,
+        coverage: result.coverage,
+        issues: result.issues.map((item) => item.status),
+      }));
+    };
+    const unverified = { complete: false, coverage: "unverified", issues: [] };
+    expect(await run("unverified")).toEqual(Array.from({ length: 5 }, () => unverified));
+    const truncated = { complete: false, coverage: "truncated", issues: ["incomplete"] };
+    expect(await run("truncated")).toEqual([
+      truncated,
+      truncated,
+      truncated,
+      truncated,
+      { ...truncated, issues: ["incomplete", "incomplete"] },
+    ]);
+  });
+
   it("keeps theCrag lookup issues distinguishable", async () => {
     const catalogue = new ClimbingCatalogue({
       adapters: [
         readCrag(web, {
-          searchAreas: async () => ({ areas: [crag], complete: false }),
-          search: async () => ({ candidates: [shared], complete: false }),
-          getAreaRoutes: async (id) => ({ ...(await routesFor(shared)(id)), complete: false }),
+          searchAreas: async () => ({ areas: [crag], complete: false, coverage: "truncated" }),
+          search: async () => ({ candidates: [shared], complete: false, coverage: "truncated" }),
+          getAreaRoutes: async (id) => ({
+            ...(await routesFor(shared)(id)),
+            complete: false,
+            coverage: "truncated",
+          }),
         }),
         readCrag(api, {
           searchAreas: async () => {
@@ -885,6 +936,7 @@ describe("ClimbingCatalogue", () => {
           search: async () => ({
             candidates: [climb("thecrag", "100", "API Route")],
             complete: false,
+            coverage: "truncated",
           }),
         }),
       ],

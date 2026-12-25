@@ -45,7 +45,7 @@ export function isRetryableCatalogueSearchError(error: unknown): boolean {
 export function catalogueSeedCacheKey(seed: CatalogueSeed): string {
   const { logEntryId: _logEntryId, ...source } = catalogueSeedSchema.parse(seed);
   const fingerprint = createHash("sha256").update(JSON.stringify(source)).digest("hex");
-  return `${seed.userId}:climbing.catalogueContext:v7:${fingerprint}`;
+  return `${seed.userId}:climbing.catalogueContext:v8:${fingerprint}`;
 }
 
 /** Disposable source context. It never writes facts, matches, or winners to the database. */

@@ -45471,6 +45471,13 @@ on recurrence. The cause and frequency remain open.
 - **Fix and validation.** The existing `update-integration-test-timings.ts merge` refreshed the baseline from all five jobs of successful [run 51517474200](https://github.com/Asherlc/dofek/actions/runs/51517474200), with output byte-identical to its complete artifact. The repository sequencer still assigns all 455 files exactly once, and the busiest replayed shard drops to 691 s. Tests, coverage, and time limits are unchanged.
 - **Remaining risk and follow-up.** The replay excludes the five unfinished files and does not model runner speed. If shards keep approaching the limit with complete measurements, investigate the per-runner CPU difference.
 
+## 2026-12-25 (UTC) — Integration shard 1 exceeded its time limit
+
+- **Evidence and impact.** In [run 51719619923](https://github.com/Asherlc/dofek/actions/runs/51719619923/job/159884056622), the first fatal line was `The action 'Run pnpm exec vitest run --project integration --coverage --shard=1/5' has timed out after 12 minutes.` All 90 files and 748 tests had passed, but Vitest took 722.59 s and the step ended while finishing coverage. This blocked [PR #3896](https://github.com/Asherlc/dofek/pull/3896); no assertion failed.
+- **Cause.** Shard 1 was overweight. Its largest file, [activity-data-integrity-repair](../src/db/activity-data-integrity-repair.integration.test.ts), carried a 238 s weight in the [timing baseline](../scripts/integration-test-timings.json) but took 239–301 s in three later main runs and 350 s here. The other four shards needed 403–599 s. The runner was also slower: the same 90 files used 355 s of worker and child CPU, against 312 s in [passing run 51666433751](https://github.com/Asherlc/dofek/actions/runs/51666433751). That difference remains unexplained.
+- **Fix and validation.** The existing `update-integration-test-timings.ts merge` refreshed the baseline from all five jobs of run 51666433751, with output byte-identical to its complete artifact. Replaying the failed run's own timings lowers the busiest shard from 719 s to 597 s. Across three main runs it falls from 619–625 s to 520–599 s. Tests, coverage and time limits are unchanged.
+- **Remaining risk and follow-up.** That one file is about half a shard and cannot be divided by the sequencer, so a slow runner still hits it hardest. Consider reducing its repeated dbt builds.
+
 ## 2026-12-25 (UTC) — Climbing guides refused or failed public reads
 
 - **Symptoms and impact.** The climb search site built on `@dofek/climbing-catalogue` showed 43 California places instead of 52 when KAYA failed, and its theCrag website lookup was denied (401/403) locally and in production.

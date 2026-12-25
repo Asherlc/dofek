@@ -2,12 +2,15 @@ import DataLoader from "dataloader";
 import { buildSchema, GraphQLError } from "graphql";
 import { ZodError } from "zod";
 import { attribution, ClimbingCatalogue } from "./catalogue.ts";
-import type {
-  CatalogueCandidate,
-  CatalogueDetails,
-  CatalogueProviderId,
-  CatalogueTarget,
-  ClimbingCatalogueAdapter,
+import {
+  type CatalogueCandidate,
+  type CatalogueDetails,
+  type CatalogueProviderId,
+  type CatalogueTarget,
+  type ClimbingCatalogueAdapter,
+  catalogueCoverage,
+  catalogueCoverageSchema,
+  coverageResult,
 } from "./contracts.ts";
 import { ClimbingCatalogueSearch } from "./search.ts";
 
@@ -38,6 +41,7 @@ const fields = `
 
 export const catalogueSchema = buildSchema(`
   enum Provider { ${Object.keys(providers).join(" ")} }
+  enum Coverage { ${catalogueCoverageSchema.options.join(" ")} }
   type Query {
     searchClimbs(name:String!, first:Int! = 20): ClimbResults
     searchAreas(name:String!, first:Int! = 20): AreaResults
@@ -47,12 +51,13 @@ export const catalogueSchema = buildSchema(`
   }
   type Source { providerId: String!, externalId: ID!, sourceLabel: String!, url: String! }
   type Issue { providerId: String!, status: String! }
-  type ClimbResults { climbs: [Climb!]!, complete: Boolean!, issues: [Issue!]! }
-  type AreaResults { areas: [Area!]!, complete: Boolean!, issues: [Issue!]! }
+  type ClimbResults { climbs: [Climb!]!, complete: Boolean! @deprecated(reason: "Use coverage."), coverage: Coverage!, issues: [Issue!]! }
+  type AreaResults { areas: [Area!]!, complete: Boolean! @deprecated(reason: "Use coverage."), coverage: Coverage!, issues: [Issue!]! }
   type Area {
     ${fields}
     climbs(first: Int! = 20): [Climb!]
-    climbsComplete(first: Int! = 20): Boolean
+    climbsComplete(first: Int! = 20): Boolean @deprecated(reason: "Use climbsCoverage.")
+    climbsCoverage(first: Int! = 20): Coverage
   }
   type Climb {
     ${fields}
@@ -196,6 +201,13 @@ export function createCatalogueRoot(sources: readonly ClimbingCatalogueAdapter[]
         const result = await readRoutes();
         return result?.complete && result.candidates.length <= first;
       },
+      climbsCoverage: async (args: Limit) => {
+        const first = limit(args);
+        const result = await readRoutes();
+        return (
+          result && (result.candidates.length > first ? "truncated" : catalogueCoverage(result))
+        );
+      },
     };
   }
   function climbNode(climb: CatalogueCandidate) {
@@ -206,7 +218,7 @@ export function createCatalogueRoot(sources: readonly ClimbingCatalogueAdapter[]
   }
   function areas(result: Awaited<ReturnType<typeof catalogue.searchAreas>>, first: number) {
     return {
-      complete: result.complete && result.areas.length <= first,
+      ...coverageResult(result.areas.length > first ? "truncated" : result.coverage),
       issues: result.issues,
       areas: result.areas.slice(0, first).map(({ area, attribution, sources }) => ({
         ...node(
@@ -225,7 +237,7 @@ export function createCatalogueRoot(sources: readonly ClimbingCatalogueAdapter[]
       const first = limit(args);
       const result = await climbSearch(args.name, () => catalogue.searchClimbs(args.name));
       return {
-        complete: result.complete && result.climbs.length <= first,
+        ...coverageResult(result.climbs.length > first ? "truncated" : result.coverage),
         issues: result.issues,
         climbs: result.climbs.slice(0, first).map(({ climb, sources }) => ({
           ...climbNode(climb),

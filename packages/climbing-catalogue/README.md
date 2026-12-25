@@ -25,11 +25,11 @@ const catalogue = new ClimbingCatalogue({
   adapters: [new MountainProjectCatalogueAdapter(fetch), new OpenBetaCatalogueAdapter(fetch)],
 });
 
-const { areas, complete, issues } = await catalogue.searchAreas("Cragmont Park");
+const { areas, coverage, issues } = await catalogue.searchAreas("Cragmont Park");
 const selected = areas[0];
 if (selected) {
   const { climbs, childAreas } = await catalogue.getAreaRoutes(selected);
-  console.log(complete, issues, climbs[0]?.attribution, childAreas);
+  console.log(coverage, issues, climbs[0]?.attribution, childAreas);
 }
 ```
 
@@ -50,8 +50,31 @@ retains its adapter ID, provider ID, external ID, URL, and original ancestry.
 
 `searchClimbs(name)` returns grouped suggestions with each candidate's original
 provider result, match evidence, URL, provider ID, and external ID. Check
-`complete` and `issues` on every result: unsupported operations, partial lists,
+`coverage` and `issues` on every result: unsupported operations, truncated lists,
 and provider failures remain visible.
+
+### Coverage
+
+Every adapter result, `childAreas` list, and catalogue result has a `coverage`:
+
+| Value | Meaning |
+| --- | --- |
+| `confirmed` | The provider's response proves the list is complete. |
+| `truncated` | Rows are missing or a sign of missing rows was seen: a full page or cap, an interrupted later page, repeated rows, or counts that disagree. |
+| `unverified` | Nothing suggests missing rows, but the provider supplies no way to prove completeness. |
+
+Only `truncated` lists produce an `incomplete` issue. An `unverified` list is
+ordinary data, so do not present it as missing results. A combined result is
+`truncated` if any provider list is, `confirmed` only if every list is, and
+otherwise `unverified`. Failed and unsupported lookups count as `unverified` and
+keep their own issues. For coverage by provider, use `ClimbingCatalogueSearch`.
+
+`complete` is deprecated. It stays on every result and is true only when coverage
+is `confirmed`; `searchComplete` and `searchCoverage` pair the same way on
+`ClimbingCatalogueSearch.search` results. Custom adapters may still return only
+`complete`: `true` is read as `confirmed` and `false` as `unverified`. Return
+`coverage: "truncated"` to raise an issue. Identity matching requires `confirmed`
+coverage, as defined in [the contracts](src/contracts.ts).
 
 Configure `logbooks` with caller-owned `TickProvider` instances to enable
 `postTick(selectedClimb, tick)`. The selected climb supplies its primary name
@@ -76,7 +99,7 @@ write. Pass a selection returned by this facade to `postTick`; constructing or
 altering selections yourself bypasses the discovery checks. Only configured
 logbooks contribute outcomes or determine completion. Configure each adapter's transport and token or application-key policy
 according to that provider's section below. Public providers can return
-incomplete data; `complete` records only what their responses establish.
+incomplete data; `coverage` records only what their responses establish.
 `ClimbingCatalogueSearch` and the provider adapters remain available for callers
 that need their lower-level source-specific results.
 
@@ -141,14 +164,15 @@ const result = await graphql({
 ```
 
 Use `searchClimbs`, `searchAreas` or `searchNearby` to discover grouped results.
-Inspect `complete`, `issues` and `sources`. Fields on a group describe its primary
+Inspect `coverage`, `issues` and `sources`. Fields on a group describe its primary
 source. To choose a different source, pass its provider, native ID and URL to
 `area` or `climb`. KAYA detail reads need the URL for its slug, as do 8a.nu
 climbs. KAYA community requests only need an ID. An ID alone echoes the
 selection without proving that a remote record exists.
 
 Search and area climb lists default to 20 items. For direct routes select
-`climbs(first: 10)` and `climbsComplete(first: 10)` with the same limit.
+`climbs(first: 10)` and `climbsCoverage(first: 10)` with the same limit. A list
+shortened by `first` is `truncated`.
 Media and comment lists default to five items. All `first` arguments accept
 1 through 50. Limits bound returned items. Discovery still uses its existing
 request budgets. Optional detail and community reads run only for selected
@@ -207,7 +231,7 @@ const sources = await search.search({
 });
 
 for (const source of sources) {
-  console.log(source.providerId, source.searchComplete);
+  console.log(source.providerId, source.searchCoverage);
   for (const match of source.matches) {
     console.log(match.confidence, match.candidate.url, match.evidence);
   }
@@ -283,8 +307,9 @@ A native theCrag ID uses one detail request. Cross-provider
 search uses up to three seed names/aliases under the world ancestor, filters
 route hits, and loads at most five unique matching route details. Each lookup
 requests up to 25 hits. The adapter reports
-`complete: false` for discovery because the lookup API does not establish that
-all matching routes were returned. Published route grades and root-to-leaf
+`unverified` discovery because the lookup API does not establish that all
+matching routes were returned, or `truncated` when a lookup page is full or a
+name or route limit is reached. Published route grades and root-to-leaf
 ancestors are included when supplied by the detail response. Route kind and
 setting remain unknown unless explicit source evidence is available. No theCrag
 catalogue response is cached by this package.
@@ -373,7 +398,7 @@ listing. Pass that value as `expectedChildAreasCount` on a later
 `getAreaRoutes` call for the same provider and area ID when the detail response
 omits its own count.
 
-- `ok` carries `areas` or `candidates` with `searchArea`. Check `complete` even
+- `ok` carries `areas` or `candidates` with `searchArea`. Check `coverage` even
   when the list is empty. Areas include the native ID, URL, name, root-to-parent
   labels and nullable area coordinates. These candidates have no identity
   confidence until matched against a seed.
@@ -390,11 +415,12 @@ requested area with null name/coordinates when no returned climb confirms it.
 When children are requested, climb and child pages share an offset and are
 fetched together while both lists continue to progress. Each list stops
 independently on a short page or when a page adds no new raw IDs. Later-page
-unavailability or cancellation returns collected data as incomplete. First-page
+unavailability or cancellation returns collected data as `truncated`, as do
+repeated rows. First-page
 errors, authentication failures, malformed responses, and other errors still
 throw. Apart from one immediate retry for an `INTERNAL_SERVER_ERROR` response,
-there are no retries or fixed page limits, and results remain incomplete
-because public totals are unavailable. Area search returns at most 25 results.
+there are no retries or fixed page limits, and fully paged results are
+`unverified` because public totals are unavailable. Area search returns at most 25 results.
 Destination, area, and subarea type IDs `2`, `3`, and `4` are included while
 other types are excluded. The public climb shape omits wallarea data and nearby
 discovery is unsupported. Area results include the reported parent chain,
@@ -409,9 +435,10 @@ The app adapter uses the documented area prefix endpoint and does not fall back
 to browser lookup. App access requires the caller-authorized application key;
 the adapter omits browser credentials. The app facet response has not been
 verified with a real application key. Both area searches return at most 25
-results and are incomplete because these responses provide no verified total.
+results and are `unverified` because these responses provide no verified total,
+or `truncated` when the page is full.
 theCrag direct child-area reads use `/api/node/id/{id}/children/area` only when
-requested and remain incomplete because the response supplies no verified total.
+requested and are `unverified` because the response supplies no verified total.
 If that optional request fails or returns malformed data, validated routes remain
 available and the facade reports a failed child-area issue.
 Nearby search walks nested map
@@ -419,7 +446,7 @@ children, preserves ancestor names, range-checks centers, deduplicates IDs, and
 filters by distance. Area URLs use the site's
 [`/en/climbing/world/area/{id}`](https://www.thecrag.com/en/climbing/world/area/11740915)
 form. Area route reads validate direct parent IDs and route types, reuse route
-detail conversion, cap at 200 routes, and remain incomplete. See the [official API overview](https://www.thecrag.com/article/API)
+detail conversion, and are `unverified`, or `truncated` past the 200-route cap or when rows repeat. See the [official API overview](https://www.thecrag.com/article/API)
 and [published API samples](https://github.com/intiluha/thecrag-android-unofficial/tree/4fac383c953b3f45a5356adfec7e639aea6a8208/docs/api-samples).
 
 [Mountain Project](src/mountain-project.ts) uses one
@@ -432,15 +459,17 @@ listings keep each child's optional `child_areas_count` on that provider area
 record as `childAreasCount`, including zero. Direct `getAreaRoutes` callers can
 pass the same value as `expectedChildAreasCount` when a later area response
 omits its own count. Catalogue selection forwards the count from the matching
-provider source only. Conflicting counts, mismatches, duplicates, truncation,
-and unknown non-leaves stay incomplete. Direct-route completeness is unchanged.
+provider source only. Conflicting counts, mismatches, duplicates, and capped
+lists are `truncated`; non-leaves without a count are `unverified`. Direct routes
+of a non-leaf are `unverified` because its route total includes descendants, or
+`truncated` past 200 routes.
 No verified radius query is available.
 The observed [multi-pitch route JSON](https://www.mountainproject.com/api/v2/routes/105833505)
 provides a pitch count and a summary grade, which cannot establish pitch grades.
 
 [OpenBeta](src/openbeta.ts) uses the [GraphQL API](https://api.openbeta.io)
-for `areas`, `cragsWithin` and `area`. Nearby results always report
-`complete: false`. One viewport is filtered by great-circle distance from the
+for `areas`, `cragsWithin` and `area`. Nearby results are
+`unverified`, or `truncated` past the area limit. One viewport is filtered by great-circle distance from the
 area coordinates. The viewport clips at ±180° longitude and approximates its
 width using latitude, so it can miss areas across the date line or near the poles.
 Each area search returns at most 25 areas per provider. Route reads stop at
@@ -534,7 +563,7 @@ returns this server error is sent once more immediately through the caller's
 fetch; if it fails again, the existing behavior applies. There are no other
 retries. Initial requests throw this error with a safe message for the caller's
 retry policy. During area pagination, a classified error on a later page
-returns collected routes and children as incomplete data.
+returns collected routes and children as `truncated`.
 
 Vertical-Life uses the `eight-a` provider namespace and public outdoor route
 search. Area name search uses one
@@ -556,7 +585,8 @@ page per bounding box, converts the radius to a conservative box using the same
 Longitude uses `asin(sin(angular radius) / cos(latitude))`; searches that
 reach a pole request every longitude, and boxes that cross the antimeridian
 are split into two requests.
-Area polygons are omitted, and nearby results stay incomplete. Area route
+Area polygons are omitted, and nearby results are `unverified`, or `truncated`
+when a map page is full or 25 areas are found. Area route
 reads validate the namespaced ID against the public
 [area](https://vlcapi.vertical-life.info/collection/v1/web/areas/united-states/yosemite-ca)
 or [crag](https://vlcapi.vertical-life.info/outdoor/v1/web/crags/bouldering/united-states/camp-4)
@@ -570,9 +600,9 @@ reads use one public
 [type 3 search](https://vlcapi.vertical-life.info/collection/v1/web/search?query=Camp%204&pageIndex=0&pageSize=20&entityTypes%5B%5D=3)
 by the confirmed crag name, keep hits whose `cragId`, category, country slug
 and crag slug match, reuse the existing candidate ancestry, and attach the
-loaded crag coordinates and context without another request. That list stays
-incomplete because the public search is one page and the full crag climb list
-requires login. Crag reads omit child areas because there is no verified public
+loaded crag coordinates and context without another request. That list is
+`unverified` because the full crag climb list requires login, or `truncated`
+when the single public search page is full or repeats a climb. Crag reads omit child areas because there is no verified public
 sector listing. Native detail lookup
 uses an 8a.nu route URL and validates its unified ID against the recorded ID. Discovery shares a
 three-page budget across names; incomplete results remain suggestions. Hits are
