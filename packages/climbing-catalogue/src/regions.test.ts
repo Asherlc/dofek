@@ -370,7 +370,10 @@ describe("ClimbingCatalogue.searchRegions", () => {
     };
     const catalogue = new ClimbingCatalogue({
       adapters: [
-        adapter("mountain-project", [area("mountain-project", "mp-ca", "California", [])]),
+        adapter("mountain-project", [
+          area("mountain-project", "mp-ca", "California", []),
+          area("mountain-project", "mp-ca-wall", "California Wall", ["California"]),
+        ]),
         openBetaUsa,
         openBetaNevada,
       ],
@@ -386,7 +389,8 @@ describe("ClimbingCatalogue.searchRegions", () => {
         (source) => `${source.attribution.providerId}:${source.area.externalId}`,
       ),
     ).toEqual(["openbeta:ob-ca-wall", "openbeta:ob-ca-wall"]);
-    expect(sourceIds(region.areas)).toEqual([]);
+    // The other guide's agreed path stays confirmed rather than joining the disputed entry.
+    expect(sourceIds(region.areas)).toEqual(["mp-ca-wall"]);
   });
 
   it("offers a place two guides file under the same path once", async () => {

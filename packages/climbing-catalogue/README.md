@@ -110,7 +110,7 @@ on the name, not the region's contents.
 
 Mountain Project breadcrumbs for US areas start at the state, and other countries sit under `International` (for example <https://www.mountainproject.com/area/105708959>), so region resolution normalizes those paths before comparing them.
 
-Entries that different guides file under the same full path are one place with every source. A guide with two places at one path keeps them separate, and places without a full path are never merged by name.
+Entries that different guides file under the same full path are one place with every source. A guide with two places at one path keeps them separate, and places without a full path, or whose sources disagree about it, are never merged by name.
 
 ## Optional GraphQL reads
 

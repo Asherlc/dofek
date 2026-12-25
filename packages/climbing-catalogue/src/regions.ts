@@ -190,9 +190,10 @@ function placeAreas<AreaType extends RegionArea>(
 /** Guides file one place under the same full path. A guide with two places there keeps them apart. */
 function mergeSamePlaces<AreaType extends RegionArea>(areas: readonly AreaType[]): AreaType[] {
   const entries = areas.map((area) => {
-    const key = knownPaths(area)
-      .find((path) => path.rooted)
-      ?.path.join("/");
+    const paths = knownPaths(area).filter((path) => path.rooted);
+    const distinct = new Set(paths.map(({ path }) => path.join("/")));
+    // Sources that disagree about where an entry is give no path to merge it by.
+    const [key] = distinct.size === 1 ? distinct : [];
     const providers = new Set(area.sources.map((source) => source.attribution.providerId));
     return { area, claims: key ? [...providers].map((provider) => `${provider} ${key}`) : [], key };
   });
