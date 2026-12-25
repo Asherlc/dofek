@@ -111,7 +111,7 @@ happen to share the name. `searchRegions` resolves a region name instead:
 
 ```ts
 const { regions } = await catalogue.searchRegions("California");
-const picked = regions[0];
+const picked = regions.length === 1 && regions[0]?.resolved ? regions[0] : undefined;
 if (picked) {
   console.log(picked.region.area.name);
   console.log(picked.areas.map((area) => area.area.name));
@@ -119,10 +119,15 @@ if (picked) {
 }
 ```
 
-More than one region means the name is ambiguous and the consumer should ask
-(for example Georgia the US state versus Georgia the country). Names that are
-not a US state or country return every name match as candidates, ordered by how
-many other matches they contain.
+Open a region without asking only when there is exactly one entry and its
+`resolved` is `true`; otherwise ask. A US state or country match is resolved,
+but the name can still have several entries (Georgia the US state and Georgia
+the country). Names that are not a US state or country return every name match
+as candidates, ordered by how many other matches they contain, and only a sole
+candidate is resolved. A state or country name for which only same-named places
+elsewhere were found, for example while a guide is down, is not resolved. Guide
+failures do not change `resolved` for other names, so check `issues` if a sole
+candidate during an outage matters to you.
 
 Each entry holds the matched area as `region`. `areas` contains other name hits
 confirmed inside that region. `unlocatedAreas` contains name hits whose location
@@ -131,9 +136,42 @@ often omits the state). To list the places inside a region, call
 `getAreaRoutes(region.region)` and use `childAreas`. Name hits are only matches
 on the name, not the region's contents.
 
-Mountain Project breadcrumbs for US areas start at the state, and other countries sit under `International` (for example <https://www.mountainproject.com/area/105708959>), so region resolution normalizes those paths before comparing them.
+To apply the same judgement to area or climb results, use
+`catalogueRegionPlacement`:
 
-Entries that different guides file under the same full path are one place with every source. A guide with two places at one path keeps them separate, and places without a full path, or whose sources disagree about it, are never merged by name.
+```ts
+import { catalogueRegionPlacement } from "@dofek/climbing-catalogue/regions";
+
+const { climbs } = await catalogue.searchClimbs("Midnight Lightning");
+const inYosemite = climbs.filter(
+  (climb) => catalogueRegionPlacement(climb, "Yosemite") === "inside",
+);
+```
+
+It returns `"inside"`, `"unlocated"`, or `"outside"` and makes no provider
+requests. It accepts catalogue areas and climbs, including one cached provider
+record wrapped as `{ sources: [{ attribution: { providerId }, area }] }` (or
+`climb` in place of `area`). For a US state or country, one guide placing a
+result elsewhere makes it `"outside"` even if another gives only a country or a
+crag name. It is `"unlocated"` when another places it in the region, or files
+the region under its sovereign (China > Hong Kong). A climb with only one area
+label from Mountain Project (cached from 0.1.12 or earlier) or OpenBeta (no
+[path tokens](https://raw.githubusercontent.com/OpenBeta/openbeta-graphql/develop/src/graphql/schema/Climb.gql))
+does not establish a state or country. Do not present `"unlocated"` results as
+being in the region. US state and country names are judged by each source's location path.
+Any other name is matched as whole words against area names, ancestors, and climb
+locations, so a same-named place elsewhere also counts. Country spellings come
+from [`Intl.DisplayNames`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl/DisplayNames)
+and [i18n-iso-countries](https://github.com/michaelwittig/node-i18n-iso-countries).
+
+Mountain Project breadcrumbs for US areas start at the state, and other
+countries sit under `International` (for example
+<https://www.mountainproject.com/area/105708959>), so region resolution
+normalizes those paths before comparing them.
+
+Entries that different guides file under the same full path, with country
+spellings treated alike, are one place with every source, and count as one
+candidate for `resolved`. A guide with two places at one path keeps them separate, and places without a full path, or whose sources disagree about it, are never merged by name.
 
 ## Optional GraphQL reads
 
@@ -560,8 +598,8 @@ The Kaya adapter classifies a GraphQL response as
 `KayaCatalogueUnavailableError` when every error has code
 `INTERNAL_SERVER_ERROR`, including responses with HTTP 200. Each KAYA read that
 returns this server error is sent once more immediately through the caller's
-fetch. If that retry fails, the first server error stands, although
-cancellation still surfaces as cancellation. There are no other
+fetch. If that retry fails, or answers with GraphQL errors or no data, the
+first server error stands, although cancellation still surfaces as cancellation. There are no other
 retries. Initial requests throw this error with a safe message for the caller's
 retry policy. During area pagination, a classified error on a later page
 returns collected routes and children as `truncated`.

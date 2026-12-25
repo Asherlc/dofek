@@ -24,7 +24,10 @@ import {
   matchCatalogueCandidates,
   normalizeCatalogueName,
 } from "./matching.ts";
-import { findCatalogueRegions, type ClimbingCatalogueRegion as RegionResult } from "./regions.ts";
+import {
+  findCatalogueRegions,
+  type ClimbingCatalogueRegion as RegionResult,
+} from "./region-resolution.ts";
 import { CatalogueSearchError, ClimbingCatalogueSearch, type DiscoveryResult } from "./search.ts";
 import {
   ClimbingTicks,

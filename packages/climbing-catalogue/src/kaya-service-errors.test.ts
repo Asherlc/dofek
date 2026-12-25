@@ -188,6 +188,9 @@ describe("Kaya catalogue GraphQL service errors", () => {
   const failedRetries = [
     ["an HTTP error", () => new HttpResponse("unavailable", { status: 503 })],
     ["a network failure", () => HttpResponse.error()],
+    ["a different GraphQL error", () => HttpResponse.json(gql(null, "FORBIDDEN"))],
+    ["a response without data", () => HttpResponse.json({ data: null })],
+    ["data together with errors", () => HttpResponse.json(gql({ climb }, "FORBIDDEN"))],
   ] as const;
 
   it.each(failedRetries)("keeps the first error when the retry hits %s", async (_, failure) => {
