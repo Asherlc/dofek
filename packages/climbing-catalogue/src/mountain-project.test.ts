@@ -205,6 +205,7 @@ describe("MountainProjectCatalogueAdapter", () => {
             { kind: "climb_type", label: "TR" },
           ],
           locations: [
+            { name: "California", scope: "area", coordinates: null },
             {
               name: "Northeast Face",
               scope: "area",
@@ -410,7 +411,11 @@ describe("MountainProjectCatalogueAdapter", () => {
       expect((await adapter(fetchFn).search(seed)).candidates[0]).toMatchObject({
         kind: "boulder",
         grade: null,
-        locations: [{ name: "Wall", coordinates: null }],
+        locations: [
+          { name: "Country", scope: "area", coordinates: null },
+          { name: "Region", scope: "area", coordinates: null },
+          { name: "Wall", scope: "area", coordinates: null },
+        ],
       });
     },
   );

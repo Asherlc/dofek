@@ -182,14 +182,12 @@ function hitCandidate(hit: z.infer<typeof hitSchema>): CatalogueCandidate {
     angle: null,
     tags: tags(hit.tags),
     locations: hit.breadcrumbs
-      ? [
-          {
-            externalId: null,
-            name: hit.breadcrumbs.split(" > ").at(-1),
-            scope: "area",
-            coordinates: position(hit.location),
-          },
-        ]
+      ? ancestry(hit.breadcrumbs).map((name, index, all) => ({
+          externalId: null,
+          name,
+          scope: "area" as const,
+          coordinates: index === all.length - 1 ? position(hit.location) : null,
+        }))
       : [],
   });
 }

@@ -1,3 +1,4 @@
+import enCountries from "i18n-iso-countries/langs/en.json" with { type: "json" };
 import { normalizeCatalogueName } from "./matching.ts";
 import { isUsStateName } from "./us-states.ts";
 
@@ -13,7 +14,25 @@ export type ClimbingCatalogueRegion<AreaType extends RegionArea = RegionArea> = 
   region: AreaType;
   areas: AreaType[];
   unlocatedAreas: AreaType[];
+  resolved: boolean;
 };
+
+/** The structural shape catalogueRegionPlacement accepts: an area or a climb with its sources. */
+export type RegionPlace = {
+  sources: readonly RegionPlaceSource[];
+};
+
+export type RegionPlaceSource =
+  | {
+      attribution: { providerId: string };
+      area: { name: string; ancestors: readonly string[] };
+    }
+  | {
+      attribution: { providerId: string };
+      climb: { locations: readonly { name: string | null; scope: "climb" | "area" }[] };
+    };
+
+export type CatalogueRegionPlacement = "inside" | "unlocated" | "outside";
 
 const continents = new Set([
   "africa",
@@ -24,14 +43,58 @@ const continents = new Set([
   "oceania",
 ]);
 
-const countryNames = new Set<string>(["usa", "united states of america"]);
-const displayNames = new Intl.DisplayNames(["en"], { type: "region", fallback: "none" });
-for (let first = 65; first <= 90; first += 1) {
-  for (let second = 65; second <= 90; second += 1) {
-    const code = String.fromCharCode(first) + String.fromCharCode(second);
-    const name = displayNames.of(code);
-    if (name) countryNames.add(normalizeCatalogueName(name));
+/**
+ * Country spellings differ per guide ("People's Republic of China" vs "China").
+ * Map every alias to one canonical key: the normalized Intl long name, except
+ * US => "usa". Aliases come from Intl.DisplayNames long and short styles plus
+ * every name in i18n-iso-countries' en.json (string or string[])
+ * (https://github.com/michaelwittig/node-i18n-iso-countries).
+ */
+function buildCountryAliases(): Map<string, string> {
+  const longNames = new Intl.DisplayNames(["en"], { type: "region", fallback: "none" });
+  const shortNames = new Intl.DisplayNames(["en"], {
+    type: "region",
+    style: "short",
+    fallback: "none",
+  });
+  const countries: Record<string, string | string[]> = enCountries.countries;
+  const aliases = new Map<string, string>();
+  const add = (alias: string, canonical: string) => {
+    const key = normalizeCatalogueName(alias);
+    if (key && !aliases.has(key)) aliases.set(key, canonical);
+  };
+  for (let first = 65; first <= 90; first += 1) {
+    for (let second = 65; second <= 90; second += 1) {
+      const code = String.fromCharCode(first) + String.fromCharCode(second);
+      const longName = longNames.of(code);
+      if (!longName) continue;
+      const canonicalKey = code === "US" ? "usa" : normalizeCatalogueName(longName);
+      add(longName, canonicalKey);
+      const shortName = shortNames.of(code);
+      if (shortName) add(shortName, canonicalKey);
+      const jsonName = countries[code];
+      if (typeof jsonName === "string") add(jsonName, canonicalKey);
+      else if (Array.isArray(jsonName)) {
+        for (const name of jsonName) if (typeof name === "string") add(name, canonicalKey);
+      }
+    }
   }
+  add("United States", "usa");
+  add("United States of America", "usa");
+  return aliases;
+}
+
+const countryAliases = buildCountryAliases();
+
+/** A canonical country key for a known country name, else null. */
+function canonicalCountryKey(name: string): string | null {
+  return countryAliases.get(normalizeCatalogueName(name)) ?? null;
+}
+
+/** Whether the query names a US state or a country (Georgia is both). */
+function isStateOrCountryQuery(query: string): boolean {
+  if (isUsStateName(query)) return true;
+  return canonicalCountryKey(query) !== null;
 }
 
 function isKnownSource(source: RegionArea["sources"][number]): boolean {
@@ -40,7 +103,7 @@ function isKnownSource(source: RegionArea["sources"][number]): boolean {
   // No ancestry: only trust the name when it is itself a country root (e.g. OB "France" []).
   // Limited to openbeta: other no-ancestor sources (e.g. theCrag) stay unlocated.
   if (source.attribution.providerId === "openbeta") {
-    return countryNames.has(normalizeCatalogueName(source.area.name));
+    return canonicalCountryKey(source.area.name) !== null;
   }
   return false;
 }
@@ -59,8 +122,11 @@ function canonicalPath(source: RegionArea["sources"][number]): string[] {
     }
   }
 
-  if (path[0] === "usa" || path[0] === "united states" || path[0] === "united states of america") {
-    path = ["usa", ...path.slice(1)];
+  // Canonicalize only path[0]: differing country spellings must not split or merge
+  // deeper levels ("Georgia" the country vs "Georgia" the US state keeps its own key).
+  if (path.length > 0 && path[0]) {
+    const countryKey = canonicalCountryKey(path[0]);
+    if (countryKey !== null) path[0] = countryKey;
   }
   return path;
 }
@@ -69,16 +135,18 @@ type KnownPath = { path: string[]; rooted: boolean };
 
 function isRootedSource(source: RegionArea["sources"][number], path: string[]): boolean {
   const provider = source.attribution.providerId;
+  const first = path[0];
+  if (!first) return false;
+  // 8a.nu's placeholder country root is not evidence of a real place.
+  if (first === "unknown") return false;
   // MP/OB/8a breadcrumbs are rooted at a country (or a US state, canonicalized to "usa").
   if (provider === "mountain-project" || provider === "openbeta" || provider === "eight-a") {
     return true;
   }
-  const first = path[0];
-  if (!first) return false;
   // KAYA (and other providers) may return only a few parent levels, so a non-country
   // first segment (e.g. "Berkeley") is not evidence of a country root. Country-name
   // segments are rooted unless the name is also a US state (ambiguous with US-state paths).
-  return first === "usa" || (countryNames.has(first) && !isUsStateName(first));
+  return first === "usa" || (countryAliases.has(first) && !isUsStateName(first));
 }
 
 function knownPaths(area: RegionArea): KnownPath[] {
@@ -88,22 +156,41 @@ function knownPaths(area: RegionArea): KnownPath[] {
   });
 }
 
+/** A place's sources in area shape: climb sources contribute their area-scoped location labels. */
+function placeSources(place: RegionPlace): RegionArea["sources"][number][] {
+  return place.sources.flatMap((source) => {
+    if (!("climb" in source)) return [source];
+    const labels = source.climb.locations.flatMap((location) =>
+      location.scope === "area" && location.name !== null ? [location.name] : [],
+    );
+    const name = labels.pop();
+    if (name === undefined) return [];
+    return [{ attribution: source.attribution, area: { name, ancestors: labels } }];
+  });
+}
+
+/** Whether the normalized query appears in the name as contiguous whole words. */
+function containsWords(name: string, query: string): boolean {
+  return ` ${normalizeCatalogueName(name)} `.includes(` ${query} `);
+}
+
 function isExact(area: RegionArea, query: string): boolean {
-  return area.sources.some((source) => normalizeCatalogueName(source.area.name) === query);
+  const queryCountry = canonicalCountryKey(query);
+  return area.sources.some(
+    ({ area: { name } }) =>
+      normalizeCatalogueName(name) === query ||
+      (queryCountry !== null && canonicalCountryKey(name) === queryCountry),
+  );
 }
 
 function isNamed(area: RegionArea, query: string): boolean {
-  return area.sources.some((source) => {
-    const name = normalizeCatalogueName(source.area.name);
-    // Whole-word containment: query appears as contiguous whole words in the name.
-    return ` ${name} `.includes(` ${query} `);
-  });
+  return area.sources.some((source) => containsWords(source.area.name, query));
 }
 
 function topLevelPath(area: RegionArea, query: string): string[] | null {
   if (!isExact(area, query)) return null;
   for (const { path } of knownPaths(area)) {
-    if (path.length === 1 && path[0] && countryNames.has(path[0])) return path;
+    if (path.length === 1 && path[0] && countryAliases.has(path[0])) return path;
     const country = path[0];
     const state = path[1];
     if (path.length === 2 && country === "usa" && state && isUsStateName(state)) return path;
@@ -125,7 +212,22 @@ function pathsConflict(path: KnownPath, regionPath: KnownPath): boolean {
   const pathCountry = path.path[0];
   const regionCountry = regionPath.path[0];
   if (!pathCountry || !regionCountry) return false;
-  if (pathCountry !== regionCountry) return path.rooted && regionPath.rooted;
+  if (pathCountry !== regionCountry) {
+    // A rooted path under another country whose second segment is the region country
+    // (China > Hong Kong for region "Hong Kong") does not conflict; it is unlocated.
+    // Not when the path is under "usa": the region name being also a US state
+    // (Georgia) must keep US-state paths conflicting.
+    const second = path.path[1];
+    const secondCountryKey = second ? canonicalCountryKey(second) : null;
+    if (
+      second &&
+      (second === regionCountry || secondCountryKey === regionCountry) &&
+      pathCountry !== "usa" &&
+      canonicalCountryKey(pathCountry) !== null
+    )
+      return false;
+    return path.rooted && regionPath.rooted;
+  }
   const pathState = path.path[1];
   const regionState = regionPath.path[1];
   return (
@@ -157,34 +259,83 @@ function isOutside(areaPaths: readonly KnownPath[], regionPaths: readonly KnownP
   );
 }
 
+/**
+ * The shared placement judgement: classify paths against the region's paths.
+ * placeAreas requires a strictly longer path for "inside"; the public predicate
+ * also accepts a path equal to the region path.
+ */
+function classifyPaths(
+  areaPaths: readonly KnownPath[],
+  regionPaths: readonly KnownPath[],
+  allowEqual: boolean,
+): CatalogueRegionPlacement {
+  if (regionPaths.length === 0) return "unlocated";
+  const outside = isOutside(areaPaths, regionPaths);
+  const insideRegion = areaPaths.some((path) =>
+    regionPaths.some(
+      (regionPath) =>
+        startsWithPath(path.path, regionPath.path) &&
+        (allowEqual
+          ? path.path.length >= regionPath.path.length
+          : path.path.length > regionPath.path.length),
+    ),
+  );
+  const hasPathConflictingEveryRegionPath = areaPaths.some((path) =>
+    conflictsAllRegionPaths(path, regionPaths),
+  );
+  if (insideRegion && !hasPathConflictingEveryRegionPath) return "inside";
+  if (!outside) return "unlocated";
+  return "outside";
+}
+
 function placeAreas<AreaType extends RegionArea>(
   region: AreaType,
   areas: readonly AreaType[],
+  resolved: boolean,
 ): ClimbingCatalogueRegion<AreaType> {
   const regionPaths = knownPaths(region);
   const inside: AreaType[] = [];
   const unlocatedAreas: AreaType[] = [];
   for (const area of areas) {
     if (area === region || sharesSource(area, region)) continue;
-    const areaPaths = knownPaths(area);
-    const outside = isOutside(areaPaths, regionPaths);
-    const insideRegion = areaPaths.some((path) =>
-      regionPaths.some(
-        (regionPath) =>
-          startsWithPath(path.path, regionPath.path) && path.path.length > regionPath.path.length,
-      ),
-    );
-    const hasPathConflictingEveryRegionPath = areaPaths.some((path) =>
-      conflictsAllRegionPaths(path, regionPaths),
-    );
-    if (insideRegion && !hasPathConflictingEveryRegionPath) {
-      inside.push(area);
-    } else if (!outside) {
-      unlocatedAreas.push(area);
-    }
+    const placement = classifyPaths(knownPaths(area), regionPaths, false);
+    if (placement === "inside") inside.push(area);
+    else if (placement === "unlocated") unlocatedAreas.push(area);
     // outside: dropped
   }
-  return { region, areas: inside, unlocatedAreas };
+  return { region, areas: inside, unlocatedAreas, resolved };
+}
+
+/**
+ * Classify a place (area or climb) relative to a region name, without provider requests.
+ *
+ * For a US state or country name, the region paths are ["usa", state] and/or
+ * [countryKey], all rooted, and a path equal to the region path counts as inside.
+ * For any other name, the place is inside when any label of any source contains the
+ * name as whole words (the same rule searchRegions uses); otherwise outside when
+ * every known path is rooted; otherwise unlocated.
+ */
+export function catalogueRegionPlacement(
+  place: RegionPlace,
+  regionName: string,
+): CatalogueRegionPlacement {
+  const query = normalizeCatalogueName(regionName);
+  const sources = placeSources(place);
+  const paths = knownPaths({ sources });
+  if (isStateOrCountryQuery(query)) {
+    const regionPaths: KnownPath[] = [];
+    if (isUsStateName(query)) regionPaths.push({ path: ["usa", query], rooted: true });
+    const countryKey = canonicalCountryKey(query);
+    if (countryKey !== null) regionPaths.push({ path: [countryKey], rooted: true });
+    return classifyPaths(paths, regionPaths, true);
+  }
+  // Any other name: every label counts, including ancestry too partial to be a known path.
+  const inside = sources.some(({ area }) =>
+    [...area.ancestors, area.name].some((label) => containsWords(label, query)),
+  );
+  if (inside) return "inside";
+  if (paths.length === 0) return "unlocated";
+  return paths.every(({ rooted }) => rooted) ? "outside" : "unlocated";
 }
 
 export function findCatalogueRegions<AreaType extends RegionArea>(
@@ -200,11 +351,13 @@ export function findCatalogueRegions<AreaType extends RegionArea>(
     const found = topLevel.get(key);
     topLevel.set(key, found ? { ...found, sources: [...found.sources, ...area.sources] } : area);
   }
-  if (topLevel.size > 0) return [...topLevel.values()].map((region) => placeAreas(region, areas));
+  if (topLevel.size > 0)
+    return [...topLevel.values()].map((region) => placeAreas(region, areas, true));
   // No state or country has this name: offer every match, best-populated first.
-  return areas
-    .filter((area) => isNamed(area, query))
-    .map((area) => placeAreas(area, areas))
+  const matches = areas.filter((area) => isNamed(area, query));
+  const resolved = !isStateOrCountryQuery(query) && matches.length === 1;
+  return matches
+    .map((area) => placeAreas(area, areas, resolved))
     .sort(
       (left, right) =>
         right.areas.length - left.areas.length ||

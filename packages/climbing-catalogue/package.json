@@ -41,7 +41,8 @@
     "./openbeta": "./src/openbeta.ts",
     "./thecrag": "./src/thecrag.ts",
     "./vertical-life": "./src/vertical-life.ts",
-    "./ticks": "./src/ticks.ts"
+    "./ticks": "./src/ticks.ts",
+    "./regions": "./src/regions.ts"
   },
   "publishConfig": {
     "access": "public",
@@ -97,6 +98,10 @@
       "./ticks": {
         "types": "./dist/ticks.d.ts",
         "import": "./dist/ticks.js"
+      },
+      "./regions": {
+        "types": "./dist/regions.d.ts",
+        "import": "./dist/regions.js"
       }
     }
   },
@@ -112,6 +117,7 @@
     "cheerio": "1.2.0",
     "dataloader": "2.2.3",
     "fuse.js": "7.5.0",
+    "i18n-iso-countries": "7.14.0",
     "tough-cookie": "6.1.1",
     "zod": "4.6.7"
   },
