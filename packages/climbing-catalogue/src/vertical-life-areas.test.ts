@@ -351,6 +351,7 @@ describe("Vertical-Life area discovery", () => {
         Array.from({ length: 26 }, (_, index) => ({ ...cragHit, cragId: index + 1 })),
         { totalAreas: 0, totalCrags: 26 },
       ),
+      areaPage([areaHit, areaHit], { totalAreas: 1, totalCrags: 0 }),
     ];
     server.use(http.get(`${api}/collection/v1/web/search`, () => HttpResponse.json(pages.shift())));
     const search = adapter();
@@ -366,7 +367,11 @@ describe("Vertical-Life area discovery", () => {
     });
     const capped = await search.searchAreas("Wall");
     expect(capped.areas).toHaveLength(25);
-    expect(capped.complete).toBe(false);
+    expect(capped.coverage).toBe("truncated");
+    expect(await search.searchAreas("Repeated")).toMatchObject({
+      areas: [{ name: areaHit.areaName }],
+      coverage: "truncated",
+    });
   });
 
   it("rejects blank names, route hits and malformed area identities", async () => {
@@ -606,6 +611,48 @@ describe("Vertical-Life nearby and area routes", () => {
     const routes = await adapter.getAreaRoutes(camp4Area.externalId);
     expect(routes.candidates).toHaveLength(1);
     expect(routes.coverage).toBe("truncated");
+  });
+
+  it("stops at 25 nearby crags and reports the list as truncated", async () => {
+    server.use(
+      http.get(`${api}/collection/v1/web/map/items`, () =>
+        HttpResponse.json({
+          items: Array.from({ length: 26 }, (_, index) => ({
+            ...camp4,
+            id: index + 1,
+            unified_id: index + 1,
+          })),
+        }),
+      ),
+    );
+    const result = await new VerticalLifeCatalogueAdapter(fetch).searchNearby(
+      37.741609,
+      -119.603679,
+      1000,
+    );
+    expect(result.areas).toHaveLength(25);
+    expect(result).toMatchObject({ complete: false, coverage: "truncated" });
+  });
+
+  it("does not request child crags of a broad area unless asked", async () => {
+    server.use(
+      http.get(`${api}/collection/v1/web/areas/united-states/yosemite-ca`, () =>
+        HttpResponse.json(region()),
+      ),
+    );
+    const adapter = new VerticalLifeCatalogueAdapter(fetch);
+    for (const options of [undefined, { includeChildren: false }])
+      expect(await adapter.getAreaRoutes(yosemiteArea.externalId, options)).toEqual({
+        candidates: [],
+        complete: false,
+        coverage: "unverified",
+        searchArea: {
+          externalId: yosemiteArea.externalId,
+          name: "Yosemite (CA)",
+          scope: "area",
+          coordinates: null,
+        },
+      });
   });
 
   it("lists matching Yosemite child crags with null coordinates and no direct climbs", async () => {

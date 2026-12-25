@@ -256,9 +256,8 @@ export async function searchVerticalLifeAreas(
     if (!areas.has(area.externalId)) areas.set(area.externalId, area);
     if (areas.size === 25) break;
   }
-  const unique = areas.size === page.items.length;
   const complete =
-    unique && page.items.length <= 25 && areas.size === page.totalAreas + page.totalCrags;
+    areas.size === page.items.length && areas.size === page.totalAreas + page.totalCrags;
   return {
     areas: [...areas.values()],
     ...coverageResult(complete ? "confirmed" : "truncated"),

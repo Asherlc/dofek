@@ -236,14 +236,14 @@ describe("ClimbingCatalogueSearch", () => {
   });
   it.each(kayaShortAreaPages)(
     "sets completeness correctly for a short Kaya area page: $label",
-    async ({ rows, complete }) => {
+    async ({ rows, complete, coverage }) => {
       const request = vi
         .fn<typeof fetch>()
         .mockResolvedValue(Response.json({ data: { webSearchForLocation: rows } }));
       const result = await new ClimbingCatalogueSearch([
         new KayaCatalogueAdapter(request, async () => null),
       ]).searchAreas("Area");
-      expect(result[0]).toMatchObject({ status: "ok", providerId: "kaya", complete });
+      expect(result[0]).toMatchObject({ status: "ok", providerId: "kaya", complete, coverage });
       if (result[0]?.status === "ok") expect(result[0].areas).toHaveLength(1);
     },
   );

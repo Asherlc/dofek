@@ -298,6 +298,20 @@ describe("TheCragCatalogueAdapter", () => {
       }),
     ).toMatchObject({ candidates: [], coverage: "truncated" });
   });
+  it("reports names beyond the three-lookup budget as truncated", async () => {
+    const request = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => Response.json({ data: [] }));
+    const adapter = new TheCragCatalogueAdapter({ request, environment: "production" });
+    const names = { ...seed, externalId: null, sourceUrl: null, name: "One" };
+    expect((await adapter.search({ ...names, aliases: ["Two", "Three"] })).coverage).toBe(
+      "unverified",
+    );
+    expect((await adapter.search({ ...names, aliases: ["Two", "Three", "Four"] })).coverage).toBe(
+      "truncated",
+    );
+    expect(request).toHaveBeenCalledTimes(6);
+  });
   it("walks nested map areas, preserves ancestry and filters by radius", async () => {
     const request = vi.fn<typeof fetch>().mockResolvedValue(
       Response.json({
@@ -375,7 +389,11 @@ describe("TheCragCatalogueAdapter", () => {
       expect.stringContaining("/api/facet/areas/at/7546063/prefix-search/Area/?page=1&perPage=25"),
       expect.anything(),
     );
-    await adapter.searchAreas("..");
+    expect(await adapter.searchAreas("..")).toEqual({
+      areas: [],
+      complete: false,
+      coverage: "unverified",
+    });
     expect(request).toHaveBeenCalledOnce();
   });
   it("caps area prefix results at 25 and deduplicates IDs", async () => {
@@ -564,6 +582,7 @@ describe("TheCragCatalogueAdapter", () => {
     const adapter = new TheCragCatalogueAdapter({ request, environment: "production" });
     const result = await adapter.search({ ...seed, aliases: ["Second Alias", "Third Alias"] });
     expect(result.candidates).toHaveLength(5);
+    expect(result.coverage).toBe("truncated");
     expect(request).toHaveBeenCalledTimes(6);
     expect(
       request.mock.calls.filter(([input]) => String(input).includes("/api/lookup/node")),

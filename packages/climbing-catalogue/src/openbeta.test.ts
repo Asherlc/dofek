@@ -1340,6 +1340,15 @@ describe("OpenBeta area discovery", () => {
     expect(capped.coverage).toBe("truncated");
     expect((await adapter.searchNearby(0, 0, 1000)).coverage).toBe("truncated");
   });
+  it.each([
+    [25, "confirmed"],
+    [26, "truncated"],
+  ] as const)("reports %i named areas as %s", async (count, coverage) => {
+    const fetchFn = client([{ data: { areas: Array.from({ length: count }, () => area) } }]);
+    const result = await new OpenBetaCatalogueAdapter(fetchFn).searchAreas("Wall");
+    expect(result.areas).toHaveLength(25);
+    expect(result.coverage).toBe(coverage);
+  });
   it("retains usable GraphQL results when the source reports errors", async () => {
     const fetchFn = client([{ data: { areas: [area] }, errors: [{ message: "partial" }] }]);
     expect(await new OpenBetaCatalogueAdapter(fetchFn).searchAreas("Wall")).toMatchObject({

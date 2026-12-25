@@ -609,7 +609,7 @@ describe("catalogue query bounds and completion", () => {
     const result = await query(
       { ...adapter, search, searchNearby },
       `{
-      nearby:searchNearby(latitude:37,longitude:-120,radiusMeters:500,first:1){complete areas{name url id provider}}
+      nearby:searchNearby(latitude:37,longitude:-120,radiusMeters:500,first:1){complete coverage areas{name url id provider}}
       all:searchClimbs(name:"Face",first:50){complete climbs{id sources{externalId}}}
       limited:searchClimbs(name:"Face",first:1){complete coverage climbs{name provider}}
     }`,
@@ -618,6 +618,7 @@ describe("catalogue query bounds and completion", () => {
       data: {
         nearby: {
           complete: true,
+          coverage: "confirmed",
           areas: [{ name: "Wall", url: area.url, id: "1", provider: "MOUNTAIN_PROJECT" }],
         },
         all: {

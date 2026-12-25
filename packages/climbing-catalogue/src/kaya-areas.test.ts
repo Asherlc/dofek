@@ -685,7 +685,8 @@ describe("Kaya catalogue areas", () => {
     );
     const result = await adapter().getAreaRoutes("100", { includeChildren: true });
     expect(offsets).toEqual([0, 25]);
-    expect(result.childAreas?.areas).toEqual([]);
+    expect(result.childAreas).toEqual({ areas: [], complete: false, coverage: "truncated" });
+    expect(result.coverage).toBe("unverified");
   });
 
   it("stops when a full page adds no new climb IDs", async () => {
