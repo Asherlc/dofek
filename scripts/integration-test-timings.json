@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "provenance": {
-    "sourceSha": "1aef2ca07b4e5c88c9f668a79711e35d286aed1c",
+    "sourceSha": "304ac4e643a81d527a0c955d559521e8a8d903e7",
     "repository": "Asherlc/dofek",
-    "runId": 51517474200,
+    "runId": 51666433751,
     "runAttempt": 1,
     "vitestVersion": "5.1.1",
     "source": "Successful complete five-shard Vitest public cache results (whole-suite durations)",
     "job": "test-integration",
-    "baselineSha256": "d70078ba0c78d295e29fffbe28d472e231543597502ada1fe402a956def5be25",
+    "baselineSha256": "6ae3c11af35b5fdef73d810819762d78455759bcbb3070db033753b1bc355ec1",
     "inventory": [
       "integration:analytics/models/read_models/activity_aerobic_efficiency.integration.test.ts",
       "integration:analytics/models/read_models/activity_duplicate_groups.integration.test.ts",
@@ -469,12 +469,12 @@
     "shards": [
       {
         "schemaVersion": 2,
-        "assignmentId": "b6ec1b39-e7d9-489a-a8bf-a19df1b9bf81",
-        "assignedAt": 1798090308913,
+        "assignmentId": "21bf6894-e0c4-4e89-80cf-b165d7bc5c2a",
+        "assignedAt": 1798146904780,
         "provenance": {
-          "sourceSha": "1aef2ca07b4e5c88c9f668a79711e35d286aed1c",
+          "sourceSha": "304ac4e643a81d527a0c955d559521e8a8d903e7",
           "repository": "Asherlc/dofek",
-          "runId": 51517474200,
+          "runId": 51666433751,
           "runAttempt": 1,
           "vitestVersion": "5.1.1",
           "source": "Vitest integration serial forks with coverage",
@@ -940,149 +940,132 @@
           "integration:src/zoho-desk.integration.test.ts"
         ],
         "selected": [
-          "integration:analytics/models/read_models/activity_heart_rate_coverage.integration.test.ts",
-          "integration:analytics/models/read_models/activity_pace_curve.integration.test.ts",
-          "integration:packages/server/src/auth/session.integration.test.ts",
-          "integration:packages/server/src/mcp/day-nutrition-output.integration.test.ts",
-          "integration:packages/server/src/mcp/relationship-analysis.integration.test.ts",
-          "integration:packages/server/src/mcp/token-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/activity-route-preview.integration.test.ts",
-          "integration:packages/server/src/repositories/activity-visibility-consistency.integration.test.ts",
-          "integration:packages/server/src/repositories/analytical-training-load-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/anomaly-detection-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/body-measurement-sample.integration.test.ts",
-          "integration:packages/server/src/repositories/clickhouse-activity-sensor-store-lifecycle.integration.test.ts",
+          "integration:analytics/models/read_models/activity_aerobic_efficiency.integration.test.ts",
+          "integration:analytics/models/read_models/activity_sensor_processing_coverage.integration.test.ts",
+          "integration:packages/server/src/auth/password-reset.integration.test.ts",
+          "integration:packages/server/src/auth/providers.integration.test.ts",
+          "integration:packages/server/src/export.integration.test.ts",
+          "integration:packages/server/src/index.integration.test.ts",
+          "integration:packages/server/src/mcp/activity-details-stable-groups.integration.test.ts",
+          "integration:packages/server/src/mcp/sdk-write-rediscovery.integration.test.ts",
+          "integration:packages/server/src/repositories/activity-metric-sources-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/activity-sensor-rotation-repository.integration.test.ts",
           "integration:packages/server/src/repositories/climbing-best-onsight-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/climbing-strengths-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/climbing-volume-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/climbing-repository.integration.test.ts",
           "integration:packages/server/src/repositories/correlation-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/cycling-ftp-suggestions-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/efficiency-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/heart-rate-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/hiking-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/insights-nutrition.integration.test.ts",
-          "integration:packages/server/src/repositories/nutrition-canonical.integration.test.ts",
+          "integration:packages/server/src/repositories/cycling-durability-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/cycling-training-metrics-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/daily-health-sensor.integration.test.ts",
+          "integration:packages/server/src/repositories/daily-metrics-recorded-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/hiking-route-projection.integration.test.ts",
+          "integration:packages/server/src/repositories/nutrition-analytics-source-breakdown.integration.test.ts",
+          "integration:packages/server/src/repositories/provider-metric-stream-daily.integration.test.ts",
           "integration:packages/server/src/repositories/provider-stats-read-model.integration.test.ts",
+          "integration:packages/server/src/repositories/push-provider-repository.integration.test.ts",
           "integration:packages/server/src/repositories/recovery-training-series-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/running-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/sport-volume-repository.integration.test.ts",
           "integration:packages/server/src/repositories/strength-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/whoop-sensor-repository.integration.test.ts",
-          "integration:packages/server/src/routers/activity.integration.test.ts",
-          "integration:packages/server/src/routers/credential-reconnect.integration.test.ts",
+          "integration:packages/server/src/repositories/training-load-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/training-repository.integration.test.ts",
+          "integration:packages/server/src/routers/account-erasure.integration.test.ts",
+          "integration:packages/server/src/routers/activity-power-curve-eligibility.integration.test.ts",
+          "integration:packages/server/src/routers/climbing.integration.test.ts",
           "integration:packages/server/src/routers/duration-curves-data.integration.test.ts",
-          "integration:packages/server/src/routers/predictions.integration.test.ts",
-          "integration:packages/server/src/routers/sleep-consistency-across-endpoints.integration.test.ts",
-          "integration:packages/server/src/routers/sleep-heart-rate-window-read-model.integration.test.ts",
-          "integration:packages/server/src/routers/sync.integration.test.ts",
-          "integration:packages/server/src/routers/trends-data.integration.test.ts",
+          "integration:packages/server/src/routers/efficiency.integration.test.ts",
+          "integration:packages/server/src/routers/ghost-sessions.integration.test.ts",
+          "integration:packages/server/src/routers/mobile-dashboard.integration.test.ts",
+          "integration:packages/server/src/routers/settings.integration.test.ts",
+          "integration:packages/server/src/routers/sleep.integration.test.ts",
+          "integration:packages/server/src/routes/auth/data-provider-callback.integration.test.ts",
           "integration:packages/server/src/routes/developer-clients.integration.test.ts",
-          "integration:packages/server/src/routes/ingest-zos-health.integration.test.ts",
-          "integration:scripts/backfill-exercise-provenance.integration.test.ts",
-          "integration:src/account-erasure/clickhouse-erasure-coverage.integration.test.ts",
-          "integration:src/account-erasure/stripe-acceptance.integration.test.ts",
-          "integration:src/activity-images/storage.integration.test.ts",
+          "integration:scripts/seed-review-clickhouse.integration.test.ts",
+          "integration:scripts/seed/body-health.integration.test.ts",
+          "integration:src/account-erasure/database-backup-storage.integration.test.ts",
+          "integration:src/account-erasure/processor-erasure.integration.test.ts",
           "integration:src/analytics/dbt-build.integration.test.ts",
-          "integration:src/db/activity-data-integrity-cadence-scope.integration.test.ts",
+          "integration:src/analytics/ghost-history-evidence.integration.test.ts",
+          "integration:src/analytics/ghost-sessions-projector.integration.test.ts",
           "integration:src/db/activity-data-integrity-repair.integration.test.ts",
+          "integration:src/db/activity-images.integration.test.ts",
           "integration:src/db/activity-intervals.integration.test.ts",
-          "integration:src/db/activity-location-summary-active-members.integration.test.ts",
-          "integration:src/db/activity-power-curve-read-model.integration.test.ts",
-          "integration:src/db/activity-recording-app-read-model.integration.test.ts",
-          "integration:src/db/activity-summary-final-composition.integration.test.ts",
+          "integration:src/db/activity-overlap-plan.integration.test.ts",
+          "integration:src/db/activity-type-classification.integration.test.ts",
+          "integration:src/db/activity-vo2max-stable-groups.integration.test.ts",
+          "integration:src/db/clickhouse-cdc-health.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0055_provider_connection_catalog.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0059_provider_change_state.integration.test.ts",
           "integration:src/db/clickhouse-migrations/0060_heart_rate_day_change.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0061_provider_current_state_projection.integration.test.ts",
           "integration:src/db/clickhouse-migrations/0069_canonical_activity_types.integration.test.ts",
           "integration:src/db/clickhouse-migrations/0078_sensor_provider_priority_type.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0086_activity_location_member_change.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0087_complete_peerdb_raw_schema.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0091_metric_stream_freshness_index.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0101_activity_end_time_nullability.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0115_restore_user_profile_ftp_mirror_column.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0141_inventory_provider_changes.integration.test.ts",
-          "integration:src/db/climbing-catalogue-seed.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0081_stable_activity_read_views.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0084_activity_location_source_refresh_default.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0094_sensor_scalar_sample_lightweight_refresh_projection.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0098_heart_rate_source_access.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0114_normalized_power_projection.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0132_activity_measured_workout_view.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0137_activity_group_type.integration.test.ts",
+          "integration:src/db/climbing-log-activity-view.integration.test.ts",
+          "integration:src/db/climbing-log-area-sync.integration.test.ts",
           "integration:src/db/climbing-log-session-sync.integration.test.ts",
           "integration:src/db/climbing-log-sync.integration.test.ts",
-          "integration:src/db/db.integration.test.ts",
-          "integration:src/db/effort-equivalence-groups.integration.test.ts",
-          "integration:src/db/garmin-official-authorization-migration.integration.test.ts",
+          "integration:src/db/deduped-sensor-read-model.integration.test.ts",
+          "integration:src/db/fit-workout-intervals.integration.test.ts",
           "integration:src/db/migrate.integration.test.ts",
-          "integration:src/db/processing-alert-dismissals.integration.test.ts",
-          "integration:src/db/provider-activity-sync.integration.test.ts",
-          "integration:src/db/record-local-time-context.integration.test.ts",
-          "integration:src/db/stable-activity-groups-migration.integration.test.ts",
-          "integration:src/db/tokens.integration.test.ts",
-          "integration:src/db/tracking-mcp-scope-migration.integration.test.ts",
+          "integration:src/db/provider-data-deletion.integration.test.ts",
           "integration:src/db/user-external-effect.integration.test.ts",
-          "integration:src/jobs/account-erasure-work-guard.integration.test.ts",
-          "integration:src/jobs/provider-rate-limit-cooldown.integration.test.ts",
+          "integration:src/email.integration.test.ts",
+          "integration:src/export.integration.test.ts",
+          "integration:src/jobs/account-erasure-worker.integration.test.ts",
+          "integration:src/jobs/process-garmin-dump-import-job.integration.test.ts",
           "integration:src/jobs/scheduled-sync.integration.test.ts",
-          "integration:src/metric-stream/activity-imu-scope.integration.test.ts",
-          "integration:src/metric-stream/clickhouse-sink.integration.test.ts",
-          "integration:src/processing/processing-event-store.integration.test.ts",
-          "integration:src/providers/apple-health/db-insertion.integration.test.ts",
-          "integration:src/providers/fatsecret/provider-sync.integration.test.ts",
-          "integration:src/providers/garmin/health.integration.test.ts",
-          "integration:src/providers/intervals-icu/provider.integration.test.ts",
+          "integration:src/processing/analytics-microbatch-bounds.integration.test.ts",
+          "integration:src/providers/cycling-analytics-sync.integration.test.ts",
+          "integration:src/providers/eight-a/provider.integration.test.ts",
+          "integration:src/providers/fitbit-sync.integration.test.ts",
           "integration:src/providers/komoot-sync.integration.test.ts",
-          "integration:src/providers/polar-sync.integration.test.ts",
-          "integration:src/providers/ride-with-gps-sync.integration.test.ts",
-          "integration:src/providers/strong-csv-sync.integration.test.ts",
+          "integration:src/providers/peloton-sync-ext.integration.test.ts",
           "integration:src/providers/suunto-sync.integration.test.ts",
-          "integration:src/providers/whoop-sync.integration.test.ts"
+          "integration:src/providers/thecrag-sync.integration.test.ts",
+          "integration:src/providers/whoop-sync.integration.test.ts",
+          "integration:src/providers/xert-sync.integration.test.ts",
+          "integration:src/providers/ziva/nutrition-writer.integration.test.ts",
+          "integration:src/providers/zwift-sync.integration.test.ts"
         ],
-        "estimated": [
-          "integration:packages/server/src/repositories/activity-image-members.integration.test.ts",
-          "integration:packages/server/src/repositories/daily-health-measurement.integration.test.ts",
-          "integration:packages/server/src/repositories/daily-health-sensor-overlay.integration.test.ts",
-          "integration:packages/server/src/repositories/insights-nutrition.integration.test.ts",
-          "integration:packages/server/src/routes/activity-fit.integration.test.ts",
-          "integration:packages/server/src/services/dashboard-overview.integration.test.ts",
-          "integration:src/analytics/activity-read-model-build.integration.test.ts",
-          "integration:src/db/activity-member-sensor-counts.integration.test.ts",
-          "integration:src/db/activity-recording-app-read-model.integration.test.ts",
-          "integration:src/db/activity-view-performance.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0137_activity_group_type.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0138_activity_sensor_replay_at.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0139_confirmed_recording_activity_id.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0141_inventory_provider_changes.integration.test.ts",
-          "integration:src/jobs/activity-imu-reconciliation.integration.test.ts",
-          "integration:src/metric-stream/transport-coordinates.integration.test.ts",
-          "integration:src/processing/processing-event-store-scoped.integration.test.ts"
-        ],
-        "baselineSha256": "d70078ba0c78d295e29fffbe28d472e231543597502ada1fe402a956def5be25",
+        "estimated": [],
+        "baselineSha256": "6ae3c11af35b5fdef73d810819762d78455759bcbb3070db033753b1bc355ec1",
         "cacheEnabled": true,
         "cacheExistedBefore": false,
         "bins": [
           {
-            "durationMs": 545646.8029890002,
-            "fileCount": 89
+            "durationMs": 516003.5848210002,
+            "fileCount": 90
           },
           {
-            "durationMs": 545645.964192,
+            "durationMs": 516005.24806699983,
             "fileCount": 91
           },
           {
-            "durationMs": 545644.5045880004,
-            "fileCount": 92
-          },
-          {
-            "durationMs": 545648.2867859999,
+            "durationMs": 516007.9048940001,
             "fileCount": 91
           },
           {
-            "durationMs": 545646.9735269994,
+            "durationMs": 515998.87597300025,
+            "fileCount": 91
+          },
+          {
+            "durationMs": 516005.45794000017,
             "fileCount": 92
           }
         ]
       },
       {
         "schemaVersion": 2,
-        "assignmentId": "9143ec8f-5670-4d80-9ebe-489e6150cce7",
-        "assignedAt": 1798090331710,
+        "assignmentId": "a8f14d79-3eb9-4414-8876-d0f810089b37",
+        "assignedAt": 1798146800704,
         "provenance": {
-          "sourceSha": "1aef2ca07b4e5c88c9f668a79711e35d286aed1c",
+          "sourceSha": "304ac4e643a81d527a0c955d559521e8a8d903e7",
           "repository": "Asherlc/dofek",
-          "runId": 51517474200,
+          "runId": 51666433751,
           "runAttempt": 1,
           "vitestVersion": "5.1.1",
           "source": "Vitest integration serial forks with coverage",
@@ -1548,151 +1531,133 @@
           "integration:src/zoho-desk.integration.test.ts"
         ],
         "selected": [
-          "integration:analytics/models/read_models/activity_sensor_key_verification.integration.test.ts",
+          "integration:analytics/models/read_models/activity_duplicate_matches.integration.test.ts",
+          "integration:analytics/models/read_models/activity_sensor_dirty_keys.integration.test.ts",
+          "integration:analytics/models/read_models/sensor_motion_sample.integration.test.ts",
           "integration:packages/server/src/auth/account-linking.integration.test.ts",
-          "integration:packages/server/src/auth/identity-credential-revocation.integration.test.ts",
-          "integration:packages/server/src/jobs/process-provider-data-deletion-job.integration.test.ts",
-          "integration:packages/server/src/mcp/oidc.integration.test.ts",
-          "integration:packages/server/src/mcp/running-race-forecast-tool.integration.test.ts",
-          "integration:packages/server/src/repositories/activity-canonical-lifecycle.integration.test.ts",
-          "integration:packages/server/src/repositories/activity-route-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/activity-sensor-provenance.integration.test.ts",
-          "integration:packages/server/src/repositories/body-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/climbing-forecast-observations.integration.test.ts",
-          "integration:packages/server/src/repositories/climbing-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/cycling-advanced-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/cycling-power-curve-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/cycling-progression-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/daily-metrics-recorded-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/daily-metrics-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/device-diagnostics-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/food-record-repository.integration.test.ts",
+          "integration:packages/server/src/auth/session.integration.test.ts",
+          "integration:packages/server/src/clinical-records/repository.integration.test.ts",
+          "integration:packages/server/src/companion/token-repository.integration.test.ts",
+          "integration:packages/server/src/mcp/relationship-analysis.integration.test.ts",
+          "integration:packages/server/src/repositories/billing-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/body-measurement-sample.integration.test.ts",
+          "integration:packages/server/src/repositories/clickhouse-activity-sensor-store-lifecycle.integration.test.ts",
+          "integration:packages/server/src/repositories/cycling-decoupling-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/cycling-power-profile-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/daily-health-measurement.integration.test.ts",
           "integration:packages/server/src/repositories/ghost-map-label-consent.integration.test.ts",
           "integration:packages/server/src/repositories/hang-ten-import.integration.test.ts",
+          "integration:packages/server/src/repositories/hangboarding-repository.integration.test.ts",
           "integration:packages/server/src/repositories/health-kit-running-steps-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/pmc-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/repeated-efforts-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/route-equivalence.integration.test.ts",
-          "integration:packages/server/src/repositories/training-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/webhook-subscription-repository.integration.test.ts",
-          "integration:packages/server/src/routers/activity-power-curve-read-model.integration.test.ts",
-          "integration:packages/server/src/routers/activity-sensor-rotation.integration.test.ts",
-          "integration:packages/server/src/routers/activity-title.integration.test.ts",
-          "integration:packages/server/src/routers/climbing.integration.test.ts",
-          "integration:packages/server/src/routers/health-kit-sync.integration.test.ts",
-          "integration:packages/server/src/routers/late-workout-sleep.integration.test.ts",
-          "integration:packages/server/src/routers/router-data.integration.test.ts",
-          "integration:packages/server/src/routers/sleep-heart-rate-sample-read-model.integration.test.ts",
-          "integration:packages/server/src/routes/activity-fit.integration.test.ts",
-          "integration:packages/server/src/routes/auth/data-provider-callback.integration.test.ts",
-          "integration:packages/server/src/services/food-record-service.integration.test.ts",
-          "integration:packages/web/src/lib/timeRange-policy.integration.test.ts",
-          "integration:scripts/analytics-publication.integration.test.ts",
-          "integration:scripts/seed/body-health.integration.test.ts",
-          "integration:src/account-erasure/clickhouse-erasure.integration.test.ts",
-          "integration:src/account-erasure/peerdb-staging-retention.integration.test.ts",
-          "integration:src/account-erasure/restore-reconciliation.integration.test.ts",
-          "integration:src/analytics-refresh-queue.integration.test.ts",
-          "integration:src/analytics/ghost-session-history-runner.integration.test.ts",
-          "integration:src/db/activity-device-observations.integration.test.ts",
-          "integration:src/db/activity-effort-identity-read-model.integration.test.ts",
-          "integration:src/db/activity-ghost-location-sample.integration.test.ts",
-          "integration:src/db/activity-sensor-summary-power-sample-rate.integration.test.ts",
-          "integration:src/db/activity-sensor-summary-watermark.integration.test.ts",
-          "integration:src/db/activity-view-performance.integration.test.ts",
-          "integration:src/db/activity-vo2max-stable-groups.integration.test.ts",
-          "integration:src/db/apple-health-workout-revisions.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0055_provider_connection_catalog.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0068_provider_metric_stream_daily_counts.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0072_canonical_clinical_records.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0113_activity_fit_recovery_error.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0132_activity_measured_workout_view.integration.test.ts",
-          "integration:src/db/clickhouse-raw-tables.integration.test.ts",
-          "integration:src/db/climbing-context-migration.integration.test.ts",
-          "integration:src/db/climbing-log-model.integration.test.ts",
-          "integration:src/db/climbing-log-snapshot.integration.test.ts",
-          "integration:src/db/climbing-migration-order.integration.test.ts",
-          "integration:src/db/climbing-route-method.integration.test.ts",
-          "integration:src/db/daily-metrics-schema.integration.test.ts",
-          "integration:src/db/daily-metrics-view-catalog-parents.integration.test.ts",
-          "integration:src/db/daily-sleep-read-model.integration.test.ts",
-          "integration:src/db/mountain-project-tick-migration.integration.test.ts",
-          "integration:src/db/peerdb/mirror-schema-validator.integration.test.ts",
-          "integration:src/db/provider-issue-notification.integration.test.ts",
-          "integration:src/db/sync-log.integration.test.ts",
-          "integration:src/jobs/activity-imu-reconciliation.integration.test.ts",
-          "integration:src/jobs/activity-recompute-queue.integration.test.ts",
-          "integration:src/jobs/portable-sync-slot.integration.test.ts",
-          "integration:src/jobs/process-activity-image-backfill-job.integration.test.ts",
-          "integration:src/metric-stream/redpanda-consumer.integration.test.ts",
-          "integration:src/metric-stream/redpanda-quarantine.integration.test.ts",
-          "integration:src/processing/processing-reconciler.integration.test.ts",
-          "integration:src/provider-artifact-storage.integration.test.ts",
-          "integration:src/providers/amazfit-zepp-sync.integration.test.ts",
-          "integration:src/providers/apple-health/import.integration.test.ts",
-          "integration:src/providers/boardsesh.integration.test.ts",
-          "integration:src/providers/eight-sleep-sync.integration.test.ts",
-          "integration:src/providers/kaya/import.integration.test.ts",
-          "integration:src/providers/moonboard/provider.integration.test.ts",
-          "integration:src/providers/mountain-project-sync.integration.test.ts",
-          "integration:src/providers/openbeta-sync.integration.test.ts",
-          "integration:src/providers/peloton-sync-ext.integration.test.ts",
-          "integration:src/providers/wger-sync.integration.test.ts",
-          "integration:src/zoho-desk.integration.test.ts"
-        ],
-        "estimated": [
-          "integration:packages/server/src/repositories/activity-image-members.integration.test.ts",
-          "integration:packages/server/src/repositories/daily-health-measurement.integration.test.ts",
-          "integration:packages/server/src/repositories/daily-health-sensor-overlay.integration.test.ts",
+          "integration:packages/server/src/repositories/hiking-repository.integration.test.ts",
           "integration:packages/server/src/repositories/insights-nutrition.integration.test.ts",
-          "integration:packages/server/src/routes/activity-fit.integration.test.ts",
-          "integration:packages/server/src/services/dashboard-overview.integration.test.ts",
+          "integration:packages/server/src/repositories/kaya-sync.integration.test.ts",
+          "integration:packages/server/src/repositories/nutrition-source-key.integration.test.ts",
+          "integration:packages/server/src/repositories/repeated-efforts-repository.integration.test.ts",
+          "integration:packages/server/src/routers/activity-sensor-summary-read-model.integration.test.ts",
+          "integration:packages/server/src/routers/late-workout-sleep.integration.test.ts",
+          "integration:packages/server/src/routes/ingest-zos-health.integration.test.ts",
+          "integration:packages/server/src/services/daily-recovery-read-model.integration.test.ts",
+          "integration:packages/web/src/lib/timeRange-policy.integration.test.ts",
+          "integration:scripts/backfill-hang-ten-workouts.integration.test.ts",
+          "integration:scripts/seed/verification.integration.test.ts",
+          "integration:src/account-erasure/clickhouse-erasure.integration.test.ts",
+          "integration:src/account-erasure/identifier-store.integration.test.ts",
+          "integration:src/account-erasure/processor-retention.integration.test.ts",
+          "integration:src/account-erasure/remote-snapshot-rotation.integration.test.ts",
+          "integration:src/account-erasure/restore-reconciliation.integration.test.ts",
+          "integration:src/activity-images/storage.integration.test.ts",
+          "integration:src/analytics-refresh-queue.integration.test.ts",
           "integration:src/analytics/activity-read-model-build.integration.test.ts",
-          "integration:src/db/activity-member-sensor-counts.integration.test.ts",
+          "integration:src/analytics/analytics-query-owner.integration.test.ts",
+          "integration:src/db/activity-field-priority-dbt.integration.test.ts",
+          "integration:src/db/activity-field-priority.integration.test.ts",
+          "integration:src/db/activity-ghost-location-sample.integration.test.ts",
+          "integration:src/db/activity-ghost-scalar-sample.integration.test.ts",
+          "integration:src/db/activity-origin-read-model.integration.test.ts",
+          "integration:src/db/activity-origin.integration.test.ts",
+          "integration:src/db/activity-power-curve-read-model.integration.test.ts",
           "integration:src/db/activity-recording-app-read-model.integration.test.ts",
-          "integration:src/db/activity-view-performance.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0137_activity_group_type.integration.test.ts",
+          "integration:src/db/activity-sensor-consumers.integration.test.ts",
+          "integration:src/db/activity-summary-power-serving.integration.test.ts",
+          "integration:src/db/clickhouse-deduped-sensor.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0076_activity_sensor_provenance.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0083_activity_location_source_refresh.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0086_activity_location_member_change.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0115_restore_user_profile_ftp_mirror_column.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0119_heart_rate_changed_at.integration.test.ts",
           "integration:src/db/clickhouse-migrations/0138_activity_sensor_replay_at.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0139_confirmed_recording_activity_id.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0141_inventory_provider_changes.integration.test.ts",
-          "integration:src/jobs/activity-imu-reconciliation.integration.test.ts",
-          "integration:src/metric-stream/transport-coordinates.integration.test.ts",
-          "integration:src/processing/processing-event-store-scoped.integration.test.ts"
+          "integration:src/db/clickhouse-raw-tables.integration.test.ts",
+          "integration:src/db/climbing-catalogue-seed.integration.test.ts",
+          "integration:src/db/climbing-context-migration.integration.test.ts",
+          "integration:src/db/climbing-log-activity.integration.test.ts",
+          "integration:src/db/climbing-log-model.integration.test.ts",
+          "integration:src/db/cycling-power-schema.integration.test.ts",
+          "integration:src/db/daily-body-measurement-read-model.integration.test.ts",
+          "integration:src/db/daily-metrics-schema.integration.test.ts",
+          "integration:src/db/hang-ten-activity-priority.integration.test.ts",
+          "integration:src/db/metric-stream-replica-identity.integration.test.ts",
+          "integration:src/db/processing-alert-dismissals.integration.test.ts",
+          "integration:src/db/seed-dev-db.integration.test.ts",
+          "integration:src/db/sensor-coverage-source-day.integration.test.ts",
+          "integration:src/db/tokens.integration.test.ts",
+          "integration:src/db/tracking-mcp-scope-migration.integration.test.ts",
+          "integration:src/db/unattached-climbing-log-entry.integration.test.ts",
+          "integration:src/db/zepp-activity-priority.integration.test.ts",
+          "integration:src/jobs/portable-sync-queues.integration.test.ts",
+          "integration:src/jobs/process-account-erasure-request.integration.test.ts",
+          "integration:src/jobs/process-ghost-route-labels-job.integration.test.ts",
+          "integration:src/jobs/provider-rate-limit-cooldown.integration.test.ts",
+          "integration:src/lib/climbing-board-account.integration.test.ts",
+          "integration:src/processing/processing-event-store.integration.test.ts",
+          "integration:src/providers/apple-health/import.integration.test.ts",
+          "integration:src/providers/concept2-sync.integration.test.ts",
+          "integration:src/providers/coros-sync.integration.test.ts",
+          "integration:src/providers/garmin/activities.integration.test.ts",
+          "integration:src/providers/garmin/health.integration.test.ts",
+          "integration:src/providers/intervals-icu/provider.integration.test.ts",
+          "integration:src/providers/intervals-icu/wellness.integration.test.ts",
+          "integration:src/providers/moonboard/provider.integration.test.ts",
+          "integration:src/providers/openbeta-sync.integration.test.ts",
+          "integration:src/providers/strava-sync.integration.test.ts",
+          "integration:src/providers/wahoo-sync.integration.test.ts",
+          "integration:src/providers/withings-sync.integration.test.ts"
         ],
-        "baselineSha256": "d70078ba0c78d295e29fffbe28d472e231543597502ada1fe402a956def5be25",
+        "estimated": [],
+        "baselineSha256": "6ae3c11af35b5fdef73d810819762d78455759bcbb3070db033753b1bc355ec1",
         "cacheEnabled": true,
         "cacheExistedBefore": false,
         "bins": [
           {
-            "durationMs": 545646.8029890002,
-            "fileCount": 89
+            "durationMs": 516003.5848210002,
+            "fileCount": 90
           },
           {
-            "durationMs": 545645.964192,
+            "durationMs": 516005.24806699983,
             "fileCount": 91
           },
           {
-            "durationMs": 545644.5045880004,
-            "fileCount": 92
-          },
-          {
-            "durationMs": 545648.2867859999,
+            "durationMs": 516007.9048940001,
             "fileCount": 91
           },
           {
-            "durationMs": 545646.9735269994,
+            "durationMs": 515998.87597300025,
+            "fileCount": 91
+          },
+          {
+            "durationMs": 516005.45794000017,
             "fileCount": 92
           }
         ]
       },
       {
         "schemaVersion": 2,
-        "assignmentId": "ae89afc9-9381-4e7c-9d58-a7aeb2e014a7",
-        "assignedAt": 1798090333715,
+        "assignmentId": "1c59895a-de55-4fcc-8d8f-3611a3ab51ab",
+        "assignedAt": 1798146900411,
         "provenance": {
-          "sourceSha": "1aef2ca07b4e5c88c9f668a79711e35d286aed1c",
+          "sourceSha": "304ac4e643a81d527a0c955d559521e8a8d903e7",
           "repository": "Asherlc/dofek",
-          "runId": 51517474200,
+          "runId": 51666433751,
           "runAttempt": 1,
           "vitestVersion": "5.1.1",
           "source": "Vitest integration serial forks with coverage",
@@ -2158,152 +2123,133 @@
           "integration:src/zoho-desk.integration.test.ts"
         ],
         "selected": [
-          "integration:analytics/models/read_models/activity_aerobic_efficiency.integration.test.ts",
           "integration:analytics/models/read_models/activity_duplicate_groups.integration.test.ts",
-          "integration:analytics/models/read_models/activity_heart_rate_distribution.integration.test.ts",
-          "integration:analytics/models/read_models/activity_sensor_processing_coverage-tooling.integration.test.ts",
-          "integration:analytics/models/read_models/activity_step_cadence_rows.integration.test.ts",
+          "integration:analytics/models/read_models/activity_source_records.integration.test.ts",
           "integration:packages/server/src/auth/password-credential.integration.test.ts",
-          "integration:packages/server/src/mcp/sdk-write-rediscovery.integration.test.ts",
-          "integration:packages/server/src/repositories/activity-hardware-labels.integration.test.ts",
+          "integration:packages/server/src/mcp/day-nutrition-output.integration.test.ts",
+          "integration:packages/server/src/mcp/token-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/activity-images-repository.integration.test.ts",
           "integration:packages/server/src/repositories/activity-local-date.integration.test.ts",
+          "integration:packages/server/src/repositories/activity-map-state.integration.test.ts",
           "integration:packages/server/src/repositories/activity-visibility-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/billing-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/cycling-decoupling-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/cycling-power-profile-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/analytical-training-load-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/anomaly-detection-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/climbing-activity-log-entry-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/climbing-demonstrated-grade-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/cycling-power-curve-repository.integration.test.ts",
           "integration:packages/server/src/repositories/daily-health-sensor-overlay.integration.test.ts",
-          "integration:packages/server/src/repositories/hiking-route-projection.integration.test.ts",
-          "integration:packages/server/src/repositories/kaya-sync.integration.test.ts",
-          "integration:packages/server/src/repositories/nutrition-analytics-source-breakdown.integration.test.ts",
+          "integration:packages/server/src/repositories/developer-client-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/efficiency-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/food-record-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/insights-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/nutrition-canonical.integration.test.ts",
           "integration:packages/server/src/repositories/planned-workout-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/provider-detail-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/sleep-change-findings.integration.test.ts",
-          "integration:packages/server/src/routers/activity-dedup.integration.test.ts",
+          "integration:packages/server/src/repositories/sleep-episode-onset.integration.test.ts",
+          "integration:packages/server/src/repositories/sleep-episode-range.integration.test.ts",
+          "integration:packages/server/src/repositories/strength-progression-repository.integration.test.ts",
           "integration:packages/server/src/routers/activity-power-curve-test-helpers.integration.test.ts",
-          "integration:packages/server/src/routers/climbing-project-history.integration.test.ts",
-          "integration:packages/server/src/routers/intervals.integration.test.ts",
-          "integration:packages/server/src/routers/mobile-dashboard.integration.test.ts",
-          "integration:packages/server/src/routers/provider-detail.integration.test.ts",
+          "integration:packages/server/src/routers/activity-sensor-rotation.integration.test.ts",
+          "integration:packages/server/src/routers/activity-title.integration.test.ts",
+          "integration:packages/server/src/routers/clickhouse-integration-test-read-models-b.integration.test.ts",
+          "integration:packages/server/src/routers/daily-metrics-sleep-duration.integration.test.ts",
+          "integration:packages/server/src/routers/router-data.integration.test.ts",
           "integration:packages/server/src/routers/router-sql.integration.test.ts",
+          "integration:packages/server/src/routers/sleep-heart-rate-window-read-model.integration.test.ts",
           "integration:packages/server/src/routers/support.integration.test.ts",
-          "integration:packages/server/src/services/daily-recovery-read-model.integration.test.ts",
+          "integration:packages/server/src/routers/sync-request-job.integration.test.ts",
+          "integration:packages/server/src/routers/trends-data.integration.test.ts",
+          "integration:packages/server/src/services/dashboard-overview.integration.test.ts",
+          "integration:packages/server/src/services/food-record-service.integration.test.ts",
+          "integration:scripts/analytics-publication.integration.test.ts",
           "integration:scripts/backfill-provider-connections.integration.test.ts",
-          "integration:scripts/seed/core.integration.test.ts",
-          "integration:src/account-erasure/identifier-store.integration.test.ts",
-          "integration:src/account-erasure/peerdb-mirrored-rows.integration.test.ts",
-          "integration:src/account-erasure/postgres-erasure.integration.test.ts",
-          "integration:src/account-erasure/processor-erasure.integration.test.ts",
-          "integration:src/account-erasure/redis-erasure.integration.test.ts",
-          "integration:src/account-erasure/remote-revocation.integration.test.ts",
-          "integration:src/account-erasure/remote-snapshot.integration.test.ts",
-          "integration:src/analytics/ghost-session-history-publication.integration.test.ts",
-          "integration:src/analytics/ghost-sessions-projector.integration.test.ts",
-          "integration:src/db/activity-field-priority.integration.test.ts",
-          "integration:src/db/activity-ghost-scalar-sample.integration.test.ts",
-          "integration:src/db/activity-member-sensor-counts.integration.test.ts",
-          "integration:src/db/activity-origin-read-model.integration.test.ts",
-          "integration:src/db/activity-origin.integration.test.ts",
+          "integration:scripts/seed-openai-reviewer-demo.integration.test.ts",
+          "integration:src/account-erasure/archive-erasure.integration.test.ts",
+          "integration:src/account-erasure/clickhouse-erasure-coverage.integration.test.ts",
+          "integration:src/account-erasure/peerdb-staging-retention.integration.test.ts",
+          "integration:src/account-erasure/redpanda-drain.integration.test.ts",
+          "integration:src/analytics/cycling-power-projector.integration.test.ts",
+          "integration:src/analytics/ghost-session-history-runner.integration.test.ts",
+          "integration:src/db/account-erasure-processing.integration.test.ts",
+          "integration:src/db/activity-field-priority-read-model.integration.test.ts",
+          "integration:src/db/activity-ghost-track.integration.test.ts",
+          "integration:src/db/activity-group-reconciliation.integration.test.ts",
+          "integration:src/db/activity-location-bounded-microbatch.integration.test.ts",
           "integration:src/db/activity-refresh-scope.integration.test.ts",
-          "integration:src/db/activity-summary-canonical-ids.integration.test.ts",
-          "integration:src/db/activity-type-classification.integration.test.ts",
-          "integration:src/db/canonical-activity-types-migration.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0059_provider_change_state.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0074_metric_stream_external_id_projection.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0084_activity_location_source_refresh_default.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0089_activity_lifecycle_nullable.integration.test.ts",
+          "integration:src/db/activity-sensor-sample-read-model.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0071_repair_canonical_activity_type_reads.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0072_canonical_clinical_records.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0073_activity_sensor_summary_source_version.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0093_refresh_daily_metrics_view.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0095_food_entry_source_account_key.integration.test.ts",
           "integration:src/db/clickhouse-migrations/0099_activity_sensor_day_versions.integration.test.ts",
           "integration:src/db/clickhouse-migrations/0104_activity_origin.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0106_activity_primary_type.integration.test.ts",
           "integration:src/db/clickhouse-migrations/0108_computed_cycling_power.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0119_heart_rate_changed_at.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0139_confirmed_recording_activity_id.integration.test.ts",
-          "integration:src/db/climbing-log-activity-view.integration.test.ts",
           "integration:src/db/climbing-log-model-conversion.integration.test.ts",
-          "integration:src/db/climbing-route-method-migration.integration.test.ts",
-          "integration:src/db/climbing-traits.integration.test.ts",
+          "integration:src/db/climbing-log-snapshot.integration.test.ts",
           "integration:src/db/clinical-record-migration.integration.test.ts",
-          "integration:src/db/cycling-power-schema.integration.test.ts",
+          "integration:src/db/cycling-durability-effort.integration.test.ts",
+          "integration:src/db/daily-cycling.integration.test.ts",
+          "integration:src/db/daily-metrics-view-catalog-parents.integration.test.ts",
           "integration:src/db/data-export.integration.test.ts",
-          "integration:src/db/deduped-sensor-read-model.integration.test.ts",
-          "integration:src/db/hang-ten-activity-priority.integration.test.ts",
-          "integration:src/db/metric-stream-replica-identity.integration.test.ts",
-          "integration:src/db/provider-data-deletion.integration.test.ts",
-          "integration:src/db/sensor-coverage-source-day.integration.test.ts",
-          "integration:src/email.integration.test.ts",
-          "integration:src/jobs/bullmq-stall.integration.test.ts",
-          "integration:src/jobs/process-account-erasure-request.integration.test.ts",
-          "integration:src/jobs/process-garmin-dump-import-job.integration.test.ts",
-          "integration:src/jobs/process-ghost-route-labels-job.integration.test.ts",
-          "integration:src/lib/cache.integration.test.ts",
-          "integration:src/lib/provider-adaptive-rate-limit.integration.test.ts",
-          "integration:src/metric-stream/activity-motion-delivery.integration.test.ts",
-          "integration:src/metric-stream/clickhouse-sink-identity.integration.test.ts",
-          "integration:src/providers/coros-sync.integration.test.ts",
-          "integration:src/providers/cronometer-csv-sync.integration.test.ts",
-          "integration:src/providers/cycling-analytics-sync.integration.test.ts",
-          "integration:src/providers/decathlon-sync.integration.test.ts",
-          "integration:src/providers/eight-a/provider.integration.test.ts",
-          "integration:src/providers/intervals-icu/wellness.integration.test.ts",
-          "integration:src/providers/kaya-sync.integration.test.ts",
-          "integration:src/providers/peloton-sync.integration.test.ts",
-          "integration:src/providers/ultrahuman-sync.integration.test.ts",
-          "integration:src/providers/xert-sync.integration.test.ts",
-          "integration:src/providers/ziva/nutrition-writer.integration.test.ts",
-          "integration:src/providers/ziva/provider-sync.integration.test.ts"
-        ],
-        "estimated": [
-          "integration:packages/server/src/repositories/activity-image-members.integration.test.ts",
-          "integration:packages/server/src/repositories/daily-health-measurement.integration.test.ts",
-          "integration:packages/server/src/repositories/daily-health-sensor-overlay.integration.test.ts",
-          "integration:packages/server/src/repositories/insights-nutrition.integration.test.ts",
-          "integration:packages/server/src/routes/activity-fit.integration.test.ts",
-          "integration:packages/server/src/services/dashboard-overview.integration.test.ts",
-          "integration:src/analytics/activity-read-model-build.integration.test.ts",
-          "integration:src/db/activity-member-sensor-counts.integration.test.ts",
-          "integration:src/db/activity-recording-app-read-model.integration.test.ts",
-          "integration:src/db/activity-view-performance.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0137_activity_group_type.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0138_activity_sensor_replay_at.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0139_confirmed_recording_activity_id.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0141_inventory_provider_changes.integration.test.ts",
+          "integration:src/db/deduped-activities-read-model.integration.test.ts",
+          "integration:src/db/food-record-modifications.integration.test.ts",
+          "integration:src/db/hangboard-activity-type-migration.integration.test.ts",
+          "integration:src/db/heart-rate-tss-parameter-cleanup.integration.test.ts",
+          "integration:src/db/planned-workout-repository.integration.test.ts",
+          "integration:src/db/provider-issue-notification.integration.test.ts",
+          "integration:src/db/provider-operation-fence.integration.test.ts",
+          "integration:src/db/record-modifications.integration.test.ts",
           "integration:src/jobs/activity-imu-reconciliation.integration.test.ts",
-          "integration:src/metric-stream/transport-coordinates.integration.test.ts",
-          "integration:src/processing/processing-event-store-scoped.integration.test.ts"
+          "integration:src/jobs/activity-recompute-queue.integration.test.ts",
+          "integration:src/jobs/provider-artifact-erasure.integration.test.ts",
+          "integration:src/lib/cache.integration.test.ts",
+          "integration:src/metric-stream/activity-motion-delivery.integration.test.ts",
+          "integration:src/metric-stream/redpanda-consumer.integration.test.ts",
+          "integration:src/processing/analytics-processing.integration.test.ts",
+          "integration:src/provider-artifact-storage.integration.test.ts",
+          "integration:src/providers/boardsesh.integration.test.ts",
+          "integration:src/providers/cronometer-csv-sync.integration.test.ts",
+          "integration:src/providers/eight-sleep-sync.integration.test.ts",
+          "integration:src/providers/kaya-sync.integration.test.ts",
+          "integration:src/providers/mountain-project-sync.integration.test.ts",
+          "integration:src/providers/runalyze-sync.integration.test.ts",
+          "integration:src/providers/trailforks/provider-sync.integration.test.ts"
         ],
-        "baselineSha256": "d70078ba0c78d295e29fffbe28d472e231543597502ada1fe402a956def5be25",
+        "estimated": [],
+        "baselineSha256": "6ae3c11af35b5fdef73d810819762d78455759bcbb3070db033753b1bc355ec1",
         "cacheEnabled": true,
         "cacheExistedBefore": false,
         "bins": [
           {
-            "durationMs": 545646.8029890002,
-            "fileCount": 89
+            "durationMs": 516003.5848210002,
+            "fileCount": 90
           },
           {
-            "durationMs": 545645.964192,
+            "durationMs": 516005.24806699983,
             "fileCount": 91
           },
           {
-            "durationMs": 545644.5045880004,
-            "fileCount": 92
-          },
-          {
-            "durationMs": 545648.2867859999,
+            "durationMs": 516007.9048940001,
             "fileCount": 91
           },
           {
-            "durationMs": 545646.9735269994,
+            "durationMs": 515998.87597300025,
+            "fileCount": 91
+          },
+          {
+            "durationMs": 516005.45794000017,
             "fileCount": 92
           }
         ]
       },
       {
         "schemaVersion": 2,
-        "assignmentId": "d95c6d14-0d58-484c-a23a-950a851c94d1",
-        "assignedAt": 1798090303104,
+        "assignmentId": "39a41b59-f65b-4d79-8cf7-7ee36f69ff14",
+        "assignedAt": 1798146858533,
         "provenance": {
-          "sourceSha": "1aef2ca07b4e5c88c9f668a79711e35d286aed1c",
+          "sourceSha": "304ac4e643a81d527a0c955d559521e8a8d903e7",
           "repository": "Asherlc/dofek",
-          "runId": 51517474200,
+          "runId": 51666433751,
           "runAttempt": 1,
           "vitestVersion": "5.1.1",
           "source": "Vitest integration serial forks with coverage",
@@ -2769,151 +2715,133 @@
           "integration:src/zoho-desk.integration.test.ts"
         ],
         "selected": [
-          "integration:analytics/models/read_models/activity_duplicate_matches.integration.test.ts",
-          "integration:analytics/models/read_models/activity_sensor_dirty_keys.integration.test.ts",
-          "integration:analytics/models/read_models/activity_sensor_processing_coverage.integration.test.ts",
-          "integration:analytics/models/read_models/activity_source_records.integration.test.ts",
-          "integration:packages/server/src/auth/providers.integration.test.ts",
-          "integration:packages/server/src/export.integration.test.ts",
+          "integration:analytics/models/read_models/activity_pace_curve.integration.test.ts",
+          "integration:analytics/models/read_models/activity_sensor_processing_coverage-tooling.integration.test.ts",
+          "integration:packages/server/src/jobs/process-provider-data-deletion-job.integration.test.ts",
+          "integration:packages/server/src/mcp/oidc.integration.test.ts",
           "integration:packages/server/src/repositories/activities-calendar-repository.integration.test.ts",
           "integration:packages/server/src/repositories/activity-hardware-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/activity-map-state.integration.test.ts",
-          "integration:packages/server/src/repositories/activity-metric-sources-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/activity-image-members.integration.test.ts",
           "integration:packages/server/src/repositories/activity-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/activity-sensor-rotation-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/activity-route-repository.integration.test.ts",
           "integration:packages/server/src/repositories/body-measurement-read-model.integration.test.ts",
-          "integration:packages/server/src/repositories/clickhouse-sleep-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/climbing-area-group.integration.test.ts",
-          "integration:packages/server/src/repositories/climbing-images-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/climbing-forecast-observations.integration.test.ts",
+          "integration:packages/server/src/repositories/climbing-strengths-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/climbing-volume-repository.integration.test.ts",
           "integration:packages/server/src/repositories/cycling-analytics-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/cycling-training-metrics-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/daily-health-measurement.integration.test.ts",
-          "integration:packages/server/src/repositories/daily-health-sensor.integration.test.ts",
-          "integration:packages/server/src/repositories/developer-client-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/cycling-ftp-suggestions-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/cycling-performance-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/cycling-progression-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/daily-metrics-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/device-diagnostics-repository.integration.test.ts",
           "integration:packages/server/src/repositories/finger-loading-progression-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/nutrition-source-key.integration.test.ts",
-          "integration:packages/server/src/repositories/provider-climbing-log-records.integration.test.ts",
-          "integration:packages/server/src/repositories/provider-metric-stream-daily.integration.test.ts",
-          "integration:packages/server/src/repositories/push-provider-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/sleep-episode-onset.integration.test.ts",
-          "integration:packages/server/src/repositories/training-load-repository.integration.test.ts",
-          "integration:packages/server/src/routers/account-erasure.integration.test.ts",
-          "integration:packages/server/src/routers/activity-sensor-summary-read-model.integration.test.ts",
-          "integration:packages/server/src/routers/clickhouse-integration-test-read-models-b.integration.test.ts",
-          "integration:packages/server/src/routers/cycling-activity-read-model.integration.test.ts",
+          "integration:packages/server/src/repositories/performance-comparison-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/processing-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/processing-sync-recovery.integration.test.ts",
+          "integration:packages/server/src/repositories/provider-detail-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/recovery-activity-exposure-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/running-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/sleep-change-findings.integration.test.ts",
+          "integration:packages/server/src/repositories/strength-exercise-order-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/sync-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/whoop-sensor-repository.integration.test.ts",
+          "integration:packages/server/src/routers/activity-power-curve-read-model.integration.test.ts",
+          "integration:packages/server/src/routers/activity.integration.test.ts",
+          "integration:packages/server/src/routers/credential-reconnect.integration.test.ts",
           "integration:packages/server/src/routers/cycling-advanced-vertical-ascent.integration.test.ts",
-          "integration:packages/server/src/routers/ghost-sessions.integration.test.ts",
-          "integration:packages/server/src/routers/health-kit-sync-processors.integration.test.ts",
-          "integration:packages/server/src/routers/sleep.integration.test.ts",
+          "integration:packages/server/src/routers/daily-metrics.integration.test.ts",
+          "integration:packages/server/src/routers/health-kit-sync.integration.test.ts",
+          "integration:packages/server/src/routers/provider-detail.integration.test.ts",
+          "integration:packages/server/src/routers/router-logic.integration.test.ts",
           "integration:packages/server/src/routers/sport-settings.integration.test.ts",
           "integration:packages/server/src/routers/whoop-auth.integration.test.ts",
-          "integration:packages/server/src/routes/external-write-api.integration.test.ts",
-          "integration:scripts/seed-openai-reviewer-demo.integration.test.ts",
-          "integration:scripts/seed/verification.integration.test.ts",
-          "integration:src/account-erasure/archive-erasure.integration.test.ts",
-          "integration:src/account-erasure/processor-retention.integration.test.ts",
-          "integration:src/analytics/activity-read-model-build.integration.test.ts",
-          "integration:src/analytics/analytics-query-owner.integration.test.ts",
+          "integration:scripts/backfill-exercise-provenance.integration.test.ts",
+          "integration:scripts/seed/core.integration.test.ts",
+          "integration:src/account-erasure/remote-revocation.integration.test.ts",
+          "integration:src/analytics/ghost-session-history-publication.integration.test.ts",
           "integration:src/db/account-erasure.integration.test.ts",
-          "integration:src/db/activity-field-priority-dbt.integration.test.ts",
-          "integration:src/db/activity-field-priority-read-model.integration.test.ts",
-          "integration:src/db/activity-ghost-track.integration.test.ts",
-          "integration:src/db/activity-location-bounded-microbatch.integration.test.ts",
-          "integration:src/db/activity-overlap-plan.integration.test.ts",
-          "integration:src/db/activity-payload-dbt-microbatch.integration.test.ts",
-          "integration:src/db/activity-sensor-sample-read-model.integration.test.ts",
-          "integration:src/db/activity-sensor-summary-active-members.integration.test.ts",
-          "integration:src/db/activity-summary-power-serving.integration.test.ts",
-          "integration:src/db/clickhouse-cdc-health.integration.test.ts",
-          "integration:src/db/clickhouse-deduped-sensor.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0079_stable_activity_group_id.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0081_stable_activity_read_views.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0083_activity_location_source_refresh.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0093_refresh_daily_metrics_view.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0098_heart_rate_source_access.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0114_normalized_power_projection.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0138_activity_sensor_replay_at.integration.test.ts",
-          "integration:src/db/climbing-attempt-result.integration.test.ts",
-          "integration:src/db/climbing-log-activity.integration.test.ts",
-          "integration:src/db/climbing-log-area-sync.integration.test.ts",
-          "integration:src/db/cycling-durability-effort.integration.test.ts",
-          "integration:src/db/file-upload.integration.test.ts",
-          "integration:src/db/food-record-modifications.integration.test.ts",
-          "integration:src/db/heart-rate-tss-parameter-cleanup.integration.test.ts",
-          "integration:src/db/planned-workout-repository.integration.test.ts",
-          "integration:src/db/record-modifications.integration.test.ts",
-          "integration:src/db/seed-dev-db.integration.test.ts",
-          "integration:src/db/sleep-quality-backfill.integration.test.ts",
-          "integration:src/db/tagged-query-client.integration.test.ts",
-          "integration:src/db/unattached-climbing-log-entry.integration.test.ts",
-          "integration:src/export.integration.test.ts",
-          "integration:src/jobs/portable-sync-queues.integration.test.ts",
-          "integration:src/jobs/process-fit-file-import-job.integration.test.ts",
-          "integration:src/jobs/provider-artifact-erasure.integration.test.ts",
-          "integration:src/lib/climbing-board-account.integration.test.ts",
-          "integration:src/metric-stream/clickhouse-sink-publication.integration.test.ts",
-          "integration:src/processing/analytics-processing.integration.test.ts",
-          "integration:src/processing/processing-event-store-scoped.integration.test.ts",
-          "integration:src/providers/bodyspec-sync.integration.test.ts",
-          "integration:src/providers/crimpd/provider.integration.test.ts",
-          "integration:src/providers/oura-sync.integration.test.ts",
-          "integration:src/providers/runalyze-sync.integration.test.ts",
-          "integration:src/providers/trailforks/provider-sync.integration.test.ts",
-          "integration:src/providers/trainerroad-sync.integration.test.ts"
-        ],
-        "estimated": [
-          "integration:packages/server/src/repositories/activity-image-members.integration.test.ts",
-          "integration:packages/server/src/repositories/daily-health-measurement.integration.test.ts",
-          "integration:packages/server/src/repositories/daily-health-sensor-overlay.integration.test.ts",
-          "integration:packages/server/src/repositories/insights-nutrition.integration.test.ts",
-          "integration:packages/server/src/routes/activity-fit.integration.test.ts",
-          "integration:packages/server/src/services/dashboard-overview.integration.test.ts",
-          "integration:src/analytics/activity-read-model-build.integration.test.ts",
+          "integration:src/db/activity-data-integrity-cadence-scope.integration.test.ts",
+          "integration:src/db/activity-data-integrity-dbt.integration.test.ts",
           "integration:src/db/activity-member-sensor-counts.integration.test.ts",
-          "integration:src/db/activity-recording-app-read-model.integration.test.ts",
+          "integration:src/db/activity-payload-dbt-microbatch.integration.test.ts",
+          "integration:src/db/activity-route-identity-read-model.integration.test.ts",
+          "integration:src/db/activity-sensor-summary-watermark.integration.test.ts",
+          "integration:src/db/activity-summary-canonical-ids.integration.test.ts",
           "integration:src/db/activity-view-performance.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0137_activity_group_type.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0138_activity_sensor_replay_at.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0139_confirmed_recording_activity_id.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0141_inventory_provider_changes.integration.test.ts",
-          "integration:src/jobs/activity-imu-reconciliation.integration.test.ts",
+          "integration:src/db/canonical-activity-types-migration.integration.test.ts",
+          "integration:src/db/clickhouse-daily-metrics-catalog-parents.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0061_provider_current_state_projection.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0077_activity_power_curve_evidence.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0079_stable_activity_group_id.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0087_complete_peerdb_raw_schema.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0101_activity_end_time_nullability.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0106_activity_primary_type.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0113_activity_fit_recovery_error.integration.test.ts",
+          "integration:src/db/climbing-migration-order.integration.test.ts",
+          "integration:src/db/climbing-route-method.integration.test.ts",
+          "integration:src/db/climbing-traits.integration.test.ts",
+          "integration:src/db/daily-sleep-read-model.integration.test.ts",
+          "integration:src/db/effort-equivalence-groups.integration.test.ts",
+          "integration:src/db/metric-stream-location-point-migration.integration.test.ts",
+          "integration:src/db/mountain-project-tick-migration.integration.test.ts",
+          "integration:src/db/provider-activity-absence.integration.test.ts",
+          "integration:src/db/record-local-time-context.integration.test.ts",
+          "integration:src/db/stable-activity-groups-migration.integration.test.ts",
+          "integration:src/jobs/bullmq-stall.integration.test.ts",
+          "integration:src/jobs/process-activity-delete-analytics-job.integration.test.ts",
+          "integration:src/jobs/process-fit-file-import-job.integration.test.ts",
+          "integration:src/jobs/queue-resource-cleanup.integration.test.ts",
+          "integration:src/metric-stream/activity-imu-scope.integration.test.ts",
+          "integration:src/metric-stream/clickhouse-sink-identity.integration.test.ts",
+          "integration:src/metric-stream/clickhouse-sink.integration.test.ts",
           "integration:src/metric-stream/transport-coordinates.integration.test.ts",
-          "integration:src/processing/processing-event-store-scoped.integration.test.ts"
+          "integration:src/processing/processing-event-store-scoped.integration.test.ts",
+          "integration:src/providers/amazfit-zepp-sync.integration.test.ts",
+          "integration:src/providers/bodyspec-sync.integration.test.ts",
+          "integration:src/providers/garmin/authorization.integration.test.ts",
+          "integration:src/providers/mapmyfitness-sync.integration.test.ts",
+          "integration:src/providers/polar-sync.integration.test.ts",
+          "integration:src/providers/strong-csv-sync.integration.test.ts",
+          "integration:src/providers/ultrahuman-sync.integration.test.ts",
+          "integration:src/providers/wger-sync.integration.test.ts",
+          "integration:src/providers/ziva/provider-sync.integration.test.ts",
+          "integration:src/zoho-desk.integration.test.ts"
         ],
-        "baselineSha256": "d70078ba0c78d295e29fffbe28d472e231543597502ada1fe402a956def5be25",
+        "estimated": [],
+        "baselineSha256": "6ae3c11af35b5fdef73d810819762d78455759bcbb3070db033753b1bc355ec1",
         "cacheEnabled": true,
         "cacheExistedBefore": false,
         "bins": [
           {
-            "durationMs": 545646.8029890002,
-            "fileCount": 89
+            "durationMs": 516003.5848210002,
+            "fileCount": 90
           },
           {
-            "durationMs": 545645.964192,
+            "durationMs": 516005.24806699983,
             "fileCount": 91
           },
           {
-            "durationMs": 545644.5045880004,
-            "fileCount": 92
-          },
-          {
-            "durationMs": 545648.2867859999,
+            "durationMs": 516007.9048940001,
             "fileCount": 91
           },
           {
-            "durationMs": 545646.9735269994,
+            "durationMs": 515998.87597300025,
+            "fileCount": 91
+          },
+          {
+            "durationMs": 516005.45794000017,
             "fileCount": 92
           }
         ]
       },
       {
         "schemaVersion": 2,
-        "assignmentId": "2de76bf4-fc84-4833-bf73-e641d62b2ffa",
-        "assignedAt": 1798090322189,
+        "assignmentId": "7a4c85de-8a07-417c-9dac-2fabafed2d12",
+        "assignedAt": 1798146830257,
         "provenance": {
-          "sourceSha": "1aef2ca07b4e5c88c9f668a79711e35d286aed1c",
+          "sourceSha": "304ac4e643a81d527a0c955d559521e8a8d903e7",
           "repository": "Asherlc/dofek",
-          "runId": 51517474200,
+          "runId": 51666433751,
           "runAttempt": 1,
           "vitestVersion": "5.1.1",
           "source": "Vitest integration serial forks with coverage",
@@ -3379,140 +3307,122 @@
           "integration:src/zoho-desk.integration.test.ts"
         ],
         "selected": [
+          "integration:analytics/models/read_models/activity_heart_rate_coverage.integration.test.ts",
+          "integration:analytics/models/read_models/activity_heart_rate_distribution.integration.test.ts",
+          "integration:analytics/models/read_models/activity_sensor_key_verification.integration.test.ts",
           "integration:analytics/models/read_models/activity_sensor_processing_coverage-compatibility.integration.test.ts",
-          "integration:analytics/models/read_models/sensor_motion_sample.integration.test.ts",
-          "integration:packages/server/src/auth/password-reset.integration.test.ts",
-          "integration:packages/server/src/clinical-records/repository.integration.test.ts",
-          "integration:packages/server/src/companion/token-repository.integration.test.ts",
-          "integration:packages/server/src/index.integration.test.ts",
-          "integration:packages/server/src/mcp/activity-details-stable-groups.integration.test.ts",
-          "integration:packages/server/src/repositories/activity-image-members.integration.test.ts",
-          "integration:packages/server/src/repositories/activity-images-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/climbing-activity-log-entry-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/climbing-demonstrated-grade-repository.integration.test.ts",
+          "integration:analytics/models/read_models/activity_step_cadence_rows.integration.test.ts",
+          "integration:packages/server/src/auth/identity-credential-revocation.integration.test.ts",
+          "integration:packages/server/src/mcp/running-race-forecast-tool.integration.test.ts",
+          "integration:packages/server/src/repositories/activity-canonical-lifecycle.integration.test.ts",
+          "integration:packages/server/src/repositories/activity-hardware-labels.integration.test.ts",
+          "integration:packages/server/src/repositories/activity-route-preview.integration.test.ts",
+          "integration:packages/server/src/repositories/activity-sensor-provenance.integration.test.ts",
+          "integration:packages/server/src/repositories/activity-visibility-consistency.integration.test.ts",
+          "integration:packages/server/src/repositories/body-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/clickhouse-sleep-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/climbing-area-group.integration.test.ts",
+          "integration:packages/server/src/repositories/climbing-images-repository.integration.test.ts",
           "integration:packages/server/src/repositories/climbing-log-entry-associator.integration.test.ts",
           "integration:packages/server/src/repositories/climbing-progression-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/cycling-durability-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/cycling-performance-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/cycling-advanced-repository.integration.test.ts",
           "integration:packages/server/src/repositories/cycling-threshold-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/hangboarding-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/insights-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/performance-comparison-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/processing-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/processing-sync-recovery.integration.test.ts",
-          "integration:packages/server/src/repositories/recovery-activity-exposure-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/sleep-episode-range.integration.test.ts",
-          "integration:packages/server/src/repositories/sport-volume-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/strength-exercise-order-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/strength-progression-repository.integration.test.ts",
-          "integration:packages/server/src/repositories/sync-repository.integration.test.ts",
-          "integration:packages/server/src/routers/activity-power-curve-eligibility.integration.test.ts",
-          "integration:packages/server/src/routers/daily-metrics-sleep-duration.integration.test.ts",
-          "integration:packages/server/src/routers/daily-metrics.integration.test.ts",
-          "integration:packages/server/src/routers/efficiency.integration.test.ts",
+          "integration:packages/server/src/repositories/heart-rate-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/pmc-repository.integration.test.ts",
+          "integration:packages/server/src/repositories/provider-climbing-log-records.integration.test.ts",
+          "integration:packages/server/src/repositories/route-equivalence.integration.test.ts",
+          "integration:packages/server/src/repositories/webhook-subscription-repository.integration.test.ts",
+          "integration:packages/server/src/routers/activity-dedup.integration.test.ts",
+          "integration:packages/server/src/routers/climbing-project-history.integration.test.ts",
+          "integration:packages/server/src/routers/cycling-activity-read-model.integration.test.ts",
+          "integration:packages/server/src/routers/health-kit-sync-processors.integration.test.ts",
+          "integration:packages/server/src/routers/intervals.integration.test.ts",
           "integration:packages/server/src/routers/nutrition-analytics-data.integration.test.ts",
-          "integration:packages/server/src/routers/router-logic.integration.test.ts",
+          "integration:packages/server/src/routers/predictions.integration.test.ts",
           "integration:packages/server/src/routers/router.integration.test.ts",
-          "integration:packages/server/src/routers/settings.integration.test.ts",
-          "integration:packages/server/src/routers/sync-request-job.integration.test.ts",
-          "integration:packages/server/src/services/dashboard-overview.integration.test.ts",
-          "integration:scripts/backfill-hang-ten-workouts.integration.test.ts",
-          "integration:scripts/seed-review-clickhouse.integration.test.ts",
-          "integration:src/account-erasure/database-backup-storage.integration.test.ts",
-          "integration:src/account-erasure/redpanda-drain.integration.test.ts",
-          "integration:src/account-erasure/remote-snapshot-rotation.integration.test.ts",
-          "integration:src/analytics/cycling-power-projector.integration.test.ts",
-          "integration:src/analytics/ghost-history-evidence.integration.test.ts",
-          "integration:src/analytics/ghost-track-index.integration.test.ts",
-          "integration:src/db/account-erasure-processing.integration.test.ts",
-          "integration:src/db/activity-data-integrity-dbt.integration.test.ts",
-          "integration:src/db/activity-group-payload-union.integration.test.ts",
-          "integration:src/db/activity-group-reconciliation.integration.test.ts",
-          "integration:src/db/activity-images.integration.test.ts",
-          "integration:src/db/activity-perceived-exertion.integration.test.ts",
-          "integration:src/db/activity-route-identity-read-model.integration.test.ts",
-          "integration:src/db/activity-sensor-consumers.integration.test.ts",
-          "integration:src/db/activity-sensor-sample-append.integration.test.ts",
-          "integration:src/db/clickhouse-daily-metrics-catalog-parents.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0067_repair_local_time_column_order.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0071_repair_canonical_activity_type_reads.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0073_activity_sensor_summary_source_version.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0076_activity_sensor_provenance.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0077_activity_power_curve_evidence.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0092_sensor_scalar_sample_refresh_projection.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0094_sensor_scalar_sample_lightweight_refresh_projection.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0095_food_entry_source_account_key.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0137_activity_group_type.integration.test.ts",
-          "integration:src/db/daily-activity-load-read-model.integration.test.ts",
-          "integration:src/db/daily-body-measurement-read-model.integration.test.ts",
-          "integration:src/db/daily-cycling.integration.test.ts",
-          "integration:src/db/deduped-activities-read-model.integration.test.ts",
-          "integration:src/db/fit-workout-intervals.integration.test.ts",
-          "integration:src/db/hangboard-activity-type-migration.integration.test.ts",
-          "integration:src/db/index.integration.test.ts",
-          "integration:src/db/metric-stream-location-point-migration.integration.test.ts",
-          "integration:src/db/provider-activity-absence.integration.test.ts",
-          "integration:src/db/provider-operation-fence.integration.test.ts",
-          "integration:src/db/zepp-activity-priority.integration.test.ts",
-          "integration:src/jobs/account-erasure-worker.integration.test.ts",
-          "integration:src/jobs/process-activity-delete-analytics-job.integration.test.ts",
-          "integration:src/jobs/process-activity-image-job.integration.test.ts",
-          "integration:src/jobs/queue-resource-cleanup.integration.test.ts",
-          "integration:src/metric-stream/transport-coordinates.integration.test.ts",
-          "integration:src/processing/analytics-microbatch-bounds.integration.test.ts",
-          "integration:src/providers/apple-health/sync.integration.test.ts",
-          "integration:src/providers/concept2-sync.integration.test.ts",
-          "integration:src/providers/fitbit-sync.integration.test.ts",
-          "integration:src/providers/garmin/activities.integration.test.ts",
-          "integration:src/providers/garmin/authorization.integration.test.ts",
-          "integration:src/providers/mapmyfitness-sync.integration.test.ts",
-          "integration:src/providers/strava-sync.integration.test.ts",
-          "integration:src/providers/thecrag-sync.integration.test.ts",
-          "integration:src/providers/wahoo-sync.integration.test.ts",
-          "integration:src/providers/withings-sync.integration.test.ts",
-          "integration:src/providers/zwift-sync.integration.test.ts"
-        ],
-        "estimated": [
-          "integration:packages/server/src/repositories/activity-image-members.integration.test.ts",
-          "integration:packages/server/src/repositories/daily-health-measurement.integration.test.ts",
-          "integration:packages/server/src/repositories/daily-health-sensor-overlay.integration.test.ts",
-          "integration:packages/server/src/repositories/insights-nutrition.integration.test.ts",
+          "integration:packages/server/src/routers/sleep-consistency-across-endpoints.integration.test.ts",
+          "integration:packages/server/src/routers/sleep-heart-rate-sample-read-model.integration.test.ts",
+          "integration:packages/server/src/routers/sync.integration.test.ts",
           "integration:packages/server/src/routes/activity-fit.integration.test.ts",
-          "integration:packages/server/src/services/dashboard-overview.integration.test.ts",
-          "integration:src/analytics/activity-read-model-build.integration.test.ts",
-          "integration:src/db/activity-member-sensor-counts.integration.test.ts",
-          "integration:src/db/activity-recording-app-read-model.integration.test.ts",
-          "integration:src/db/activity-view-performance.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0137_activity_group_type.integration.test.ts",
-          "integration:src/db/clickhouse-migrations/0138_activity_sensor_replay_at.integration.test.ts",
+          "integration:packages/server/src/routes/external-write-api.integration.test.ts",
+          "integration:src/account-erasure/peerdb-mirrored-rows.integration.test.ts",
+          "integration:src/account-erasure/postgres-erasure.integration.test.ts",
+          "integration:src/account-erasure/redis-erasure.integration.test.ts",
+          "integration:src/account-erasure/remote-snapshot.integration.test.ts",
+          "integration:src/account-erasure/stripe-acceptance.integration.test.ts",
+          "integration:src/analytics/ghost-track-index.integration.test.ts",
+          "integration:src/db/activity-device-observations.integration.test.ts",
+          "integration:src/db/activity-effort-identity-read-model.integration.test.ts",
+          "integration:src/db/activity-group-payload-union.integration.test.ts",
+          "integration:src/db/activity-location-summary-active-members.integration.test.ts",
+          "integration:src/db/activity-perceived-exertion.integration.test.ts",
+          "integration:src/db/activity-sensor-sample-append.integration.test.ts",
+          "integration:src/db/activity-sensor-summary-active-members.integration.test.ts",
+          "integration:src/db/activity-sensor-summary-power-sample-rate.integration.test.ts",
+          "integration:src/db/activity-summary-final-composition.integration.test.ts",
+          "integration:src/db/apple-health-workout-revisions.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0067_repair_local_time_column_order.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0068_provider_metric_stream_daily_counts.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0074_metric_stream_external_id_projection.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0089_activity_lifecycle_nullable.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0091_metric_stream_freshness_index.integration.test.ts",
+          "integration:src/db/clickhouse-migrations/0092_sensor_scalar_sample_refresh_projection.integration.test.ts",
           "integration:src/db/clickhouse-migrations/0139_confirmed_recording_activity_id.integration.test.ts",
           "integration:src/db/clickhouse-migrations/0141_inventory_provider_changes.integration.test.ts",
-          "integration:src/jobs/activity-imu-reconciliation.integration.test.ts",
-          "integration:src/metric-stream/transport-coordinates.integration.test.ts",
-          "integration:src/processing/processing-event-store-scoped.integration.test.ts"
+          "integration:src/db/climbing-attempt-result.integration.test.ts",
+          "integration:src/db/climbing-route-method-migration.integration.test.ts",
+          "integration:src/db/daily-activity-load-read-model.integration.test.ts",
+          "integration:src/db/db.integration.test.ts",
+          "integration:src/db/file-upload.integration.test.ts",
+          "integration:src/db/garmin-official-authorization-migration.integration.test.ts",
+          "integration:src/db/index.integration.test.ts",
+          "integration:src/db/peerdb/mirror-schema-validator.integration.test.ts",
+          "integration:src/db/provider-activity-sync.integration.test.ts",
+          "integration:src/db/sleep-quality-backfill.integration.test.ts",
+          "integration:src/db/sync-log.integration.test.ts",
+          "integration:src/db/tagged-query-client.integration.test.ts",
+          "integration:src/jobs/account-erasure-work-guard.integration.test.ts",
+          "integration:src/jobs/portable-sync-slot.integration.test.ts",
+          "integration:src/jobs/process-activity-image-backfill-job.integration.test.ts",
+          "integration:src/jobs/process-activity-image-job.integration.test.ts",
+          "integration:src/lib/provider-adaptive-rate-limit.integration.test.ts",
+          "integration:src/metric-stream/clickhouse-sink-publication.integration.test.ts",
+          "integration:src/metric-stream/redpanda-quarantine.integration.test.ts",
+          "integration:src/processing/processing-reconciler.integration.test.ts",
+          "integration:src/providers/apple-health/db-insertion.integration.test.ts",
+          "integration:src/providers/apple-health/sync.integration.test.ts",
+          "integration:src/providers/crimpd/provider.integration.test.ts",
+          "integration:src/providers/decathlon-sync.integration.test.ts",
+          "integration:src/providers/fatsecret/provider-sync.integration.test.ts",
+          "integration:src/providers/kaya/import.integration.test.ts",
+          "integration:src/providers/oura-sync.integration.test.ts",
+          "integration:src/providers/peloton-sync.integration.test.ts",
+          "integration:src/providers/ride-with-gps-sync.integration.test.ts",
+          "integration:src/providers/trainerroad-sync.integration.test.ts"
         ],
-        "baselineSha256": "d70078ba0c78d295e29fffbe28d472e231543597502ada1fe402a956def5be25",
+        "estimated": [],
+        "baselineSha256": "6ae3c11af35b5fdef73d810819762d78455759bcbb3070db033753b1bc355ec1",
         "cacheEnabled": true,
         "cacheExistedBefore": false,
         "bins": [
           {
-            "durationMs": 545646.8029890002,
-            "fileCount": 89
+            "durationMs": 516003.5848210002,
+            "fileCount": 90
           },
           {
-            "durationMs": 545645.964192,
+            "durationMs": 516005.24806699983,
             "fileCount": 91
           },
           {
-            "durationMs": 545644.5045880004,
-            "fileCount": 92
-          },
-          {
-            "durationMs": 545648.2867859999,
+            "durationMs": 516007.9048940001,
             "fileCount": 91
           },
           {
-            "durationMs": 545646.9735269994,
+            "durationMs": 515998.87597300025,
+            "fileCount": 91
+          },
+          {
+            "durationMs": 516005.45794000017,
             "fileCount": 92
           }
         ]
@@ -3523,2277 +3433,2277 @@
     {
       "project": "integration",
       "file": "analytics/models/read_models/activity_aerobic_efficiency.integration.test.ts",
-      "durationMs": 7929.907622000028
+      "durationMs": 7566.908377000014
     },
     {
       "project": "integration",
       "file": "analytics/models/read_models/activity_duplicate_groups.integration.test.ts",
-      "durationMs": 754.1687539999839
+      "durationMs": 887.1633719999809
     },
     {
       "project": "integration",
       "file": "analytics/models/read_models/activity_duplicate_matches.integration.test.ts",
-      "durationMs": 508.1665919999941
+      "durationMs": 618.3424920000252
     },
     {
       "project": "integration",
       "file": "analytics/models/read_models/activity_heart_rate_coverage.integration.test.ts",
-      "durationMs": 3199.6133480000426
+      "durationMs": 3173.7582330000005
     },
     {
       "project": "integration",
       "file": "analytics/models/read_models/activity_heart_rate_distribution.integration.test.ts",
-      "durationMs": 21691.567463999992
+      "durationMs": 11075.066090000037
     },
     {
       "project": "integration",
       "file": "analytics/models/read_models/activity_pace_curve.integration.test.ts",
-      "durationMs": 22474.73827000003
+      "durationMs": 23595.60437700001
     },
     {
       "project": "integration",
       "file": "analytics/models/read_models/activity_sensor_dirty_keys.integration.test.ts",
-      "durationMs": 24526.908811
+      "durationMs": 31149.16168399999
     },
     {
       "project": "integration",
       "file": "analytics/models/read_models/activity_sensor_key_verification.integration.test.ts",
-      "durationMs": 25009.129671000002
+      "durationMs": 16350.73546700002
     },
     {
       "project": "integration",
       "file": "analytics/models/read_models/activity_sensor_processing_coverage-compatibility.integration.test.ts",
-      "durationMs": 7177.038473000051
+      "durationMs": 7159.410718999978
     },
     {
       "project": "integration",
       "file": "analytics/models/read_models/activity_sensor_processing_coverage-tooling.integration.test.ts",
-      "durationMs": 30398.923448000103
+      "durationMs": 21278.011262000015
     },
     {
       "project": "integration",
       "file": "analytics/models/read_models/activity_sensor_processing_coverage.integration.test.ts",
-      "durationMs": 45197.87551100002
+      "durationMs": 57993.574708
     },
     {
       "project": "integration",
       "file": "analytics/models/read_models/activity_source_records.integration.test.ts",
-      "durationMs": 3487.7623550000135
+      "durationMs": 3859.8051979999873
     },
     {
       "project": "integration",
       "file": "analytics/models/read_models/activity_step_cadence_rows.integration.test.ts",
-      "durationMs": 93426.45311
+      "durationMs": 61374.640626999986
     },
     {
       "project": "integration",
       "file": "analytics/models/read_models/sensor_motion_sample.integration.test.ts",
-      "durationMs": 1176.8855489999987
+      "durationMs": 1204.9365799999796
     },
     {
       "project": "integration",
       "file": "packages/server/src/auth/account-linking.integration.test.ts",
-      "durationMs": 709.5536359999678
+      "durationMs": 392.51997999998275
     },
     {
       "project": "integration",
       "file": "packages/server/src/auth/identity-credential-revocation.integration.test.ts",
-      "durationMs": 21.64843199995812
+      "durationMs": 25.52136499999324
     },
     {
       "project": "integration",
       "file": "packages/server/src/auth/password-credential.integration.test.ts",
-      "durationMs": 1176.3216180000454
+      "durationMs": 1087.8212780000176
     },
     {
       "project": "integration",
       "file": "packages/server/src/auth/password-reset.integration.test.ts",
-      "durationMs": 1106.7492249999777
+      "durationMs": 1426.577746999974
     },
     {
       "project": "integration",
       "file": "packages/server/src/auth/providers.integration.test.ts",
-      "durationMs": 34.600407999998424
+      "durationMs": 38.220900000073016
     },
     {
       "project": "integration",
       "file": "packages/server/src/auth/session.integration.test.ts",
-      "durationMs": 149.885288999998
+      "durationMs": 252.72354100004304
     },
     {
       "project": "integration",
       "file": "packages/server/src/clinical-records/repository.integration.test.ts",
-      "durationMs": 184.17697700002464
+      "durationMs": 279.52384999999776
     },
     {
       "project": "integration",
       "file": "packages/server/src/companion/token-repository.integration.test.ts",
-      "durationMs": 299.33032300003106
+      "durationMs": 400.8957980000414
     },
     {
       "project": "integration",
       "file": "packages/server/src/export.integration.test.ts",
-      "durationMs": 258.20090599998366
+      "durationMs": 318.33270100003574
     },
     {
       "project": "integration",
       "file": "packages/server/src/index.integration.test.ts",
-      "durationMs": 429.64616499998374
+      "durationMs": 774.9669439999852
     },
     {
       "project": "integration",
       "file": "packages/server/src/jobs/process-provider-data-deletion-job.integration.test.ts",
-      "durationMs": 6177.747528999986
+      "durationMs": 5459.569855000009
     },
     {
       "project": "integration",
       "file": "packages/server/src/mcp/activity-details-stable-groups.integration.test.ts",
-      "durationMs": 8518.002932999982
+      "durationMs": 11795.08805099997
     },
     {
       "project": "integration",
       "file": "packages/server/src/mcp/day-nutrition-output.integration.test.ts",
-      "durationMs": 300.3094239999773
+      "durationMs": 525.8406480000122
     },
     {
       "project": "integration",
       "file": "packages/server/src/mcp/oidc.integration.test.ts",
-      "durationMs": 505.0623159999959
+      "durationMs": 527.7224539999734
     },
     {
       "project": "integration",
       "file": "packages/server/src/mcp/relationship-analysis.integration.test.ts",
-      "durationMs": 2969.4535790000227
+      "durationMs": 3251.5170459999936
     },
     {
       "project": "integration",
       "file": "packages/server/src/mcp/running-race-forecast-tool.integration.test.ts",
-      "durationMs": 263.22104500001296
+      "durationMs": 284.69025499996496
     },
     {
       "project": "integration",
       "file": "packages/server/src/mcp/sdk-write-rediscovery.integration.test.ts",
-      "durationMs": 5896.828087000002
+      "durationMs": 4582.410557000025
     },
     {
       "project": "integration",
       "file": "packages/server/src/mcp/token-repository.integration.test.ts",
-      "durationMs": 183.01456999999937
+      "durationMs": 320.4544050000259
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/activities-calendar-repository.integration.test.ts",
-      "durationMs": 3260.5825459999905
+      "durationMs": 3703.101788
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/activity-canonical-lifecycle.integration.test.ts",
-      "durationMs": 2132.951775000023
+      "durationMs": 2045.2032210000034
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/activity-hardware-labels.integration.test.ts",
-      "durationMs": 425.3887420000392
+      "durationMs": 347.07553299999563
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/activity-hardware-repository.integration.test.ts",
-      "durationMs": 276.58544400002575
+      "durationMs": 353.4202219999861
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/activity-image-members.integration.test.ts",
-      "durationMs": 391.49938699998893
+      "durationMs": 591.5574270000216
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/activity-images-repository.integration.test.ts",
-      "durationMs": 355.54905100003816
+      "durationMs": 741.1816959999269
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/activity-local-date.integration.test.ts",
-      "durationMs": 264.11805299995467
+      "durationMs": 252.7862389999209
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/activity-map-state.integration.test.ts",
-      "durationMs": 1252.4673600000096
+      "durationMs": 1723.2338980000059
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/activity-metric-sources-repository.integration.test.ts",
-      "durationMs": 2553.130866000007
+      "durationMs": 3345.775687999998
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/activity-repository.integration.test.ts",
-      "durationMs": 2125.983858000007
+      "durationMs": 2875.062872999988
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/activity-route-preview.integration.test.ts",
-      "durationMs": 51.08955299999798
+      "durationMs": 132.95636500004912
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/activity-route-repository.integration.test.ts",
-      "durationMs": 242.5596689999802
+      "durationMs": 231.07483500003582
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/activity-sensor-provenance.integration.test.ts",
-      "durationMs": 10211.492382999975
+      "durationMs": 8294.287419
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/activity-sensor-rotation-repository.integration.test.ts",
-      "durationMs": 726.4963100000168
+      "durationMs": 899.6406700000516
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/activity-visibility-consistency.integration.test.ts",
-      "durationMs": 14011.405396000002
+      "durationMs": 14912.904287000001
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/activity-visibility-repository.integration.test.ts",
-      "durationMs": 411.74731400003657
+      "durationMs": 384.3616069999989
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/analytical-training-load-repository.integration.test.ts",
-      "durationMs": 721.167706999986
+      "durationMs": 1178.4814290000068
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/anomaly-detection-repository.integration.test.ts",
-      "durationMs": 155.52765699999873
+      "durationMs": 279.751733000041
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/billing-repository.integration.test.ts",
-      "durationMs": 296.3414000000048
+      "durationMs": 268.4462610000046
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/body-measurement-read-model.integration.test.ts",
-      "durationMs": 4045.20815999998
+      "durationMs": 3884.4316119999858
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/body-measurement-sample.integration.test.ts",
-      "durationMs": 2796.299931000045
+      "durationMs": 3311.2341189999715
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/body-repository.integration.test.ts",
-      "durationMs": 10682.61018800002
+      "durationMs": 9139.86641800002
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/clickhouse-activity-sensor-store-lifecycle.integration.test.ts",
-      "durationMs": 937.5571500000078
+      "durationMs": 1128.5075840000063
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/clickhouse-sleep-repository.integration.test.ts",
-      "durationMs": 217.67158399999607
+      "durationMs": 244.38143599999603
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/climbing-activity-log-entry-repository.integration.test.ts",
-      "durationMs": 2095.950731000001
+      "durationMs": 3047.6414190000005
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/climbing-area-group.integration.test.ts",
-      "durationMs": 1080.2275399999926
+      "durationMs": 953.1072730000014
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/climbing-best-onsight-repository.integration.test.ts",
-      "durationMs": 457.71263900003396
+      "durationMs": 709.0697759999894
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/climbing-demonstrated-grade-repository.integration.test.ts",
-      "durationMs": 974.1692550000007
+      "durationMs": 1390.5244850000017
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/climbing-forecast-observations.integration.test.ts",
-      "durationMs": 414.126780999999
+      "durationMs": 406.44011200004024
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/climbing-images-repository.integration.test.ts",
-      "durationMs": 301.2389240000048
+      "durationMs": 382.05918999999994
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/climbing-log-entry-associator.integration.test.ts",
-      "durationMs": 400.9429980000132
+      "durationMs": 538.9990899999975
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/climbing-progression-repository.integration.test.ts",
-      "durationMs": 888.7283180000377
+      "durationMs": 926.1593270000303
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/climbing-repository.integration.test.ts",
-      "durationMs": 4234.347708000016
+      "durationMs": 4446.954663000011
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/climbing-strengths-repository.integration.test.ts",
-      "durationMs": 1160.224830000021
+      "durationMs": 1514.7182719999983
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/climbing-volume-repository.integration.test.ts",
-      "durationMs": 792.741886999982
+      "durationMs": 1429.9668930000043
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/correlation-repository.integration.test.ts",
-      "durationMs": 2925.9958409999963
+      "durationMs": 4161.688258000067
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/cycling-advanced-repository.integration.test.ts",
-      "durationMs": 2535.985159999982
+      "durationMs": 2269.958631000016
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/cycling-analytics-repository.integration.test.ts",
-      "durationMs": 700.7990369999898
+      "durationMs": 697.7270380000118
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/cycling-decoupling-repository.integration.test.ts",
-      "durationMs": 1406.273140000063
+      "durationMs": 1533.6222239999915
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/cycling-durability-repository.integration.test.ts",
-      "durationMs": 473.8984080000082
+      "durationMs": 623.0603480000282
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/cycling-ftp-suggestions-repository.integration.test.ts",
-      "durationMs": 930.7372929999838
+      "durationMs": 947.1017570000258
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/cycling-performance-repository.integration.test.ts",
-      "durationMs": 406.1892140000127
+      "durationMs": 527.6753999999491
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/cycling-power-curve-repository.integration.test.ts",
-      "durationMs": 600.8653679999989
+      "durationMs": 681.0068149999715
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/cycling-power-profile-repository.integration.test.ts",
-      "durationMs": 1146.4572929999558
+      "durationMs": 944.4494479999994
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/cycling-progression-repository.integration.test.ts",
-      "durationMs": 1182.7109150000033
+      "durationMs": 1203.608047000016
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/cycling-threshold-repository.integration.test.ts",
-      "durationMs": 258.5384779999731
+      "durationMs": 420.32978799997363
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/cycling-training-metrics-repository.integration.test.ts",
-      "durationMs": 1174.5399770000076
+      "durationMs": 1157.0137569999788
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/daily-health-measurement.integration.test.ts",
-      "durationMs": 9381.17235399998
+      "durationMs": 10399.897324999969
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/daily-health-sensor-overlay.integration.test.ts",
-      "durationMs": 1390.1870019999915
+      "durationMs": 1409.7912319999887
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/daily-health-sensor.integration.test.ts",
-      "durationMs": 6263.915779999981
+      "durationMs": 8060.304215000011
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/daily-metrics-recorded-repository.integration.test.ts",
-      "durationMs": 295.3844510000199
+      "durationMs": 353.5764639999252
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/daily-metrics-repository.integration.test.ts",
-      "durationMs": 11434.011918000004
+      "durationMs": 11645.282777999993
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/developer-client-repository.integration.test.ts",
-      "durationMs": 329.88294300000416
+      "durationMs": 375.3314890000038
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/device-diagnostics-repository.integration.test.ts",
-      "durationMs": 1370.1258640000015
+      "durationMs": 1176.2497149999836
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/efficiency-repository.integration.test.ts",
-      "durationMs": 8043.229113999987
+      "durationMs": 10971.462550999946
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/finger-loading-progression-repository.integration.test.ts",
-      "durationMs": 344.45215099997586
+      "durationMs": 503.581594999996
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/food-record-repository.integration.test.ts",
-      "durationMs": 701.8815409999806
+      "durationMs": 666.6988880000135
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/ghost-map-label-consent.integration.test.ts",
-      "durationMs": 202.89888100000098
+      "durationMs": 225.85478500003228
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/hang-ten-import.integration.test.ts",
-      "durationMs": 438.244617999997
+      "durationMs": 394.43917900003726
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/hangboarding-repository.integration.test.ts",
-      "durationMs": 430.31546000001254
+      "durationMs": 577.215298999974
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/health-kit-running-steps-repository.integration.test.ts",
-      "durationMs": 602.3956439999747
+      "durationMs": 532.7366380000021
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/heart-rate-repository.integration.test.ts",
-      "durationMs": 588.0316740000271
+      "durationMs": 719.1691010000068
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/hiking-repository.integration.test.ts",
-      "durationMs": 2256.5428800000227
+      "durationMs": 2300.44922400004
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/hiking-route-projection.integration.test.ts",
-      "durationMs": 1551.6191700000782
+      "durationMs": 1448.286441000062
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/insights-nutrition.integration.test.ts",
-      "durationMs": 1554.4422389999963
+      "durationMs": 2446.3419460000005
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/insights-repository.integration.test.ts",
-      "durationMs": 1635.8924649999826
+      "durationMs": 2311.22056300001
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/kaya-sync.integration.test.ts",
-      "durationMs": 893.8030469999649
+      "durationMs": 691.789523000014
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/nutrition-analytics-source-breakdown.integration.test.ts",
-      "durationMs": 441.86688099999446
+      "durationMs": 382.91448199993465
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/nutrition-canonical.integration.test.ts",
-      "durationMs": 1605.2654259999981
+      "durationMs": 2448.85960299999
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/nutrition-source-key.integration.test.ts",
-      "durationMs": 321.0619280000101
+      "durationMs": 340.8468649999704
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/performance-comparison-repository.integration.test.ts",
-      "durationMs": 2767.392749999999
+      "durationMs": 3583.7217879999953
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/planned-workout-repository.integration.test.ts",
-      "durationMs": 362.32460699998774
+      "durationMs": 331.75561500003096
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/pmc-repository.integration.test.ts",
-      "durationMs": 489.41458600002807
+      "durationMs": 506.17239699995844
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/processing-repository.integration.test.ts",
-      "durationMs": 208.60797800001455
+      "durationMs": 415.0401829999755
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/processing-sync-recovery.integration.test.ts",
-      "durationMs": 219.38132899999619
+      "durationMs": 630.1622920000227
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/provider-climbing-log-records.integration.test.ts",
-      "durationMs": 445.09510299999965
+      "durationMs": 479.26762899995083
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/provider-detail-repository.integration.test.ts",
-      "durationMs": 1547.8252910000156
+      "durationMs": 1541.888620999991
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/provider-metric-stream-daily.integration.test.ts",
-      "durationMs": 1309.9026750000194
+      "durationMs": 1476.457254000008
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/provider-stats-read-model.integration.test.ts",
-      "durationMs": 2179.2050189999864
+      "durationMs": 2335.6086090000463
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/push-provider-repository.integration.test.ts",
-      "durationMs": 191.83270199998515
+      "durationMs": 224.40812800009735
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/recovery-activity-exposure-repository.integration.test.ts",
-      "durationMs": 362.8085200000205
+      "durationMs": 504.075989999983
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/recovery-training-series-repository.integration.test.ts",
-      "durationMs": 260.13315599999623
+      "durationMs": 415.94277299998794
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/repeated-efforts-repository.integration.test.ts",
-      "durationMs": 703.8209509999724
+      "durationMs": 631.3769940000493
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/route-equivalence.integration.test.ts",
-      "durationMs": 1708.2570600000909
+      "durationMs": 1752.348619000055
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/running-repository.integration.test.ts",
-      "durationMs": 770.9993760000216
+      "durationMs": 1266.908545000013
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/sleep-change-findings.integration.test.ts",
-      "durationMs": 1650.3767499999376
+      "durationMs": 1242.7405189999845
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/sleep-episode-onset.integration.test.ts",
-      "durationMs": 883.4321259999997
+      "durationMs": 968.9531340000685
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/sleep-episode-range.integration.test.ts",
-      "durationMs": 2701.365114000044
+      "durationMs": 3551.9502060000086
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/sport-volume-repository.integration.test.ts",
-      "durationMs": 351.7390230000019
+      "durationMs": 514.7436549999984
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/strength-exercise-order-repository.integration.test.ts",
-      "durationMs": 249.855223999999
+      "durationMs": 377.841643999971
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/strength-progression-repository.integration.test.ts",
-      "durationMs": 654.2353999999905
+      "durationMs": 990.989155999996
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/strength-repository.integration.test.ts",
-      "durationMs": 3976.665573999984
+      "durationMs": 5423.7987929999945
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/sync-repository.integration.test.ts",
-      "durationMs": 1706.3683560000063
+      "durationMs": 2196.0798009999853
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/training-load-repository.integration.test.ts",
-      "durationMs": 7382.962676999974
+      "durationMs": 9953.35010099993
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/training-repository.integration.test.ts",
-      "durationMs": 373.1100569999544
+      "durationMs": 445.6509879999794
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/webhook-subscription-repository.integration.test.ts",
-      "durationMs": 297.0134019999532
+      "durationMs": 259.56118499999866
     },
     {
       "project": "integration",
       "file": "packages/server/src/repositories/whoop-sensor-repository.integration.test.ts",
-      "durationMs": 456.9732869999716
+      "durationMs": 463.50546000001486
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/account-erasure.integration.test.ts",
-      "durationMs": 1071.9901529999916
+      "durationMs": 594.230138999992
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/activity-dedup.integration.test.ts",
-      "durationMs": 2785.7655040000027
+      "durationMs": 1365.0485489999992
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/activity-power-curve-eligibility.integration.test.ts",
-      "durationMs": 137.74881600000663
+      "durationMs": 150.89205200003926
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/activity-power-curve-read-model.integration.test.ts",
-      "durationMs": 33273.860846000025
+      "durationMs": 27925.517630999995
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/activity-power-curve-test-helpers.integration.test.ts",
-      "durationMs": 621.5051539998967
+      "durationMs": 536.3343370000366
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/activity-sensor-rotation.integration.test.ts",
-      "durationMs": 4387.714685999992
+      "durationMs": 4331.950117999979
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/activity-sensor-summary-read-model.integration.test.ts",
-      "durationMs": 807.951997999975
+      "durationMs": 911.3561769999797
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/activity-title.integration.test.ts",
-      "durationMs": 2205.850302000006
+      "durationMs": 2191.3236859999597
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/activity.integration.test.ts",
-      "durationMs": 4649.489846999999
+      "durationMs": 6880.243834999999
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/clickhouse-integration-test-read-models-b.integration.test.ts",
-      "durationMs": 140.11042899999302
+      "durationMs": 160.24190399993677
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/climbing-project-history.integration.test.ts",
-      "durationMs": 766.5057659999875
+      "durationMs": 567.3872290000436
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/climbing.integration.test.ts",
-      "durationMs": 1633.647043999983
+      "durationMs": 2655.889142
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/credential-reconnect.integration.test.ts",
-      "durationMs": 5207.698701000016
+      "durationMs": 5390.487475000031
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/cycling-activity-read-model.integration.test.ts",
-      "durationMs": 115.34042100002989
+      "durationMs": 61.579151000012644
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/cycling-advanced-vertical-ascent.integration.test.ts",
-      "durationMs": 7601.083428999991
+      "durationMs": 8249.533159999992
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/daily-metrics-sleep-duration.integration.test.ts",
-      "durationMs": 1318.1141329999664
+      "durationMs": 1750.026926999999
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/daily-metrics.integration.test.ts",
-      "durationMs": 347.24168599996483
+      "durationMs": 473.3676090000081
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/duration-curves-data.integration.test.ts",
-      "durationMs": 179.48180599999614
+      "durationMs": 303.1427820000099
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/efficiency.integration.test.ts",
-      "durationMs": 272.1091139999917
+      "durationMs": 306.77614500001073
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/ghost-sessions.integration.test.ts",
-      "durationMs": 11373.706596000004
+      "durationMs": 13285.594764999987
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/health-kit-sync-processors.integration.test.ts",
-      "durationMs": 706.3855810000096
+      "durationMs": 834.1647130000056
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/health-kit-sync.integration.test.ts",
-      "durationMs": 975.4240890000074
+      "durationMs": 1668.0261769999997
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/intervals.integration.test.ts",
-      "durationMs": 735.0686320000095
+      "durationMs": 623.101261999982
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/late-workout-sleep.integration.test.ts",
-      "durationMs": 3759.139486
+      "durationMs": 3099.634658999974
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/mobile-dashboard.integration.test.ts",
-      "durationMs": 4915.22809400002
+      "durationMs": 3831.5063920000102
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/nutrition-analytics-data.integration.test.ts",
-      "durationMs": 6019.387050000019
+      "durationMs": 6165.964842999994
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/predictions.integration.test.ts",
-      "durationMs": 7455.884582999977
+      "durationMs": 6940.035797999997
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/provider-detail.integration.test.ts",
-      "durationMs": 726.8035119998967
+      "durationMs": 596.697073999967
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/router-data.integration.test.ts",
-      "durationMs": 12849.243530000007
+      "durationMs": 14984.842808
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/router-logic.integration.test.ts",
-      "durationMs": 19478.138129999992
+      "durationMs": 20931.593460000004
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/router-sql.integration.test.ts",
-      "durationMs": 7310.40486400004
+      "durationMs": 6295.231948999979
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/router.integration.test.ts",
-      "durationMs": 14472.942381
+      "durationMs": 14432.505341999999
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/settings.integration.test.ts",
-      "durationMs": 310.5890859999927
+      "durationMs": 491.45474399998784
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/sleep-consistency-across-endpoints.integration.test.ts",
-      "durationMs": 971.96911799995
+      "durationMs": 1108.9796930000302
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/sleep-heart-rate-sample-read-model.integration.test.ts",
-      "durationMs": 1076.6222769999877
+      "durationMs": 706.5716760000214
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/sleep-heart-rate-window-read-model.integration.test.ts",
-      "durationMs": 1006.0648069999879
+      "durationMs": 1465.9085470000282
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/sleep.integration.test.ts",
-      "durationMs": 2975.061468
+      "durationMs": 3051.6233970000176
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/sport-settings.integration.test.ts",
-      "durationMs": 260.1252720000339
+      "durationMs": 300.41011599998455
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/support.integration.test.ts",
-      "durationMs": 461.1999139999971
+      "durationMs": 342.7655480001122
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/sync-request-job.integration.test.ts",
-      "durationMs": 118.50495700002648
+      "durationMs": 156.94928799994523
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/sync.integration.test.ts",
-      "durationMs": 246.27610799996182
+      "durationMs": 460.35947700002
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/trends-data.integration.test.ts",
-      "durationMs": 5675.270453999983
+      "durationMs": 8415.154602999974
     },
     {
       "project": "integration",
       "file": "packages/server/src/routers/whoop-auth.integration.test.ts",
-      "durationMs": 359.83718500001123
+      "durationMs": 395.1305220000213
     },
     {
       "project": "integration",
       "file": "packages/server/src/routes/activity-fit.integration.test.ts",
-      "durationMs": 507.03125399997225
+      "durationMs": 511.5228960000095
     },
     {
       "project": "integration",
       "file": "packages/server/src/routes/auth/data-provider-callback.integration.test.ts",
-      "durationMs": 1263.1872960000183
+      "durationMs": 1275.7473940000054
     },
     {
       "project": "integration",
       "file": "packages/server/src/routes/developer-clients.integration.test.ts",
-      "durationMs": 365.56218499998795
+      "durationMs": 565.3675510000321
     },
     {
       "project": "integration",
       "file": "packages/server/src/routes/external-write-api.integration.test.ts",
-      "durationMs": 6392.182271
+      "durationMs": 4704.914156
     },
     {
       "project": "integration",
       "file": "packages/server/src/routes/ingest-zos-health.integration.test.ts",
-      "durationMs": 481.5610089999973
+      "durationMs": 652.787971999991
     },
     {
       "project": "integration",
       "file": "packages/server/src/services/daily-recovery-read-model.integration.test.ts",
-      "durationMs": 1248.095552999992
+      "durationMs": 1213.9246879999992
     },
     {
       "project": "integration",
       "file": "packages/server/src/services/dashboard-overview.integration.test.ts",
-      "durationMs": 563.0629830000107
+      "durationMs": 756.5513180000708
     },
     {
       "project": "integration",
       "file": "packages/server/src/services/food-record-service.integration.test.ts",
-      "durationMs": 2331.397607000021
+      "durationMs": 2658.5577420000045
     },
     {
       "project": "integration",
       "file": "packages/web/src/lib/timeRange-policy.integration.test.ts",
-      "durationMs": 156.39069799997378
+      "durationMs": 161.5392320000101
     },
     {
       "project": "integration",
       "file": "scripts/analytics-publication.integration.test.ts",
-      "durationMs": 3166.139918000088
+      "durationMs": 3421.692683000001
     },
     {
       "project": "integration",
       "file": "scripts/backfill-exercise-provenance.integration.test.ts",
-      "durationMs": 256.7422089999891
+      "durationMs": 421.68828900001245
     },
     {
       "project": "integration",
       "file": "scripts/backfill-hang-ten-workouts.integration.test.ts",
-      "durationMs": 173.90786000003573
+      "durationMs": 251.1175139999832
     },
     {
       "project": "integration",
       "file": "scripts/backfill-provider-connections.integration.test.ts",
-      "durationMs": 444.42565200000536
+      "durationMs": 388.5096419999609
     },
     {
       "project": "integration",
       "file": "scripts/seed-openai-reviewer-demo.integration.test.ts",
-      "durationMs": 255.57468199997675
+      "durationMs": 377.96434299997054
     },
     {
       "project": "integration",
       "file": "scripts/seed-review-clickhouse.integration.test.ts",
-      "durationMs": 629.7407109999913
+      "durationMs": 816.847749000066
     },
     {
       "project": "integration",
       "file": "scripts/seed/body-health.integration.test.ts",
-      "durationMs": 342.8661720000673
+      "durationMs": 313.41904700000305
     },
     {
       "project": "integration",
       "file": "scripts/seed/core.integration.test.ts",
-      "durationMs": 438.3090810000431
+      "durationMs": 508.8382349999738
     },
     {
       "project": "integration",
       "file": "scripts/seed/verification.integration.test.ts",
-      "durationMs": 343.57253100001253
+      "durationMs": 394.8202160000219
     },
     {
       "project": "integration",
       "file": "src/account-erasure/archive-erasure.integration.test.ts",
-      "durationMs": 10313.723362000019
+      "durationMs": 10443.253586000006
     },
     {
       "project": "integration",
       "file": "src/account-erasure/clickhouse-erasure-coverage.integration.test.ts",
-      "durationMs": 382.8246059999801
+      "durationMs": 549.1474300000118
     },
     {
       "project": "integration",
       "file": "src/account-erasure/clickhouse-erasure.integration.test.ts",
-      "durationMs": 189793.833464
+      "durationMs": 168552.105921
     },
     {
       "project": "integration",
       "file": "src/account-erasure/database-backup-storage.integration.test.ts",
-      "durationMs": 27517.355733000033
+      "durationMs": 21779.225343000027
     },
     {
       "project": "integration",
       "file": "src/account-erasure/identifier-store.integration.test.ts",
-      "durationMs": 40946.737025
+      "durationMs": 25007.772717999993
     },
     {
       "project": "integration",
       "file": "src/account-erasure/peerdb-mirrored-rows.integration.test.ts",
-      "durationMs": 44657.29531700001
+      "durationMs": 25845.796123999986
     },
     {
       "project": "integration",
       "file": "src/account-erasure/peerdb-staging-retention.integration.test.ts",
-      "durationMs": 16511.89201300009
+      "durationMs": 3791.161701999954
     },
     {
       "project": "integration",
       "file": "src/account-erasure/postgres-erasure.integration.test.ts",
-      "durationMs": 711.4912140000379
+      "durationMs": 547.8247090000077
     },
     {
       "project": "integration",
       "file": "src/account-erasure/processor-erasure.integration.test.ts",
-      "durationMs": 143.0074260000256
+      "durationMs": 166.15590700000757
     },
     {
       "project": "integration",
       "file": "src/account-erasure/processor-retention.integration.test.ts",
-      "durationMs": 32.21034700004384
+      "durationMs": 26.543018999975175
     },
     {
       "project": "integration",
       "file": "src/account-erasure/redis-erasure.integration.test.ts",
-      "durationMs": 2052.4196509999456
+      "durationMs": 2056.441416000016
     },
     {
       "project": "integration",
       "file": "src/account-erasure/redpanda-drain.integration.test.ts",
-      "durationMs": 356.66467299999204
+      "durationMs": 327.03108300000895
     },
     {
       "project": "integration",
       "file": "src/account-erasure/remote-revocation.integration.test.ts",
-      "durationMs": 99.07646700000623
+      "durationMs": 61.86328400002094
     },
     {
       "project": "integration",
       "file": "src/account-erasure/remote-snapshot-rotation.integration.test.ts",
-      "durationMs": 258.54108100000303
+      "durationMs": 346.1227310000104
     },
     {
       "project": "integration",
       "file": "src/account-erasure/remote-snapshot.integration.test.ts",
-      "durationMs": 1204.8892889999843
+      "durationMs": 859.7306430000172
     },
     {
       "project": "integration",
       "file": "src/account-erasure/restore-reconciliation.integration.test.ts",
-      "durationMs": 744.8638139999821
+      "durationMs": 300.31811499997275
     },
     {
       "project": "integration",
       "file": "src/account-erasure/stripe-acceptance.integration.test.ts",
-      "durationMs": 253.55680500000017
+      "durationMs": 393.43889099999797
     },
     {
       "project": "integration",
       "file": "src/activity-images/storage.integration.test.ts",
-      "durationMs": 14025.557089000009
+      "durationMs": 10607.709004000004
     },
     {
       "project": "integration",
       "file": "src/analytics-refresh-queue.integration.test.ts",
-      "durationMs": 7203.991559999995
+      "durationMs": 8261.782677999989
     },
     {
       "project": "integration",
       "file": "src/analytics/activity-read-model-build.integration.test.ts",
-      "durationMs": 1386.9086989999632
+      "durationMs": 1458.934791000036
     },
     {
       "project": "integration",
       "file": "src/analytics/analytics-query-owner.integration.test.ts",
-      "durationMs": 1610.2468400000362
+      "durationMs": 1586.2742599999765
     },
     {
       "project": "integration",
       "file": "src/analytics/cycling-power-projector.integration.test.ts",
-      "durationMs": 4922.956018000026
+      "durationMs": 4957.24871699998
     },
     {
       "project": "integration",
       "file": "src/analytics/dbt-build.integration.test.ts",
-      "durationMs": 18396.212268000003
+      "durationMs": 22034.97823400004
     },
     {
       "project": "integration",
       "file": "src/analytics/ghost-history-evidence.integration.test.ts",
-      "durationMs": 6680.403456000029
+      "durationMs": 8654.149196000013
     },
     {
       "project": "integration",
       "file": "src/analytics/ghost-session-history-publication.integration.test.ts",
-      "durationMs": 312.83694800001103
+      "durationMs": 363.79522500000894
     },
     {
       "project": "integration",
       "file": "src/analytics/ghost-session-history-runner.integration.test.ts",
-      "durationMs": 30479.738910000015
+      "durationMs": 32557.223192000005
     },
     {
       "project": "integration",
       "file": "src/analytics/ghost-sessions-projector.integration.test.ts",
-      "durationMs": 19888.00226399998
+      "durationMs": 18369.712245000002
     },
     {
       "project": "integration",
       "file": "src/analytics/ghost-track-index.integration.test.ts",
-      "durationMs": 6013.470586999989
+      "durationMs": 6341.82071900001
     },
     {
       "project": "integration",
       "file": "src/db/account-erasure-processing.integration.test.ts",
-      "durationMs": 203.46861500001978
+      "durationMs": 337.5835040000384
     },
     {
       "project": "integration",
       "file": "src/db/account-erasure.integration.test.ts",
-      "durationMs": 889.925158
+      "durationMs": 921.81754
     },
     {
       "project": "integration",
       "file": "src/db/activity-data-integrity-cadence-scope.integration.test.ts",
-      "durationMs": 730.676157000009
+      "durationMs": 1487.2255829999922
     },
     {
       "project": "integration",
       "file": "src/db/activity-data-integrity-dbt.integration.test.ts",
-      "durationMs": 77895.39548900002
+      "durationMs": 80453.428977
     },
     {
       "project": "integration",
       "file": "src/db/activity-data-integrity-repair.integration.test.ts",
-      "durationMs": 237561.88814899998
+      "durationMs": 300996.681609
     },
     {
       "project": "integration",
       "file": "src/db/activity-device-observations.integration.test.ts",
-      "durationMs": 393.18825999996625
+      "durationMs": 374.22971799998777
     },
     {
       "project": "integration",
       "file": "src/db/activity-effort-identity-read-model.integration.test.ts",
-      "durationMs": 2620.2983179999865
+      "durationMs": 2632.756120999984
     },
     {
       "project": "integration",
       "file": "src/db/activity-field-priority-dbt.integration.test.ts",
-      "durationMs": 22020.776979000017
+      "durationMs": 23886.598456000007
     },
     {
       "project": "integration",
       "file": "src/db/activity-field-priority-read-model.integration.test.ts",
-      "durationMs": 2926.751305999991
+      "durationMs": 3240.8938659999985
     },
     {
       "project": "integration",
       "file": "src/db/activity-field-priority.integration.test.ts",
-      "durationMs": 620.9505469999858
+      "durationMs": 478.2817470000009
     },
     {
       "project": "integration",
       "file": "src/db/activity-ghost-location-sample.integration.test.ts",
-      "durationMs": 52360.98166599998
+      "durationMs": 44735.42133899999
     },
     {
       "project": "integration",
       "file": "src/db/activity-ghost-scalar-sample.integration.test.ts",
-      "durationMs": 4568.241386999987
+      "durationMs": 4003.3486559999874
     },
     {
       "project": "integration",
       "file": "src/db/activity-ghost-track.integration.test.ts",
-      "durationMs": 2798.970929000003
+      "durationMs": 3035.5738849999907
     },
     {
       "project": "integration",
       "file": "src/db/activity-group-payload-union.integration.test.ts",
-      "durationMs": 23928.598016000004
+      "durationMs": 28305.970081
     },
     {
       "project": "integration",
       "file": "src/db/activity-group-reconciliation.integration.test.ts",
-      "durationMs": 3528.663611
+      "durationMs": 5278.806848
     },
     {
       "project": "integration",
       "file": "src/db/activity-images.integration.test.ts",
-      "durationMs": 949.1135059999942
+      "durationMs": 1530.9846530000214
     },
     {
       "project": "integration",
       "file": "src/db/activity-intervals.integration.test.ts",
-      "durationMs": 191.9367360000033
+      "durationMs": 330.7813070000848
     },
     {
       "project": "integration",
       "file": "src/db/activity-location-bounded-microbatch.integration.test.ts",
-      "durationMs": 21540.49700099998
+      "durationMs": 29894.42240099999
     },
     {
       "project": "integration",
       "file": "src/db/activity-location-summary-active-members.integration.test.ts",
-      "durationMs": 354.8230629999889
+      "durationMs": 359.78890899999533
     },
     {
       "project": "integration",
       "file": "src/db/activity-member-sensor-counts.integration.test.ts",
-      "durationMs": 50567.593659000006
+      "durationMs": 34513.750245
     },
     {
       "project": "integration",
       "file": "src/db/activity-origin-read-model.integration.test.ts",
-      "durationMs": 11165.289318999974
+      "durationMs": 7523.761012000032
     },
     {
       "project": "integration",
       "file": "src/db/activity-origin.integration.test.ts",
-      "durationMs": 2373.4173779999983
+      "durationMs": 2147.25437900002
     },
     {
       "project": "integration",
       "file": "src/db/activity-overlap-plan.integration.test.ts",
-      "durationMs": 268.5630409999867
+      "durationMs": 320.5672270000214
     },
     {
       "project": "integration",
       "file": "src/db/activity-payload-dbt-microbatch.integration.test.ts",
-      "durationMs": 114534.214461
+      "durationMs": 120440.04474299999
     },
     {
       "project": "integration",
       "file": "src/db/activity-perceived-exertion.integration.test.ts",
-      "durationMs": 141.73431000002893
+      "durationMs": 256.3328980000224
     },
     {
       "project": "integration",
       "file": "src/db/activity-power-curve-read-model.integration.test.ts",
-      "durationMs": 396.4585739999893
+      "durationMs": 430.4269529999583
     },
     {
       "project": "integration",
       "file": "src/db/activity-recording-app-read-model.integration.test.ts",
-      "durationMs": 6192.399788000039
+      "durationMs": 7062.30168199999
     },
     {
       "project": "integration",
       "file": "src/db/activity-refresh-scope.integration.test.ts",
-      "durationMs": 178247.093519
+      "durationMs": 180702.850064
     },
     {
       "project": "integration",
       "file": "src/db/activity-route-identity-read-model.integration.test.ts",
-      "durationMs": 24562.546718999976
+      "durationMs": 25757.134013000003
     },
     {
       "project": "integration",
       "file": "src/db/activity-sensor-consumers.integration.test.ts",
-      "durationMs": 2067.9657010000083
+      "durationMs": 2231.573481999978
     },
     {
       "project": "integration",
       "file": "src/db/activity-sensor-sample-append.integration.test.ts",
-      "durationMs": 95048.73280900001
+      "durationMs": 85767.73580899999
     },
     {
       "project": "integration",
       "file": "src/db/activity-sensor-sample-read-model.integration.test.ts",
-      "durationMs": 546.8857679999783
+      "durationMs": 600.5939419999777
     },
     {
       "project": "integration",
       "file": "src/db/activity-sensor-summary-active-members.integration.test.ts",
-      "durationMs": 556.5462770000449
+      "durationMs": 738.5632069999701
     },
     {
       "project": "integration",
       "file": "src/db/activity-sensor-summary-power-sample-rate.integration.test.ts",
-      "durationMs": 12.947763999924064
+      "durationMs": 35.51576199999545
     },
     {
       "project": "integration",
       "file": "src/db/activity-sensor-summary-watermark.integration.test.ts",
-      "durationMs": 10770.61678000004
+      "durationMs": 9168.646928000031
     },
     {
       "project": "integration",
       "file": "src/db/activity-summary-canonical-ids.integration.test.ts",
-      "durationMs": 4002.6118229999847
+      "durationMs": 3134.8275670000003
     },
     {
       "project": "integration",
       "file": "src/db/activity-summary-final-composition.integration.test.ts",
-      "durationMs": 3294.2219709999627
+      "durationMs": 2984.949625999987
     },
     {
       "project": "integration",
       "file": "src/db/activity-summary-power-serving.integration.test.ts",
-      "durationMs": 278.963694999984
+      "durationMs": 332.8789730000426
     },
     {
       "project": "integration",
       "file": "src/db/activity-type-classification.integration.test.ts",
-      "durationMs": 310.52903700002935
+      "durationMs": 271.35684499994386
     },
     {
       "project": "integration",
       "file": "src/db/activity-view-performance.integration.test.ts",
-      "durationMs": 3030.3421040000394
+      "durationMs": 3122.013279000006
     },
     {
       "project": "integration",
       "file": "src/db/activity-vo2max-stable-groups.integration.test.ts",
-      "durationMs": 2541.827197000035
+      "durationMs": 2218.9045349999797
     },
     {
       "project": "integration",
       "file": "src/db/apple-health-workout-revisions.integration.test.ts",
-      "durationMs": 798.7797620000201
+      "durationMs": 457.0643539999728
     },
     {
       "project": "integration",
       "file": "src/db/canonical-activity-types-migration.integration.test.ts",
-      "durationMs": 5639.300987999995
+      "durationMs": 4883.689290000009
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-cdc-health.integration.test.ts",
-      "durationMs": 99.5906740000355
+      "durationMs": 117.67356699996162
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-daily-metrics-catalog-parents.integration.test.ts",
-      "durationMs": 127.52525200002128
+      "durationMs": 62.92311199998949
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-deduped-sensor.integration.test.ts",
-      "durationMs": 3654.0703759999597
+      "durationMs": 3662.7923690000316
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0055_provider_connection_catalog.integration.test.ts",
-      "durationMs": 154.89398400002392
+      "durationMs": 172.96241199993528
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0059_provider_change_state.integration.test.ts",
-      "durationMs": 504.22746199998073
+      "durationMs": 560.3727039999794
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0060_heart_rate_day_change.integration.test.ts",
-      "durationMs": 119.99582299997564
+      "durationMs": 141.39927099994384
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0061_provider_current_state_projection.integration.test.ts",
-      "durationMs": 172.69390700000804
+      "durationMs": 215.80454399995506
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0067_repair_local_time_column_order.integration.test.ts",
-      "durationMs": 138.55358800000977
+      "durationMs": 215.43539699999383
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0068_provider_metric_stream_daily_counts.integration.test.ts",
-      "durationMs": 378.01602199999616
+      "durationMs": 354.4562739999965
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0069_canonical_activity_types.integration.test.ts",
-      "durationMs": 227.48722399998223
+      "durationMs": 290.9714549999917
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0071_repair_canonical_activity_type_reads.integration.test.ts",
-      "durationMs": 418.25487499998417
+      "durationMs": 515.6745959999971
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0072_canonical_clinical_records.integration.test.ts",
-      "durationMs": 250.4647700000205
+      "durationMs": 355.33952899998985
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0073_activity_sensor_summary_source_version.integration.test.ts",
-      "durationMs": 151.8065339999739
+      "durationMs": 158.39122400002088
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0074_metric_stream_external_id_projection.integration.test.ts",
-      "durationMs": 81.330733000068
+      "durationMs": 115.38778500002809
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0076_activity_sensor_provenance.integration.test.ts",
-      "durationMs": 70.7853269999614
+      "durationMs": 82.55840799998259
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0077_activity_power_curve_evidence.integration.test.ts",
-      "durationMs": 31.573054999986198
+      "durationMs": 34.55877499998314
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0078_sensor_provider_priority_type.integration.test.ts",
-      "durationMs": 49.96794100000989
+      "durationMs": 78.05828300002031
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0079_stable_activity_group_id.integration.test.ts",
-      "durationMs": 67.06523700000253
+      "durationMs": 172.5874490000424
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0081_stable_activity_read_views.integration.test.ts",
-      "durationMs": 539.4516779999831
+      "durationMs": 612.573883999954
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0083_activity_location_source_refresh.integration.test.ts",
-      "durationMs": 54.15595600003144
+      "durationMs": 59.23786500003189
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0084_activity_location_source_refresh_default.integration.test.ts",
-      "durationMs": 92.03916699998081
+      "durationMs": 78.62328900001012
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0086_activity_location_member_change.integration.test.ts",
-      "durationMs": 121.58467300003394
+      "durationMs": 130.2302029999555
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0087_complete_peerdb_raw_schema.integration.test.ts",
-      "durationMs": 43.54161000001477
+      "durationMs": 44.94336699997075
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0089_activity_lifecycle_nullable.integration.test.ts",
-      "durationMs": 43.46008799993433
+      "durationMs": 51.05718100001104
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0091_metric_stream_freshness_index.integration.test.ts",
-      "durationMs": 104.19582899997476
+      "durationMs": 55.45937199995387
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0092_sensor_scalar_sample_refresh_projection.integration.test.ts",
-      "durationMs": 655.0090639999835
+      "durationMs": 511.7735119999852
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0093_refresh_daily_metrics_view.integration.test.ts",
-      "durationMs": 72.00647700001718
+      "durationMs": 90.94678100000601
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0094_sensor_scalar_sample_lightweight_refresh_projection.integration.test.ts",
-      "durationMs": 592.4216029999661
+      "durationMs": 629.5872029999737
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0095_food_entry_source_account_key.integration.test.ts",
-      "durationMs": 27.346449000004213
+      "durationMs": 29.62794000003487
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0098_heart_rate_source_access.integration.test.ts",
-      "durationMs": 204.92133099999046
+      "durationMs": 225.98604700004216
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0099_activity_sensor_day_versions.integration.test.ts",
-      "durationMs": 213.29064300004393
+      "durationMs": 186.9208370000124
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0101_activity_end_time_nullability.integration.test.ts",
-      "durationMs": 147.20379499997944
+      "durationMs": 160.8175619999529
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0104_activity_origin.integration.test.ts",
-      "durationMs": 281.6080869999714
+      "durationMs": 348.5159070000518
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0106_activity_primary_type.integration.test.ts",
-      "durationMs": 295.6139940000139
+      "durationMs": 136.2469019999844
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0108_computed_cycling_power.integration.test.ts",
-      "durationMs": 1726.0589460000047
+      "durationMs": 1391.0549699999974
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0113_activity_fit_recovery_error.integration.test.ts",
-      "durationMs": 57.57664400001522
+      "durationMs": 46.96888900001068
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0114_normalized_power_projection.integration.test.ts",
-      "durationMs": 359.5887700000312
+      "durationMs": 569.7041029999964
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0115_restore_user_profile_ftp_mirror_column.integration.test.ts",
-      "durationMs": 254.3073190000141
+      "durationMs": 304.0620850000414
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0119_heart_rate_changed_at.integration.test.ts",
-      "durationMs": 374.5145350000821
+      "durationMs": 370.3789199999883
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0132_activity_measured_workout_view.integration.test.ts",
-      "durationMs": 873.8102519999957
+      "durationMs": 764.9002069999697
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0137_activity_group_type.integration.test.ts",
-      "durationMs": 4778.973088000028
+      "durationMs": 5940.848518999992
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0138_activity_sensor_replay_at.integration.test.ts",
-      "durationMs": 45.31738399999449
+      "durationMs": 115.96762100001797
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0139_confirmed_recording_activity_id.integration.test.ts",
-      "durationMs": 3638.2678190000006
+      "durationMs": 2641.4554379999754
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-migrations/0141_inventory_provider_changes.integration.test.ts",
-      "durationMs": 1677.606323999993
+      "durationMs": 1821.7755630000029
     },
     {
       "project": "integration",
       "file": "src/db/clickhouse-raw-tables.integration.test.ts",
-      "durationMs": 102.00325800001156
+      "durationMs": 38.06628800003091
     },
     {
       "project": "integration",
       "file": "src/db/climbing-attempt-result.integration.test.ts",
-      "durationMs": 4652.848399999988
+      "durationMs": 5403.505762999994
     },
     {
       "project": "integration",
       "file": "src/db/climbing-catalogue-seed.integration.test.ts",
-      "durationMs": 346.07789299997967
+      "durationMs": 431.0528860000195
     },
     {
       "project": "integration",
       "file": "src/db/climbing-context-migration.integration.test.ts",
-      "durationMs": 397.3146699999925
+      "durationMs": 351.55822800000897
     },
     {
       "project": "integration",
       "file": "src/db/climbing-log-activity-view.integration.test.ts",
-      "durationMs": 918.9154170000111
+      "durationMs": 943.4283360000118
     },
     {
       "project": "integration",
       "file": "src/db/climbing-log-activity.integration.test.ts",
-      "durationMs": 370.4156579999835
+      "durationMs": 523.4391760000144
     },
     {
       "project": "integration",
       "file": "src/db/climbing-log-area-sync.integration.test.ts",
-      "durationMs": 418.7075640000403
+      "durationMs": 514.3415350000141
     },
     {
       "project": "integration",
       "file": "src/db/climbing-log-model-conversion.integration.test.ts",
-      "durationMs": 24092.217328
+      "durationMs": 22410.14587799998
     },
     {
       "project": "integration",
       "file": "src/db/climbing-log-model.integration.test.ts",
-      "durationMs": 811.8140140000032
+      "durationMs": 679.4575530000147
     },
     {
       "project": "integration",
       "file": "src/db/climbing-log-session-sync.integration.test.ts",
-      "durationMs": 248.62257100001443
+      "durationMs": 414.45504799997434
     },
     {
       "project": "integration",
       "file": "src/db/climbing-log-snapshot.integration.test.ts",
-      "durationMs": 464.5099310000078
+      "durationMs": 389.82033800007775
     },
     {
       "project": "integration",
       "file": "src/db/climbing-log-sync.integration.test.ts",
-      "durationMs": 1906.3457329999983
+      "durationMs": 2639.500500000002
     },
     {
       "project": "integration",
       "file": "src/db/climbing-migration-order.integration.test.ts",
-      "durationMs": 1286.8669000000227
+      "durationMs": 1367.7637269999832
     },
     {
       "project": "integration",
       "file": "src/db/climbing-route-method-migration.integration.test.ts",
-      "durationMs": 425.86048300005496
+      "durationMs": 393.9944779999787
     },
     {
       "project": "integration",
       "file": "src/db/climbing-route-method.integration.test.ts",
-      "durationMs": 541.993748000008
+      "durationMs": 792.2901430000202
     },
     {
       "project": "integration",
       "file": "src/db/climbing-traits.integration.test.ts",
-      "durationMs": 145.323750999989
+      "durationMs": 162.15831199998502
     },
     {
       "project": "integration",
       "file": "src/db/clinical-record-migration.integration.test.ts",
-      "durationMs": 745.2554460000247
+      "durationMs": 636.4739420000114
     },
     {
       "project": "integration",
       "file": "src/db/cycling-durability-effort.integration.test.ts",
-      "durationMs": 8554.100055999981
+      "durationMs": 12708.863654000015
     },
     {
       "project": "integration",
       "file": "src/db/cycling-power-schema.integration.test.ts",
-      "durationMs": 5435.188283000025
+      "durationMs": 4231.040126000007
     },
     {
       "project": "integration",
       "file": "src/db/daily-activity-load-read-model.integration.test.ts",
-      "durationMs": 1213.8779440000071
+      "durationMs": 1570.0503529999987
     },
     {
       "project": "integration",
       "file": "src/db/daily-body-measurement-read-model.integration.test.ts",
-      "durationMs": 551.5602680000011
+      "durationMs": 626.696912000014
     },
     {
       "project": "integration",
       "file": "src/db/daily-cycling.integration.test.ts",
-      "durationMs": 48.224071999953594
+      "durationMs": 55.537332999985665
     },
     {
       "project": "integration",
       "file": "src/db/daily-metrics-schema.integration.test.ts",
-      "durationMs": 228.84565100003965
+      "durationMs": 229.72286600002553
     },
     {
       "project": "integration",
       "file": "src/db/daily-metrics-view-catalog-parents.integration.test.ts",
-      "durationMs": 243.8721460000379
+      "durationMs": 253.112369999988
     },
     {
       "project": "integration",
       "file": "src/db/daily-sleep-read-model.integration.test.ts",
-      "durationMs": 838.5216450000298
+      "durationMs": 819.4408549999935
     },
     {
       "project": "integration",
       "file": "src/db/data-export.integration.test.ts",
-      "durationMs": 258.63322399999015
+      "durationMs": 268.70836199994665
     },
     {
       "project": "integration",
       "file": "src/db/db.integration.test.ts",
-      "durationMs": 357.82232599996496
+      "durationMs": 587.4087509999517
     },
     {
       "project": "integration",
       "file": "src/db/deduped-activities-read-model.integration.test.ts",
-      "durationMs": 75073.277575
+      "durationMs": 98314.524945
     },
     {
       "project": "integration",
       "file": "src/db/deduped-sensor-read-model.integration.test.ts",
-      "durationMs": 241.19405699998606
+      "durationMs": 341.81791300000623
     },
     {
       "project": "integration",
       "file": "src/db/effort-equivalence-groups.integration.test.ts",
-      "durationMs": 203.6392539999797
+      "durationMs": 368.3709300000337
     },
     {
       "project": "integration",
       "file": "src/db/file-upload.integration.test.ts",
-      "durationMs": 290.547584999993
+      "durationMs": 368.12372299999697
     },
     {
       "project": "integration",
       "file": "src/db/fit-workout-intervals.integration.test.ts",
-      "durationMs": 799.3238169999677
+      "durationMs": 1129.1744010000257
     },
     {
       "project": "integration",
       "file": "src/db/food-record-modifications.integration.test.ts",
-      "durationMs": 520.8980169999995
+      "durationMs": 692.7014520000084
     },
     {
       "project": "integration",
       "file": "src/db/garmin-official-authorization-migration.integration.test.ts",
-      "durationMs": 201.4233879999956
+      "durationMs": 315.2740899999626
     },
     {
       "project": "integration",
       "file": "src/db/hang-ten-activity-priority.integration.test.ts",
-      "durationMs": 356.56620999996085
+      "durationMs": 258.23428199999034
     },
     {
       "project": "integration",
       "file": "src/db/hangboard-activity-type-migration.integration.test.ts",
-      "durationMs": 139.7059850000078
+      "durationMs": 229.28358899999876
     },
     {
       "project": "integration",
       "file": "src/db/heart-rate-tss-parameter-cleanup.integration.test.ts",
-      "durationMs": 214.91648199997144
+      "durationMs": 268.169312999933
     },
     {
       "project": "integration",
       "file": "src/db/index.integration.test.ts",
-      "durationMs": 159.5060180000146
+      "durationMs": 335.01250800001435
     },
     {
       "project": "integration",
       "file": "src/db/metric-stream-location-point-migration.integration.test.ts",
-      "durationMs": 2183.9348689999897
+      "durationMs": 3657.499996999977
     },
     {
       "project": "integration",
       "file": "src/db/metric-stream-replica-identity.integration.test.ts",
-      "durationMs": 659.2789400001056
+      "durationMs": 464.99027900001965
     },
     {
       "project": "integration",
       "file": "src/db/migrate.integration.test.ts",
-      "durationMs": 3633.379886999959
+      "durationMs": 6018.881437000004
     },
     {
       "project": "integration",
       "file": "src/db/mountain-project-tick-migration.integration.test.ts",
-      "durationMs": 159.22499300003983
+      "durationMs": 152.5723589999834
     },
     {
       "project": "integration",
       "file": "src/db/peerdb/mirror-schema-validator.integration.test.ts",
-      "durationMs": 441.6728609999991
+      "durationMs": 457.4287969999714
     },
     {
       "project": "integration",
       "file": "src/db/planned-workout-repository.integration.test.ts",
-      "durationMs": 328.5216309999814
+      "durationMs": 354.41359200002626
     },
     {
       "project": "integration",
       "file": "src/db/processing-alert-dismissals.integration.test.ts",
-      "durationMs": 147.10307799995644
+      "durationMs": 238.0900949999923
     },
     {
       "project": "integration",
       "file": "src/db/provider-activity-absence.integration.test.ts",
-      "durationMs": 377.86853300000075
+      "durationMs": 546.8965760000283
     },
     {
       "project": "integration",
       "file": "src/db/provider-activity-sync.integration.test.ts",
-      "durationMs": 149.2819320000126
+      "durationMs": 302.2782119999756
     },
     {
       "project": "integration",
       "file": "src/db/provider-data-deletion.integration.test.ts",
-      "durationMs": 584.5474909999757
+      "durationMs": 530.0866169999354
     },
     {
       "project": "integration",
       "file": "src/db/provider-issue-notification.integration.test.ts",
-      "durationMs": 1146.1705259999726
+      "durationMs": 1035.4723879999947
     },
     {
       "project": "integration",
       "file": "src/db/provider-operation-fence.integration.test.ts",
-      "durationMs": 175.7571830000379
+      "durationMs": 310.91903800005093
     },
     {
       "project": "integration",
       "file": "src/db/record-local-time-context.integration.test.ts",
-      "durationMs": 186.34869799995795
+      "durationMs": 332.9376720000291
     },
     {
       "project": "integration",
       "file": "src/db/record-modifications.integration.test.ts",
-      "durationMs": 921.9365560000006
+      "durationMs": 1282.3437740000081
     },
     {
       "project": "integration",
       "file": "src/db/seed-dev-db.integration.test.ts",
-      "durationMs": 14198.472386999987
+      "durationMs": 16474.936526000034
     },
     {
       "project": "integration",
       "file": "src/db/sensor-coverage-source-day.integration.test.ts",
-      "durationMs": 26680.544265999924
+      "durationMs": 18290.866569999955
     },
     {
       "project": "integration",
       "file": "src/db/sleep-quality-backfill.integration.test.ts",
-      "durationMs": 213.21863299998222
+      "durationMs": 258.4229629999609
     },
     {
       "project": "integration",
       "file": "src/db/stable-activity-groups-migration.integration.test.ts",
-      "durationMs": 476.52193500002613
+      "durationMs": 747.3789289999986
     },
     {
       "project": "integration",
       "file": "src/db/sync-log.integration.test.ts",
-      "durationMs": 323.8680559999775
+      "durationMs": 345.7264079999877
     },
     {
       "project": "integration",
       "file": "src/db/tagged-query-client.integration.test.ts",
-      "durationMs": 186.3368339999579
+      "durationMs": 255.60287599998992
     },
     {
       "project": "integration",
       "file": "src/db/tokens.integration.test.ts",
-      "durationMs": 453.2849580000038
+      "durationMs": 669.4806699999608
     },
     {
       "project": "integration",
       "file": "src/db/tracking-mcp-scope-migration.integration.test.ts",
-      "durationMs": 132.02725300000748
+      "durationMs": 206.20900600001914
     },
     {
       "project": "integration",
       "file": "src/db/unattached-climbing-log-entry.integration.test.ts",
-      "durationMs": 206.69318800000474
+      "durationMs": 229.18461400002707
     },
     {
       "project": "integration",
       "file": "src/db/user-external-effect.integration.test.ts",
-      "durationMs": 147.93644299998414
+      "durationMs": 269.0270460000029
     },
     {
       "project": "integration",
       "file": "src/db/zepp-activity-priority.integration.test.ts",
-      "durationMs": 253.52203300001565
+      "durationMs": 354.716689999972
     },
     {
       "project": "integration",
       "file": "src/email.integration.test.ts",
-      "durationMs": 17.519714000052772
+      "durationMs": 15.924802000052296
     },
     {
       "project": "integration",
       "file": "src/export.integration.test.ts",
-      "durationMs": 768.9878049999825
+      "durationMs": 940.436155000003
     },
     {
       "project": "integration",
       "file": "src/jobs/account-erasure-work-guard.integration.test.ts",
-      "durationMs": 364.5641450000112
+      "durationMs": 520.2184089999646
     },
     {
       "project": "integration",
       "file": "src/jobs/account-erasure-worker.integration.test.ts",
-      "durationMs": 389.50348799995845
+      "durationMs": 537.9915419999743
     },
     {
       "project": "integration",
       "file": "src/jobs/activity-imu-reconciliation.integration.test.ts",
-      "durationMs": 6240.5627000000095
+      "durationMs": 6362.584057
     },
     {
       "project": "integration",
       "file": "src/jobs/activity-recompute-queue.integration.test.ts",
-      "durationMs": 51.95115199999418
+      "durationMs": 43.630371000035666
     },
     {
       "project": "integration",
       "file": "src/jobs/bullmq-stall.integration.test.ts",
-      "durationMs": 10056.046157000004
+      "durationMs": 10048.403258000035
     },
     {
       "project": "integration",
       "file": "src/jobs/portable-sync-queues.integration.test.ts",
-      "durationMs": 5420.685543999949
+      "durationMs": 5397.0857689999975
     },
     {
       "project": "integration",
       "file": "src/jobs/portable-sync-slot.integration.test.ts",
-      "durationMs": 3100.414890999964
+      "durationMs": 3092.635936000035
     },
     {
       "project": "integration",
       "file": "src/jobs/process-account-erasure-request.integration.test.ts",
-      "durationMs": 888.6769980000099
+      "durationMs": 757.617797999992
     },
     {
       "project": "integration",
       "file": "src/jobs/process-activity-delete-analytics-job.integration.test.ts",
-      "durationMs": 2308.461442
+      "durationMs": 2384.082653999969
     },
     {
       "project": "integration",
       "file": "src/jobs/process-activity-image-backfill-job.integration.test.ts",
-      "durationMs": 494.46638399991207
+      "durationMs": 429.932577999949
     },
     {
       "project": "integration",
       "file": "src/jobs/process-activity-image-job.integration.test.ts",
-      "durationMs": 3799.433979000023
+      "durationMs": 10114.05044099997
     },
     {
       "project": "integration",
       "file": "src/jobs/process-fit-file-import-job.integration.test.ts",
-      "durationMs": 2806.7313659999927
+      "durationMs": 3725.789843000006
     },
     {
       "project": "integration",
       "file": "src/jobs/process-garmin-dump-import-job.integration.test.ts",
-      "durationMs": 493.4967450000113
+      "durationMs": 504.54355000000214
     },
     {
       "project": "integration",
       "file": "src/jobs/process-ghost-route-labels-job.integration.test.ts",
-      "durationMs": 7838.548783999984
+      "durationMs": 6652.400125999993
     },
     {
       "project": "integration",
       "file": "src/jobs/provider-artifact-erasure.integration.test.ts",
-      "durationMs": 490.03541800001403
+      "durationMs": 514.8337990000146
     },
     {
       "project": "integration",
       "file": "src/jobs/provider-rate-limit-cooldown.integration.test.ts",
-      "durationMs": 6.462356999982148
+      "durationMs": 8.742671000014525
     },
     {
       "project": "integration",
       "file": "src/jobs/queue-resource-cleanup.integration.test.ts",
-      "durationMs": 3177.569501000049
+      "durationMs": 3310.6439409999875
     },
     {
       "project": "integration",
       "file": "src/jobs/scheduled-sync.integration.test.ts",
-      "durationMs": 15.182322999986354
+      "durationMs": 25.594438000000082
     },
     {
       "project": "integration",
       "file": "src/lib/cache.integration.test.ts",
-      "durationMs": 12.360469999955967
+      "durationMs": 10.359591000014916
     },
     {
       "project": "integration",
       "file": "src/lib/climbing-board-account.integration.test.ts",
-      "durationMs": 4356.674384000013
+      "durationMs": 4770.015361999976
     },
     {
       "project": "integration",
       "file": "src/lib/provider-adaptive-rate-limit.integration.test.ts",
-      "durationMs": 4815.470794000081
+      "durationMs": 4811.748387
     },
     {
       "project": "integration",
       "file": "src/metric-stream/activity-imu-scope.integration.test.ts",
-      "durationMs": 619.753927999991
+      "durationMs": 819.3441850000527
     },
     {
       "project": "integration",
       "file": "src/metric-stream/activity-motion-delivery.integration.test.ts",
-      "durationMs": 383.7732890000334
+      "durationMs": 361.564010000031
     },
     {
       "project": "integration",
       "file": "src/metric-stream/clickhouse-sink-identity.integration.test.ts",
-      "durationMs": 6465.986099000002
+      "durationMs": 5313.197398999997
     },
     {
       "project": "integration",
       "file": "src/metric-stream/clickhouse-sink-publication.integration.test.ts",
-      "durationMs": 52418.31959099998
+      "durationMs": 52099.340922
     },
     {
       "project": "integration",
       "file": "src/metric-stream/clickhouse-sink.integration.test.ts",
-      "durationMs": 7060.366514000001
+      "durationMs": 7747.048269999999
     },
     {
       "project": "integration",
       "file": "src/metric-stream/redpanda-consumer.integration.test.ts",
-      "durationMs": 26614.17052600003
+      "durationMs": 26564.482760999992
     },
     {
       "project": "integration",
       "file": "src/metric-stream/redpanda-quarantine.integration.test.ts",
-      "durationMs": 1577.1913969999878
+      "durationMs": 1574.8315150000271
     },
     {
       "project": "integration",
       "file": "src/metric-stream/transport-coordinates.integration.test.ts",
-      "durationMs": 574.357062999974
+      "durationMs": 581.0583709999919
     },
     {
       "project": "integration",
       "file": "src/processing/analytics-microbatch-bounds.integration.test.ts",
-      "durationMs": 24239.557708000008
+      "durationMs": 22681.995787999942
     },
     {
       "project": "integration",
       "file": "src/processing/analytics-processing.integration.test.ts",
-      "durationMs": 295.71289199998137
+      "durationMs": 337.0995830000611
     },
     {
       "project": "integration",
       "file": "src/processing/processing-event-store-scoped.integration.test.ts",
-      "durationMs": 599.3101710000192
+      "durationMs": 736.2155469999998
     },
     {
       "project": "integration",
       "file": "src/processing/processing-event-store.integration.test.ts",
-      "durationMs": 496.0109039999661
+      "durationMs": 636.2648500000068
     },
     {
       "project": "integration",
       "file": "src/processing/processing-reconciler.integration.test.ts",
-      "durationMs": 1360.3591970000125
+      "durationMs": 1241.3176749999984
     },
     {
       "project": "integration",
       "file": "src/provider-artifact-storage.integration.test.ts",
-      "durationMs": 102.31181599997217
+      "durationMs": 103.15766499994788
     },
     {
       "project": "integration",
       "file": "src/providers/amazfit-zepp-sync.integration.test.ts",
-      "durationMs": 264.4598199999891
+      "durationMs": 319.2573439999833
     },
     {
       "project": "integration",
       "file": "src/providers/apple-health/db-insertion.integration.test.ts",
-      "durationMs": 242.71965300000738
+      "durationMs": 351.7719780000043
     },
     {
       "project": "integration",
       "file": "src/providers/apple-health/import.integration.test.ts",
-      "durationMs": 1888.3009559999919
+      "durationMs": 1628.0450299999793
     },
     {
       "project": "integration",
       "file": "src/providers/apple-health/sync.integration.test.ts",
-      "durationMs": 170.94129200000316
+      "durationMs": 264.42110799998045
     },
     {
       "project": "integration",
       "file": "src/providers/boardsesh.integration.test.ts",
-      "durationMs": 4802.031485000014
+      "durationMs": 5193.417764999991
     },
     {
       "project": "integration",
       "file": "src/providers/bodyspec-sync.integration.test.ts",
-      "durationMs": 1210.5420049999957
+      "durationMs": 2101.883212000015
     },
     {
       "project": "integration",
       "file": "src/providers/concept2-sync.integration.test.ts",
-      "durationMs": 760.7205909999902
+      "durationMs": 931.4847650000011
     },
     {
       "project": "integration",
       "file": "src/providers/coros-sync.integration.test.ts",
-      "durationMs": 2621.7588220000034
+      "durationMs": 1532.0295739999856
     },
     {
       "project": "integration",
       "file": "src/providers/crimpd/provider.integration.test.ts",
-      "durationMs": 1391.742372000008
+      "durationMs": 1490.417306999967
     },
     {
       "project": "integration",
       "file": "src/providers/cronometer-csv-sync.integration.test.ts",
-      "durationMs": 1464.3897919999436
+      "durationMs": 1305.5607320000418
     },
     {
       "project": "integration",
       "file": "src/providers/cycling-analytics-sync.integration.test.ts",
-      "durationMs": 1410.9697960000485
+      "durationMs": 1051.9543870000634
     },
     {
       "project": "integration",
       "file": "src/providers/decathlon-sync.integration.test.ts",
-      "durationMs": 651.645128000062
+      "durationMs": 533.2479310000199
     },
     {
       "project": "integration",
       "file": "src/providers/eight-a/provider.integration.test.ts",
-      "durationMs": 3189.489474000002
+      "durationMs": 2797.08893800003
     },
     {
       "project": "integration",
       "file": "src/providers/eight-sleep-sync.integration.test.ts",
-      "durationMs": 822.2617289999616
+      "durationMs": 574.31996600001
     },
     {
       "project": "integration",
       "file": "src/providers/fatsecret/provider-sync.integration.test.ts",
-      "durationMs": 4438.632351000037
+      "durationMs": 3721.833215999999
     },
     {
       "project": "integration",
       "file": "src/providers/fitbit-sync.integration.test.ts",
-      "durationMs": 3233.723862999992
+      "durationMs": 4065.743680000014
     },
     {
       "project": "integration",
       "file": "src/providers/garmin/activities.integration.test.ts",
-      "durationMs": 3123.2585480000125
+      "durationMs": 3662.7881059999927
     },
     {
       "project": "integration",
       "file": "src/providers/garmin/authorization.integration.test.ts",
-      "durationMs": 437.59599900001194
+      "durationMs": 605.1664210000308
     },
     {
       "project": "integration",
       "file": "src/providers/garmin/health.integration.test.ts",
-      "durationMs": 234.12810400000308
+      "durationMs": 334.3969939999515
     },
     {
       "project": "integration",
       "file": "src/providers/intervals-icu/provider.integration.test.ts",
-      "durationMs": 1071.938124999986
+      "durationMs": 1421.8846459999913
     },
     {
       "project": "integration",
       "file": "src/providers/intervals-icu/wellness.integration.test.ts",
-      "durationMs": 561.7601019999711
+      "durationMs": 420.7136709999759
     },
     {
       "project": "integration",
       "file": "src/providers/kaya-sync.integration.test.ts",
-      "durationMs": 3918.6507620000048
+      "durationMs": 3632.1555019999796
     },
     {
       "project": "integration",
       "file": "src/providers/kaya/import.integration.test.ts",
-      "durationMs": 545.4841250000172
+      "durationMs": 451.64191800000845
     },
     {
       "project": "integration",
       "file": "src/providers/komoot-sync.integration.test.ts",
-      "durationMs": 829.4633940000203
+      "durationMs": 3670.7316599999904
     },
     {
       "project": "integration",
       "file": "src/providers/mapmyfitness-sync.integration.test.ts",
-      "durationMs": 979.7100659999996
+      "durationMs": 1222.034832000034
     },
     {
       "project": "integration",
       "file": "src/providers/moonboard/provider.integration.test.ts",
-      "durationMs": 267.8724500000244
+      "durationMs": 273.7745260000229
     },
     {
       "project": "integration",
       "file": "src/providers/mountain-project-sync.integration.test.ts",
-      "durationMs": 6850.372199999983
+      "durationMs": 7314.747862999997
     },
     {
       "project": "integration",
       "file": "src/providers/openbeta-sync.integration.test.ts",
-      "durationMs": 1305.071501999977
+      "durationMs": 1124.02326799999
     },
     {
       "project": "integration",
       "file": "src/providers/oura-sync.integration.test.ts",
-      "durationMs": 832.4428980000084
+      "durationMs": 844.0405710000196
     },
     {
       "project": "integration",
       "file": "src/providers/peloton-sync-ext.integration.test.ts",
-      "durationMs": 668.4683270000387
+      "durationMs": 695.6208740000147
     },
     {
       "project": "integration",
       "file": "src/providers/peloton-sync.integration.test.ts",
-      "durationMs": 900.8470909999742
+      "durationMs": 677.4710489999852
     },
     {
       "project": "integration",
       "file": "src/providers/polar-sync.integration.test.ts",
-      "durationMs": 654.0116890000063
+      "durationMs": 1441.0700310000102
     },
     {
       "project": "integration",
       "file": "src/providers/ride-with-gps-sync.integration.test.ts",
-      "durationMs": 1427.9669490000015
+      "durationMs": 1825.1531319999922
     },
     {
       "project": "integration",
       "file": "src/providers/runalyze-sync.integration.test.ts",
-      "durationMs": 431.70882800000254
+      "durationMs": 584.3073370000347
     },
     {
       "project": "integration",
       "file": "src/providers/strava-sync.integration.test.ts",
-      "durationMs": 3500.218615999969
+      "durationMs": 4821.080977999984
     },
     {
       "project": "integration",
       "file": "src/providers/strong-csv-sync.integration.test.ts",
-      "durationMs": 310.549927999964
+      "durationMs": 539.5729649999994
     },
     {
       "project": "integration",
       "file": "src/providers/suunto-sync.integration.test.ts",
-      "durationMs": 1373.2808200000436
+      "durationMs": 1916.4495449999813
     },
     {
       "project": "integration",
       "file": "src/providers/thecrag-sync.integration.test.ts",
-      "durationMs": 1971.6531930000056
+      "durationMs": 2522.1669349999866
     },
     {
       "project": "integration",
       "file": "src/providers/trailforks/provider-sync.integration.test.ts",
-      "durationMs": 803.2295380000141
+      "durationMs": 1106.8558719999855
     },
     {
       "project": "integration",
       "file": "src/providers/trainerroad-sync.integration.test.ts",
-      "durationMs": 331.0030099999858
+      "durationMs": 434.794991999981
     },
     {
       "project": "integration",
       "file": "src/providers/ultrahuman-sync.integration.test.ts",
-      "durationMs": 497.7149390000268
+      "durationMs": 454.89858199999435
     },
     {
       "project": "integration",
       "file": "src/providers/wahoo-sync.integration.test.ts",
-      "durationMs": 6421.912431999983
+      "durationMs": 7094.1484730000375
     },
     {
       "project": "integration",
       "file": "src/providers/wger-sync.integration.test.ts",
-      "durationMs": 3730.7067299999762
+      "durationMs": 681.4553459999734
     },
     {
       "project": "integration",
       "file": "src/providers/whoop-sync.integration.test.ts",
-      "durationMs": 11665.247443999999
+      "durationMs": 19800.776972
     },
     {
       "project": "integration",
       "file": "src/providers/withings-sync.integration.test.ts",
-      "durationMs": 424.8595099999802
+      "durationMs": 547.7114110000548
     },
     {
       "project": "integration",
       "file": "src/providers/xert-sync.integration.test.ts",
-      "durationMs": 681.1447939999634
+      "durationMs": 649.1491350000724
     },
     {
       "project": "integration",
       "file": "src/providers/ziva/nutrition-writer.integration.test.ts",
-      "durationMs": 411.46733800001675
+      "durationMs": 410.6839219999965
     },
     {
       "project": "integration",
       "file": "src/providers/ziva/provider-sync.integration.test.ts",
-      "durationMs": 1583.0044460000063
+      "durationMs": 1273.9105240000063
     },
     {
       "project": "integration",
       "file": "src/providers/zwift-sync.integration.test.ts",
-      "durationMs": 732.0594929999788
+      "durationMs": 860.0495370000135
     },
     {
       "project": "integration",
       "file": "src/zoho-desk.integration.test.ts",
-      "durationMs": 133.47017200000118
+      "durationMs": 92.31384200003231
     }
   ]
 }
