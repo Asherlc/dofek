@@ -371,11 +371,15 @@ const kayaInternalServiceErrorSchema = z.object({
     .nonempty(),
 });
 
-/** What every caller needs of an answer: data and no errors. */
-const kayaUsableAnswerSchema = z.object({
-  data: z.record(z.string(), z.unknown()),
-  errors: z.array(z.unknown()).max(0).optional(),
-});
+/** Whether an answer has what every caller needs: data and no errors. */
+function isUsableKayaAnswer(answer: unknown): boolean {
+  return z
+    .object({
+      data: z.record(z.string(), z.unknown()),
+      errors: z.array(z.unknown()).max(0).optional(),
+    })
+    .safeParse(answer).success;
+}
 
 function throwKayaResponseError(
   body: unknown,
@@ -436,7 +440,7 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
     // answers with something no caller accepts, the first answer stands, so pagination keeps the
     // pages it already has.
     return this.#requestOnce(queryText, variables, token).then(
-      (retried) => (kayaUsableAnswerSchema.safeParse(retried).success ? retried : body),
+      (retried) => (isUsableKayaAnswer(retried) ? retried : body),
       (error: unknown) => {
         if (isInterruptedKayaPage(error)) throw error;
         return body;
