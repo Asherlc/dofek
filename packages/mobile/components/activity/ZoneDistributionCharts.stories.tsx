@@ -1,5 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/react-native";
 import { View } from "react-native";
+import { within } from "storybook/test";
+import { colors } from "../../theme";
 import { HrZonesChart, PowerZonesChart } from "./ZoneDistributionCharts";
 
 const heartRateZones = [
@@ -57,7 +59,7 @@ const meta = {
   },
   decorators: [
     (Story) => (
-      <View style={{ flex: 1, minHeight: 932, padding: 16, backgroundColor: "#000" }}>
+      <View style={{ flex: 1, padding: 16, backgroundColor: colors.background }}>
         <Story />
       </View>
     ),
@@ -71,7 +73,13 @@ export default meta;
 
 type Story = StoryObj<typeof meta>;
 
-export const HeartRateZones: Story = {};
+export const HeartRateZones: Story = {
+  play: async ({ canvasElement, userEvent }) => {
+    await userEvent.click(
+      await within(canvasElement).findByRole("button", { name: "View Heart Rate Zones data" }),
+    );
+  },
+};
 
 export const PowerZones: Story = {
   args: {

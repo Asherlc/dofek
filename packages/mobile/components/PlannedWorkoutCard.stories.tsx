@@ -1,5 +1,8 @@
 import type { Meta, StoryObj } from "@storybook/react-native";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { getQueryKey } from "@trpc/react-query";
 import { View } from "react-native";
+import { trpc } from "../lib/trpc";
 import { PlannedWorkoutCard } from "./PlannedWorkoutCard";
 import { samplePlannedWorkout } from "./PlannedWorkoutCard.fixtures.ts";
 
@@ -25,7 +28,23 @@ const snapshotWorkout = {
 const meta = {
   title: "Activities/PlannedWorkoutCard",
   component: PlannedWorkoutCard,
-  decorators: [(Story) => <View style={{ width: 360, padding: 16 }}>{Story()}</View>],
+  decorators: [
+    (Story) => {
+      const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+      queryClient.setQueryData(getQueryKey(trpc.settings.get, { key: "unitSystem" }, "query"), {
+        value: "metric",
+      });
+      return (
+        <trpc.Provider client={trpc.createClient({ links: [] })} queryClient={queryClient}>
+          <QueryClientProvider client={queryClient}>
+            <View style={{ width: 360, padding: 16 }}>
+              <Story />
+            </View>
+          </QueryClientProvider>
+        </trpc.Provider>
+      );
+    },
+  ],
 } satisfies Meta<typeof PlannedWorkoutCard>;
 export default meta;
 type Story = StoryObj<typeof meta>;

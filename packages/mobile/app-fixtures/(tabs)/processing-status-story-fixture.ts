@@ -5,6 +5,7 @@ import type { AppRouter } from "dofek-server/router";
 type ScreenshotProcessingDataset = "activity" | "sleep" | "recovery" | "training" | "body";
 type AppRouterClient = inferRouterClient<AppRouter>;
 type ProcessingStatusStoryCompanionResponses = {
+  "cycling.decoupling"?: Awaited<ReturnType<AppRouterClient["cycling"]["decoupling"]["query"]>>;
   "insights.findings"?: Awaited<ReturnType<AppRouterClient["insights"]["findings"]["query"]>>;
   "hiking.activityComparison"?: Awaited<
     ReturnType<AppRouterClient["hiking"]["activityComparison"]["query"]>
@@ -29,6 +30,15 @@ type ProcessingStatusStoryCompanionResponses = {
   >;
   "climbing.volumeOverTime"?: Awaited<
     ReturnType<AppRouterClient["climbing"]["volumeOverTime"]["query"]>
+  >;
+  "strength.exerciseHistory"?: Awaited<
+    ReturnType<AppRouterClient["strength"]["exerciseHistory"]["query"]>
+  >;
+  "strength.loggedSetComparison"?: Awaited<
+    ReturnType<AppRouterClient["strength"]["loggedSetComparison"]["query"]>
+  >;
+  "trainingProgression.strength"?: Awaited<
+    ReturnType<AppRouterClient["trainingProgression"]["strength"]["query"]>
   >;
   "strength.volumeOverTime"?: Awaited<
     ReturnType<AppRouterClient["strength"]["volumeOverTime"]["query"]>
@@ -68,6 +78,7 @@ type ProcessingStatusStoryCompanionResponses = {
 type ProcessingStatusStoryCompanionPath = keyof ProcessingStatusStoryCompanionResponses;
 
 const PROCESSING_STATUS_STORY_COMPANION_PATHS = [
+  "cycling.decoupling",
   "insights.findings",
   "hiking.activityComparison",
   "climbing.attachmentActivities",
@@ -79,6 +90,9 @@ const PROCESSING_STATUS_STORY_COMPANION_PATHS = [
   "climbing.volumeIncrease",
   "climbing.attemptIncrease",
   "climbing.volumeOverTime",
+  "strength.exerciseHistory",
+  "strength.loggedSetComparison",
+  "trainingProgression.strength",
   "strength.volumeOverTime",
   "running.dynamicsV2",
   "dailyMetrics.trends",

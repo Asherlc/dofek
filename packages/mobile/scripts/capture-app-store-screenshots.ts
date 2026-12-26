@@ -31,7 +31,7 @@ interface ScreenshotConfig {
 
 const SCREENSHOTS: ScreenshotConfig[] = [
   {
-    id: "pages-home--default",
+    id: "pages-overview--default",
     filename: "01-today.png",
     caption: "See your health data at a glance",
   },

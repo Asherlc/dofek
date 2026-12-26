@@ -14,6 +14,19 @@ describe("createNutritionAnalyticsStoryLink", () => {
     });
   });
 
+  it("includes sources for nutrient targets and applicable upper limits", async () => {
+    const client = createTRPCProxyClient<AppRouter>({
+      links: [createNutritionAnalyticsStoryLink()],
+    });
+
+    const review = await client.nutritionAnalytics.micronutrientAdequacyV2.query({ days: 90 });
+    const source = { title: expect.stringMatching(/\S/) };
+    expect(review.nutrients).toMatchObject([
+      { nutrientId: "iron", adequacy: { reference: { source } } },
+      { nutrientId: "vitamin_c", adequacy: { reference: { source } }, upperLimit: { source } },
+    ]);
+  });
+
   it("returns the configured nutrition analytics error", async () => {
     const client = createTRPCProxyClient<AppRouter>({
       links: [createNutritionAnalyticsStoryLink("error")],

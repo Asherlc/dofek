@@ -19,7 +19,9 @@ const meta = {
   decorators: [
     (Story) => (
       <View style={{ padding: 16, width: "100%", maxWidth: 560 }}>
-        <Story />
+        <ActivityDetailStoryProviders>
+          <Story />
+        </ActivityDetailStoryProviders>
       </View>
     ),
   ],
@@ -27,6 +29,17 @@ const meta = {
 
 export default meta;
 type Story = StoryObj<typeof meta>;
+
+async function waitForLineageModal(canvas: ReturnType<typeof within>) {
+  const dialog = await canvas.findByRole("dialog", { name: "Lineage" });
+  // The preview can hold the modal fade at zero opacity during playback.
+  for (const animation of dialog.ownerDocument.getAnimations()) {
+    const effect = animation.effect;
+    if (effect instanceof KeyframeEffect && effect.target?.contains(dialog)) {
+      animation.finish();
+    }
+  }
+}
 
 export const BranchingSourcesCollapsed: Story = {};
 export const FitRecoveryWarning: Story = {
@@ -47,6 +60,7 @@ export const BranchingSourcesExpanded: Story = {
     const canvas = within(canvasElement.ownerDocument.body);
     const trigger = await canvas.findByRole("button", { name: "Lineage: Garmin Edge 530" });
     await userEvent.click(trigger);
+    await waitForLineageModal(canvas);
     await expect(trigger).toHaveAttribute("aria-expanded", "true");
     await expect(canvas.getAllByText("Garmin Edge 530")).toHaveLength(2);
     await expect(canvas.getAllByText("Apple Health")).toHaveLength(2);
@@ -63,6 +77,7 @@ export const UnresolvedSources: Story = {
   play: async ({ canvasElement, userEvent }) => {
     const canvas = within(canvasElement.ownerDocument.body);
     await userEvent.click(await canvas.findByRole("button", { name: "Lineage" }));
+    await waitForLineageModal(canvas);
     await expect(canvas.getByText("WHOOP")).toBeVisible();
   },
 };
@@ -78,10 +93,10 @@ export const EmptyTree: Story = {
 };
 export const RemovedSource: Story = {
   args: { activity: removedDetailHeaderActivity },
-  decorators: [(Story) => <ActivityDetailStoryProviders>{Story()}</ActivityDetailStoryProviders>],
   play: async ({ canvasElement, userEvent }) => {
     const canvas = within(canvasElement.ownerDocument.body);
     await userEvent.click(await canvas.findByRole("button", { name: "Lineage: Garmin Edge 530" }));
+    await waitForLineageModal(canvas);
     await expect(canvas.getByText("Removed from provider sync on March 5, 2026")).toBeVisible();
     await expect(
       canvas.queryByRole("button", { name: "View activity for Garmin Edge 530" }),
@@ -172,6 +187,7 @@ export const ConnectedKilterGymSession: Story = {
     ).toBeVisible();
     await expect(canvas.getByText("Kilter Board · Logged climbs · 6:03 PM")).toBeVisible();
     await userEvent.click(await canvas.findByRole("button", { name: "Lineage: Kaya" }));
+    await waitForLineageModal(canvas);
     await waitFor(async () => {
       await expect(canvas.getAllByText("Kilter Board")).toHaveLength(2);
       await expect(canvas.getByText("WHOOP")).toBeVisible();
@@ -226,6 +242,7 @@ export const RecordingDeviceExpanded: Story = {
   play: async ({ canvasElement, userEvent }) => {
     const canvas = within(canvasElement.ownerDocument.body);
     await userEvent.click(await canvas.findByRole("button", { name: "Lineage: Garmin Edge 530" }));
+    await waitForLineageModal(canvas);
     await expect(canvas.getByText("Peloton Bike+")).toBeVisible();
     await expect(canvas.getByText("Morning Ride")).toBeVisible();
   },
@@ -275,6 +292,7 @@ export const WalkingExpanded: Story = {
     await userEvent.click(
       await canvas.findByRole("button", { name: "Lineage: Asher’s Apple Watch" }),
     );
+    await waitForLineageModal(canvas);
     await expect(canvas.getByText("Peloton")).toBeVisible();
   },
 };
@@ -348,6 +366,7 @@ export const LongKayaTitleWithPhoto: Story = {
     await expect(canvas.getByRole("button", { name: "View 1 photo" })).toBeVisible();
     await expect(canvas.getByRole("button", { name: "Activity actions" })).toBeVisible();
     await userEvent.click(await canvas.findByRole("button", { name: "Lineage: Kaya" }));
+    await waitForLineageModal(canvas);
     await expect(canvas.getByText("WHOOP")).toBeVisible();
   },
 };

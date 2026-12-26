@@ -54,6 +54,10 @@ const config: StorybookConfig = {
         replacement: resolve(currentDir, "./mocks/react-native-reanimated.tsx"),
       },
       {
+        find: /^(?:\.\.\/)+lib\/(auth-context|account-erasure-storage|mobile-account-purge)(?:\.tsx?)?$/,
+        replacement: resolve(currentDir, "./mocks/$1"),
+      },
+      {
         find: resolve(currentDir, "../lib/auth-context"),
         replacement: resolve(currentDir, "./mocks/auth-context"),
       },
@@ -68,6 +72,10 @@ const config: StorybookConfig = {
       {
         find: resolve(currentDir, "../lib/mobile-account-purge"),
         replacement: resolve(currentDir, "./mocks/mobile-account-purge"),
+      },
+      {
+        find: "../lib/health-kit-manual-checkpoint",
+        replacement: resolve(currentDir, "./mocks/mobile-account-purge.ts"),
       },
     ];
     // Configure after the framework alias so asset consumers share the web registry.

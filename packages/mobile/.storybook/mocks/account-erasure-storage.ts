@@ -23,6 +23,10 @@ export async function loadMobileAccountErasurePreparation(): Promise<Preparation
   return preparation;
 }
 
+export async function loadAnyMobileAccountErasurePreparation(): Promise<Preparation | null> {
+  return loadMobileAccountErasurePreparation();
+}
+
 export async function markMobileAccountErasureConfirmationAttempted(cleanupOwnerNonce: string) {
   if (!preparation) throw new Error("Account deletion was not prepared.");
   preparation = { ...preparation, cleanupOwnerNonce };
@@ -37,4 +41,10 @@ export async function saveMobileAccountErasureStatusCapability(): Promise<void> 
   if (scenario() === "accepted") {
     throw new Error("Local status storage is unavailable.");
   }
+}
+
+export async function clearMobileAccountErasureStatusCapability(): Promise<void> {}
+
+export async function loadMobileAccountErasureStatusCapability(): Promise<null> {
+  return null;
 }

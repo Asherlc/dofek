@@ -104,6 +104,32 @@ describe("seedReadyProcessingStatus", () => {
     ).rejects.toThrow("Unhandled processing-status story tRPC operation: mobileDashboard.recovery");
   });
 
+  it("serves cycling and strength queries for the training screenshot", async () => {
+    const snapshot = seedReadyProcessingStatus(new QueryClient(), ["training"]);
+    const decoupling = { workoutName: null, rides: [] };
+    const comparison = {
+      exercises: [],
+      research: { summary: "", url: "https://pmc.ncbi.nlm.nih.gov/articles/pmid/30153194/" },
+    };
+    const client = createTRPCClient<AppRouter>({
+      links: [
+        createProcessingStatusStoryLink(snapshot, {
+          "cycling.decoupling": decoupling,
+          "strength.loggedSetComparison": comparison,
+          "strength.exerciseHistory": [],
+          "trainingProgression.strength": [],
+        }),
+      ],
+    });
+
+    await expect(client.cycling.decoupling.query({ days: 90 })).resolves.toEqual(decoupling);
+    await expect(client.strength.loggedSetComparison.query({ days: 90 })).resolves.toEqual(
+      comparison,
+    );
+    await expect(client.strength.exerciseHistory.query({ days: 90 })).resolves.toEqual([]);
+    await expect(client.trainingProgression.strength.query()).resolves.toEqual([]);
+  });
+
   it("serves sleep companion queries using the requested date and range", async () => {
     const queryClient = new QueryClient();
     const snapshot = seedReadyProcessingStatus(queryClient, ["sleep"]);

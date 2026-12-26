@@ -59,6 +59,8 @@ const STRAIN_COMPANION_RESPONSES = {
     baselineAttempts: 40,
     increasePercent: 25,
   },
+  "strength.exerciseHistory": [],
+  "trainingProgression.strength": [],
   "strength.loggedSetComparison": {
     exercises: [],
     research: { summary: "", url: "https://pmc.ncbi.nlm.nih.gov/articles/pmid/30153194/" },

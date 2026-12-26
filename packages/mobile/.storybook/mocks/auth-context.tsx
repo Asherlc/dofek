@@ -27,7 +27,7 @@ declare global {
 
 const MOCK_AUTH: AuthState = {
   user: null,
-  serverUrl: "https://storybook.example.com",
+  serverUrl: window.location.origin,
   isLoading: false,
   sessionToken: null,
   beginAccountErasureCleanup: () => ({

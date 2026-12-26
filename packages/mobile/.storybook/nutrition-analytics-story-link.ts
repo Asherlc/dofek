@@ -1,3 +1,7 @@
+import {
+  evaluateNutrientUpperLimit,
+  getNutrientDailyValue,
+} from "@dofek/nutrition/nutrient-safety";
 import { type OperationResultObservable, TRPCClientError, type TRPCLink } from "@trpc/client";
 import type { AppRouter } from "dofek-server/router";
 
@@ -80,12 +84,13 @@ export const nutritionAnalyticsStoryData = {
           percentDailyValue: 83,
           message:
             "Average intake over recorded days is below the FDA Daily Value. This generic label reference is not a personalized deficiency assessment.",
-          reference: { amount: 18 },
+          reference: getNutrientDailyValue("iron"),
         },
-        upperLimit: {
-          status: "not_in_ruleset",
-          message: "No upper-limit rule is included in this bounded ruleset.",
-        },
+        upperLimit: evaluateNutrientUpperLimit({
+          nutrientId: "iron",
+          unit: "mg",
+          totalDailyAmount: 15,
+        }),
         safetyStatus: "no_upper_limit_in_ruleset",
       },
       {
@@ -120,12 +125,13 @@ export const nutritionAnalyticsStoryData = {
           percentDailyValue: 113,
           message:
             "Average intake over recorded days meets or exceeds the FDA Daily Value. This generic label reference is not a personalized safety assessment.",
-          reference: { amount: 90 },
+          reference: getNutrientDailyValue("vitamin_c"),
         },
-        upperLimit: {
-          status: "within_limit",
-          message: "Average intake over recorded days is below the included NIH adult upper limit.",
-        },
+        upperLimit: evaluateNutrientUpperLimit({
+          nutrientId: "vitamin_c",
+          unit: "mg",
+          totalDailyAmount: 102,
+        }),
         safetyStatus: "within_upper_limit",
       },
     ],

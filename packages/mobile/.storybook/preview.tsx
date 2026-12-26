@@ -1,17 +1,18 @@
 import type { Preview } from "@storybook/react-native-web-vite";
-import { View } from "react-native";
+import { useWindowDimensions, View } from "react-native";
 import { colors } from "../theme";
 
 const preview: Preview = {
   decorators: [
-    (Story, context) => {
+    function StoryFrame(Story, context) {
+      const { height } = useWindowDimensions();
       const isFullscreen = context.parameters.layout === "fullscreen";
       return (
         <View
           style={{
             flex: 1,
             backgroundColor: colors.background,
-            ...(isFullscreen ? {} : { padding: 16 }),
+            ...(isFullscreen ? { minHeight: height } : { padding: 16 }),
           }}
         >
           <Story />

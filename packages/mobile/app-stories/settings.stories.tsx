@@ -29,6 +29,8 @@ function createSeededProviders() {
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
 
+  queryClient.setQueryData([["companionToken", "list"], { type: "query" }], []);
+
   // sync.providers — connected providers shown in Data Sources card
   queryClient.setQueryData(
     [["sync", "providers"], { type: "query" }],
