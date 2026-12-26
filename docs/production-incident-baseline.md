@@ -2,10 +2,13 @@
 
 ## 2026-12-26 (UTC) — Sleep trend request-time ClickHouse analysis cost
 
-- **Evidence at 05:53 UTC.** `recovery.sleepAnalytics` took 705 ms (673 ms
-  procedure, 659 ms outbound, 0.14 ms queue) alongside a 0.1–1 s visible
-  Sleep wait. Four overlapping chart reads used two temporary tables each and
-  spent 487–921 ms in ClickHouse, including 266–605 ms in query analysis.
+- **Evidence at 05:53 UTC.** The request trace for `recovery.sleepAnalytics`
+  was 705 ms and its slow-request log reported 704 ms. It recorded 673 ms
+  procedure time and 0.14 ms queue. Outbound timing was 659 ms, while its
+  admitted read interval was 663 ms. A nearby visible Sleep wait was 0.1–1 s.
+  Four overlapping chart reads used two temporary tables each and spent 487–921 ms
+  in ClickHouse, including 266–605 ms in query analysis. See the
+  [sanitized timing record](https://github.com/Asherlc/dofek/pull/3918#sanitized-timing-record).
   `sleep.stagesByDate` took 1,203, 348, and 276 ms. Admitted reads were exactly
   484 + 699 ms for the first request, 336 ms for the second, and 250 ms for the
   third. `recovery.sleepConsistency` took 866 ms admitted in a 1,303 ms batch.

@@ -581,6 +581,7 @@ query parameters, or result rows.
 
 ```sql
 SELECT
+    type,
     query_id,
     event_time,
     query_duration_ms,
@@ -590,11 +591,12 @@ SELECT
 FROM system.query_log
 WHERE query_id = {read_id:String}
   AND event_date = {event_day:Date}
-  AND type = 'QueryFinish'
+  AND type IN ('QueryFinish', 'ExceptionBeforeStart', 'ExceptionWhileProcessing')
 ```
 
 Compare analysis and synchronous read wait separately. Synchronous read wait
-is not total read cost. The [ClickHouse JavaScript client documentation](https://clickhouse.com/docs/integrations/javascript)
+is not total read cost. Some failed reads may have no query-log entry.
+The [ClickHouse JavaScript client documentation](https://clickhouse.com/docs/integrations/javascript)
 describes query options, and the [query log reference](https://clickhouse.com/docs/operations/system-tables/query_log)
 describes retained query metadata.
 
