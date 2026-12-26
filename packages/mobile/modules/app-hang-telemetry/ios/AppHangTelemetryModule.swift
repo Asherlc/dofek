@@ -14,9 +14,14 @@ public class AppHangTelemetryModule: Module {
             AppHangTelemetryRuntime.recordRoute(route)
         }
 
-        Function("recordPhase") { (phase: String, started: Bool) in
+        Function("recordPhase") { (phase: String, started: Bool) -> Int? in
+            guard let phase = AppHangJavaScriptPhase(rawValue: phase) else { return nil }
+            return AppHangTelemetryRuntime.recordPhase(phase, started: started)
+        }
+
+        Function("recordPostPhaseAnimationFrame") { (phase: String, generation: Int) in
             guard let phase = AppHangJavaScriptPhase(rawValue: phase) else { return }
-            AppHangTelemetryRuntime.recordPhase(phase, started: started)
+            AppHangTelemetryRuntime.recordPostPhaseAnimationFrame(phase, generation: generation)
         }
     }
 }

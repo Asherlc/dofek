@@ -56,11 +56,27 @@ enum AppHangJavaScriptPhase: String {
 
     var startContextKey: String { "\(contextPrefix)_start_ms" }
     var endContextKey: String { "\(contextPrefix)_end_ms" }
+    var mainAfterEndContextKey: String { "\(contextPrefix)_main_after_end_ms" }
+    var frameAfterEndContextKey: String { "\(contextPrefix)_frame_after_end_ms" }
+    var recordsPostEndReceipts: Bool { self == .splashHide || self == .foregroundFocus }
+}
+
+enum AppHangPostPhaseReceipt: String, CaseIterable {
+    case mainQueue = "main_queue"
+    case animationFrame = "animation_frame"
 }
 
 private struct PhaseOffsets {
     var startMs: Int?
     var endMs: Int?
+    var generation: Int?
+    var mainAfterEndMs: Int?
+    var frameAfterEndMs: Int?
+
+    mutating func resetPostEndReceipts() {
+        mainAfterEndMs = nil
+        frameAfterEndMs = nil
+    }
 }
 
 /// Foundation-only timeline for the current app launch.
@@ -69,7 +85,7 @@ private struct PhaseOffsets {
 /// this type carries no synchronization of its own. Every update carries
 /// the same per-process `launchId` and a monotonic `elapsed_ms` measured
 /// from timeline creation with `ContinuousClock`, which keeps counting
-/// across system sleep. The context snapshot is bounded to 22 keys: the
+/// across system sleep. The context snapshot is bounded to 26 keys: the
 /// launch ID, the three most recent lifecycle timestamps after launch
 /// completion, the four first-only startup milestone timestamps, the
 /// current file-template route and its change time, the last
@@ -164,6 +180,7 @@ final class AppHangTimeline {
     func recordPhase(
         _ phase: AppHangJavaScriptPhase,
         started: Bool,
+        generation: Int? = nil,
         at receipt: ContinuousClock.Instant
     ) -> AppHangTimelineUpdate {
         let elapsed = elapsedMilliseconds(at: receipt)
@@ -171,13 +188,39 @@ final class AppHangTimeline {
         if started {
             offsets.startMs = elapsed
             offsets.endMs = nil
+            offsets.generation = nil
+            offsets.resetPostEndReceipts()
         } else {
             offsets.endMs = elapsed
+            offsets.resetPostEndReceipts()
+            offsets.generation = phase.recordsPostEndReceipts ? generation : nil
         }
         phaseOffsets[phase] = offsets
 
         return makeUpdate(
             event: started ? "javascript_phase_started" : "javascript_phase_finished",
+            elapsedMilliseconds: elapsed,
+            extraBreadcrumbData: ["phase": phase.rawValue]
+        )
+    }
+
+    func recordPostPhaseReceipt(
+        _ phase: AppHangJavaScriptPhase,
+        source: AppHangPostPhaseReceipt,
+        generation: Int,
+        at receipt: ContinuousClock.Instant
+    ) -> AppHangTimelineUpdate? {
+        guard phase.recordsPostEndReceipts,
+              var offsets = phaseOffsets[phase],
+              offsets.generation == generation else { return nil }
+        let elapsed = elapsedMilliseconds(at: receipt)
+        switch source {
+        case .mainQueue: offsets.mainAfterEndMs = elapsed
+        case .animationFrame: offsets.frameAfterEndMs = elapsed
+        }
+        phaseOffsets[phase] = offsets
+        return makeUpdate(
+            event: "javascript_phase_post_end_\(source.rawValue)",
             elapsedMilliseconds: elapsed,
             extraBreadcrumbData: ["phase": phase.rawValue]
         )
@@ -234,6 +277,12 @@ final class AppHangTimeline {
             }
             if let endMs = offsets.endMs {
                 context[phase.endContextKey] = endMs
+            }
+            if let mainAfterEndMs = offsets.mainAfterEndMs {
+                context[phase.mainAfterEndContextKey] = mainAfterEndMs
+            }
+            if let frameAfterEndMs = offsets.frameAfterEndMs {
+                context[phase.frameAfterEndContextKey] = frameAfterEndMs
             }
         }
         return context
