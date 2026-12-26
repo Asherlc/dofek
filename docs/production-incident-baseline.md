@@ -1,29 +1,26 @@
 # Production Incident Baseline
 
-## 2026-12-26 (UTC) — Sleep trend request-time ClickHouse analysis cost
+## 2026-12-25 (UTC) — Mobile Overview context wait attribution incomplete
 
-- **Evidence at 05:53 UTC.** The request trace for `recovery.sleepAnalytics`
-  was 705 ms and its slow-request log reported 704 ms. It recorded 673 ms
-  procedure time and 0.14 ms queue. Outbound timing was 659 ms, while its
-  admitted read interval was 663 ms. A nearby visible Sleep wait was 0.1–1 s.
-  Four overlapping chart reads used two temporary tables each and spent 487–921 ms
-  in ClickHouse, including 266–605 ms in query analysis. See the
-  [sanitized timing record](https://github.com/Asherlc/dofek/pull/3918#sanitized-timing-record).
-  `sleep.stagesByDate` took 1,203, 348, and 276 ms. Admitted reads were exactly
-  484 + 699 ms for the first request, 336 ms for the second, and 250 ms for the
-  third. `recovery.sleepConsistency` took 866 ms admitted in a 1,303 ms batch.
-- **Cause and limitation.** Request-time ClickHouse analysis is material, but
-  overlapping reads prevent one-to-one attribution to client waits. CPU
-  contention also remains possible. Queueing and Overview are excluded.
-- **Telemetry and follow-up.** Timed reads on the three procedures now carry a
-  server-generated ID through ClickHouse `query_id` and the existing
-  `trpc.slow_request` read timing. After release, match IDs in ClickHouse
-  `system.query_log` to the same slow-request read entries and compare query
-  duration, analysis time, and per-read timing for comparable requests. No
-  latency improvement is established by the current evidence. See the
-  [range integration test](../packages/server/src/repositories/sleep-episode-range.integration.test.ts),
-  [limited store](../packages/server/src/repositories/limited-activity-sensor-store.ts),
-  and [Axiom runbook](axiom-observability-runbook.md).
+- **Evidence and impact.** An iPhone Overview wait was interrupted at
+  2026-12-25 03:22:12.307 UTC. The matching `mobileDashboard.dashboardV2`
+  request took 321 ms, with 223 ms context including 69 ms session lookup and
+  79 ms procedure time including 64 ms admitted work. Context remaining after
+  session lookup was 154 ms. At 2026-12-24 22:25:24.729 UTC,
+  `training.sportVolume` and `processing.status` took 108 ms together, with
+  37 ms context including 32 ms session lookup and 61 ms procedure time.
+  Remaining context was 5 ms. The interrupted wait's cause is unknown.
+- **Cause.** Access-window resolution was not separately measured. Other
+  context work could account for the 154 ms. The 1,018 ms overlapping request
+  included 254 ms session lookup, 200 ms checkout, and 196 ms active event-loop
+  time. It cannot be attributed to the Overview request or its wait.
+- **Measurement and follow-up.** Add `accessWindowMs` to existing
+  `trpc.slow_request` records only when access-window resolution is attempted.
+  Zero and failed calls are measured. Skipped calls omit the field. Compute
+  remaining setup as `contextMs - sessionMs - accessWindowMs`. The sequential
+  timers retain clock granularity and scheduling uncertainty. This does not
+  establish a cause or speedup.
+  See the [Axiom slow tRPC request guide](axiom-observability-runbook.md#slow-trpc-requests).
 
 ## 2026-12-23 (UTC) — Overview strength findings ranked unrelated groups
 
@@ -299,6 +296,31 @@
 - **Diagnosis and change.** Both reads used the same duration-only projection and did not scan sleep stages. Analysis dominated ClickHouse execution. The duration path also materialized `active_sleep` and joined the same sessions again to apply device priorities. It now joins matching device priorities directly in `ranked`, keeps only the longest pattern with `QUALIFY`, and leaves shared `ranked` and island materialization intact.
 - **Matched local validation.** On unchanged SQL, 12 synthetic reads had median query time 61 ms and analysis 43.030 ms. After the change, 12 reads had medians of 46 ms and 28.464 ms. Temporary-table counts were 3 before and 2 after. The focused real-engine suite passed 12 tests, including overlapping patterns and both providers in provenance. These local results do not establish production improvement.
 - **Follow-up.** Most residual delay in the production samples occurred before ClickHouse query start; its cause remains unknown. After release, compare matching production query analysis with Axiom trends and mobile display-wait measurements. Do not assume the query change removes the full delay.
+
+## 2026-12-26 (UTC) — Sleep trend request-time ClickHouse analysis cost
+
+- **Evidence at 05:53 UTC.** The request trace for `recovery.sleepAnalytics`
+  was 705 ms and its slow-request log reported 704 ms. It recorded 673 ms
+  procedure time and 0.14 ms queue. Outbound timing was 659 ms, while its
+  admitted read interval was 663 ms. A nearby visible Sleep wait was 0.1–1 s.
+  Four overlapping chart reads used two temporary tables each and spent 487–921 ms
+  in ClickHouse, including 266–605 ms in query analysis. See the
+  [sanitized timing record](https://github.com/Asherlc/dofek/pull/3918#sanitized-timing-record).
+  `sleep.stagesByDate` took 1,203, 348, and 276 ms. Admitted reads were exactly
+  484 + 699 ms for the first request, 336 ms for the second, and 250 ms for the
+  third. `recovery.sleepConsistency` took 866 ms admitted in a 1,303 ms batch.
+- **Cause and limitation.** Request-time ClickHouse analysis is material, but
+  overlapping reads prevent one-to-one attribution to client waits. CPU
+  contention also remains possible. Queueing and Overview are excluded.
+- **Telemetry and follow-up.** Timed reads on the three procedures now carry a
+  server-generated ID through ClickHouse `query_id` and the existing
+  `trpc.slow_request` read timing. After release, match IDs in ClickHouse
+  `system.query_log` to the same slow-request read entries and compare query
+  duration, analysis time, and per-read timing for comparable requests. No
+  latency improvement is established by the current evidence. See the
+  [range integration test](../packages/server/src/repositories/sleep-episode-range.integration.test.ts),
+  [limited store](../packages/server/src/repositories/limited-activity-sensor-store.ts),
+  and [Axiom runbook](axiom-observability-runbook.md).
 
 ## 2026-12-24 (UTC) — Sleep chart analysis repeated device-priority work
 
