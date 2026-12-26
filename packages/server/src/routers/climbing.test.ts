@@ -10,8 +10,13 @@ import {
   climbingLogEntryFixture,
 } from "../repositories/climbing-test-helpers.ts";
 import { HangboardingRepository } from "../repositories/hangboarding-repository.ts";
-import type { ClimbingStrengthsObservation } from "../services/climbing-strengths.ts";
-import { observation } from "../services/climbing-strengths-test-helpers.ts";
+import {
+  climbingStrengthsAnchorObservation,
+  climbingStrengthsAnchorProgress,
+  climbingStrengthsPanelFixture,
+  climbingStrengthsPendingContext,
+  observation,
+} from "../services/climbing-strengths-test-helpers.ts";
 import { activeProcedure, type ProcedureTiming } from "../trpc-timing.ts";
 import { createTestCallerFactory, makeMockSensorStore, makeTestCaller } from "./test-helpers.ts";
 
@@ -556,70 +561,7 @@ describe("climbingRouter", () => {
     async (includeAreaMetadata) => {
       const entry = observation();
       vi.spyOn(ClimbingStrengthsRepository.prototype, "getObservations").mockResolvedValue([entry]);
-      const seed = {
-        userId: "user-1",
-        logEntryId: "log",
-        providerId: "openbeta",
-        externalId: "route",
-        sourceUrl: null,
-        name: "Problem",
-        kind: "boulder",
-        setting: "indoor",
-        locations: [],
-      };
-      const context = {
-        status: "ready",
-        fetchedAt: null,
-        expiresAt: null,
-        error: null,
-        sources: [
-          {
-            providerId: "openbeta",
-            searchComplete: true,
-            matches: [
-              {
-                confidence: "source",
-                candidate: {
-                  providerId: "openbeta",
-                  externalId: "route",
-                  url: "https://openbeta.io/climb/route",
-                  name: "Problem",
-                  kind: "boulder",
-                  setting: "indoor",
-                  grade: null,
-                  angle: null,
-                  tags: [],
-                  locations: [
-                    {
-                      scope: "area",
-                      externalId: "area",
-                      name: "Wall",
-                      coordinates: null,
-                      context: {
-                        url: "https://openbeta.io/area/area",
-                        type: null,
-                        sections: [],
-                        tags: [
-                          {
-                            kind: "hold",
-                            sourceKey: "crimp",
-                            label: "Crimps",
-                            category: null,
-                            scope: "direct",
-                            inheritedFrom: null,
-                            count: null,
-                          },
-                        ],
-                        statistics: [],
-                      },
-                    },
-                  ],
-                },
-              },
-            ],
-          },
-        ],
-      };
+      const { seed, context } = climbingStrengthsPendingContext();
       enrichment.getContexts.mockResolvedValueOnce({
         seeds: new Map([["log", seed]]),
         contexts: new Map([["log", context]]),
@@ -641,69 +583,11 @@ describe("climbingRouter", () => {
     },
   );
   it("builds strengths panels from owned repository observations with the selected period and filters", async () => {
-    const example = {
-      logEntryId: "send-log",
-      activityId: groupId,
-      name: "Corner",
-      grade: "V4",
-      date: "2025-02-05",
-      providerId: "kaya",
-      sourceName: "KAYA",
-      sourceUrl: null,
-      outcome: "sent" as const,
-    };
-    const sent: ClimbingStrengthsObservation = {
-      identity: "corner",
-      contextKey: "boulder-free-v",
-      laneKey: "boulder-free",
-      gradeSystem: "v_scale",
-      contextLabel: "Bouldering · V scale",
-      setting: "indoor",
-      grade: "V4",
-      gradeSortValue: 4,
-      wallAngle: null,
-      holdTypes: ["crimp"],
-      tags: [
-        {
-          providerId: "kaya",
-          sourceKey: "technical",
-          label: "Technical",
-          categoryKey: "6",
-          categoryLabel: "Style",
-        },
-      ],
-      outcome: "sent",
-      example,
-    };
+    const { observations, input, example } = climbingStrengthsPanelFixture(groupId);
     const lookup = vi
       .spyOn(ClimbingStrengthsRepository.prototype, "getObservations")
-      .mockResolvedValue([
-        sent,
-        {
-          ...sent,
-          outcome: "not_sent",
-          example: { ...example, logEntryId: "earlier-failure", outcome: "not_sent" },
-        },
-        {
-          ...sent,
-          identity: "project",
-          outcome: "not_sent",
-          example: { ...example, logEntryId: "project-log", name: "Project", outcome: "not_sent" },
-        },
-        {
-          ...sent,
-          identity: "unknown",
-          outcome: null,
-          example: { ...example, logEntryId: "unknown-log" },
-        },
-      ]);
+      .mockResolvedValue(observations);
     const { caller, execute } = makeCaller();
-    const input = {
-      days: 30,
-      endDate: "2025-02-05",
-      climbKind: "boulder" as const,
-      setting: "indoor" as const,
-    };
     const result = await caller.strengths(input);
     expect(lookup).toHaveBeenCalledExactlyOnceWith(
       30,
@@ -770,32 +654,7 @@ describe("climbingRouter", () => {
       vi.setSystemTime(new Date("2026-10-01T02:00:00Z"));
       const lookup = vi
         .spyOn(ClimbingStrengthsRepository.prototype, "getObservations")
-        .mockResolvedValue([
-          {
-            identity: "climb",
-            contextKey: "boulder",
-            laneKey: "boulder",
-            gradeSystem: "v_scale",
-            contextLabel: "Bouldering",
-            setting: "indoor",
-            grade: "V4",
-            gradeSortValue: 4,
-            wallAngle: null,
-            holdTypes: ["crimp"],
-            outcome: "not_sent",
-            example: {
-              logEntryId: "log",
-              activityId: null,
-              name: "Problem",
-              grade: "V4",
-              date: endDate,
-              providerId: "kaya",
-              sourceName: "KAYA",
-              sourceUrl: null,
-              outcome: "not_sent",
-            },
-          },
-        ]);
+        .mockResolvedValue([climbingStrengthsAnchorObservation(endDate)]);
       const caller = createCaller({
         db: { execute: vi.fn().mockResolvedValue([]) },
         userId: "user-1",
@@ -803,27 +662,9 @@ describe("climbingRouter", () => {
       });
       const result = await caller.strengths({ days: 1 });
       expect(lookup).toHaveBeenCalledExactlyOnceWith(1, { days: 1 }, endDate);
-      expect(result.panels.find((panel) => panel.dimension === "hold_type")?.progress).toEqual([
-        {
-          startDate: endDate,
-          endDate,
-          rows: [
-            {
-              key: "crimp",
-              cells: [
-                {
-                  grade: "V4",
-                  sends: 0,
-                  climbs: 1,
-                  unknownOutcomes: 0,
-                  successRate: 0,
-                  sampleStatus: "limited",
-                },
-              ],
-            },
-          ],
-        },
-      ]);
+      expect(result.panels.find((panel) => panel.dimension === "hold_type")?.progress).toEqual(
+        climbingStrengthsAnchorProgress(endDate),
+      );
     },
   );
   it("returns server-built map circles with canonical climb details", async () => {
