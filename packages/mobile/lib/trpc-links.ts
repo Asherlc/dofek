@@ -48,6 +48,7 @@ export function createMobileTrpcLinks(
           operation.path === "insights.findings" ||
           operation.path === "insights.compute" ||
           operation.path === "activity.byId" ||
+          operation.path === "climbing.volumeOverTime" ||
           operation.path === "activitySensorRotation.timelinePage" ||
           operation.path === "calendar.weekListV2")),
     true: individualLink,
