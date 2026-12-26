@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import { makeMockSensorStore } from "../lib/test-helpers.ts";
 import { logger } from "../logger.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
 import { InsightsRepository } from "./insights-repository.ts";
+import { LimitedActivitySensorStore } from "./limited-activity-sensor-store.ts";
 
 const { captureException, getPostgresBackendPid } = vi.hoisted(() => ({
   captureException: vi.fn(),
@@ -64,6 +67,42 @@ describe("InsightsRepository", () => {
   });
 
   describe("computeInsights", () => {
+    it("lets a competing regular read start on the first released slot", async () => {
+      const delegate = makeMockSensorStore();
+      const firstRead = Promise.withResolvers<never[]>();
+      const secondRead = Promise.withResolvers<never[]>();
+      const firstStarted = Promise.withResolvers<void>();
+      const secondStarted = Promise.withResolvers<void>();
+      vi.mocked(delegate.query)
+        .mockImplementationOnce(() => {
+          firstStarted.resolve();
+          return firstRead.promise;
+        })
+        .mockImplementationOnce(() => {
+          secondStarted.resolve();
+          return secondRead.promise;
+        });
+      const sensorStore = new LimitedActivitySensorStore(delegate, 2);
+      const repo = new InsightsRepository(makeDb(), "user-1", "UTC", sensorStore);
+
+      const computePromise = repo.computeInsights(30, "2024-06-01");
+      await Promise.all([firstStarted.promise, secondStarted.promise]);
+      const competingPromise = sensorStore.query(z.object({ value: z.number() }), "competing read");
+
+      secondRead.resolve([]);
+      await competingPromise;
+      firstRead.resolve([]);
+      await expect(computePromise).resolves.toEqual([]);
+
+      const competingReadIndex = vi
+        .mocked(delegate.query)
+        .mock.calls.findIndex(([, query]) => query === "competing read");
+      expect(competingReadIndex).toBe(2);
+      expect(delegate.query).toHaveBeenCalledTimes(5);
+      const { computeInsights } = await import("../insights/engine.ts");
+      expect(computeInsights).toHaveBeenCalledWith([], [], [], [], []);
+    });
+
     it("executes Postgres queries only for non-vitals datasets", async () => {
       const db = makeDb();
       const sensorStore = makeSensorStore();
