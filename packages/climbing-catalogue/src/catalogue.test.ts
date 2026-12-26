@@ -34,20 +34,27 @@ describe("ClimbingCatalogue", () => {
     };
     const berkeleyHit = area("mountain-project", "hit", "Berkeley", ancestors, point);
     const california = area("mountain-project", "mp-parent", "California", ["USA"]);
-    const mpSearch = vi.fn(async (query: string) => ({
-      areas: [query === "California" ? california : berkeleyHit],
-      complete: true,
-    }));
+    const mpSearch = vi.fn(async function (this: ClimbingCatalogueAdapter, query: string) {
+      expect(this.adapterId).toBe("mountain-project-search");
+      return { areas: [query === "California" ? california : berkeleyHit], complete: true };
+    });
     const routes = (id: string, areas: ReturnType<typeof area>[]) => ({
       candidates: [],
       complete: true as const,
       searchArea: { externalId: id, scope: "area" as const, name: "California", coordinates: null },
       childAreas: { complete: true as const, areas },
     });
-    const mp = adapter("mountain-project", {
-      searchAreas: mpSearch,
-      getAreaRoutes: async (id) => routes(id, [bay]),
-    });
+    const routesOnly = {
+      ...adapter("mountain-project", { getAreaRoutes: async (id) => routes(id, [bay]) }),
+      adapterId: "mountain-project-routes-only",
+    };
+    const mp = {
+      ...adapter("mountain-project", {
+        searchAreas: mpSearch,
+        getAreaRoutes: async (id) => routes(id, [bay]),
+      }),
+      adapterId: "mountain-project-search",
+    };
     const ob = adapter("openbeta", {
       searchAreas: async () => ({
         areas: [area("openbeta", openBetaId, "California", ["USA"])],
@@ -56,9 +63,10 @@ describe("ClimbingCatalogue", () => {
       getAreaRoutes: async (id) =>
         routes(id, [area("openbeta", "ob-berkeley", "Berkeley", ["USA", "California"], point)]),
     });
-    const catalogue = new ClimbingCatalogue({ adapters: [mp, ob] });
+    const catalogue = new ClimbingCatalogue({ adapters: [routesOnly, mp, ob] });
     const parent = required((await catalogue.searchAreas("California")).areas[0]);
-    await catalogue.getAreaRoutes(parent);
+    const direct = await catalogue.getAreaRoutes(parent);
+    expect(direct.childAreas.every((child) => child.nestedPath === undefined)).toBe(true);
     const result = await catalogue.getAreaRoutes(parent, { includeChildPaths: true });
     expect(
       result.childAreas.find((child) => child.attribution.providerId === "openbeta")?.nestedPath,

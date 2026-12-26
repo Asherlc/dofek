@@ -9,6 +9,8 @@ import {
   type CatalogueSeed,
   type CatalogueSourceResult,
   type ClimbingCatalogueAdapter,
+  type ClimbingCatalogueArea,
+  type ClimbingCatalogueAreaSource,
   type ClimbingCatalogueAttribution,
   type ClimbingCatalogueClimb,
   type ClimbingCatalogueClimbSource,
@@ -46,7 +48,13 @@ const providerLabels: Record<CatalogueProviderId, string> = {
   "eight-a": "8a.nu",
 };
 
-export type { ClimbingCatalogueAttribution, ClimbingCatalogueClimb, ClimbingCatalogueClimbSource };
+export type {
+  ClimbingCatalogueArea,
+  ClimbingCatalogueAreaSource,
+  ClimbingCatalogueAttribution,
+  ClimbingCatalogueClimb,
+  ClimbingCatalogueClimbSource,
+} from "./contracts.ts";
 
 export type ClimbingCatalogueIssue = {
   sourceLabel: string;
@@ -54,19 +62,6 @@ export type ClimbingCatalogueIssue = {
   providerId: CatalogueProviderId;
   status: "failed" | "unsupported" | "incomplete";
   message: string;
-};
-
-export type ClimbingCatalogueAreaSource = {
-  area: CatalogueAreaResult["areas"][number];
-  adapterId?: string;
-  attribution: ClimbingCatalogueAttribution;
-};
-
-export type ClimbingCatalogueArea = {
-  area: CatalogueAreaResult["areas"][number];
-  attribution: ClimbingCatalogueAttribution;
-  sources: readonly ClimbingCatalogueAreaSource[];
-  nestedPath?: readonly string[];
 };
 
 export type ClimbingCatalogueAreasResult = {
@@ -533,7 +528,9 @@ export class ClimbingCatalogue {
       : undefined;
     const childAreas = groupAreas(children, "children", childNames);
     const mountainProjectAdapter = options?.includeChildPaths
-      ? this.#adapters.find((adapter) => adapter.providerId === "mountain-project")
+      ? this.#adapters.find(
+          (adapter) => adapter.providerId === "mountain-project" && adapter.searchAreas,
+        )
       : undefined;
     const enrichedChildAreas = mountainProjectAdapter?.searchAreas
       ? await addNestedChildPaths(

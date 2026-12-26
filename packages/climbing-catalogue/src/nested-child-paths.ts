@@ -1,7 +1,7 @@
-import type { ClimbingCatalogueArea } from "./catalogue.ts";
 import {
   type CatalogueAreaResult,
   type ClimbingCatalogueAdapter,
+  type ClimbingCatalogueArea,
   validateAreaResult,
 } from "./contracts.ts";
 import { catalogueAreasAreNearby, normalizeCatalogueName } from "./matching.ts";
