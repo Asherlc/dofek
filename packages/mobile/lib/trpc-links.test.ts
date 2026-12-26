@@ -129,6 +129,61 @@ describe("createMobileTrpcLinks", () => {
     expect(fetchImpl.mock.calls.map(([, init]) => init?.method)).toEqual(["POST", "POST"]);
   });
 
+  it("lets climbing strengths and a sibling finish while volume is pending", async () => {
+    const volumeStarted = Promise.withResolvers<void>();
+    const volumeResponse = Promise.withResolvers<void>();
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input));
+      const paths = url.pathname.split("/").at(-1)?.split(",") ?? [];
+      if (paths.includes("climbing.volumeOverTime")) {
+        volumeStarted.resolve();
+        await volumeResponse.promise;
+      }
+      const results = paths.map((path) => ({
+        result: { data: path },
+      }));
+      return Response.json(url.searchParams.has("batch") ? results : results[0]);
+    });
+    const client = createTRPCUntypedClient<AppRouter>({
+      links: createMobileTrpcLinks({
+        url: "https://dofek.test/api/trpc",
+        fetch: fetchImpl,
+        methodOverride: "POST",
+      }),
+    });
+    const volumeInput = { days: 30 };
+    const volume = client.query("climbing.volumeOverTime", volumeInput);
+    const strengths = client.query("climbing.strengths", {
+      days: 30,
+      endDate: "2026-12-26",
+      responseVersion: 2,
+      includeAreaMetadata: false,
+    });
+    const sibling = client.query("climbing.locationMap", { days: 30 });
+
+    try {
+      await volumeStarted.promise;
+      const volumeRequest = new Request(...fetchImpl.mock.calls[0]);
+      expect(new URL(volumeRequest.url).pathname).toBe("/api/trpc/climbing.volumeOverTime");
+      expect(new URL(volumeRequest.url).searchParams.has("batch")).toBe(false);
+      expect(volumeRequest.method).toBe("POST");
+      await expect(volumeRequest.json()).resolves.toEqual(volumeInput);
+      await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
+      const requests = fetchImpl.mock.calls.map(([input, init]) => new Request(input, init));
+      const batchedPaths = requests
+        .filter((request) => new URL(request.url).searchParams.has("batch"))
+        .map((request) => new URL(request.url).pathname);
+      expect(batchedPaths).toEqual(["/api/trpc/climbing.strengths,climbing.locationMap"]);
+
+      await expect(strengths).resolves.toBe("climbing.strengths");
+      await expect(sibling).resolves.toBe("climbing.locationMap");
+    } finally {
+      volumeResponse.resolve();
+      await Promise.allSettled([volume, strengths, sibling]);
+    }
+    await expect(volume).resolves.toBe("climbing.volumeOverTime");
+  });
+
   it("keeps dashboard and timeline requests independent and batches other requests by operation type", async () => {
     const fetchImpl = vi.fn<typeof fetch>(async (input) => {
       const url = new URL(String(input));
