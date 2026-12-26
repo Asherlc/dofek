@@ -307,7 +307,8 @@ describe("loadInsightsFindings", () => {
       },
     );
     expect(mocks.fetchRhrRows).toHaveBeenCalledTimes(1);
-    expect(mocks.getTrends).toHaveBeenCalledWith(90, endDate, expect.any(Promise));
+    const callback = expect.any(Function);
+    expect(mocks.getTrends).toHaveBeenCalledWith(90, endDate, expect.any(Promise), callback);
   });
 
   it("bounds anomaly RHR to 35 dates while Health Status keeps the 90-day fallback", async () => {
@@ -863,7 +864,7 @@ describe("loadInsightsFindings", () => {
 
     it.each([
       { sharedMs: 100, baselineMs: 11, trendsMs: 20 },
-      { sharedMs: 10, baselineMs: 30, trendsMs: 20 },
+      { sharedMs: 10, baselineMs: 40, trendsMs: 20 },
       { sharedMs: 10, baselineMs: 11, trendsMs: 20 },
     ])(
       "logs parallel health-status reads ($sharedMs, $baselineMs, $trendsMs)",
@@ -871,10 +872,14 @@ describe("loadInsightsFindings", () => {
         mocks.processingDelayMs = 7;
         mocks.listRange.mockImplementationOnce(() => delayed([], baselineMs));
         mocks.fetchRhrRows.mockImplementation(() => delayed([], sharedMs));
-        mocks.getTrends.mockImplementation(async (_days, _date, restingHeartRateInput) => {
-          await Promise.all([restingHeartRateInput, delayed(undefined, trendsMs)]);
-          return { ...baseTrends(endDate), latest_steps: 8000 };
-        });
+        mocks.getTrends.mockImplementation(
+          async (_days, _date, restingHeartRateInput, onTiming) => {
+            await Promise.all([restingHeartRateInput, delayed(undefined, trendsMs)]);
+            await delayed(undefined, 13);
+            onTiming?.(trendsMs, 13);
+            return { ...baseTrends(endDate), latest_steps: 8000 };
+          },
+        );
         mocks.getStrengthProgression.mockImplementation(() => delayed([], 150));
         mocks.loadSleepChangeFindings.mockImplementation(() => delayed([], 40));
 
@@ -894,10 +899,12 @@ describe("loadInsightsFindings", () => {
               climbingVolumeMs: 0,
               climbingAttemptsMs: 0,
               anomalyMs: sharedMs,
-              healthStatusMs: Math.max(baselineMs, sharedMs, trendsMs) + 7,
+              healthStatusMs: Math.max(baselineMs, Math.max(sharedMs, trendsMs) + 13) + 7,
               healthStatusInputMs: sharedMs,
               healthStatusBaselineMs: baselineMs,
-              healthStatusTrendsMs: Math.max(sharedMs, trendsMs),
+              healthStatusTrendsMs: Math.max(sharedMs, trendsMs) + 13,
+              healthStatusTrendsSourceMs: trendsMs,
+              healthStatusTrendsQueryMs: 13,
               healthStatusProcessingMs: 7,
               bodyMs: 0,
               strengthMs: 150,
