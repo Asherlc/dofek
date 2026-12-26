@@ -22,6 +22,29 @@
   establish a cause or speedup.
   See the [Axiom slow tRPC request guide](axiom-observability-runbook.md#slow-trpc-requests).
 
+## 2026-12-26 (UTC) — Overview insights reads contend in the ClickHouse queue
+
+- **Symptoms and evidence.** At Dec 25 03:22 UTC, a sanitized Axiom window
+  showed Overview findings waiting up to 2,227 ms in a 2,541 ms request. Four
+  insights ClickHouse reads were submitted in order while the shared queue had
+  two active slots. The first findings read waited 1,756 ms with two active
+  reads and two queued ahead. The first daily summary read waited 4 ms and held
+  a slot for 1,913 ms. The fourth body composition read waited 468 ms and held
+  a slot for 1,440 ms. A mobile Overview wait was interrupted after about
+  0.1–1 second. Queue contention is established. SQL execution cost is not.
+- **Change.** Each full insights computation now uses the existing concurrency
+  limiter to submit at most two of its four ClickHouse reads at once. The
+  Postgres reads and query behavior are unchanged. If a competing regular read
+  is already waiting in the shared FIFO queue, it can start on the first
+  released slot. This bounds outstanding compute reads but can extend their
+  completion when other work is queued.
+- **Synthetic validation and follow-up.** The deferred regression test failed
+  before this change with the competing read at delegate call index 4, the
+  fifth call. Acceptance requires index 2, the third call, while the first
+  compute read remains held. After release, compare sanitized Overview
+  section-wait and server timing aggregates in Axiom. Do not infer production
+  latency improvement from the synthetic ordering check.
+
 ## 2026-12-23 (UTC) — Overview strength findings ranked unrelated groups
 
 - **Evidence and impact.** On Dec 22 UTC, four `insights.findings` calls took
