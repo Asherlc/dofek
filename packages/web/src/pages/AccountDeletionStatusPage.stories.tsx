@@ -1,5 +1,6 @@
 import type { PublicAccountErasureStatus } from "@dofek/auth/account-erasure";
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { withStoryRouter } from "../../.storybook/story-router.tsx";
 import { AccountDeletionStatusView } from "./AccountDeletionStatusPage.tsx";
 
 const capability = {
@@ -23,6 +24,7 @@ const waitingRetention: PublicAccountErasureStatus = {
 const meta = {
   title: "Pages/Account deletion status",
   component: AccountDeletionStatusView,
+  decorators: [withStoryRouter],
   args: {
     capability: null,
     error: null,

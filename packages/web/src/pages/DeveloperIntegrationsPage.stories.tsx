@@ -1,5 +1,6 @@
 import type { DeveloperClientSummary } from "@dofek/auth/developer-clients";
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { withStoryRouter } from "../../.storybook/story-router.tsx";
 import { DeveloperIntegrationsPageContent } from "./DeveloperIntegrationsPage.tsx";
 
 const activeClient = {
@@ -21,6 +22,7 @@ const revokedClient = {
 const meta = {
   title: "Developer Integrations/List and Create",
   component: DeveloperIntegrationsPageContent,
+  decorators: [withStoryRouter],
   parameters: { layout: "fullscreen" },
   args: {
     clients: [],
