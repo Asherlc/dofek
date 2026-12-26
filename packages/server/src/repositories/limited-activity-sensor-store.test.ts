@@ -111,7 +111,7 @@ describe("LimitedActivitySensorStore", () => {
       const readIds = state.clickhouseReads?.map((read) => read.queryId) ?? [];
       expect(readIds).toHaveLength(2);
       for (const [index, readId] of readIds.entries()) {
-        expect(z.uuidv4().safeParse(readId).success).toBe(true);
+        expect(z.uuid({ version: "v4" }).safeParse(readId).success).toBe(true);
         expect(query).toHaveBeenNthCalledWith(index + 1, schema, sql, params, {
           ...options,
           queryId: readId,
