@@ -445,6 +445,8 @@ it("rejects contradictory directional labels and keeps one-sided regional aliase
     ["Northeast California", "Northwest California"],
     ["Upper Sierra", "Lower Sierra"],
     ["North Wall", "South Wall"],
+    ["Northeastern California", "Northwestern California"],
+    ["Sierra Eastern", "Sierra Western"],
   ] as const;
 
   for (const [leftName, rightName] of directionalPairs) {
@@ -483,6 +485,43 @@ it("rejects contradictory directional labels and keeps one-sided regional aliase
       }),
     ),
   ).toBe(1);
+});
+
+it("uses shared distinctive child names for nearby different-label regional areas with both input orders", () => {
+  const names = (count: number, prefix: string) =>
+    new Set(Array.from({ length: count }, (_, index) => `${prefix} distinctive area ${index + 1}`));
+  const shared = names(4, "shared");
+  const left = (id: string, providerId: string, childNames: ReadonlySet<string>) =>
+    outdoorArea(id, providerId, "Northwest California", ["California"], {
+      longitude: -121.4,
+      latitude: 40.8,
+      childAreasCount: 12,
+      childNames,
+    });
+  const right = (id: string, providerId: string, childNames: ReadonlySet<string>) =>
+    outdoorArea(id, providerId, "Redwood Coast", ["California"], {
+      longitude: -121.41,
+      latitude: 40.81,
+      childAreasCount: 12,
+      childNames,
+    });
+  const mergeLeft = new Set([...shared, ...names(4, "merge left")]); // 8
+  const mergeRight = new Set([...shared, ...names(6, "merge right")]); // 10
+  const splitLeft = new Set([...shared, ...names(5, "split left")]); // 9
+  const splitRight = new Set([...shared, ...names(6, "split right")]); // 10
+
+  expect(
+    childGroups(left("ml", "openbeta", mergeLeft), right("mr", "mountain-project", mergeRight)),
+  ).toBe(1);
+  expect(
+    childGroups(right("mr", "mountain-project", mergeRight), left("ml", "openbeta", mergeLeft)),
+  ).toBe(1);
+  expect(
+    childGroups(left("sl", "openbeta", splitLeft), right("sr", "mountain-project", splitRight)),
+  ).toBe(2);
+  expect(
+    childGroups(right("sr", "mountain-project", splitRight), left("sl", "openbeta", splitLeft)),
+  ).toBe(2);
 });
 
 it("does not merge generic regional labels from repeated pins or identical descendants", () => {

@@ -199,7 +199,11 @@ function directionAxes(value: string): DirectionAxes {
   let ns: DirectionAxes["ns"] = 0;
   let ew: DirectionAxes["ew"] = 0;
   let ul: DirectionAxes["ul"] = 0;
-  for (const token of tokens) {
+  for (const word of tokens) {
+    const token = word.replace(
+      /^(north|south|east|west|northeast|northwest|southeast|southwest)ern$/u,
+      "$1",
+    );
     if (token === "north" || token === "northeast" || token === "northwest") ns ||= 1;
     if (token === "south" || token === "southeast" || token === "southwest") ns ||= -1;
     if (token === "east" || token === "northeast" || token === "southeast") ew ||= 1;
