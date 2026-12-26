@@ -512,20 +512,34 @@ describe("createAuthRouter", () => {
 
   describe("POST /auth/login/password", () => {
     it("creates a session for valid credentials", async () => {
-      const { app } = createTestApp();
-      const res = await request(app, "post", "/auth/login/password", {
-        headers: { Accept: "application/json" },
-        jsonBody: {
-          email: "new@example.com",
-          password: "password123",
-        },
+      const app = express();
+      let bodyStartedAt: unknown;
+      app.use((_req, res, next) => {
+        res.on("finish", () => {
+          bodyStartedAt = res.locals.passwordBodyStartedAt;
+        });
+        next();
       });
+      app.use(createAuthRouter(createDatabaseFromEnv()));
+      const dateSpy = vi.spyOn(Date, "now").mockReturnValue(1_234);
+      try {
+        const res = await request(app, "post", "/auth/login/password", {
+          headers: { Accept: "application/json" },
+          jsonBody: {
+            email: "new@example.com",
+            password: "password123",
+          },
+        });
 
-      expect(res.status).toBe(200);
-      const data = JSON.parse(res.body);
-      expect(data.session).toBe("sess-1");
-      expect(data.isNewUser).toBe(false);
-      expect(setSessionCookie).toHaveBeenCalled();
+        expect(res.status).toBe(200);
+        const data = JSON.parse(res.body);
+        expect(data.session).toBe("sess-1");
+        expect(data.isNewUser).toBe(false);
+        expect(setSessionCookie).toHaveBeenCalled();
+        expect(bodyStartedAt).toBe(1_234);
+      } finally {
+        dateSpy.mockRestore();
+      }
     });
   });
 

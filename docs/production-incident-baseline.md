@@ -45484,3 +45484,24 @@ on recurrence. The cause and frequency remain open.
 - **KAYA evidence.** A public area-routes read returned HTTP 200 with `INTERNAL_SERVER_ERROR`, "Error. Try again later.", on `webClimbsForLocation` and `data: null`, which also dropped the child areas requested in the same operation. Calls seconds apart succeeded, and the responses carried no 429, `Retry-After`, or rate-limit header. KAYA's server-side cause is unresolved. Separately, hand-written probe requests received a Cloudflare block page (403); the adapter's own requests still returned HTTP 200.
 - **theCrag evidence.** `/api/lookup/node` returned 403 with a Cloudflare "Sorry, you have been blocked" page, and the [API article](https://www.thecrag.com/article/API) also returned 403 to the same client. This is a block on automated access, not a request-format error. We do not try to get past it.
 - **Fix and remaining risk.** The KAYA adapter sends a read that hits this server error once more, immediately, through the caller's fetch. If the retry also fails, the first error stands: it surfaces on a first page, and on a later page the collected results are returned as truncated. theCrag needs approved [application API access](https://www.thecrag.com/article/API); no code change.
+
+## 2026-12-26 (UTC) — Password login wait timing remains unresolved
+
+- **Evidence and impact.** At 05:53:10.704 UTC, Axiom recorded a successful
+  password login lasting 123 ms, with about 30.65 ms unexplained by the
+  existing measured phases. Deployment of revision `a10f17afe` is inferred
+  from the receipt in [run 51901214406](https://github.com/Asherlc/dofek/actions/runs/51901214406).
+  [PR #3823](https://github.com/Asherlc/dofek/pull/3823) introduced the original
+  account lookup, password verification, and session creation timers.
+  The cause and user impact beyond this observed wait remain unresolved.
+- **Read the next record.** In Axiom, find the next `auth.password_login` and
+  read the eight numeric fields `accountLookupMs`, `passwordVerificationMs`,
+  `sessionCreationMs`, `beforeBodyMs`, `bodyParsingMs`, `handlerMs`,
+  `responseMs`, and `totalMs`. The original three values here were 22.6, 42.1,
+  and 27.6 ms. `beforeBodyMs` includes routing and rate limiting. `responseMs`
+  includes cookie and redirect work through server finish.
+- **Interpret the phases.** `beforeBodyMs + bodyParsingMs + handlerMs +
+  responseMs = totalMs`. Subtract `accountLookupMs`, `passwordVerificationMs`,
+  and `sessionCreationMs` from `handlerMs` to isolate handler overhead, allowing
+  for millisecond rounding. Compare that residual and the four wall-clock
+  phases with the 123 ms event to see whether the unexplained time persists.

@@ -186,7 +186,7 @@ vi.mock("./lib/readiness.ts", () => ({ checkReadiness: mockCheckReadiness }));
 vi.mock("../routes/activity-export.ts", () => ({
   createActivityExportRouter: vi.fn(() => express.Router()),
 }));
-vi.mock("../routes/auth/index.ts", () => ({ createAuthRouter: vi.fn(() => express.Router()) }));
+vi.mock("./routes/auth/index.ts", () => ({ createAuthRouter: vi.fn(() => express.Router()) }));
 vi.mock("../routes/export.ts", () => ({ createExportRouter: vi.fn(() => express.Router()) }));
 vi.mock("./routes/external-write-api.ts", () => ({
   createExternalWriteApiRouter: mockCreateExternalWriteApiRouter,
@@ -554,6 +554,30 @@ describe("createApp", () => {
     const app = createApp(fakeDb, makeMockSensorStore());
     const res = await request(app, "GET", "/api/nonexistent");
     expect(res.status).toBe(404);
+  });
+
+  it("finishes successful password login timing from the response finish event", async () => {
+    const { createDatabaseFromEnv } = await import("dofek/db");
+    const { createAuthRouter } = await import("./routes/auth/index.ts");
+    const finishPasswordLogin = vi.fn();
+    let elapsed = 0;
+    vi.mocked(createAuthRouter).mockImplementationOnce(() => {
+      const router = express.Router();
+      router.get("/__test_password_login", (_req, res) => {
+        res.locals.finishPasswordLogin = finishPasswordLogin;
+        elapsed = 400;
+        res.sendStatus(204);
+      });
+      return router;
+    });
+    const dateSpy = vi.spyOn(Date, "now").mockImplementation(() => 1_000 + elapsed);
+    try {
+      const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
+      await request(app, "GET", "/__test_password_login");
+      expect(finishPasswordLogin).toHaveBeenCalledExactlyOnceWith(1_000, 1_400);
+    } finally {
+      dateSpy.mockRestore();
+    }
   });
 
   it("passes the configured MCP auth rate limit to the resource router", async () => {

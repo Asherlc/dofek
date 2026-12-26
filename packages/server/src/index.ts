@@ -303,6 +303,7 @@ function setupRoutes(
     res.on("finish", () => {
       const finishedAt = Date.now();
       const durationMs = finishedAt - start;
+      res.locals.finishPasswordLogin?.(start, finishedAt);
       const route = fixedPath ?? req.route?.path ?? req.originalUrl.split("?")[0];
       httpRequestDuration.observe(
         { method: req.method, route, status_code: res.statusCode },
