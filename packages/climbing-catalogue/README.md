@@ -94,7 +94,9 @@ results. A returned climb selection carries its native candidate and only
 verified destination IDs for tick posting. Direct reference groups are checked
 against returned candidates and conflicting identity facts; a primary's
 explicit provider reference is eligible when its target was not returned and
-no competing reference claim exists. Display-only grouping never authorizes a
+no competing claim or conflicting observation exists and the destination lookup did not fail.
+[Name-filtered hits](src/mountain-project.ts) still count as evidence against a write.
+Display-only grouping never authorizes a
 write. Pass a selection returned by this facade to `postTick`; constructing or
 altering selections yourself bypasses the discovery checks. Only configured
 logbooks contribute outcomes or determine completion. Configure each adapter's transport and token or application-key policy
@@ -169,9 +171,13 @@ countries sit under `International` (for example
 <https://www.mountainproject.com/area/105708959>), so region resolution
 normalizes those paths before comparing them.
 
-Entries that different guides file under the same full path, with country
-spellings treated alike, are one place with every source, and count as one
-candidate for `resolved`. A guide with two places at one path keeps them separate, and places without a full path, or whose sources disagree about it, are never merged by name.
+[Region resolution](src/region-resolution.ts) compares rooted paths after
+normalizing country spellings. Repeated claims from one guide, missing paths,
+and conflicting paths keep places separate. For a local feature with only
+country and state context or a known leaf, pins must be within 100 m. A deeper
+regional path allows representative points up to 2 km apart, including the
+[Yosemite Valley example](src/region-resolution.test.ts). An unlocated listing
+cannot bridge conflicting pins. State and country selection uses its own rules.
 
 ## Optional GraphQL reads
 
@@ -203,7 +209,8 @@ const result = await graphql({
 
 Use `searchClimbs`, `searchAreas` or `searchNearby` to discover grouped results.
 Inspect `coverage`, `issues` and `sources`. Fields on a group describe its primary
-source. To choose a different source, pass its provider, native ID and URL to
+source. [Nested reads and lookup caches](src/graphql.ts) use that source’s adapter,
+including when both theCrag adapters are present. To choose a different source, pass its provider, native ID and URL to
 `area` or `climb`. KAYA detail reads need the URL for its slug, as do 8a.nu
 climbs. KAYA community requests only need an ID. An ID alone echoes the
 selection without proving that a remote record exists.
@@ -286,8 +293,11 @@ An unsuccessful provider request rejects with `CatalogueSearchError`, an
 whose `errors` retains the original failures, whose `sources` retains successful
 source results, whose `failures` pairs each failed provider ID with its original
 error, and whose message has one display line per failed provider.
-A failed native lookup leaves other discovery on the original
-seed; it is not requested twice. Callers own error reporting, user messages,
+When a later page or detail read fails, `sources` retains validated rows with
+`truncated` coverage and `failures` identifies the interrupted adapter. A failed
+first lookup has no rows to preserve. Skipped searches have `unverified` coverage.
+A failed native lookup without usable results leaves other discovery on the
+original seed. The native lookup runs once. Callers own error reporting, user messages,
 caching, scheduling, and retry policy; see the [search implementation](src/search.ts).
 
 All seed fields shown above are required; `externalId`, `sourceUrl`, `name`,
@@ -546,6 +556,29 @@ within a search; callers own longer-lived caching, as defined by the
 [adapter interface](src/contracts.ts) and readers above.
 
 ## Match decisions
+
+[Climb search](src/catalogue.ts) ranks groups by their strongest matching name
+before pagination. An exact primary name comes first, followed by declared
+aliases and then suggestions. Equal ranks preserve source order. Accent and
+leading article variants are suggestions. Short queries require a complete
+word. Generic labels such as “Unnamed” and “V4” need independent ID evidence.
+
+The [matcher](src/matching.ts) compares duplicate observations and competing
+references across adapters. A disputed native record stays visible with a
+warning. Contradictory kinds, settings or locations block inferred identity.
+The [display groups](src/catalogue.ts) keep grade variants and source labels.
+Without an explicit reference, grouping requires compatible outdoor evidence,
+matching kind and local name, compatible known grades and nearby area pins.
+Every pair must agree. Ambiguous chains and same-provider alternatives stay
+separate.
+
+The [search coordinator](src/search.ts) uses IDs verified by native URL
+lookups and includes each observed native name in subsequent discovery.
+[OpenBeta](src/openbeta.ts) checks up to three otherwise unmatched name hits
+when the search exhausted a short list and a Mountain Project ID can prove a
+rename. A matching ID is required to retain those results. [KAYA](src/kaya.ts)
+uses a numeric reference for authenticated lookup and never derives an ID
+from a slug.
 
 | Confidence | Meaning |
 | --- | --- |

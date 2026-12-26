@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { CatalogueSeed } from "./contracts.ts";
 import { MountainProjectCatalogueAdapter } from "./mountain-project.ts";
+import { ClimbingCatalogueSearch } from "./search.ts";
 
 const seed: CatalogueSeed = {
   providerId: "manual",
@@ -42,6 +43,41 @@ function adapter(fetchFn: typeof fetch) {
   });
 }
 describe("MountainProjectCatalogueAdapter", () => {
+  it("retains a validated page and reports an interrupted next page", async () => {
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(response([route], 2))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await expect(
+      new ClimbingCatalogueSearch([adapter(request)]).search(seed),
+    ).rejects.toMatchObject({
+      sources: [
+        {
+          searchCoverage: "truncated",
+          matches: [{ candidate: { name: route.title }, confidence: "possible" }],
+        },
+      ],
+      failures: [{ providerId: "mountain-project" }],
+    });
+  });
+  it("resolves a native URL before matching without a recorded ID or name", async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        id: 105734660,
+        title: route.title,
+        url: route.url,
+        types: ["Trad"],
+        parent: { id: 42, name: "Wall" },
+      }),
+    );
+    const results = await new ClimbingCatalogueSearch([adapter(request)]).search({
+      ...seed,
+      providerId: "mountain-project",
+      sourceUrl: route.url,
+      name: null,
+    });
+    expect(results[0]?.matches[0]?.confidence).toBe("source");
+  });
   it("does not claim complete coverage when a fourth name remains after three empty queries", async () => {
     const fetchFn = vi
       .fn<typeof fetch>()
@@ -250,6 +286,54 @@ describe("MountainProjectCatalogueAdapter", () => {
     );
     expect((await adapter(unique).search(seed)).complete).toBe(false);
     expect(unique).toHaveBeenCalledTimes(3);
+  });
+  it("retains a conflicting repeated ID hit instead of keeping only the first row", async () => {
+    const boulder = { ...route, tags: ["Boulder"], title: "Sunshine Left" };
+    const exact = { ...route, title: "Sunshine" };
+    for (const rows of [
+      [boulder, exact],
+      [exact, boulder],
+    ]) {
+      const result = await adapter(vi.fn<typeof fetch>().mockResolvedValue(response(rows))).search({
+        ...seed,
+        name: "Sunshine",
+      });
+      expect(result.coverage).toBe("truncated");
+      expect(
+        result.candidates
+          .sort((a, b) => (a.name ?? "").localeCompare(b.name ?? ""))
+          .map((candidate) => [candidate.name, candidate.kind]),
+      ).toEqual([
+        ["Sunshine", "route"],
+        ["Sunshine Left", "boulder"],
+      ]);
+    }
+  });
+  it("retains conflicting ID rows discovered on separate alias pages", async () => {
+    const first = { ...route, title: "Cragmont Crack" };
+    const second = { ...route, title: "Up", tags: ["Boulder"] };
+    const result = await adapter(
+      vi
+        .fn<typeof fetch>()
+        .mockImplementation(async (input) =>
+          response(new URL(String(input)).searchParams.get("q") === "Up" ? [second] : [first]),
+        ),
+    ).search({ ...seed, aliases: ["Up"] });
+    expect(result.coverage).toBe("truncated");
+    expect(result.candidates.map((candidate) => [candidate.name, candidate.kind])).toEqual([
+      ["Cragmont Crack", "route"],
+      ["Up", "boulder"],
+    ]);
+  });
+  it("keeps name-filtered raw hits as evidence for later verification", async () => {
+    const result = await adapter(
+      vi.fn<typeof fetch>().mockResolvedValue(response([{ ...route, title: "Old Route" }])),
+    ).search(seed);
+    expect(result.candidates).toEqual([]);
+    expect(result.coverage).toBe("confirmed");
+    expect(result.evidence?.map((candidate) => [candidate.externalId, candidate.name])).toEqual([
+      ["105734660", "Old Route"],
+    ]);
   });
   it("reads original-source route details without searching and scopes parent coordinates", async () => {
     const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(

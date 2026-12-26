@@ -376,6 +376,27 @@ describe("ClimbingCatalogue.searchRegions", () => {
     expect(sourceIds(region.areas)).toEqual(["mp-ca-wall"]);
   });
 
+  it("keeps distant crags unresolved even when their state paths agree", async () => {
+    const ancestors = ["USA", "California"];
+    const { regions } = await new ClimbingCatalogue({
+      adapters: [
+        adapter("mountain-project", [
+          {
+            ...area("mountain-project", "11", "Goat Rock", ancestors),
+            coordinates: { latitude: 37, longitude: -122 },
+          },
+        ]),
+        adapter("openbeta", [
+          {
+            ...area("openbeta", "12", "Goat Rock", ancestors),
+            coordinates: { latitude: 39, longitude: -122 },
+          },
+        ]),
+      ],
+    }).searchRegions("Goat Rock");
+    expect(regions.map((region) => region.resolved)).toEqual([false, false]);
+  });
+
   it("offers a place two guides file under the same path once", async () => {
     const catalogue = new ClimbingCatalogue({
       adapters: [

@@ -23,6 +23,71 @@ import { ClimbingCatalogueSearch } from "./search.ts";
 import { TheCragCatalogueAdapter } from "./thecrag.ts";
 
 describe("ClimbingCatalogueSearch", () => {
+  it("reports skipped queries as unverified without interpreting KAYA slugs", async () => {
+    const request = vi.fn<typeof fetch>();
+    const result = await new ClimbingCatalogueSearch([
+      new KayaCatalogueAdapter(request, async () => null),
+      new MountainProjectCatalogueAdapter(request),
+      new OpenBetaCatalogueAdapter(request),
+    ]).search({
+      ...seed,
+      providerId: "kaya",
+      externalId: null,
+      sourceUrl: "https://kaya-app.kayaclimb.com/climb/name-123",
+      name: null,
+      locations: [],
+    });
+    expect(request).not.toHaveBeenCalled();
+    expect(result.map((row) => row.searchCoverage)).toEqual([
+      "unverified",
+      "unverified",
+      "unverified",
+    ]);
+  });
+  it("checks competing references across adapter boundaries", async () => {
+    const adapters: ClimbingCatalogueAdapter[] = ["web", "api"].map((adapterId, index) => ({
+      providerId: "thecrag",
+      adapterId,
+      search: async () => ({
+        candidates: [
+          climb("thecrag", String(11 + index), "Test", {
+            references: [{ providerId: "kaya", externalId: "25" }],
+          }),
+        ],
+        complete: true,
+      }),
+    }));
+    const results = await new ClimbingCatalogueSearch(adapters).search({
+      ...seed,
+      providerId: "kaya",
+      externalId: "25",
+    });
+    expect(results.map((result) => result.matches[0]?.confidence)).toEqual([
+      "possible",
+      "possible",
+    ]);
+  });
+  it("retains the other native adapter's primary name in foreign discovery", async () => {
+    const queries: CatalogueSeed[] = [];
+    const adapters: ClimbingCatalogueAdapter[] = ["First", "Second"].map((name) => ({
+      providerId: "thecrag",
+      adapterId: name,
+      search: async () => ({ candidates: [climb("thecrag", "42", name)], complete: true }),
+    }));
+    await new ClimbingCatalogueSearch([
+      ...adapters,
+      {
+        providerId: "openbeta",
+        search: async (input) => {
+          queries.push(input);
+          return { candidates: [], complete: true };
+        },
+      },
+    ]).search({ ...seed, providerId: "thecrag", externalId: "42", name: "Recorded" });
+    expect([queries[0]?.name, ...(queries[0]?.aliases ?? [])]).toEqual(
+      expect.arrayContaining(["First", "Second", "Recorded"]),
+    );
+  });
   it("loads direct Mountain Project child areas from its existing area response", async () => {
     const request = vi
       .fn<typeof fetch>()
@@ -981,4 +1046,45 @@ describe("adapter identity", () => {
       candidates: [{ externalId: "99" }],
     });
   });
+});
+
+it("keeps foreign identity disputed when the native record contradicts the log", async () => {
+  const locations = [
+    {
+      name: "Wall",
+      externalId: null,
+      scope: "area" as const,
+      coordinates: { latitude: 37, longitude: -122 },
+    },
+  ];
+  const catalogue = new ClimbingCatalogueSearch([
+    {
+      providerId: "kaya",
+      search: async () => ({
+        candidates: [climb("kaya", "25", "Sunshine", { kind: "boulder", locations })],
+        complete: true,
+      }),
+    },
+    {
+      providerId: "mountain-project",
+      search: async () => ({
+        candidates: [climb("mountain-project", "101", "Sunshine", { locations })],
+        complete: true,
+      }),
+    },
+  ]);
+  const results = await catalogue.search({
+    providerId: "kaya",
+    externalId: "25",
+    name: "Sunshine",
+    sourceUrl: null,
+    kind: "route",
+    setting: "outdoor",
+    locations,
+  });
+  expect(results.map((r) => r.matches.map((m) => m.confidence))).toEqual([
+    ["source"],
+    ["possible"],
+  ]);
+  expect(results[1]?.matches[0]?.evidence?.join(" ")).toMatch(/conflict/i);
 });

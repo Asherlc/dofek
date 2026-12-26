@@ -14,7 +14,14 @@ import {
   coverageResult,
   nearbySchema,
 } from "./contracts.ts";
-import { catalogueAreasAreNearby, catalogueNameMatch, catalogueSearchNames } from "./matching.ts";
+import {
+  catalogueAreasAreNearby,
+  catalogueNameMatch,
+  catalogueSearchNames,
+  nameRank,
+  referencedId,
+} from "./matching.ts";
+import { interruptSearch } from "./search.ts";
 import type { ClimbTick, TickProvider } from "./ticks.ts";
 
 const identifier = z
@@ -549,38 +556,59 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
   }
 
   async search(seed: CatalogueSeed): Promise<CatalogueSearchResult> {
-    const reference = seed.references?.find(({ providerId }) => providerId === this.providerId);
-    const nativeId =
-      seed.providerId === this.providerId
-        ? (seed.externalId ?? reference?.externalId)
-        : reference?.externalId;
+    const own = seed.providerId === this.providerId;
+    const source = own && seed.sourceUrl ? URL.parse(seed.sourceUrl) : null;
+    const urlId =
+      source?.origin === "https://www.thecrag.com" && !source.username && !source.password
+        ? /^\/route\/(\d+)\/?$/u.exec(source.pathname)?.[1]
+        : undefined;
+    const nativeId = (own ? seed.externalId : null) ?? referencedId(seed, this.providerId) ?? urlId;
+    if (own && seed.sourceUrl && (!urlId || nativeId !== urlId))
+      throw new Error("theCrag catalogue source URL is invalid or disagrees with the route ID.");
     if (nativeId) {
       const id = identifier.safeParse(nativeId);
       if (!id.success) throw new Error("theCrag route ID must be a positive numeric ID.");
-      return { candidates: [await this.#route(id.data)], ...coverageResult("confirmed") };
+      return {
+        candidates: [await this.#route(id.data)],
+        ...(urlId && !seed.externalId ? { resolvedSourceId: urlId } : {}),
+        ...coverageResult("confirmed"),
+      };
     }
 
     const allNames = catalogueSearchNames(seed);
     const names = allNames.slice(0, 3);
     let truncated = allNames.length > names.length;
-    const ids = new Set<string>();
-    for (const name of names) {
-      const lookupUrl = this.lookupUrl(name, this.#origin);
-      if (!lookupUrl) continue;
-      const parsed = lookupResponse.safeParse(await this.#get(lookupUrl));
-      if (!parsed.success) throw new TheCragCatalogueError("invalid_response");
-      if (lookupTruncated(parsed.data.data)) truncated = true;
-      for (const hit of parsed.data.data) {
-        if (hit.type === "route" && catalogueNameMatch(name, hit) !== null) ids.add(hit.id);
-        if (ids.size >= 5) break;
+    const ids = new Map<string, number>();
+    let failure: unknown;
+    try {
+      for (const name of names) {
+        const lookupUrl = this.lookupUrl(name, this.#origin);
+        if (!lookupUrl) continue;
+        const parsed = lookupResponse.safeParse(await this.#get(lookupUrl));
+        if (!parsed.success) throw new TheCragCatalogueError("invalid_response");
+        if (lookupTruncated(parsed.data.data)) truncated = true;
+        for (const hit of parsed.data.data) {
+          if (hit.type !== "route") continue;
+          const match = catalogueNameMatch(name, hit);
+          if (match) ids.set(hit.id, Math.min(ids.get(hit.id) ?? 3, nameRank(match)));
+        }
+        if (ids.size >= 5) {
+          truncated = true;
+          break;
+        }
       }
-      if (ids.size >= 5) {
-        truncated = true;
-        break;
-      }
+    } catch (error) {
+      if (!ids.size) throw error;
+      failure = error;
     }
     const candidates: CatalogueCandidate[] = [];
-    for (const id of ids) candidates.push(await this.#route(id));
+    try {
+      for (const [id] of [...ids].sort((a, b) => a[1] - b[1]).slice(0, 5))
+        candidates.push(await this.#route(id));
+    } catch (error) {
+      interruptSearch(error, candidates);
+    }
+    if (failure) interruptSearch(failure, candidates);
     return { candidates, ...coverageResult(truncated ? "truncated" : "unverified") };
   }
 }

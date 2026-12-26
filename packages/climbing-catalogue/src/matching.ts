@@ -206,32 +206,43 @@ export function groupCatalogueAreas(
   const nodes = [...areas].map(
     ([key, value]) => [key, Array.isArray(value) ? value : ([value] as const)] as const,
   );
-  const neighbors = new Map(nodes.map(([key]) => [key, new Set<string>()]));
-  nodes.forEach(([leftKey, left], index) => {
-    for (const [rightKey, right] of nodes.slice(index + 1)) {
-      if (!left.every((first) => right.every((second) => areasAgree(first, second, context))))
-        continue;
-      neighbors.get(leftKey)?.add(rightKey);
-      neighbors.get(rightKey)?.add(leftKey);
+  const groups = new Map<string, string>();
+  for (const members of unambiguousGroups(nodes, ([, left], [, right]) =>
+    left.every((first) => right.every((second) => areasAgree(first, second, context))),
+  )) {
+    const anchorId = members.map(([, node]) => node[0].area.id).sort()[0];
+    if (anchorId) for (const [key] of members) groups.set(key, anchorId);
+  }
+  return groups;
+}
+
+// Merge a connected component only if every pair agrees. A chain of
+// overlapping pins or two alternatives from one provider is ambiguous.
+export function unambiguousGroups<T>(
+  nodes: readonly T[],
+  agree: (left: T, right: T) => boolean,
+): T[][] {
+  const neighbors = new Map(nodes.map((node) => [node, new Set<T>()]));
+  nodes.forEach((left, index) => {
+    for (const right of nodes.slice(index + 1)) {
+      if (!agree(left, right)) continue;
+      neighbors.get(left)?.add(right);
+      neighbors.get(right)?.add(left);
     }
   });
-  const groups = new Map<string, string>();
-  for (const [key] of nodes) {
-    if (groups.has(key)) continue;
-    const pendingKeys = [key];
-    const componentKeys = new Set<string>();
-    while (pendingKeys.length > 0) {
-      const currentKey = pendingKeys.pop();
-      if (!currentKey || componentKeys.has(currentKey)) continue;
-      componentKeys.add(currentKey);
-      pendingKeys.push(...(neighbors.get(currentKey) ?? []));
+  const groups: T[][] = [];
+  const visited = new Set<T>();
+  for (const node of nodes) {
+    if (visited.has(node)) continue;
+    const component = new Set([node]);
+    for (const current of component) {
+      visited.add(current);
+      for (const next of neighbors.get(current) ?? []) component.add(next);
     }
-    const members = nodes.filter(([memberKey]) => componentKeys.has(memberKey));
-    const unambiguous = members.every(
-      ([memberKey]) => neighbors.get(memberKey)?.size === members.length - 1,
-    );
-    const anchorId = unambiguous ? members.map(([, node]) => node[0].area.id).sort()[0] : undefined;
-    for (const [memberKey, member] of members) groups.set(memberKey, anchorId ?? member[0].area.id);
+    const members = nodes.filter((member) => component.has(member));
+    if (members.every((member) => neighbors.get(member)?.size === members.length - 1))
+      groups.push(members);
+    else for (const member of members) groups.push([member]);
   }
   return groups;
 }
@@ -241,6 +252,13 @@ type Geography = "compatible" | "conflict" | "unknown";
 type AttributedMatch = CatalogueMatch & {
   evidence: string[];
 };
+
+export function referencedId(seed: CatalogueSeed, providerId: string) {
+  const ids = new Set(
+    seed.references?.filter((ref) => ref.providerId === providerId).map((ref) => ref.externalId),
+  );
+  return ids.size === 1 ? [...ids][0] : undefined;
+}
 
 /** Distinct upstream queries: preserve meaningful words and punctuation. */
 export function catalogueSearchNames(seed: CatalogueSeed): string[] {
@@ -258,6 +276,8 @@ export function normalizeCatalogueName(value: string): string {
   return article
     .toLowerCase()
     .replace(/['’‘ʼ]/gu, "")
+    .replace(/(\d)\+(?=\s|$)/gu, "$1 plus")
+    .replace(/(\d)-(?=\s|$)/gu, "$1 minus")
     .replace(/[^\p{L}\p{N}\p{M}\s]/gu, " ")
     .trim()
     .replace(/\s+/gu, " ");
@@ -275,8 +295,31 @@ export function catalogueNameMatch(
   );
   if (needle === names[0]) return "exact";
   if (names.slice(1).includes(needle)) return "alias";
-  const suggestions = new Fuse(names, { threshold: 0.25, ignoreLocation: true }).search(needle);
+  if (/^v?\d+ (plus|minus)$/u.test(needle)) return null;
+  const fold = (value: string) =>
+    value
+      .normalize("NFD")
+      .replace(/\p{M}/gu, "")
+      .replace(/^(the|an|a) /u, "");
+  const query = fold(needle);
+  const alternatives = names.map(fold);
+  if (alternatives.includes(query)) return "approximate";
+  if (query.length <= 2 || /^(the|an)$/u.test(query))
+    return alternatives.some((value) => value.split(" ").includes(query)) ? "approximate" : null;
+  const suggestions = new Fuse(alternatives, { threshold: 0.25, ignoreLocation: true }).search(
+    query,
+  );
   return suggestions.length ? "approximate" : null;
+}
+
+export function nameRank(match: NameMatch | null) {
+  return match === "exact" ? 0 : match === "alias" ? 1 : match === "approximate" ? 2 : 3;
+}
+
+export function isPlaceholder(name: string | null) {
+  return /^(?:unknown|unn?amed|project|route|boulder|problem)(?: \d+)?$|^(?:v\d+|5 \d+[a-d]?)(?: plus| minus)?$/u.test(
+    normalizeCatalogueName(name ?? ""),
+  );
 }
 
 /** Provider ancestry is root to leaf; route points never substitute for area evidence. */
@@ -376,25 +419,70 @@ export function matchCatalogueCandidates(
   found: CatalogueSearchResult,
   recordedLocations: CatalogueLocation[],
   otherNativeLocations: CatalogueLocation[][] = [],
+  nativeConflict = false,
 ): AttributedMatch[] {
   const areaConflict = (left: CatalogueLocation[], right: CatalogueLocation[]) =>
     `Nearest local areas conflict: ${catalogueLocalArea(left)?.name} / ${catalogueLocalArea(right)?.name}.`;
   const sources = [recordedLocations, seed.locations, ...otherNativeLocations];
-  const sourceConflicts: string[] = [];
+  const sourceConflicts: string[] = nativeConflict
+    ? ["Native climb observations conflict in kind or setting."]
+    : [];
   for (const [index, left] of sources.entries()) {
     for (const right of sources.slice(index + 1)) {
       if (geography(left, right, true) === "conflict")
         sourceConflicts.push(areaConflict(left, right));
     }
   }
-  const candidates = [
-    ...new Map(
-      found.candidates.map((candidate) => [
-        `${candidate.providerId}:${candidate.externalId}`,
-        candidate,
+  // Choose one display row per identity, keeping contradictory observations as a veto.
+  const key = (row: Pick<CatalogueCandidate, "providerId" | "externalId">) =>
+    `${row.providerId}:${row.externalId}`;
+  const grouped = new Map<string, CatalogueCandidate[]>();
+  for (const row of found.candidates) {
+    const id = key(row);
+    const group = grouped.get(id);
+    if (group) group.push(row);
+    else grouped.set(id, [row]);
+  }
+  // Tags and grade updates are descriptive, not competing identity observations.
+  const identity = (row: CatalogueCandidate) =>
+    JSON.stringify([
+      normalizeCatalogueName(row.name ?? ""),
+      row.kind,
+      row.setting,
+      row.locations.map(({ scope, externalId, name, coordinates }) => [
+        scope,
+        externalId,
+        name,
+        coordinates,
       ]),
-    ).values(),
-  ];
+      row.references?.map(key).sort() ?? [],
+    ]);
+  const duplicates = new Set<string>();
+  const identities = new Map<string, string>();
+  const claims = new Map<string, Set<string>>();
+  for (const row of new Set([...found.candidates, ...(found.evidence ?? [])])) {
+    const id = key(row);
+    const facts = identity(row);
+    if (identities.has(id) && identities.get(id) !== facts) duplicates.add(id);
+    identities.set(id, facts);
+    if (referenceEvidence(seed, row).linked) {
+      const ids = claims.get(row.providerId) ?? new Set<string>();
+      ids.add(row.externalId);
+      claims.set(row.providerId, ids);
+    }
+  }
+  const candidates = [...grouped.entries()].flatMap(([id, rows]) => {
+    const disputed = duplicates.has(id);
+    const displayed = disputed
+      ? rows.sort(
+          (a, b) =>
+            nameRank(nameEvidence(seed, a)) - nameRank(nameEvidence(seed, b)) ||
+            identity(a).localeCompare(identity(b)),
+        )[0]
+      : rows.at(-1);
+    if (!displayed) return [];
+    return [displayed];
+  });
   const assessed = candidates
     .map((candidate) => {
       const native =
@@ -409,6 +497,10 @@ export function matchCatalogueCandidates(
       const supportingLocations =
         currentPlace === "compatible" ? seed.locations : recordedLocations;
       const conflicts = [...references.conflicts, ...sourceConflicts];
+      if (duplicates.has(key(candidate)))
+        conflicts.push("Conflicting duplicate observations for this provider ID.");
+      if (reference && (claims.get(candidate.providerId)?.size ?? 0) > 1)
+        conflicts.push("Conflicting candidates claim the same provider reference.");
       for (const locations of otherNativeLocations) {
         if (geography(locations, candidate.locations, sameProvider) === "conflict")
           conflicts.push(areaConflict(locations, candidate.locations));
@@ -433,6 +525,11 @@ export function matchCatalogueCandidates(
     })
     .filter((match) => match.native || match.reference || match.name !== null);
   const plausible = assessed.filter((match) => match.conflicts.length === 0);
+  assessed.sort(
+    (left, right) =>
+      nameRank(left.name) - nameRank(right.name) ||
+      Number(left.conflicts.length > 0) - Number(right.conflicts.length > 0),
+  );
   const matches = assessed.map<AttributedMatch>(
     ({ candidate, native, reference, name, place, supportingLocations, conflicts }) => {
       if (native)
@@ -469,7 +566,10 @@ export function matchCatalogueCandidates(
       if (!complete) evidence.push("Discovery is incomplete for the matched local area.");
       if (plausible.length > 1)
         evidence.push("Another plausible local or unlocated candidate remains.");
+      const generic = isPlaceholder(seed.name) || isPlaceholder(candidate.name);
+      if (generic) evidence.push("Generic names require an explicit provider reference.");
       const corroborated =
+        !generic &&
         (name === "exact" || name === "alias") &&
         kind &&
         outdoor &&

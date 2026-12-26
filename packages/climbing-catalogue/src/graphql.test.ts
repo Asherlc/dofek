@@ -589,6 +589,60 @@ describe("catalogue query bounds and completion", () => {
       complete: true,
     }),
   };
+  it("ranks the strongest name across providers before applying first", async () => {
+    const other: ClimbingCatalogueAdapter = {
+      providerId: "kaya",
+      search: async () => ({
+        candidates: candidates.map((row) => ({
+          ...row,
+          providerId: "kaya",
+          url: "https://kaya-app.kayaclimb.com/climb/face",
+          name: "Face Left",
+        })),
+        complete: true,
+      }),
+    };
+    for (const adapters of [
+      [other, adapter],
+      [adapter, other],
+    ]) {
+      const result = await graphql({
+        schema: catalogueSchema,
+        rootValue: createCatalogueRoot(adapters),
+        source: '{searchClimbs(name:"Face",first:1){climbs{name}}}',
+      });
+      expect(result).toEqual({ data: { searchClimbs: { climbs: [{ name: "Face" }] } } });
+    }
+  });
+  it.each(["web", "api"])(
+    "expands the primary %s area through the same adapter",
+    async (primary) => {
+      const source = (adapterId: string): ClimbingCatalogueAdapter => ({
+        ...adapter,
+        adapterId,
+        searchAreas: async () => ({ areas: [area], complete: true }),
+        getAreaRoutes: async () => ({
+          searchArea: {
+            externalId: area.externalId,
+            name: area.name,
+            scope: "area",
+            coordinates: null,
+          },
+          candidates: candidates.map((row) => ({ ...row, name: adapterId })),
+          complete: true,
+        }),
+      });
+      const alternate = primary === "web" ? "api" : "web";
+      const result = await graphql({
+        schema: catalogueSchema,
+        rootValue: createCatalogueRoot([source(primary), source(alternate)]),
+        source: '{searchAreas(name:"Wall"){areas{climbs(first:1){name}}}}',
+      });
+      expect(result).toEqual({
+        data: { searchAreas: { areas: [{ climbs: [{ name: primary }] }] } },
+      });
+    },
+  );
   it("keeps the selected adapters for the entire operation", async () => {
     const adapters = [
       { ...adapter, getDetails: async () => ({ name: "Original", url: area.url }) },

@@ -192,6 +192,10 @@ export type CatalogueAreaResult = z.infer<typeof catalogueAreaResultSchema>;
 export const catalogueSearchResultSchema = z
   .strictObject({
     candidates: z.array(catalogueCandidateSchema),
+    /** Native ID verified by reading the supplied source URL. */
+    resolvedSourceId: z.string().min(1).optional(),
+    /** Additional observations, including duplicates and rows excluded by name filtering. */
+    evidence: z.array(catalogueCandidateSchema).optional(),
     /** @deprecated Use `coverage`; true only when it is `confirmed`. */
     complete: z.boolean(),
     coverage: catalogueCoverageSchema.optional(),

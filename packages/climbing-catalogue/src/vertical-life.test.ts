@@ -2,6 +2,7 @@ import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { CatalogueSeed } from "./contracts.ts";
+import { ClimbingCatalogueSearch } from "./search.ts";
 import type { ClimbTick } from "./ticks.ts";
 import { VerticalLifeCatalogueAdapter, VerticalLifeTicks } from "./vertical-life.ts";
 
@@ -110,6 +111,28 @@ function detail(overrides = {}) {
   };
 }
 describe("VerticalLifeCatalogueAdapter", () => {
+  it("keeps disputed duplicate IDs out of verified matches", async () => {
+    const other = { ...row, category: 0 };
+    for (const rows of [
+      [row, other],
+      [other, row],
+    ]) {
+      const adapter = new VerticalLifeCatalogueAdapter(client([page(rows)]));
+      const [result] = await new ClimbingCatalogueSearch([adapter]).search({
+        ...seed,
+        references: [{ providerId: "eight-a", externalId: String(row.zlaggableId) }],
+      });
+      expect(result?.matches.map((match) => match.confidence)).toEqual(["possible"]);
+    }
+  });
+  it("retains hits from an earlier name when an alias lookup fails", async () => {
+    const adapter = new VerticalLifeCatalogueAdapter(client([{ items: [row] }, {}]));
+    await expect(
+      new ClimbingCatalogueSearch([adapter]).search({ ...seed, aliases: ["Alias"] }),
+    ).rejects.toMatchObject({
+      sources: [{ searchCoverage: "truncated", matches: [{ confidence: "possible" }] }],
+    });
+  });
   it("hydrates attributed parent context while keeping route and sector facts separate", async () => {
     const found = await new VerticalLifeCatalogueAdapter(
       client([detail({ sectorName: "Main wall" })]),

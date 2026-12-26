@@ -338,12 +338,35 @@ export const ConflictingPossibleMatch: Story = {
     },
   },
 };
+export const UnverifiedSearch: Story = {
+  args: {
+    context: {
+      ...ready,
+      sources: [
+        {
+          providerId: "openbeta",
+          searchComplete: false,
+          searchCoverage: "unverified",
+          searchArea: goatRock,
+          matches: [],
+        },
+      ],
+    },
+  },
+};
+
 export const IncompleteLocalSearch: Story = {
   args: {
     context: {
       ...ready,
       sources: [
-        { providerId: "openbeta", searchComplete: false, searchArea: goatRock, matches: [] },
+        {
+          providerId: "openbeta",
+          searchComplete: false,
+          searchCoverage: "truncated",
+          searchArea: goatRock,
+          matches: [],
+        },
       ],
     },
   },

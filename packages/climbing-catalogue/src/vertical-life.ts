@@ -18,6 +18,7 @@ import {
   catalogueSearchNames,
   normalizeCatalogueName,
 } from "./matching.ts";
+import { interruptSearch } from "./search.ts";
 import type { ClimbTick, TickProvider } from "./ticks.ts";
 import {
   areaExternalIdParts,
@@ -265,44 +266,50 @@ export class VerticalLifeCatalogueAdapter implements ClimbingCatalogueAdapter {
       return result;
     };
     const candidates: CatalogueCandidate[] = [];
-    for (const [externalId, climb] of climbs) {
-      const parentCragPath = cragPath(climb.category, climb.countrySlug, climb.cragSlug);
-      const { crag } = z
-        .object({ crag: cragSchema })
-        .parse(await read(`/outdoor/v1/web${parentCragPath}`));
-      if (
-        crag.unifiedId !== climb.cragId ||
-        crag.cragSlug !== climb.cragSlug ||
-        crag.countrySlug !== climb.countrySlug ||
-        crag.category !== climb.category ||
-        (climb.areaSlug != null && crag.areaSlug != null && crag.areaSlug !== climb.areaSlug)
-      )
-        throw new Error("Vertical-Life catalogue crag identity does not match the climb's parent.");
-      let parent: z.infer<typeof areaSchema> | undefined;
-      let parentPath: string | undefined;
-      if (crag.areaSlug) {
-        parentPath = areaPath(crag.countrySlug, crag.areaSlug);
-        const { area } = z
-          .object({ area: areaSchema })
-          .parse(await read(`/collection/v1/web${parentPath}`));
-        if (area.countrySlug !== crag.countrySlug || area.areaSlug !== crag.areaSlug)
+    try {
+      for (const [externalId, climb] of climbs) {
+        const parentCragPath = cragPath(climb.category, climb.countrySlug, climb.cragSlug);
+        const { crag } = z
+          .object({ crag: cragSchema })
+          .parse(await read(`/outdoor/v1/web${parentCragPath}`));
+        if (
+          crag.unifiedId !== climb.cragId ||
+          crag.cragSlug !== climb.cragSlug ||
+          crag.countrySlug !== climb.countrySlug ||
+          crag.category !== climb.category ||
+          (climb.areaSlug != null && crag.areaSlug != null && crag.areaSlug !== climb.areaSlug)
+        )
           throw new Error(
-            "Vertical-Life catalogue area identity does not match the crag's parent.",
+            "Vertical-Life catalogue crag identity does not match the climb's parent.",
           );
-        parent = area;
-      }
-      candidates.push(
-        attachLoadedCrag(
-          candidate(
-            { ...climb, areaSlug: crag.areaSlug, areaName: parent?.areaName ?? crag.areaName },
-            externalId,
+        let parent: z.infer<typeof areaSchema> | undefined;
+        let parentPath: string | undefined;
+        if (crag.areaSlug) {
+          parentPath = areaPath(crag.countrySlug, crag.areaSlug);
+          const { area } = z
+            .object({ area: areaSchema })
+            .parse(await read(`/collection/v1/web${parentPath}`));
+          if (area.countrySlug !== crag.countrySlug || area.areaSlug !== crag.areaSlug)
+            throw new Error(
+              "Vertical-Life catalogue area identity does not match the crag's parent.",
+            );
+          parent = area;
+        }
+        candidates.push(
+          attachLoadedCrag(
+            candidate(
+              { ...climb, areaSlug: crag.areaSlug, areaName: parent?.areaName ?? crag.areaName },
+              externalId,
+            ),
+            crag,
+            parentCragPath,
+            parent,
+            parentPath,
           ),
-          crag,
-          parentCragPath,
-          parent,
-          parentPath,
-        ),
-      );
+        );
+      }
+    } catch (error) {
+      interruptSearch(error, candidates);
     }
     return candidates;
   }
@@ -318,6 +325,7 @@ export class VerticalLifeCatalogueAdapter implements ClimbingCatalogueAdapter {
         throw new Error("Vertical-Life catalogue detail ID does not match the recorded climb.");
       return {
         candidates: await this.#hydrate(new Map([[zlaggable.unifiedId, zlaggable]])),
+        ...(!seed.externalId ? { resolvedSourceId: String(zlaggable.unifiedId) } : {}),
         ...coverageResult("confirmed"),
       };
     }
@@ -327,42 +335,51 @@ export class VerticalLifeCatalogueAdapter implements ClimbingCatalogueAdapter {
     const recorded = catalogueLocalArea(recordedLocations)?.name;
     const recordedArea = recorded ? normalizeCatalogueName(recorded) || null : null;
     const candidates = new Map<number, Climb>();
+    const evidence: CatalogueCandidate[] = [];
     let partial = false;
-    for (let request = 0; request < 3 && pending.length; request++) {
-      const current = pending.shift();
-      if (!current) break;
-      const params = new URLSearchParams({
-        query: current.name,
-        pageIndex: String(current.page),
-        pageSize: "20",
-        "entityTypes[]": "3",
-      });
-      const { items } = pageSchema.parse(
-        await this.#request(`/collection/v1/web/search?${params}`),
-      );
-      let repeated = false;
-      for (const item of items) {
-        if (current.seen.has(item.zlaggableId)) {
-          repeated = true;
-          continue;
+    try {
+      for (let request = 0; request < 3 && pending.length; request++) {
+        const current = pending.shift();
+        if (!current) break;
+        const params = new URLSearchParams({
+          query: current.name,
+          pageIndex: String(current.page),
+          pageSize: "20",
+          "entityTypes[]": "3",
+        });
+        const { items } = pageSchema.parse(
+          await this.#request(`/collection/v1/web/search?${params}`),
+        );
+        let repeated = false;
+        for (const item of items) {
+          if (current.seen.has(item.zlaggableId)) repeated = true;
+          current.seen.add(item.zlaggableId);
+          const previous = candidates.get(item.zlaggableId);
+          if (previous && JSON.stringify(previous) !== JSON.stringify(item)) {
+            repeated = true;
+            evidence.push(candidate(item, item.zlaggableId));
+            continue;
+          }
+          const identified =
+            (seed.providerId === this.providerId && seed.externalId === String(item.zlaggableId)) ||
+            seed.references?.some(
+              (reference) =>
+                reference.providerId === this.providerId &&
+                reference.externalId === String(item.zlaggableId),
+            );
+          if (identified || hitMatchesSeed(names, recordedArea, item))
+            candidates.set(item.zlaggableId, item);
         }
-        current.seen.add(item.zlaggableId);
-        const identified =
-          (seed.providerId === this.providerId && seed.externalId === String(item.zlaggableId)) ||
-          seed.references?.some(
-            (reference) =>
-              reference.providerId === this.providerId &&
-              reference.externalId === String(item.zlaggableId),
-          );
-        if (identified || hitMatchesSeed(names, recordedArea, item))
-          candidates.set(item.zlaggableId, item);
+        current.page++;
+        if (repeated) partial = true;
+        else if (items.length >= 20) pending.push(current);
       }
-      current.page++;
-      if (repeated) partial = true;
-      else if (items.length >= 20) pending.push(current);
+    } catch (error) {
+      interruptSearch(error, await this.#hydrate(candidates), evidence);
     }
     return {
       candidates: await this.#hydrate(candidates),
+      ...(evidence.length ? { evidence } : {}),
       ...coverageResult(partial || pending.length > 0 ? "truncated" : "confirmed"),
     };
   }

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ClimbingCatalogue } from "./catalogue.ts";
 import type { CatalogueCandidate, ClimbingCatalogueAdapter } from "./contracts.ts";
 import { adapter as makeAdapter, area as makeArea } from "./fixtures/test-helpers.ts";
+import { MountainProjectCatalogueAdapter } from "./mountain-project.ts";
 import { MountainProjectTicks } from "./ticks.ts";
 
 const openBetaId = "00000000-0000-4000-8000-000000000021";
@@ -49,6 +50,116 @@ function required<T>(value: T | undefined): T {
 }
 
 describe("catalogue tick reference safety", () => {
+  it.each([
+    ["The Yodel King", false],
+    ["Old Route", false],
+    ["Old Route", true],
+  ] as const)(
+    "blocks a real Mountain Project boulder hit with title %s (reversed=%s) through a conflicting reference",
+    async (title, reverse) => {
+      const primary = candidate(
+        "openbeta",
+        openBetaId,
+        [{ providerId: "mountain-project", externalId: mountainProjectId }],
+        { name: "The Yodel King" },
+      );
+      const post = vi.fn(async () => "saved");
+      const mountainProject = new MountainProjectCatalogueAdapter(async () =>
+        Response.json({
+          total: { relation: "eq", value: 1 },
+          hits: [
+            {
+              _source: {
+                id: `routes.${mountainProjectId}`,
+                type: "Route",
+                title,
+                url: `${hosts["mountain-project"]}/route/${mountainProjectId}`,
+                breadcrumbs: "California > Goat Rock",
+                location: [-122.1079, 37.2282],
+                tags: ["Boulder"],
+                difficulty: { string: "V4" },
+              },
+            },
+          ],
+        }),
+      );
+      const openBeta = source("openbeta", [primary]);
+      const catalogue = new ClimbingCatalogue({
+        adapters: reverse ? [mountainProject, openBeta] : [openBeta, mountainProject],
+        logbooks: [{ providerId: "mountain-project", routeUrl: () => null, post }],
+      });
+      const result = await catalogue.searchClimbs("The Yodel King");
+      const selected = required(result.climbs.find((item) => item.climb.providerId === "openbeta"));
+      expect(selected.verifiedIds["mountain-project"]).toBeUndefined();
+      await catalogue.postTick(selected, tick);
+      expect(post).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not forward an absent target from conflicting source observations", async () => {
+    const primary = candidate("openbeta", openBetaId, [
+      { providerId: "mountain-project", externalId: mountainProjectId },
+    ]);
+    const catalogue = new ClimbingCatalogue({
+      adapters: [source("openbeta", [primary, { ...primary, kind: "boulder" }])],
+    });
+    const result = await catalogue.searchClimbs(primary.name ?? "Route");
+    expect(result.climbs[0]?.verifiedIds).toEqual({ openbeta: openBetaId });
+  });
+  it("withholds unchecked destination IDs when the destination lookup failed", async () => {
+    const primary = candidate("openbeta", openBetaId, [
+      { providerId: "mountain-project", externalId: mountainProjectId },
+    ]);
+    const post = vi.fn(async () => "saved");
+    const catalogue = new ClimbingCatalogue({
+      adapters: [
+        source("openbeta", [primary]),
+        new MountainProjectCatalogueAdapter(async () => new Response(null, { status: 503 })),
+      ],
+      logbooks: [{ providerId: "mountain-project", routeUrl: () => null, post }],
+    });
+    const result = await catalogue.searchClimbs(primary.name ?? "Route");
+    await catalogue.postTick(required(result.climbs[0]), tick);
+    expect(post).not.toHaveBeenCalled();
+  });
+  it("posts once when the real Mountain Project adapter does not return the referenced ID", async () => {
+    const primary = candidate(
+      "openbeta",
+      openBetaId,
+      [{ providerId: "mountain-project", externalId: mountainProjectId }],
+      { name: "The Yodel King" },
+    );
+    const post = vi.fn(async () => "saved");
+    const mountainProject = new MountainProjectCatalogueAdapter(async () =>
+      Response.json({
+        total: { relation: "eq", value: 1 },
+        hits: [
+          {
+            _source: {
+              id: "routes.99",
+              type: "Route",
+              title: "The Yodel King",
+              url: `${hosts["mountain-project"]}/route/99`,
+              breadcrumbs: "California > Goat Rock",
+              location: [-122.1079, 37.2282],
+              tags: ["Sport"],
+              difficulty: { string: "5.9" },
+            },
+          },
+        ],
+      }),
+    );
+    const catalogue = new ClimbingCatalogue({
+      adapters: [source("openbeta", [primary]), mountainProject],
+      logbooks: [{ providerId: "mountain-project", routeUrl: () => null, post }],
+    });
+    const result = await catalogue.searchClimbs("The Yodel King");
+    const selected = required(result.climbs.find((item) => item.climb.providerId === "openbeta"));
+    expect(selected.verifiedIds["mountain-project"]).toBe(mountainProjectId);
+    await catalogue.postTick(selected, tick);
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["openbeta", "mountain-project"] as const)(
     "blocks an absent explicit target when reverse evidence conflicts (%s adapter first)",
     async (firstProvider) => {

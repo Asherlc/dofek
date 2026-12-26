@@ -8,6 +8,7 @@ import {
   type CatalogueProviderId,
   type CatalogueTarget,
   type ClimbingCatalogueAdapter,
+  catalogueAdapterId,
   catalogueCoverage,
   catalogueCoverageSchema,
   coverageResult,
@@ -107,14 +108,11 @@ export function createCatalogueRoot(sources: readonly ClimbingCatalogueAdapter[]
   const areaSearch = memoize<Awaited<ReturnType<typeof catalogue.searchAreas>>>();
   const climbSearch = memoize<Awaited<ReturnType<typeof catalogue.searchClimbs>>>();
   const details = memoize<CatalogueDetails>();
-  const batches = new Map<
-    CatalogueProviderId,
-    DataLoader<CatalogueTarget, CatalogueDetails, string>
-  >();
+  const batches = new Map<string, DataLoader<CatalogueTarget, CatalogueDetails, string>>();
   for (const adapter of adapters) {
     if (adapter.getDetailsBatch)
       batches.set(
-        adapter.providerId,
+        catalogueAdapterId(adapter),
         new DataLoader(adapter.getDetailsBatch.bind(adapter), {
           cacheKeyFn: (target) => JSON.stringify([target.scope, target.id, target.url]),
           maxBatchSize: 50,
@@ -131,11 +129,16 @@ export function createCatalogueRoot(sources: readonly ClimbingCatalogueAdapter[]
     providerId: CatalogueProviderId,
     target: CatalogueTarget,
     summary?: { name: string | null; grade?: string | null },
+    adapterId?: string,
   ) {
-    const adapter = adapters.find((item) => item.providerId === providerId);
+    const adapter = adapters.find(
+      (item) =>
+        item.providerId === providerId && (!adapterId || catalogueAdapterId(item) === adapterId),
+    );
     if (!adapter) throw new GraphQLError("Catalogue provider is not configured.");
-    const key = JSON.stringify([providerId, target.scope, target.id, target.url]);
-    const batch = batches.get(providerId);
+    const lookupId = catalogueAdapterId(adapter);
+    const key = JSON.stringify([lookupId, target.scope, target.id, target.url]);
+    const batch = batches.get(lookupId);
     const getDetails = adapter.getDetails?.bind(adapter);
     const getPhotos = adapter.getPhotos?.bind(adapter);
     const getMediaLinks = adapter.getMediaLinks?.bind(adapter);
@@ -152,7 +155,9 @@ export function createCatalogueRoot(sources: readonly ClimbingCatalogueAdapter[]
     const readPosts = (first: number) =>
       getPosts && posts(key + first, () => getPosts(target, first));
     const readRoutes = async () => {
-      const result = await routes(key, () => search.getAreaRoutes(providerId, target.id));
+      const result = await routes(key, () =>
+        search.getAreaRoutes(adapterId ?? providerId, target.id),
+      );
       if (result.status === "failed")
         throw new GraphQLError("Area route lookup failed.", {
           cause: result.error,
@@ -194,7 +199,9 @@ export function createCatalogueRoot(sources: readonly ClimbingCatalogueAdapter[]
       comments: (args: Limit) => readPosts(limit(args)),
       climbs: async (args: Limit) => {
         const first = limit(args);
-        return (await readRoutes())?.candidates.slice(0, first).map(climbNode);
+        return (await readRoutes())?.candidates
+          .slice(0, first)
+          .map((climb) => climbNode(climb, lookupId));
       },
       climbsComplete: async (args: Limit) => {
         const first = limit(args);
@@ -210,8 +217,13 @@ export function createCatalogueRoot(sources: readonly ClimbingCatalogueAdapter[]
       },
     };
   }
-  function climbNode(climb: CatalogueCandidate) {
-    return node(climb.providerId, { scope: "climb", id: climb.externalId, url: climb.url }, climb);
+  function climbNode(climb: CatalogueCandidate, adapterId?: string) {
+    return node(
+      climb.providerId,
+      { scope: "climb", id: climb.externalId, url: climb.url },
+      climb,
+      adapterId,
+    );
   }
   function selected(scope: CatalogueTarget["scope"], input: Selection) {
     return node(providers[input.provider], { scope, id: input.id, url: input.url ?? undefined });
@@ -225,6 +237,7 @@ export function createCatalogueRoot(sources: readonly ClimbingCatalogueAdapter[]
           attribution.providerId,
           { scope: "area", id: area.externalId, url: area.url },
           area,
+          sources[0]?.adapterId,
         ),
         sources: sources.map((source) => source.attribution),
       })),
@@ -240,7 +253,7 @@ export function createCatalogueRoot(sources: readonly ClimbingCatalogueAdapter[]
         ...coverageResult(result.climbs.length > first ? "truncated" : result.coverage),
         issues: result.issues,
         climbs: result.climbs.slice(0, first).map(({ climb, sources }) => ({
-          ...climbNode(climb),
+          ...climbNode(climb, sources[0]?.adapterId),
           sources: sources.map((source) => source.attribution),
         })),
       };

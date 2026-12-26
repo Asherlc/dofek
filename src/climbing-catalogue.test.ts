@@ -498,8 +498,8 @@ describe("ClimbingCatalogueService", () => {
     return { service, search, cache };
   };
 
-  it("uses a v7 cache key so older readers cannot decode adapter-aware sources", () => {
-    expect(catalogueSeedCacheKey(seed)).toContain(":climbing.catalogueContext:v8:");
+  it("versions cached results when catalogue matching and coverage change", () => {
+    expect(catalogueSeedCacheKey(seed)).toContain(":climbing.catalogueContext:v9:");
   });
   it("keeps both same-provider adapter sources when a later refresh fails", async () => {
     const cache = new MemoryCacheStore();

@@ -3,6 +3,7 @@ import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ClimbingCatalogue } from "./catalogue.ts";
 import type { CatalogueSeed } from "./contracts.ts";
+import { ClimbingCatalogueSearch } from "./search.ts";
 import { TheCragApiCatalogueAdapter, TheCragCatalogueAdapter } from "./thecrag.ts";
 
 const seed: CatalogueSeed = {
@@ -29,6 +30,40 @@ const detail = {
 };
 
 describe("TheCragCatalogueAdapter", () => {
+  it("resolves the canonical native route URL and rejects conflicting IDs", async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json(detail));
+    const adapter = new TheCragCatalogueAdapter({ request, environment: "production" });
+    const input = {
+      ...seed,
+      providerId: "thecrag",
+      sourceUrl: "https://www.thecrag.com/route/42",
+      name: null,
+    };
+    const [result] = await new ClimbingCatalogueSearch([adapter]).search(input);
+    expect(result?.matches[0]?.confidence).toBe("source");
+    await expect(adapter.search({ ...input, externalId: "43" })).rejects.toThrow();
+    expect(request).toHaveBeenCalledOnce();
+  });
+  it("prioritizes an exact hit before spending the five detail reads", async () => {
+    const request = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/api/lookup/node")
+        return Response.json({
+          data: [1, 2, 3, 4, 5, 42].map((id) => ({
+            id,
+            type: "route",
+            name: id === 42 ? "Test Route" : "Test Route Left",
+          })),
+        });
+      const id = url.pathname.split("/").at(-1);
+      return Response.json({ data: { ...detail.data, id } });
+    });
+    const result = await new TheCragCatalogueAdapter({ request, environment: "production" }).search(
+      seed,
+    );
+    expect(result.candidates[0]?.externalId).toBe("42");
+    expect(request).toHaveBeenCalledTimes(6);
+  });
   it("keeps theCrag provider identity while exposing distinct adapter IDs", () => {
     const request = vi.fn<typeof fetch>();
     const web = new TheCragCatalogueAdapter({ request, environment: "production" });

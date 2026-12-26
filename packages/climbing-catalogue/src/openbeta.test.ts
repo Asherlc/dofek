@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { CatalogueLocation, CatalogueSeed } from "./contracts.ts";
 import { goatRockArea, goatRockDiscovery } from "./fixtures/openbeta.ts";
 import { OpenBetaCatalogueAdapter, OpenBetaTicks } from "./openbeta.ts";
+import { ClimbingCatalogueSearch } from "./search.ts";
 import type { ClimbTick } from "./ticks.ts";
 
 const id = "6cc9b5d5-02d5-555a-948b-e2fffc9bd82c";
@@ -75,6 +76,105 @@ function testAdapter(fetchFn: typeof fetch, parent = climb().parent) {
   });
 }
 describe("OpenBetaCatalogueAdapter", () => {
+  it("retains validated details and reports a failed later lookup", async () => {
+    const hits = [
+      { document: { climbUUID: id, climbName: seed.name } },
+      { document: { climbUUID: areaId, climbName: seed.name } },
+    ];
+    const request = client([
+      page(2, 1, hits),
+      { data: { climb: climb() } },
+      { data: { climb: climb() } },
+    ]);
+    await expect(
+      new ClimbingCatalogueSearch([testAdapter(request)]).search(seed),
+    ).rejects.toMatchObject({
+      sources: [
+        {
+          searchCoverage: "truncated",
+          matches: [{ candidate: { externalId: id }, confidence: "possible" }],
+        },
+      ],
+      failures: [{ providerId: "openbeta" }],
+    });
+  });
+  it("keeps only proven MP renames from a short list of unrelated names", async () => {
+    const hits = [
+      { document: { climbUUID: areaId, climbName: "Another" } },
+      { document: { climbUUID: id, climbName: "New" } },
+    ];
+    const request = client([
+      page(2, 1, hits),
+      { data: { climb: climb({ uuid: areaId }) } },
+      { data: { climb: climb({ metadata: { mp_id: "42" } }) } },
+    ]);
+    const result = await testAdapter(request).search({
+      ...seed,
+      providerId: "mountain-project",
+      externalId: "42",
+    });
+    expect(result.candidates.map((row) => row.externalId)).toEqual([id]);
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+  it("preserves the verified climb when parent context fails", async () => {
+    const request = client([page(), { data: { climb: climb() } }, { data: { area: null } }]);
+    await expect(
+      new ClimbingCatalogueSearch([new OpenBetaCatalogueAdapter(request)]).search(seed),
+    ).rejects.toMatchObject({
+      sources: [{ searchCoverage: "truncated", matches: [{ candidate: { externalId: id } }] }],
+      failures: [{ providerId: "openbeta" }],
+    });
+  });
+  it("counts distinct areas before applying the limit for name and nearby queries", async () => {
+    const rows = Array.from({ length: 25 }, (_, i) => ({
+      ...goatRockArea,
+      uuid: `6cc9b5d5-02d5-555a-948b-${String(i).padStart(12, "0")}`,
+    }));
+    const repeated = [rows[0], ...rows];
+    const adapter = testAdapter(
+      client([
+        { data: { areas: repeated } },
+        { data: { cragsWithin: repeated } },
+        { data: { areas: repeated.slice(0, 2) } },
+      ]),
+    );
+    const named = await adapter.searchAreas("Goat Rock");
+    const nearby = await adapter.searchNearby(37.2282, -122.1079, 1000);
+    for (const result of [named, nearby]) {
+      expect(result.coverage).toBe("truncated");
+      expect(result.areas.map((area) => area.externalId)).toEqual(rows.map((row) => row.uuid));
+    }
+    const short = await adapter.searchAreas("Goat Rock");
+    expect(short.coverage).toBe("truncated");
+    expect(short.areas).toHaveLength(1);
+  });
+  it("uses verified URL identity and foreign UUID references without a name", async () => {
+    for (const own of [true, false]) {
+      const fetchFn = client([{ data: { climb: climb() } }]);
+      const results = await new ClimbingCatalogueSearch([testAdapter(fetchFn)]).search({
+        ...seed,
+        name: null,
+        ...(own
+          ? { providerId: "openbeta", sourceUrl: `https://openbeta.io/climb/${id}` }
+          : { references: [{ providerId: "openbeta", externalId: id }] }),
+      });
+      expect(results[0]?.matches[0]?.confidence).toBe(own ? "source" : "reference");
+      expect(fetchFn).toHaveBeenCalledOnce();
+    }
+  });
+  it.each(["42", "43"])("checks a lone renamed hit against MP %s", async (mpId) => {
+    const fetchFn = client([page(), { data: { climb: climb({ metadata: { mp_id: mpId } }) } }]);
+    const results = await new ClimbingCatalogueSearch([testAdapter(fetchFn)]).search({
+      ...seed,
+      name: "Old Route",
+      providerId: "mountain-project",
+      externalId: "42",
+    });
+    expect(results[0]?.matches.map((row) => row.confidence)).toEqual(
+      mpId === "42" ? ["reference"] : [],
+    );
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
   it("does not claim complete coverage when a fourth name remains after three empty queries", async () => {
     const fetchFn = vi
       .fn<typeof fetch>()
@@ -935,6 +1035,20 @@ describe("OpenBeta bounded local-area discovery", () => {
     );
   });
 
+  it("preserves incompatible kinds on repeated local UUIDs", async () => {
+    const route = goatRockArea.climbs.at(-1);
+    if (!route) throw new Error("Missing fixture");
+    const other = { ...route, type: { bouldering: true } };
+    for (const climbs of [
+      [route, other],
+      [other, route],
+    ]) {
+      const area = { ...goatRockArea, climbs };
+      const fetchFn = client([nearby(), summary(), { data: { area } }, page(0, 1, [])]);
+      const [result] = await new ClimbingCatalogueSearch([testAdapter(fetchFn)]).search(localSeed);
+      expect(result?.matches.map((match) => match.confidence)).toEqual(["possible"]);
+    }
+  });
   it("deduplicates repeated discovery areas and climbs without claiming partial counts complete", async () => {
     const area = { ...goatRockArea, climbs: [goatRockArea.climbs[0], goatRockArea.climbs[0]] };
     const fetchFn = client([

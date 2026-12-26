@@ -14,7 +14,8 @@ import {
   catalogueCandidateSchema,
   coverageResult,
 } from "./contracts.ts";
-import { catalogueNameMatch, catalogueSearchNames } from "./matching.ts";
+import { catalogueNameMatch, catalogueSearchNames, referencedId } from "./matching.ts";
+import { interruptSearch } from "./search.ts";
 import { isUsStateName } from "./us-states.ts";
 
 const origin = "https://www.mountainproject.com";
@@ -402,16 +403,18 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
   }
 
   async search(seed: CatalogueSeed): Promise<CatalogueSearchResult> {
-    const reference = seed.references?.find(
-      (reference) => reference.providerId === this.providerId,
-    );
-    const source =
-      seed.providerId === this.providerId
-        ? { ...seed, externalId: seed.externalId ?? reference?.externalId ?? null }
-        : reference
-          ? { ...seed, externalId: reference.externalId, sourceUrl: null }
-          : null;
-    if (source) {
+    const reference = referencedId(seed, this.providerId);
+    const own = seed.providerId === this.providerId;
+    const sourceUrl = own ? seed.sourceUrl : null;
+    if (own || reference) {
+      const source = {
+        sourceUrl,
+        externalId:
+          (own ? seed.externalId : null) ??
+          reference ??
+          (sourceUrl ? URL.parse(sourceUrl)?.pathname.split("/")[2] : null) ??
+          null,
+      };
       if (source.externalId !== null && !/^\d+$/.test(source.externalId))
         throw new Error("Mountain Project catalogue source ID must be numeric.");
       if (source.sourceUrl && !routeUrl.safeParse(source.sourceUrl).success)
@@ -470,54 +473,67 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
           ),
           ...locations,
         ];
-        return { candidates: [candidate], ...coverageResult("confirmed") };
+        return {
+          candidates: [candidate],
+          ...(sourceUrl && !seed.externalId ? { resolvedSourceId: candidate.externalId } : {}),
+          ...coverageResult("confirmed"),
+        };
       }
     }
     const candidates: CatalogueCandidate[] = [];
-    const seen = new Set<string>();
+    const evidence: CatalogueCandidate[] = [];
+    const seen = new Map<string, Set<string>>();
     const pending = catalogueSearchNames(seed).map((name) => ({
       name,
       from: 0,
       seen: new Set<string>(),
     }));
+    if (!pending.length) return { candidates: [], ...coverageResult("unverified") };
     let partial = false;
-    for (let page = 0; page < 3 && pending.length; page++) {
-      const current = pending.shift();
-      if (!current) break;
-      const parsed = searchSchema.safeParse(
-        await this.#searchPage(current.name, current.from, "Route"),
-      );
-      if (!parsed.success)
-        throw new Error(
-          "Mountain Project catalogue returned an invalid search response; retry later.",
+    try {
+      for (let page = 0; page < 3 && pending.length; page++) {
+        const current = pending.shift();
+        if (!current) break;
+        const parsed = searchSchema.safeParse(
+          await this.#searchPage(current.name, current.from, "Route"),
         );
-      const { hits, total } = parsed.data;
-      let repeated = false;
-      for (const { _source: hit } of hits) {
-        if (current.seen.has(hit.id)) {
-          repeated = true;
-          continue;
-        }
-        current.seen.add(hit.id);
-        if (new URL(hit.url).pathname.split("/")[2] !== hit.id.slice(7))
-          throw new Error("Mountain Project catalogue returned inconsistent route identity.");
-        if (seen.has(hit.id)) continue;
-        seen.add(hit.id);
-        if (
-          [seed.name, ...(seed.aliases ?? [])].some(
-            (name) => catalogueNameMatch(name, { name: hit.title }) !== null,
+        if (!parsed.success)
+          throw new Error(
+            "Mountain Project catalogue returned an invalid search response; retry later.",
+          );
+        const { hits, total } = parsed.data;
+        let repeated = false;
+        for (const { _source: hit } of hits) {
+          if (current.seen.has(hit.id)) repeated = true;
+          current.seen.add(hit.id);
+          if (new URL(hit.url).pathname.split("/")[2] !== hit.id.slice(7))
+            throw new Error("Mountain Project catalogue returned inconsistent route identity.");
+          const observations = seen.get(hit.id) ?? new Set<string>();
+          const key = JSON.stringify(hit);
+          if (observations.has(key)) continue;
+          if (observations.size) repeated = true;
+          observations.add(key);
+          seen.set(hit.id, observations);
+          if (
+            [seed.name, ...(seed.aliases ?? [])].some(
+              (name) => catalogueNameMatch(name, { name: hit.title }) !== null,
+            )
           )
-        )
-          candidates.push(hitCandidate(hit));
+            candidates.push(hitCandidate(hit));
+          else evidence.push(hitCandidate(hit));
+        }
+        current.from += hits.length;
+        if (repeated) partial = true;
+        else if (total.relation === "eq" && current.from >= total.value) continue;
+        else if (!hits.length) partial = true;
+        else pending.push(current);
       }
-      current.from += hits.length;
-      if (repeated) partial = true;
-      else if (total.relation === "eq" && current.from >= total.value) continue;
-      else if (!hits.length) partial = true;
-      else pending.push(current);
+    } catch (error) {
+      interruptSearch(error, candidates, evidence);
     }
     return {
       candidates,
+      ...(evidence.length ? { evidence } : {}),
       ...coverageResult(!partial && pending.length === 0 ? "confirmed" : "truncated"),
     };
   }

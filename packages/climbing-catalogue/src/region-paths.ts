@@ -1,4 +1,5 @@
 import enCountries from "i18n-iso-countries/langs/en.json" with { type: "json" };
+import type { GpsCoordinates } from "./geometry.ts";
 import { normalizeCatalogueName } from "./matching.ts";
 import { isUsStateName } from "./us-states.ts";
 
@@ -7,7 +8,12 @@ export type Placement = "inside" | "unlocated" | "outside";
 /** The fields region resolution reads; keeps this module independent of catalogue.ts. */
 export type RegionArea = {
   sources: readonly {
-    area: { name: string; ancestors: readonly string[] };
+    area: {
+      name: string;
+      ancestors: readonly string[];
+      coordinates?: GpsCoordinates | null;
+      childAreasCount?: number;
+    };
     attribution: { providerId: string };
   }[];
 };

@@ -855,6 +855,60 @@ describe("ClimbingCatalogue", () => {
     expect(areas).toHaveLength(2);
   });
 
+  it("uses pinned outdoor evidence for display only, preserving grade variants", async () => {
+    const pinned = wallLocation("wall", "Goat Rock");
+    const unpinned = pinned.map((location) => ({
+      ...location,
+      name: "Main Wall",
+      coordinates: null,
+    }));
+    const left = climb("kaya", "12", "Sunshine", { locations: pinned });
+    const right = climb("openbeta", openBetaId, "Sunshine!", {
+      locations: [...wallLocation("country", "USA"), ...pinned],
+      grade: null,
+      setting: null,
+    });
+    const group = async (rows: (typeof left)[]) =>
+      (
+        await new ClimbingCatalogue({
+          adapters: rows.map((row) =>
+            adapter(row.providerId, {
+              search: async () => ({ candidates: [row], complete: true }),
+            }),
+          ),
+        }).searchClimbs("Sunshine")
+      ).climbs;
+    const grouped = await group([left, right]);
+    expect(grouped).toHaveLength(1);
+    expect(grouped[0]?.verifiedIds).toEqual({ kaya: "12" });
+    expect(await group([left, { ...right, grade: "5.10b" }])).toHaveLength(2);
+    for (const setting of ["indoor", "outdoor"] as const) {
+      expect(
+        await group(
+          [left, right].map((row) => ({
+            ...row,
+            name: left.name,
+            grade: left.grade,
+            setting,
+            locations: unpinned,
+          })),
+        ),
+      ).toHaveLength(2);
+    }
+    const chain = [left, right, climb("mountain-project", "11")].map((row, index) => ({
+      ...row,
+      grade: left.grade,
+      setting: left.setting,
+      name: left.name,
+      locations: pinned.map((location) => ({
+        ...location,
+        coordinates: { latitude: 37 + index * 0.0008, longitude: -122 },
+      })),
+    }));
+    expect(await group(chain)).toHaveLength(3);
+    expect(await group(chain.reverse())).toHaveLength(3);
+  });
+
   it("returns one result per native climb ID", async () => {
     const first = climb("openbeta", openBetaId, "Cragmont Crack", { grade: "5.10a" });
     const duplicate = climb("openbeta", openBetaId, "Cragmont Crack", { grade: "5.11a" });
