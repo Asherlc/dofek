@@ -13,6 +13,7 @@ import {
   catalogueCandidateSchema,
   coverageResult,
 } from "./contracts.ts";
+import { gymAreaId, gymClimbName, gymRowMatchesSearch } from "./kaya-gyms.ts";
 import {
   areaSchema,
   areasSchema,
@@ -20,10 +21,8 @@ import {
   climbSchema,
   climbsAndChildrenForLocationSchema,
   climbsForLocationSchema,
-  gymClimbName,
   gymClimbsForGymSchema,
   gymClimbsQuery,
-  type gymRowSchema,
   kayaGymMaxOffset,
   kayaPageSize,
   location,
@@ -55,20 +54,6 @@ function parentNames(parent: ParentLocation | null | undefined): string[] {
   for (let current = parent; current; current = current.parent_location ?? undefined)
     names.push(current.name);
   return names.reverse();
-}
-function nameTokens(name: string): Set<string> {
-  return new Set(
-    normalizeCatalogueName(name)
-      .split(" ")
-      .filter((token) => token.length > 0),
-  );
-}
-function gymRowMatchesSearch(name: string, row: z.infer<typeof gymRowSchema>): boolean {
-  const searchTokens = nameTokens(name);
-  if (searchTokens.size === 0) return true;
-  const rowTokens = nameTokens(row.name);
-  for (const token of searchTokens) if (!rowTokens.has(token)) return false;
-  return true;
 }
 
 /** Posts Kaya ticks using the authenticated request supplied by the caller. */
@@ -483,7 +468,8 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
   async getDetails(target: CatalogueTarget): Promise<CatalogueDetails> {
     const source = URL.parse(target.url ?? "");
     const area = target.scope === "area";
-    const prefix = area ? "/location/" : "/climb/";
+    const gymId = area ? gymAreaId(target.id) : undefined;
+    const prefix = gymId !== undefined ? "/gym/" : area ? "/location/" : "/climb/";
     const segment = source?.pathname.slice(prefix.length);
     if (
       !source ||
@@ -499,8 +485,13 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
     const url = origin + prefix + encodeURIComponent(slug);
     const errors = z.array(z.unknown()).max(0).optional();
     if (area) {
+      const field = gymId !== undefined ? "webGym" : "webLocation";
+      const fields =
+        gymId !== undefined
+          ? "id slug name address city region country website latitude longitude photo_url postal_code is_official"
+          : `${publicLocationFields} photo_url`;
       const result = await this.#request(
-        `query LocationDetail($slug:String!){webLocation(slug:$slug){${publicLocationFields} photo_url}}`,
+        `query LocationDetail($slug:String!){webLocation: ${field}(slug:$slug){${fields}}}`,
         { slug },
       );
       const place = z
@@ -508,7 +499,7 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
           errors,
           data: z.object({
             webLocation: location.extend({
-              id: z.literal(target.id),
+              id: z.literal(gymId ?? target.id),
               slug: z.literal(slug),
               photo_url: z.httpUrl().nullish(),
             }),
@@ -518,7 +509,7 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
       return {
         url,
         name: place.name,
-        sections: catalogueLocation(place, false).context?.sections,
+        sections: catalogueLocation(place, gymId !== undefined).context?.sections,
         photos: place.photo_url ? [{ url: place.photo_url }] : [],
       };
     }
@@ -560,13 +551,15 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
     fields: string,
   ) {
     const area = target.scope === "area";
-    const field = `web${kind}For${area ? "Location" : "Climb"}`;
+    const gymId = area ? gymAreaId(target.id) : undefined;
+    const field = `web${kind}For${gymId !== undefined ? "Gym" : area ? "Location" : "Climb"}`;
+    const idKey = gymId !== undefined ? "gym_id" : area ? "location_id" : "climb_id";
     const result = await this.#request(
       `query Community($id:ID!,$count:Int!){
-      ${field}(${area ? "location_id" : "climb_id"}:$id,count:$count,offset:0){${fields}}
+      ${field}(${idKey}:$id,count:$count,offset:0){${fields}}
     }`,
       {
-        id: z.string().regex(/^\d+$/).parse(target.id),
+        id: gymId ?? z.string().regex(/^\d+$/).parse(target.id),
         count: z.number().int().min(1).max(50).parse(first),
       },
     );
@@ -750,7 +743,7 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
     areaId: string,
     options?: { includeChildren?: boolean },
   ): Promise<CatalogueSearchResult> {
-    const gymId = /^gym:(\d+)$/.exec(areaId)?.[1];
+    const gymId = gymAreaId(areaId);
     if (!/^\d+$/.test(areaId) && gymId === undefined)
       throw new Error("Kaya area ID must be numeric.");
     const token = await this.#getAccessToken();

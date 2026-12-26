@@ -138,14 +138,6 @@ export const gymClimbsForGymSchema = z.object({
   errors: z.array(z.unknown()).optional(),
 });
 
-export function gymClimbName(climb: Pick<ClassifiedClimb, "id" | "color" | "grade">): string {
-  const parts = [climb.color?.name, climb.grade?.name].filter(
-    (part): part is string => typeof part === "string" && part.trim().length > 0,
-  );
-  if (parts.length === 0) return `#${climb.id}`;
-  return [...parts, `#${climb.id}`].join(" ");
-}
-
 const parentLocationSelection = `parent_location { id name parent_location { id name parent_location { id name } } }`;
 const locationChildSelection = `id name slug latitude longitude location_type { id name } ${parentLocationSelection}`;
 export const kayaPageSize = 25;
@@ -156,7 +148,7 @@ export const stateLocationQuery = `query CatalogueStateLocation($slug:String!){w
 
 export const sitemapUrl = "https://kayaclimb.com/s3_sitemap/destination_sitemap_master_0.xml";
 
-const nativeLocationFields = `id slug name latitude longitude description description_bouldering description_routes access_description_bouldering access_issues_description_bouldering access_issues_description_routes location_type { id name } parent_location { id slug name } is_access_sensitive is_closed closed_date`;
+const nativeLocationFields = `id slug name latitude longitude description description_bouldering description_routes access_description_bouldering access_description_routes access_issues_description_bouldering access_issues_description_routes location_type { id name } parent_location { id slug name } is_access_sensitive is_closed closed_date`;
 
 export const publicLocationFields = `id slug name latitude longitude description description_bouldering description_routes description_short_bouldering description_short_routes access_description_bouldering access_description_routes access_issues_description_bouldering access_issues_description_routes location_type { id name } parent_location { id slug name } is_access_sensitive is_closed closed_date`;
 

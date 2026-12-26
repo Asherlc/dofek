@@ -1,3 +1,4 @@
+// cspell:words touchstonepacificpipe pacificedgesantacruz
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -261,5 +262,141 @@ describe("Kaya gym routes", () => {
     expect(offsets).toEqual([0, 25]);
     expect(result.candidates).toHaveLength(28);
     expect(result.coverage).toBe("unverified");
+  });
+});
+
+describe("Kaya gym getDetails", () => {
+  it("retrieves gym area details via webGym query", async () => {
+    let query = "";
+    let variables: unknown;
+    server.use(
+      http.post(endpoint, async ({ request }) => {
+        const body = z
+          .object({ query: z.string(), variables: z.unknown() })
+          .parse(await request.json());
+        query = body.query;
+        variables = body.variables;
+        return HttpResponse.json({
+          data: {
+            webLocation: gymRow("413", "Touchstone Pacific Pipe", "touchstonepacificpipe", {
+              photo_url: "https://images.example/cover",
+            }),
+          },
+        });
+      }),
+    );
+    const result = await new KayaCatalogueAdapter(fetch, async () => null).getDetails({
+      scope: "area",
+      id: "gym:413",
+      url: "https://kaya-app.kayaclimb.com/gym/touchstonepacificpipe",
+    });
+    expect(query).toContain("webGym");
+    expect(variables).toEqual({ slug: "touchstonepacificpipe" });
+    expect(result.name).toBe("Touchstone Pacific Pipe");
+    expect(result.photos).toEqual([{ url: "https://images.example/cover" }]);
+    expect(result.sections).toContainEqual(
+      expect.objectContaining({ sourceKey: "city", text: "Oakland" }),
+    );
+  });
+
+  it("handles non-gym targets normally", async () => {
+    let query = "";
+    server.use(
+      http.post(endpoint, async ({ request }) => {
+        const body = z
+          .object({ query: z.string(), variables: z.unknown() })
+          .parse(await request.json());
+        query = body.query;
+        return HttpResponse.json({
+          data: { webLocation: { id: "4", name: "Rock", slug: "Rock" } },
+        });
+      }),
+    );
+    const result = await new KayaCatalogueAdapter(fetch, async () => null).getDetails({
+      scope: "area",
+      id: "4",
+      url: "https://kaya-app.kayaclimb.com/location/Rock",
+    });
+    expect(query).toContain("webLocation");
+    expect(result.name).toBe("Rock");
+  });
+});
+
+describe("Kaya gym #community", () => {
+  it("retrieves posts for gym area target", async () => {
+    let query = "";
+    let variables: unknown;
+    server.use(
+      http.post(endpoint, async ({ request }) => {
+        const body = z
+          .object({ query: z.string(), variables: z.unknown() })
+          .parse(await request.json());
+        query = body.query;
+        variables = body.variables;
+        return HttpResponse.json({
+          data: {
+            webPostsForGym: [
+              { id: "1", items: [{ id: "1", climb: { slug: "touchstonepacificpipe" } }] },
+            ],
+          },
+        });
+      }),
+    );
+    const result = await new KayaCatalogueAdapter(fetch, async () => null).getPosts(
+      {
+        scope: "area",
+        id: "gym:413",
+        url: "https://kaya-app.kayaclimb.com/gym/touchstonepacificpipe",
+      },
+      1,
+    );
+    expect(query).toContain("webPostsForGym");
+    expect(query).toContain("gym_id:$id");
+    expect(variables).toEqual({ id: "413", count: 1 });
+    expect(result[0]?.postId).toBe("1");
+  });
+
+  it("retrieves media links for gym area target", async () => {
+    let query = "";
+    let variables: unknown;
+    server.use(
+      http.post(endpoint, async ({ request }) => {
+        const body = z
+          .object({ query: z.string(), variables: z.unknown() })
+          .parse(await request.json());
+        query = body.query;
+        variables = body.variables;
+        return HttpResponse.json({
+          data: {
+            webClimbMediaLinksForGym: [
+              {
+                id: "1",
+                url: "https://video.example/send",
+                thumbnail_url: "https://thumb.example/1",
+              },
+              {
+                id: "2",
+                url: "https://image.example/cover",
+                thumbnail_url: "https://thumb.example/2",
+              },
+            ],
+          },
+        });
+      }),
+    );
+    const result = await new KayaCatalogueAdapter(fetch, async () => null).getMediaLinks(
+      {
+        scope: "area",
+        id: "gym:413",
+        url: "https://kaya-app.kayaclimb.com/gym/touchstonepacificpipe",
+      },
+      1,
+    );
+    expect(query).toContain("webClimbMediaLinksForGym");
+    expect(query).toContain("gym_id:$id");
+    expect(variables).toEqual({ id: "413", count: 1 });
+    expect(result).toEqual([
+      { id: "1", url: "https://video.example/send", thumbnailUrl: "https://thumb.example/1" },
+    ]);
   });
 });

@@ -679,6 +679,7 @@ describe("Kaya authenticated catalogue classification", () => {
       const request = JSON.parse(String(fetchFn.mock.calls[0]?.[1]?.body));
       expect(request.query).toContain('climb(id:"1062267")');
       expect(request.query).toContain("parent_location { id slug name }");
+      expect(request.query).toContain("access_description_routes");
     },
   );
 
