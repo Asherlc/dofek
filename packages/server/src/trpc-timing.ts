@@ -152,6 +152,7 @@ export class TrpcTiming {
   readonly contextStartedAt = Date.now();
   sessionMs = 0;
   contextMs = 0;
+  accessWindowMs: number | undefined;
 
   #lastCompletionAt: number | undefined;
   #firstWriteHeadAt: number | undefined;
@@ -317,6 +318,7 @@ export class TrpcTiming {
       totalMs,
       contextMs: this.contextMs,
       sessionMs: this.sessionMs,
+      ...(this.accessWindowMs !== undefined ? { accessWindowMs: this.accessWindowMs } : {}),
       ...(closedBeforeFinish
         ? {
             closedBeforeFinish: true,

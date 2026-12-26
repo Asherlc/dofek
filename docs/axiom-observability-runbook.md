@@ -380,6 +380,12 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
 - `totalMs` measures time from the HTTP request logger to response finish,
   or to connection close when `closedBeforeFinish` is present (below).
   Shared setup takes `contextMs`, including `sessionMs` for session lookup.
+  `accessWindowMs` is present only when an authenticated session attempted
+  access-window resolution. It measures that awaited call, including failures;
+  zero is a measured zero-duration call. Compute remaining setup as
+  `contextMs - sessionMs - accessWindowMs`. These sequential timers can differ
+  by clock granularity and scheduling. The measurement does not establish
+  visible wait or a speedup.
 - If the connection closes before the response finishes, the server writes
   its one record at close instead, but only past 100 ms with at least one
   started query procedure. The close listener runs only while the response

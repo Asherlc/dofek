@@ -1,5 +1,27 @@
 # Production Incident Baseline
 
+## 2026-12-25 (UTC) — Mobile Overview context wait attribution incomplete
+
+- **Evidence and impact.** An iPhone Overview wait was interrupted at
+  2026-12-25 03:22:12.307 UTC. The matching `mobileDashboard.dashboardV2`
+  request took 321 ms, with 223 ms context including 69 ms session lookup and
+  79 ms procedure time including 64 ms admitted work. Context remaining after
+  session lookup was 154 ms. At 2026-12-24 22:25:24.729 UTC,
+  `training.sportVolume` and `processing.status` took 108 ms together, with
+  37 ms context including 32 ms session lookup and 61 ms procedure time.
+  Remaining context was 5 ms. The interrupted wait's cause is unknown.
+- **Cause.** Access-window resolution was not separately measured. Other
+  context work could account for the 154 ms. The 1,018 ms overlapping request
+  included 254 ms session lookup, 200 ms checkout, and 196 ms active event-loop
+  time. It cannot be attributed to the Overview request or its wait.
+- **Measurement and follow-up.** Add `accessWindowMs` to existing
+  `trpc.slow_request` records only when access-window resolution is attempted.
+  Zero and failed calls are measured. Skipped calls omit the field. Compute
+  remaining setup as `contextMs - sessionMs - accessWindowMs`. The sequential
+  timers retain clock granularity and scheduling uncertainty. This does not
+  establish a cause or speedup.
+  See the [Axiom slow tRPC request guide](axiom-observability-runbook.md#slow-trpc-requests).
+
 ## 2026-12-23 (UTC) — Overview strength findings ranked unrelated groups
 
 - **Evidence and impact.** On Dec 22 UTC, four `insights.findings` calls took
@@ -432,6 +454,26 @@ After release, compare handler times and foreground Overview waits.
   `upload_response` for a matching 409. For `cloudflare_dns_1001`,
   investigate DNS. Use the label as a clue. It cannot explain earlier
   incidents. Oversized transport errors omit the field.
+
+## 2026-12-26 (UTC) — Mobile Training climbing volume delayed sibling charts
+
+- **Evidence and impact.** A sanitized Axiom `dofek-logs` `trpc.slow_request`
+  at Dec 24 22:25:34.904 UTC recorded a 219 ms mobile Training request.
+  Strengths ran from 5 to 98 ms after the request began. Volume ran from 6 to
+  217 ms. Strengths finished 119 ms before volume. The visible strengths wait
+  was reported as roughly 0.1–1 second. Exact client attribution is unavailable.
+  One matching request was observed in four days. Web already streams these
+  calls. See the earlier [climbing strengths measurement in #3821](https://github.com/Asherlc/dofek/pull/3821).
+- **Cause.** The mobile tRPC batch held strengths and other siblings behind
+  the non-streaming volume query. The server's internal timing cause remains
+  unknown and needs separate investigation.
+- **Fix and validation.** Route only `climbing.volumeOverTime` through the
+  existing individual-query link. Preserve its input and response. A link
+  regression verifies strengths and a climbing sibling still batch and finish
+  while volume is held. No SQL, chart, measurement, or web change.
+- **Release follow-up.** After mobile release, compare existing display
+  measurements and request timing separately. Client batching does not explain
+  the server's internal 211 ms.
 
 ## 2026-12-20 (UTC) — `climbing.strengths` request timing
 
@@ -1290,6 +1332,12 @@ measure database and Node.js time within each traced lookup. Local tests
 distinguished a held table lock from a blocked event loop. After release,
 check the next slow trace for the same pattern. A specific database wait or
 server pause still needs independent confirmation.
+
+## 2026-12-26 (UTC) — Training summary read waited behind volume
+
+- **Evidence and impact.** On December 24 at 22:25:25 UTC, Training on iPhone showed a short wait. The standalone request took 407 ms. In the 348 ms measured by `mobileDashboard.trainingV2.timing`, the independent `hangboarding_summary` read was sixth in a four-slot queue. It waited 148 ms and ran for 179 ms, finishing last. The regression test reproduced the delayed start.
+- **Direct fix.** Start the independent hangboarding summary immediately after grade progression and before volume-by-grade in the existing bounded read queue. The concurrency cap, result mapping, and timing fields remain unchanged.
+- **Remaining risk and follow-up.** Release timings are needed to establish production effect. Recheck the displaced reads, especially volume-by-grade and session summaries, for increased waits or completion time.
 
 ## 2026-12-14 (UTC) — Training V2 handler time lacked per-branch attribution
 
@@ -45405,6 +45453,12 @@ on recurrence. The cause and frequency remain open.
 - **Release follow-up.** Pending release. Compare sanitized Overview findings
   wait and health-status phase timing after release.
 
+## 2026-12-26 (UTC) — Overview findings recovery trend timing split
+
+- **Evidence and impact.** A visible iPhone Overview wait lasted about 0.1–1 second. Axiom `dofek-logs` `insights.findings.timing` events at 2026-12-24 22:23:46.910 UTC and 2026-12-26 05:53:11.239 UTC recorded `healthStatusTrendsMs` of 299 ms against 56 ms shared input (365 ms request, 319 ms procedure) and 251 ms against 71 ms shared input (318 ms request), respectively. Seven requests outside the saturation window had 101–372 ms findings and 74–342 ms trends. Sanitized request evidence is in [PR #3906](https://github.com/Asherlc/dofek/pull/3906). The cause within the backend remains unresolved. Traces do not identify the trends query. These overlapping timings do not establish user impact beyond the visible wait.
+- **Change and validation.** `getTrends` reports rounded source and query durations through an optional callback. Query timing starts after both parallel inputs are ready and includes query setup and result validation. Existing callers, results, SQL, errors, and timing fields remain unchanged. Findings timing adds only `healthStatusTrendsSourceMs` and `healthStatusTrendsQueryMs`. Fake-clock coverage exercises both input completion orders and a distinct query delay in the [repository tests](../packages/server/src/repositories/daily-metrics-repository.test.ts) and the [service tests](../packages/server/src/services/insights-findings.test.ts).
+- **Follow-up and limitation.** On the next occurrence, compare the larger overlapping input/source duration with `healthStatusTrendsQueryMs`, which includes setup, pool wait, and validation. The new timings separate these stages. They do not establish a speed improvement.
+
 ## 2026-12-22 (UTC) — Overview findings health-status reads serialized
 
 - **Evidence and impact.** At Dec 21 20:56 UTC, Axiom recorded `insights.findings` health-status totals of 1,321/2,802 ms. Inputs took 42/83 ms, baseline took 228/1,363 ms, trends took 1,027/1,342 ms, and processing took 15/6 ms. Source inspection confirmed that baseline was awaited before trends started. A mobile Overview findings wait was interrupted after roughly 1–2 seconds. No direct client/server correlation or matching child spans were available. User impact beyond that wait is unknown.
@@ -45471,6 +45525,12 @@ on recurrence. The cause and frequency remain open.
 - **Fix and validation.** The existing `update-integration-test-timings.ts merge` refreshed the baseline from all five jobs of successful [run 51517474200](https://github.com/Asherlc/dofek/actions/runs/51517474200), with output byte-identical to its complete artifact. The repository sequencer still assigns all 455 files exactly once, and the busiest replayed shard drops to 691 s. Tests, coverage, and time limits are unchanged.
 - **Remaining risk and follow-up.** The replay excludes the five unfinished files and does not model runner speed. If shards keep approaching the limit with complete measurements, investigate the per-runner CPU difference.
 
+## 2026-12-24 (UTC) — Climbing volume request had an unexplained latency gap
+
+- **Evidence and impact.** At 22:25:34.904 UTC, a Training climbing batch took 219 ms with 5 ms of context time. The `climbing.volumeOverTime` procedure began at offset 6 ms and took 211 ms. A sibling procedure took 93 ms. No saved child spans identified the time within climbing volume repository setup or its awaited weekly read. The latency cause and user impact beyond this observed slow request are unknown.
+- **Instrumentation.** The slow request summary now records `repositorySetupMs` around climbing repository creation, including grade preference loading, and `weeklyReadMs` around the awaited volume query. Both measure approximate wall-clock time and are emitted only for `climbing.volumeOverTime`. This is diagnostic instrumentation and does not claim a speed improvement or establish which stage caused the observed latency.
+- **Remaining risk and follow-up.** Procedure work outside those two awaits remains grouped in procedure duration, and timing values include normal scheduling and measurement overhead. Compare additional slow requests to determine whether setup, the weekly read, or remaining procedure work accounts for the observed gap. Investigate a stage only if repeated evidence points to it.
+
 ## 2026-12-25 (UTC) — Integration shard 1 exceeded its time limit
 
 - **Evidence and impact.** In [run 51719619923](https://github.com/Asherlc/dofek/actions/runs/51719619923/job/159884056622), the first fatal line was `The action 'Run pnpm exec vitest run --project integration --coverage --shard=1/5' has timed out after 12 minutes.` All 90 files and 748 tests had passed, but Vitest took 722.59 s and the step ended while finishing coverage. This blocked [PR #3896](https://github.com/Asherlc/dofek/pull/3896); no assertion failed.
@@ -45485,8 +45545,21 @@ on recurrence. The cause and frequency remain open.
 - **theCrag evidence.** `/api/lookup/node` returned 403 with a Cloudflare "Sorry, you have been blocked" page, and the [API article](https://www.thecrag.com/article/API) also returned 403 to the same client. This is a block on automated access, not a request-format error. We do not try to get past it.
 - **Fix and remaining risk.** The KAYA adapter sends a read that hits this server error once more, immediately, through the caller's fetch. If the retry also fails, the first error stands: it surfaces on a first page, and on a later page the collected results are returned as truncated. theCrag needs approved [application API access](https://www.thecrag.com/article/API); no code change.
 
-## 2026-12-24 (UTC) — Climbing volume request had an unexplained latency gap
+## 2026-12-24 19:20:15 UTC — Motion delivery deadlock (DOFEK-SERVER-A0)
 
-- **Evidence and impact.** At 22:25:34.904 UTC, a Training climbing batch took 219 ms with 5 ms of context time. The `climbing.volumeOverTime` procedure began at offset 6 ms and took 211 ms. A sibling procedure took 93 ms. No saved child spans identified the time within climbing volume repository setup or its awaited weekly read. The latency cause and user impact beyond this observed slow request are unknown.
-- **Instrumentation.** The slow request summary now records `repositorySetupMs` around climbing repository creation, including grade preference loading, and `weeklyReadMs` around the awaited volume query. Both measure approximate wall-clock time and are emitted only for `climbing.volumeOverTime`. This is diagnostic instrumentation and does not claim a speed improvement or establish which stage caused the observed latency.
-- **Remaining risk and follow-up.** Procedure work outside those two awaits remains grouped in procedure duration, and timing values include normal scheduling and measurement overhead. Compare additional slow requests to determine whether setup, the weekly read, or remaining procedure work accounts for the observed gap. Investigate a stage only if repeated evidence points to it.
+- **Impact and evidence:** One sync failed. Broader impact is unknown. Read-only
+  PostgreSQL logs and catalog mapping confirmed the sync needed
+  `fitness.activity` while fence refresh needed
+  `fitness.provider_data_generation`. The [release workflow](https://github.com/Asherlc/dofek/actions/runs/51642368649) ran migrations from 19:20:09 to 19:21:14 UTC. The affected release was `64fa786ef`.
+- **Cause and fix:** Fence refresh dropped and recreated named triggers on all
+  managed tables, creating unnecessary conflicting relation locks. Migration
+  0213 reconciles only missing, mismatched, or obsolete named fences while
+  preserving recursive ownership and erasure checks.
+- **Validation and follow-up:** All 22 migration tests passed, including
+  concurrent access and trigger repairs. All 18 delivery, deletion, and erasure
+  PostgreSQL tests passed. `pnpm migrate` succeeded locally. Genuine fence
+  repairs still take table locks. Monitor later releases.
+
+PostgreSQL documents trigger catalog fields in
+[`pg_trigger`](https://www.postgresql.org/docs/18/catalog-pg-trigger.html) and
+relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/explicit-locking.html).

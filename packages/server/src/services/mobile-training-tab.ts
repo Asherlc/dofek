@@ -231,9 +231,9 @@ async function loadMobileTrainingTabProjection<T>(
     { activities, weeklyVolume },
     cyclingAnalytics,
     gradeProgression,
+    hangboardingSummary,
     volumeByGradeModels,
     sessionSummaryModels,
-    hangboardingSummary,
     progressiveOverloadModels,
   ] = await Promise.all([
     runTimed("activity_stats_and_weekly_volume", () =>
@@ -248,9 +248,10 @@ async function loadMobileTrainingTabProjection<T>(
       }),
     ),
     runTimed("grade_progression", () => loadGradeProgression(climbingRepo)),
+    // Start the multi-read summary in the first four slots so its sequential queries can overlap other work.
+    runTimed("hangboarding_summary", () => hangboardingRepo.getSummary(days)),
     runTimed("volume_by_grade", () => climbingRepo.getVolumeByGrade(days, climbingFilters)),
     runTimed("session_summaries", () => climbingRepo.getSessionSummaries(days, climbingFilters)),
-    runTimed("hangboarding_summary", () => hangboardingRepo.getSummary(days)),
     runTimed("progressive_overload", () => strengthRepo.getProgressiveOverload(days)),
   ]);
 
