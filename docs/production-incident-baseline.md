@@ -45484,3 +45484,24 @@ on recurrence. The cause and frequency remain open.
 - **KAYA evidence.** A public area-routes read returned HTTP 200 with `INTERNAL_SERVER_ERROR`, "Error. Try again later.", on `webClimbsForLocation` and `data: null`, which also dropped the child areas requested in the same operation. Calls seconds apart succeeded, and the responses carried no 429, `Retry-After`, or rate-limit header. KAYA's server-side cause is unresolved. Separately, hand-written probe requests received a Cloudflare block page (403); the adapter's own requests still returned HTTP 200.
 - **theCrag evidence.** `/api/lookup/node` returned 403 with a Cloudflare "Sorry, you have been blocked" page, and the [API article](https://www.thecrag.com/article/API) also returned 403 to the same client. This is a block on automated access, not a request-format error. We do not try to get past it.
 - **Fix and remaining risk.** The KAYA adapter sends a read that hits this server error once more, immediately, through the caller's fetch. If the retry also fails, the first error stands: it surfaces on a first page, and on a later page the collected results are returned as truncated. theCrag needs approved [application API access](https://www.thecrag.com/article/API); no code change.
+
+## 2026-12-26 (UTC) — Overview nutrition read wait attribution
+
+- **Evidence and impact.** In Axiom's Dec 25 03:21:50–03:22:20 UTC window,
+  two `insights.nutrition_read` events recorded durations of 1,941 and 1,957 ms,
+  with `databaseDurationMs` values of 1,664 and 1,483 ms. The first matching
+  mobile Overview wait was interrupted after roughly 0.1–1 second. This does
+  not establish that the interrupted wait corresponds to either event or
+  identify a PostgreSQL wait cause.
+- **Change.** Successful nutrition reads at or above 750 ms take one
+  nonblocking snapshot of active same-database, same-role PostgreSQL sessions
+  matching the fixed nutrition query marker. The event records only a bounded
+  wait category; backend PID and transaction-start identifiers are excluded.
+- **Limitations.** `pg_stat_activity` is a point-in-time view and can miss
+  transient waits. `no_reported_wait` does not establish CPU-bound execution;
+  `unmatched` and `unavailable` leave the cause unresolved. See the
+  [Axiom runbook](axiom-observability-runbook.md#slow-overview-nutrition-reads)
+  and the [PostgreSQL activity view documentation](https://www.postgresql.org/docs/current/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY-VIEW).
+- **Follow-up.** After release, compare several slow event categories with
+  `durationMs`, `databaseDurationMs`, and request completion. Keep the cause
+  unresolved unless later evidence supports an attribution.

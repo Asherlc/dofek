@@ -2,7 +2,11 @@ import { type SQL, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { TEST_USER_ID } from "../../../../src/db/schema/core.ts";
-import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
+import {
+  createTestBarrier,
+  setupTestDatabase,
+  type TestContext,
+} from "../../../../src/db/test-helpers.ts";
 import { nutritionRowSchema } from "../insights/schemas.ts";
 import { logger } from "../logger.ts";
 import { InsightsRepository } from "./insights-repository.ts";
@@ -231,6 +235,38 @@ describe("InsightsRepository nutrition read", () => {
     };
     visit(plan);
     expect(nutrientScanLoops).toBe(0);
+  });
+
+  it("reports a matched wait category for a nutrition read blocked on a real table lock", async () => {
+    const acquired = createTestBarrier();
+    const release = createTestBarrier();
+    const holder = context.db.transaction(async (transaction) => {
+      await transaction.execute(sql`LOCK TABLE fitness.food_entry IN ACCESS EXCLUSIVE MODE`);
+      acquired.resolve();
+      await release.promise;
+    });
+    await acquired.promise;
+    const info = vi.spyOn(logger, "info");
+    const execute = vi.spyOn(context.db, "execute");
+    const pending = repository.computeInsights(days, endDate);
+    try {
+      await expect.poll(() => execute.mock.results.length).toBeGreaterThanOrEqual(3);
+      const snapshot = await execute.mock.results[2]?.value;
+      expect(snapshot).toEqual(
+        expect.arrayContaining([expect.objectContaining({ wait_event_type: "Lock" })]),
+      );
+      release.resolve();
+      await pending;
+      expect(info).toHaveBeenCalledWith(
+        "insights.nutrition_read",
+        expect.objectContaining({ postgresWaitCategory: "lock" }),
+      );
+    } finally {
+      release.resolve();
+      await holder;
+      execute.mockRestore();
+      info.mockRestore();
+    }
   });
 
   it("preserves exact nutrient counts for explicit-grain entries", async () => {
