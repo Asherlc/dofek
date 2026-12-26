@@ -239,7 +239,9 @@ describe("ClimbingCatalogueSearch", () => {
     async ({ rows, complete, coverage }) => {
       const request = vi
         .fn<typeof fetch>()
-        .mockResolvedValue(Response.json({ data: { webSearchForLocation: rows } }));
+        .mockResolvedValue(
+          Response.json({ data: { webSearchForLocation: rows, webSearchForGym: [] } }),
+        );
       const result = await new ClimbingCatalogueSearch([
         new KayaCatalogueAdapter(request, async () => null),
       ]).searchAreas("Area");
@@ -252,7 +254,9 @@ describe("ClimbingCatalogueSearch", () => {
     const rows = kayaBishopSearchRows;
     const request = vi
       .fn<typeof fetch>()
-      .mockResolvedValue(Response.json({ data: { webSearchForLocation: rows } }));
+      .mockResolvedValue(
+        Response.json({ data: { webSearchForLocation: rows, webSearchForGym: [] } }),
+      );
     const getAccessToken = vi.fn(async () => null);
     const catalogue = new ClimbingCatalogueSearch([
       new KayaCatalogueAdapter(request, getAccessToken),
@@ -290,6 +294,7 @@ describe("ClimbingCatalogueSearch", () => {
               parent_location: null,
             },
           ],
+          webSearchForGym: [],
         },
       }),
     );
@@ -320,6 +325,7 @@ describe("ClimbingCatalogueSearch", () => {
               parent_location: null,
             },
           ],
+          webSearchForGym: [],
         },
       }),
     );
