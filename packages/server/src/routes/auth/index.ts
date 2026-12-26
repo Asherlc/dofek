@@ -57,7 +57,16 @@ export function createAuthRouter(database: import("dofek/db").Database): Router 
 
   // Email/password authentication
   router.post("/auth/register", authRateLimiter, express.json(), handlePasswordRegister);
-  router.post("/auth/login/password", authRateLimiter, express.json(), handlePasswordLogin);
+  router.post(
+    "/auth/login/password",
+    authRateLimiter,
+    (_req, res, next) => {
+      res.locals.passwordBodyStartedAt = performance.now();
+      next();
+    },
+    express.json(),
+    handlePasswordLogin,
+  );
   router.post("/auth/mobile/exchange", authRateLimiter, express.json(), handleMobileAuthExchange);
   router.post(
     "/auth/password-reset/request",
