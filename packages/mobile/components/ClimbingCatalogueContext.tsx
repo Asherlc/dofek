@@ -134,7 +134,9 @@ export function ClimbingCatalogueContextView({
               {source.searchArea && (
                 <Text style={styles.muted}>Search area: {source.searchArea.name}</Text>
               )}
-              {!source.searchComplete && (
+              {(source.searchCoverage === undefined
+                ? !source.searchComplete
+                : source.searchCoverage === "truncated") && (
                 <Text style={styles.muted}>Search incomplete; more candidates may exist.</Text>
               )}
               {source.matches.map(({ candidate, confidence, evidence }) => (

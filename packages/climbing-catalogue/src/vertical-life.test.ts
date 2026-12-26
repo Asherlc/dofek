@@ -1,7 +1,8 @@
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CatalogueSeed } from "./contracts.ts";
+import { server } from "./fixtures/server.ts";
+import { ClimbingCatalogueSearch } from "./search.ts";
 import type { ClimbTick } from "./ticks.ts";
 import { VerticalLifeCatalogueAdapter, VerticalLifeTicks } from "./vertical-life.ts";
 
@@ -83,18 +84,21 @@ function region(overrides = {}) {
   };
 }
 function client(values: unknown[], parents?: (url: URL) => unknown) {
-  return vi.fn<typeof fetch>().mockImplementation(async (input) => {
-    const url = new URL(String(input));
-    if (url.pathname.startsWith("/collection/v1/web/areas/")) {
-      const areaSlug = decodeURIComponent(url.pathname.split("/areas/united-states/")[1] ?? "");
-      return Response.json(parents ? parents(url) : region({ areaSlug }));
-    }
-    if (/\/crags\/[^/]+\/[^/]+\/[^/]+$/.test(url.pathname)) {
-      const category = url.pathname.includes("/sportclimbing/") ? 0 : 1;
-      return Response.json(parents ? parents(url) : crag({ category }));
-    }
-    return Response.json(values.shift());
-  });
+  server.use(
+    http.get("https://vlcapi.vertical-life.info/*", ({ request }) => {
+      const url = new URL(request.url);
+      if (url.pathname.startsWith("/collection/v1/web/areas/")) {
+        const areaSlug = decodeURIComponent(url.pathname.split("/areas/united-states/")[1] ?? "");
+        return Response.json(parents ? parents(url) : region({ areaSlug }));
+      }
+      if (/\/crags\/[^/]+\/[^/]+\/[^/]+$/.test(url.pathname)) {
+        const category = url.pathname.includes("/sportclimbing/") ? 0 : 1;
+        return Response.json(parents ? parents(url) : crag({ category }));
+      }
+      return Response.json(values.shift());
+    }),
+  );
+  return vi.fn(fetch);
 }
 function searchCalls(fetchFn: ReturnType<typeof client>) {
   return fetchFn.mock.calls.filter(([input]) =>
@@ -110,6 +114,56 @@ function detail(overrides = {}) {
   };
 }
 describe("VerticalLifeCatalogueAdapter", () => {
+  it("keeps disputed duplicate IDs out of verified matches", async () => {
+    const other = { ...row, category: 0 };
+    for (const rows of [
+      [row, other],
+      [other, row],
+    ]) {
+      const adapter = new VerticalLifeCatalogueAdapter(client([page(rows)]));
+      const [result] = await new ClimbingCatalogueSearch([adapter]).search({
+        ...seed,
+        references: [{ providerId: "eight-a", externalId: String(row.zlaggableId) }],
+      });
+      expect(result?.matches.map((match) => match.confidence)).toEqual(["possible"]);
+    }
+  });
+  it.each([false, true])(
+    "retains disputes through failed parent reads after a page failure (%s)",
+    async (failedPage) => {
+      const next = { ...row, zlaggableId: 42, cragId: 88, cragSlug: "another" };
+      const request = client([page([row, { ...row, category: 0 }, next]), {}]);
+      const search = new ClimbingCatalogueSearch([new VerticalLifeCatalogueAdapter(request)]);
+      await expect(
+        search.search({
+          ...seed,
+          aliases: failedPage ? ["Old name"] : [],
+          references: [{ providerId: "eight-a", externalId: String(row.zlaggableId) }],
+        }),
+      ).rejects.toMatchObject({
+        sources: [
+          {
+            searchCoverage: "truncated",
+            matches: [
+              {
+                confidence: "possible",
+                evidence: expect.arrayContaining([expect.stringMatching(/duplicate observations/)]),
+              },
+            ],
+          },
+        ],
+        failures: [{ providerId: "eight-a" }],
+      });
+    },
+  );
+  it("retains hits from an earlier name when an alias lookup fails", async () => {
+    const adapter = new VerticalLifeCatalogueAdapter(client([{ items: [row] }, {}]));
+    await expect(
+      new ClimbingCatalogueSearch([adapter]).search({ ...seed, aliases: ["Alias"] }),
+    ).rejects.toMatchObject({
+      sources: [{ searchCoverage: "truncated", matches: [{ confidence: "possible" }] }],
+    });
+  });
   it("hydrates attributed parent context while keeping route and sector facts separate", async () => {
     const found = await new VerticalLifeCatalogueAdapter(
       client([detail({ sectorName: "Main wall" })]),
@@ -622,17 +676,12 @@ describe("VerticalLifeCatalogueAdapter", () => {
 });
 
 describe("VerticalLifeTicks", () => {
-  const server = setupServer();
   let writes: unknown[] = [];
   let reads = 0;
-  beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
   afterEach(() => {
-    server.resetHandlers();
     writes = [];
     reads = 0;
   });
-  afterAll(() => server.close());
-
   const tick = {
     name: "Midnight Lightning",
     date: "2026-12-01",
@@ -847,10 +896,7 @@ describe("Vertical-Life native details", () => {
   const areaId = "area:4:us:valley";
   const cragId = "crag:5766:1:united-states:camp-4";
   const route = { ...row, unifiedId: 36615, averageRating: 4, galleryImagesAmount: 6 };
-  const server = setupServer();
-  beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
-  afterEach(() => server.resetHandlers());
-  afterAll(() => server.close());
+
   function read(data: Record<string, unknown>) {
     server.use(http.get("https://vlcapi.vertical-life.info/*", () => HttpResponse.json(data)));
     return new VerticalLifeCatalogueAdapter(fetch);

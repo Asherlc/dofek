@@ -1,3 +1,4 @@
+import { InterruptedSearch } from "@dofek/climbing-catalogue";
 import type { ClimbingCatalogueAdapter } from "@dofek/climbing-catalogue/contracts";
 import { KayaCatalogueAdapter } from "@dofek/climbing-catalogue/kaya";
 import { MountainProjectCatalogueAdapter } from "@dofek/climbing-catalogue/mountain-project";
@@ -25,7 +26,8 @@ function isolateTheCrag(
     async search(seed) {
       try {
         return await adapter.search(seed);
-      } catch (error) {
+      } catch (failure) {
+        const error = failure instanceof InterruptedSearch ? failure.cause : failure;
         const meter = metrics.getMeter("dofek-climbing-catalogue", "1.0.0");
         const reason = error instanceof TheCragCatalogueError ? error.reason : "unexpected";
         const rawStatus = error instanceof TheCragCatalogueError ? error.status : null;
@@ -42,7 +44,10 @@ function isolateTheCrag(
         if (reason === "unexpected") {
           captureException(new Error("Unexpected theCrag catalogue failure."));
         }
-        return { candidates: [], complete: false };
+        const sanitized = new Error("theCrag catalogue lookup failed.");
+        if (failure instanceof InterruptedSearch)
+          throw new InterruptedSearch(sanitized, failure.partial);
+        throw sanitized;
       }
     },
   };

@@ -120,7 +120,9 @@ export function ClimbingCatalogueContextView({
               {source.searchArea && (
                 <p className="text-subtle">Search area: {source.searchArea.name}</p>
               )}
-              {!source.searchComplete && (
+              {(source.searchCoverage === undefined
+                ? !source.searchComplete
+                : source.searchCoverage === "truncated") && (
                 <p className="text-subtle">Search incomplete; more candidates may exist.</p>
               )}
               {source.matches.map(({ candidate, confidence, evidence }) => (

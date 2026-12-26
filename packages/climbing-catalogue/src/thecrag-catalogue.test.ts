@@ -3,6 +3,7 @@ import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ClimbingCatalogue } from "./catalogue.ts";
 import type { CatalogueSeed } from "./contracts.ts";
+import { ClimbingCatalogueSearch } from "./search.ts";
 import { TheCragApiCatalogueAdapter, TheCragCatalogueAdapter } from "./thecrag.ts";
 
 const seed: CatalogueSeed = {
@@ -29,6 +30,97 @@ const detail = {
 };
 
 describe("TheCragCatalogueAdapter", () => {
+  it("resolves the canonical native route URL and rejects conflicting IDs", async () => {
+    const request = vi.fn(() => Response.json(detail));
+    server.use(http.get(`${api}/node/id/42`, request));
+    const adapter = new TheCragCatalogueAdapter({ request: fetch, environment: "production" });
+    const input = {
+      ...seed,
+      providerId: "thecrag",
+      sourceUrl: "https://www.thecrag.com/route/42",
+      name: null,
+    };
+    const [result] = await new ClimbingCatalogueSearch([adapter]).search(input);
+    expect(result?.matches[0]?.confidence).toBe("source");
+    await expect(adapter.search({ ...input, externalId: "43" })).rejects.toThrow();
+    expect(request).toHaveBeenCalledOnce();
+  });
+  it.each(["route/42/extra", "world/route/42", "area/42", "route/abc"])(
+    "rejects a noncanonical native path %s before fetching",
+    async (path) => {
+      const request = vi.fn(() => Response.json(detail));
+      server.use(http.get(`${api}/*`, request));
+      const adapter = new TheCragCatalogueAdapter({ request: fetch, environment: "production" });
+      await expect(
+        adapter.search({
+          ...seed,
+          providerId: "thecrag",
+          externalId: "42",
+          sourceUrl: `https://www.thecrag.com/${path}`,
+        }),
+      ).rejects.toThrow(/invalid or disagrees/);
+      expect(request).not.toHaveBeenCalled();
+    },
+  );
+  it("resolves only a missing native ID from the provider's own URL", async () => {
+    server.use(http.get(`${api}/node/id/42`, () => Response.json(detail)));
+    const adapter = new TheCragCatalogueAdapter({ request: fetch, environment: "production" });
+    const sourceUrl = "https://www.thecrag.com/route/42/";
+    const native = await adapter.search({
+      ...seed,
+      providerId: "thecrag",
+      externalId: "42",
+      sourceUrl,
+    });
+    expect(native.candidates[0]?.externalId).toBe("42");
+    expect(native).not.toHaveProperty("resolvedSourceId");
+    const foreign = await adapter.search({ ...seed, sourceUrl, name: null });
+    expect(foreign.candidates).toEqual([]);
+    expect(foreign).not.toHaveProperty("resolvedSourceId");
+  });
+  it("retains only relevant hits when the next alias lookup fails", async () => {
+    server.use(
+      http.get(`${api}/lookup/node`, ({ request }) =>
+        new URL(request.url).searchParams.get("search") === seed.name
+          ? Response.json({
+              data: [
+                { id: 99, name: "Unrelated", type: "route" },
+                { id: 42, name: seed.name, type: "route" },
+              ],
+            })
+          : new Response(null, { status: 503 }),
+      ),
+      http.get(`${api}/node/id/42`, () => Response.json(detail)),
+      http.get(`${api}/node/id/99`, () =>
+        Response.json({ data: { ...detail.data, id: 99, name: "Unrelated" } }),
+      ),
+    );
+    const adapter = new TheCragCatalogueAdapter({ request: fetch, environment: "production" });
+    await expect(adapter.search({ ...seed, aliases: ["Old name"] })).rejects.toMatchObject({
+      partial: { coverage: "truncated", complete: false, candidates: [{ externalId: "42" }] },
+    });
+  });
+  it("prioritizes an exact hit before spending the five detail reads", async () => {
+    const request = vi.fn((url: URL) => {
+      if (url.pathname === "/api/lookup/node")
+        return Response.json({
+          data: [1, 2, 3, 4, 5, 42].map((id) => ({
+            id,
+            type: "route",
+            name: id === 42 ? "Test Route" : "Test Route Left",
+          })),
+        });
+      const id = url.pathname.split("/").at(-1);
+      return Response.json({ data: { ...detail.data, id } });
+    });
+    server.use(http.get(`${api}/*`, ({ request: incoming }) => request(new URL(incoming.url))));
+    const result = await new TheCragCatalogueAdapter({
+      request: fetch,
+      environment: "production",
+    }).search(seed);
+    expect(result.candidates[0]?.externalId).toBe("42");
+    expect(request).toHaveBeenCalledTimes(6);
+  });
   it("keeps theCrag provider identity while exposing distinct adapter IDs", () => {
     const request = vi.fn<typeof fetch>();
     const web = new TheCragCatalogueAdapter({ request, environment: "production" });

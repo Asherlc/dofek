@@ -45,6 +45,18 @@ const areaContext = {
 };
 
 describe("catalogue contracts", () => {
+  it("validates the resolved native ID and preserves additional observations", () => {
+    const result = {
+      candidates: [candidate],
+      complete: true,
+      resolvedSourceId: candidate.externalId,
+      evidence: [{ ...candidate, name: "Old name" }],
+    };
+    expect(contracts.catalogueSearchResultSchema.parse(result)).toEqual(result);
+    expect(
+      contracts.catalogueSearchResultSchema.safeParse({ ...result, resolvedSourceId: "" }).success,
+    ).toBe(false);
+  });
   it("validates public search results with valid direct child areas", () => {
     const childResult = {
       candidates: [candidate],

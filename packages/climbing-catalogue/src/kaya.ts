@@ -43,7 +43,13 @@ import {
 } from "./kaya-schemas.ts";
 import { decodeKayaClimbingTags } from "./kaya-tags.ts";
 import { kayaGraphqlEndpoint as endpoint, postKayaTick } from "./kaya-ticks.ts";
-import { catalogueNameMatch, catalogueSearchNames, normalizeCatalogueName } from "./matching.ts";
+import {
+  catalogueNameMatch,
+  catalogueSearchNames,
+  normalizeCatalogueName,
+  referencedId,
+} from "./matching.ts";
+import { interruptSearch } from "./search.ts";
 import type { ClimbTick, TickProvider } from "./ticks.ts";
 import { isUsStateName } from "./us-states.ts";
 
@@ -410,57 +416,72 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
       }
     }
     const token = await this.#getAccessToken();
-    if (token && seed.providerId === this.providerId && seed.externalId)
+    const id =
+      (seed.providerId === this.providerId ? seed.externalId : null) ??
+      referencedId(seed, this.providerId);
+    if (token && id && /^\d+$/u.test(id))
       return {
-        candidates: [await this.#native(seed.externalId, token)],
+        candidates: [await this.#native(id, token)],
         ...coverageResult("confirmed"),
       };
     const candidates: CatalogueCandidate[] = [];
-    const seen = new Set<string>();
+    const evidence: CatalogueCandidate[] = [];
+    const seen = new Map<string, string>();
     const pending = catalogueSearchNames(seed).map((name) => ({
       name,
       offset: 0,
       seen: new Set<string>(),
     }));
+    if (!pending.length) return { candidates: [], ...coverageResult("unverified") };
     let partial = false;
-    for (let page = 0; page < 3 && pending.length; page++) {
-      const current = pending.shift();
-      if (!current) break;
-      const body = await this.#request(query, {
-        name: current.name,
-        offset: current.offset,
-        count: 20,
-      });
-      const parsed = searchSchema.safeParse(body);
-      if (!parsed.success || parsed.data.errors?.length)
-        throwKayaResponseError(
-          body,
-          "Kaya catalogue returned an invalid or rejected search response; retry later.",
-        );
-      const rows = parsed.data.data.webSearchForClimb;
-      let repeated = false;
-      for (const climb of rows) {
-        if (current.seen.has(climb.id)) {
-          repeated = true;
-          continue;
+    try {
+      for (let page = 0; page < 3 && pending.length; page++) {
+        const current = pending.shift();
+        if (!current) break;
+        const body = await this.#request(query, {
+          name: current.name,
+          offset: current.offset,
+          count: 20,
+        });
+        const parsed = searchSchema.safeParse(body);
+        if (!parsed.success || parsed.data.errors?.length)
+          throwKayaResponseError(
+            body,
+            "Kaya catalogue returned an invalid or rejected search response; retry later.",
+          );
+        const rows = parsed.data.data.webSearchForClimb;
+        let repeated = false;
+        for (const climb of rows) {
+          if (current.seen.has(climb.id)) repeated = true;
+          current.seen.add(climb.id);
+          const observation = JSON.stringify(climb);
+          if (seen.get(climb.id) === observation) continue;
+          if (seen.has(climb.id)) repeated = true;
+          seen.set(climb.id, observation);
+          if (
+            [seed.name, ...(seed.aliases ?? [])].some(
+              (name) => catalogueNameMatch(name, climb) !== null,
+            ) ||
+            (seed.providerId === this.providerId && seed.externalId === climb.id)
+          ) {
+            if (token && candidates.some((row) => row.externalId === climb.id))
+              evidence.push(candidate(climb));
+            else
+              candidates.push(
+                token ? await this.#native(climb.id, token, climb) : candidate(climb),
+              );
+          } else evidence.push(candidate(climb));
         }
-        current.seen.add(climb.id);
-        if (seen.has(climb.id)) continue;
-        seen.add(climb.id);
-        if (
-          [seed.name, ...(seed.aliases ?? [])].some(
-            (name) => catalogueNameMatch(name, climb) !== null,
-          ) ||
-          (seed.providerId === this.providerId && seed.externalId === climb.id)
-        )
-          candidates.push(token ? await this.#native(climb.id, token, climb) : candidate(climb));
+        current.offset += 20;
+        if (repeated) partial = true;
+        else if (rows.length >= 20) pending.push(current);
       }
-      current.offset += 20;
-      if (repeated) partial = true;
-      else if (rows.length >= 20) pending.push(current);
+    } catch (error) {
+      interruptSearch(error, candidates, evidence);
     }
     return {
       candidates,
+      ...(evidence.length ? { evidence } : {}),
       ...coverageResult(partial || pending.length ? "truncated" : "confirmed"),
     };
   }

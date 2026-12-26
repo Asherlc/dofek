@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { cataloguePlainText } from "./area-context.ts";
 import {
   areaNameSchema,
   type CatalogueAreaResult,
@@ -14,14 +13,21 @@ import {
   catalogueCandidateSchema,
   coverageResult,
 } from "./contracts.ts";
-import { catalogueNameMatch, catalogueSearchNames } from "./matching.ts";
+import { catalogueNameMatch, catalogueSearchNames, referencedId } from "./matching.ts";
+import {
+  ancestry,
+  areaHit,
+  areaLocation,
+  areaSchema,
+  childAreasCoverage,
+  coordinates,
+  mountainProjectSections,
+  origin,
+  position,
+} from "./mountain-project-areas.ts";
+import { InterruptedSearch, interruptSearch } from "./search.ts";
 import { isUsStateName } from "./us-states.ts";
 
-const origin = "https://www.mountainproject.com";
-const coordinates = z.tuple([
-  z.number().finite().min(-180).max(180),
-  z.number().finite().min(-90).max(90),
-]);
 const routeUrl = z.url().refine((value) => {
   const url = new URL(value);
   return (
@@ -57,31 +63,6 @@ const detailSchema = z.object({
   difficulty: z.string().nullish(),
   types: z.array(z.string()),
 });
-const areaSchema = z.object({
-  id: z.number().int().positive(),
-  title: z.string().min(1),
-  breadcrumbs: z.string().optional(),
-  parent: z
-    .union([
-      z.object({ id: z.literal(0), name: z.literal("") }),
-      z.object({ id: z.number().int().positive(), name: z.string() }),
-    ])
-    .nullish()
-    .transform((parent) => (parent && parent.id === 0 ? null : parent)),
-  coordinates: coordinates.nullish(),
-  sections: z.array(z.object({ title: z.string().min(1), html: z.string() })),
-  access_notes: z.array(z.object({ title: z.string().min(1), html: z.string() })),
-  route_type_counts: z.record(z.string(), z.number().int().nonnegative()),
-  child_areas_count: z.number().int().nonnegative().optional(),
-});
-const areaHit = z.object({
-  id: z.string().regex(/^areas\.\d+$/),
-  title: z.string().trim().min(1),
-  type: z.literal("Area"),
-  location: coordinates.nullish(),
-  breadcrumbs: z.string().nullish(),
-  url: z.url(),
-});
 const routeChild = z.object({
   type: z.literal("Route"),
   id: z.number().int().positive(),
@@ -105,60 +86,6 @@ const routeList = areaSchema.extend({
     ]),
   ),
 });
-function ancestry(breadcrumbs?: string | null) {
-  return breadcrumbs?.split(" > ").filter(Boolean) ?? [];
-}
-function childAreasCoverage(
-  listedCount: number | undefined,
-  carriedCount: number | undefined,
-  rowCount: number,
-  uniqueCount: number,
-  isLeaf: boolean,
-): CatalogueCoverage {
-  if (rowCount > 200 || uniqueCount !== rowCount) return "truncated";
-  if (listedCount !== undefined && carriedCount !== undefined && listedCount !== carriedCount)
-    return "truncated";
-  const expectedCount = listedCount ?? carriedCount;
-  if (expectedCount !== undefined) return rowCount === expectedCount ? "confirmed" : "truncated";
-  return isLeaf ? "confirmed" : "unverified";
-}
-function mountainProjectSections(
-  area: Pick<z.infer<typeof areaSchema>, "sections" | "access_notes">,
-) {
-  const sections: NonNullable<CatalogueLocation["context"]>["sections"] = [];
-  for (const key of ["sections", "access_notes"] as const) {
-    area[key].forEach((section, index) => {
-      const text = cataloguePlainText(section.html);
-      if (text)
-        sections.push({
-          sourceKey: `${key}.${index}`,
-          label: section.title,
-          text,
-          inheritedFrom: null,
-        });
-    });
-  }
-  return sections;
-}
-function areaLocation(area: z.infer<typeof areaSchema>): CatalogueLocation {
-  return {
-    externalId: String(area.id),
-    name: area.title,
-    scope: "area",
-    coordinates: position(area.coordinates),
-    context: {
-      url: `${origin}/area/${area.id}`,
-      type: null,
-      sections: mountainProjectSections(area),
-      tags: [],
-      statistics: Object.entries(area.route_type_counts).map(([key, value]) => ({
-        sourceKey: `route_type_counts.${key}`,
-        label: key === "total" ? "Total" : key,
-        value,
-      })),
-    },
-  };
-}
 function tags(types: string[]): CatalogueCandidate["tags"] {
   return types.map((label) => ({
     kind: "climb_type",
@@ -168,9 +95,6 @@ function tags(types: string[]): CatalogueCandidate["tags"] {
     scope: "direct",
     inheritedFrom: null,
   }));
-}
-function position(point: z.infer<typeof coordinates> | null | undefined) {
-  return point ? { longitude: point[0], latitude: point[1] } : null;
 }
 function hitCandidate(hit: z.infer<typeof hitSchema>): CatalogueCandidate {
   return catalogueCandidateSchema.parse({
@@ -402,16 +326,18 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
   }
 
   async search(seed: CatalogueSeed): Promise<CatalogueSearchResult> {
-    const reference = seed.references?.find(
-      (reference) => reference.providerId === this.providerId,
-    );
-    const source =
-      seed.providerId === this.providerId
-        ? { ...seed, externalId: seed.externalId ?? reference?.externalId ?? null }
-        : reference
-          ? { ...seed, externalId: reference.externalId, sourceUrl: null }
-          : null;
-    if (source) {
+    const reference = referencedId(seed, this.providerId);
+    const own = seed.providerId === this.providerId;
+    const sourceUrl = own ? seed.sourceUrl : null;
+    if (own || reference) {
+      const source = {
+        sourceUrl,
+        externalId:
+          (own ? seed.externalId : null) ??
+          reference ??
+          (sourceUrl ? URL.parse(sourceUrl)?.pathname.split("/")[2] : null) ??
+          null,
+      };
       if (source.externalId !== null && !/^\d+$/.test(source.externalId))
         throw new Error("Mountain Project catalogue source ID must be numeric.");
       if (source.sourceUrl && !routeUrl.safeParse(source.sourceUrl).success)
@@ -453,71 +379,88 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
             },
           ],
         });
-        const local = await this.#area(String(route.parent.id));
-        const locations = [areaLocation(local)];
-        if (local.parent && local.parent.id !== local.id)
-          locations.unshift(areaLocation(await this.#area(String(local.parent.id))));
-        const names = ancestry(local.breadcrumbs);
-        const prefix = local.parent ? names.slice(0, -1) : names;
-        candidate.locations = [
-          ...prefix.map(
-            (name): CatalogueLocation => ({
-              externalId: null,
-              name,
-              scope: "area",
-              coordinates: null,
-            }),
-          ),
-          ...locations,
-        ];
-        return { candidates: [candidate], ...coverageResult("confirmed") };
+        const result = {
+          candidates: [candidate],
+          ...(sourceUrl && !seed.externalId ? { resolvedSourceId: candidate.externalId } : {}),
+        };
+        try {
+          const local = await this.#area(String(route.parent.id));
+          const names = ancestry(local.breadcrumbs);
+          candidate.locations = [
+            ...names.map(
+              (name): CatalogueLocation => ({
+                externalId: null,
+                name,
+                scope: "area",
+                coordinates: null,
+              }),
+            ),
+            areaLocation(local),
+          ];
+          if (local.parent && local.parent.id !== local.id) {
+            const parent = areaLocation(await this.#area(String(local.parent.id)));
+            candidate.locations.splice(Math.max(0, names.length - 1), names.length ? 1 : 0, parent);
+          }
+          return { ...result, ...coverageResult("confirmed") };
+        } catch (error) {
+          throw new InterruptedSearch(error, { ...result, ...coverageResult("truncated") });
+        }
       }
     }
     const candidates: CatalogueCandidate[] = [];
-    const seen = new Set<string>();
+    const evidence: CatalogueCandidate[] = [];
+    const seen = new Map<string, Set<string>>();
     const pending = catalogueSearchNames(seed).map((name) => ({
       name,
       from: 0,
       seen: new Set<string>(),
     }));
+    if (!pending.length) return { candidates: [], ...coverageResult("unverified") };
     let partial = false;
-    for (let page = 0; page < 3 && pending.length; page++) {
-      const current = pending.shift();
-      if (!current) break;
-      const parsed = searchSchema.safeParse(
-        await this.#searchPage(current.name, current.from, "Route"),
-      );
-      if (!parsed.success)
-        throw new Error(
-          "Mountain Project catalogue returned an invalid search response; retry later.",
+    try {
+      for (let page = 0; page < 3 && pending.length; page++) {
+        const current = pending.shift();
+        if (!current) break;
+        const parsed = searchSchema.safeParse(
+          await this.#searchPage(current.name, current.from, "Route"),
         );
-      const { hits, total } = parsed.data;
-      let repeated = false;
-      for (const { _source: hit } of hits) {
-        if (current.seen.has(hit.id)) {
-          repeated = true;
-          continue;
-        }
-        current.seen.add(hit.id);
-        if (new URL(hit.url).pathname.split("/")[2] !== hit.id.slice(7))
-          throw new Error("Mountain Project catalogue returned inconsistent route identity.");
-        if (seen.has(hit.id)) continue;
-        seen.add(hit.id);
-        if (
-          [seed.name, ...(seed.aliases ?? [])].some(
-            (name) => catalogueNameMatch(name, { name: hit.title }) !== null,
+        if (!parsed.success)
+          throw new Error(
+            "Mountain Project catalogue returned an invalid search response; retry later.",
+          );
+        const { hits, total } = parsed.data;
+        let repeated = false;
+        for (const { _source: hit } of hits) {
+          if (current.seen.has(hit.id)) repeated = true;
+          current.seen.add(hit.id);
+          if (new URL(hit.url).pathname.split("/")[2] !== hit.id.slice(7))
+            throw new Error("Mountain Project catalogue returned inconsistent route identity.");
+          const observations = seen.get(hit.id) ?? new Set<string>();
+          const key = JSON.stringify(hit);
+          if (observations.has(key)) continue;
+          if (observations.size) repeated = true;
+          observations.add(key);
+          seen.set(hit.id, observations);
+          if (
+            [seed.name, ...(seed.aliases ?? [])].some(
+              (name) => catalogueNameMatch(name, { name: hit.title }) !== null,
+            )
           )
-        )
-          candidates.push(hitCandidate(hit));
+            candidates.push(hitCandidate(hit));
+          else evidence.push(hitCandidate(hit));
+        }
+        current.from += hits.length;
+        if (repeated) partial = true;
+        else if (total.relation === "eq" && current.from >= total.value) continue;
+        else if (!hits.length) partial = true;
+        else pending.push(current);
       }
-      current.from += hits.length;
-      if (repeated) partial = true;
-      else if (total.relation === "eq" && current.from >= total.value) continue;
-      else if (!hits.length) partial = true;
-      else pending.push(current);
+    } catch (error) {
+      interruptSearch(error, candidates, evidence);
     }
     return {
       candidates,
+      ...(evidence.length ? { evidence } : {}),
       ...coverageResult(!partial && pending.length === 0 ? "confirmed" : "truncated"),
     };
   }

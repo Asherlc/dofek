@@ -17,10 +17,27 @@ import {
   catalogueLocalArea,
   catalogueNameMatch,
   catalogueSearchNames,
-  normalizeCatalogueName,
+  referencedId,
 } from "./matching.ts";
+import {
+  areaFields,
+  areaLocation,
+  areaSchema,
+  childAreaFields,
+  contextAreaSchema,
+  contextFields,
+  contextLocation,
+  coordinates,
+  discoveredArea,
+  hydratedAreaSchema,
+  labels,
+  matchesArea,
+  metadata,
+  uniqueAreas,
+  uuid,
+} from "./openbeta-areas.ts";
+import { InterruptedSearch, interruptSearch } from "./search.ts";
 import type { ClimbTick, TickProvider } from "./ticks.ts";
-import { isUsStateName } from "./us-states.ts";
 
 const API = "https://api.openbeta.io";
 const SEARCH = "https://typesense-01.openbeta.io/collections/climbs/documents/search";
@@ -29,24 +46,6 @@ const SEARCH = "https://typesense-01.openbeta.io/collections/climbs/documents/se
 const PUBLIC_SEARCH_KEY = "bCGIB4sHsJRy06NFjZLtxKIMgr4aO0tX";
 const PAGE_SIZE = 20;
 const MAX_PAGES = 3;
-const uuid = z.uuid();
-const metadata = z.object({
-  lat: z.number().finite().min(-90).max(90).nullish(),
-  lng: z.number().finite().min(-180).max(180).nullish(),
-  mp_id: z.union([z.string().regex(/^\d+$/), z.literal("")]).nullish(),
-});
-const labels = new Map([
-  ["trad", ["Trad", "trad"]],
-  ["sport", ["Sport", "sport"]],
-  ["bouldering", ["Bouldering", "boulder"]],
-  ["deepwatersolo", ["Deep water solo", "deep_water_solo"]],
-  ["alpine", ["Alpine", "alpine"]],
-  ["snow", ["Snow", "snow"]],
-  ["ice", ["Ice", "ice"]],
-  ["mixed", ["Mixed", "mixed"]],
-  ["aid", ["Aid", "aid"]],
-  ["tr", ["Top rope", "top_rope"]],
-]);
 const publishedGrades = z.record(z.string(), z.string().nullable()).nullable();
 const climbFacts = z.object({
   uuid,
@@ -63,36 +62,6 @@ const climbSchema = climbFacts.extend({
   pathTokens: z.array(z.string().min(1)).nullish(),
   ancestors: z.array(uuid).nullish(),
 });
-const areaSchema = z.object({
-  uuid,
-  area_name: z.string().trim().min(1),
-  metadata: metadata.extend({ leaf: z.boolean().nullish() }),
-  pathTokens: z.array(z.string().min(1)).nullish(),
-  ancestors: z.array(uuid).nullish(),
-});
-const areaSummarySchema = areaSchema.extend({ totalClimbs: z.number().int().nonnegative() });
-const contextAreaSchema = areaSummarySchema.extend({
-  content: z
-    .object({ description: z.string().nullish(), areaLocation: z.string().nullish() })
-    .nullish(),
-  aggregate: z
-    .object({
-      byGrade: z
-        .array(z.object({ label: z.string().min(1), count: z.number().int().nonnegative() }))
-        .nullish(),
-      byDiscipline: z
-        .record(z.string(), z.object({ total: z.number().int().nonnegative() }).nullable())
-        .nullish(),
-      byGradeBand: z.record(z.string(), z.number().int().nonnegative()).nullish(),
-    })
-    .nullish(),
-});
-const contextFields = `content { description areaLocation } aggregate { byGrade { label count } byDiscipline { trad { total } sport { total } bouldering { total } tr { total } } byGradeBand { unknown beginner intermediate advanced expert } }`;
-const hydratedAreaSchema = contextAreaSchema.extend({ climbs: z.array(z.unknown()) });
-const areaFields =
-  "uuid area_name pathTokens ancestors totalClimbs metadata { lat lng mp_id leaf }";
-const childAreaFields =
-  "children { uuid area_name pathTokens ancestors metadata { lat lng mp_id leaf } }";
 const climbFields = `uuid name type { trad sport bouldering deepwatersolo alpine snow ice mixed aid tr }
     grades { yds vscale french font ewbank uiaa brazilianCrux wi }
     pitches { pitchNumber grades { yds vscale french font ewbank uiaa brazilianCrux wi } }
@@ -112,89 +81,6 @@ const query = `query CatalogueClimb($uuid: ID!) {
     pathTokens ancestors
   }
 }`;
-
-function coordinates(value: z.infer<typeof metadata>) {
-  return value.lat == null || value.lng == null
-    ? null
-    : { latitude: value.lat, longitude: value.lng };
-}
-
-function areaLocation(area: z.infer<typeof areaSchema>): CatalogueLocation {
-  return {
-    externalId: area.uuid,
-    name: area.area_name,
-    scope: "area",
-    coordinates: coordinates(area.metadata),
-  };
-}
-
-function discoveredArea(area: z.infer<typeof areaSchema>): CatalogueAreaResult["areas"][number] {
-  return {
-    externalId: area.uuid,
-    name: area.area_name,
-    scope: "area",
-    coordinates: coordinates(area.metadata),
-    url: `https://openbeta.io/area/${area.uuid}`,
-    ancestors: area.pathTokens?.slice(0, -1) ?? [],
-    ...(isUsStateName(area.area_name) &&
-    area.pathTokens?.length === 2 &&
-    area.pathTokens[0] === "USA"
-      ? { regionKind: "us-state" as const }
-      : {}),
-  };
-}
-
-function contextLocation(area: z.infer<typeof contextAreaSchema>): CatalogueLocation {
-  const sections: NonNullable<CatalogueLocation["context"]>["sections"] = [];
-  for (const [key, label] of [
-    ["description", "Description"],
-    ["areaLocation", "Location"],
-  ] as const) {
-    const text = cataloguePlainText(area.content?.[key]);
-    if (text) sections.push({ sourceKey: `content.${key}`, label, text, inheritedFrom: null });
-  }
-  const statistics = [{ sourceKey: "totalClimbs", label: "Total climbs", value: area.totalClimbs }];
-  for (const grade of area.aggregate?.byGrade ?? [])
-    statistics.push({
-      sourceKey: `aggregate.byGrade.${grade.label}`,
-      label: grade.label,
-      value: grade.count,
-    });
-  for (const [key, count] of Object.entries(area.aggregate?.byDiscipline ?? {})) {
-    if (count)
-      statistics.push({
-        sourceKey: `aggregate.byDiscipline.${key}`,
-        label: labels.get(key)?.[0] ?? key,
-        value: count.total,
-      });
-  }
-  for (const [key, value] of Object.entries(area.aggregate?.byGradeBand ?? {}))
-    statistics.push({ sourceKey: `aggregate.byGradeBand.${key}`, label: key, value });
-  return {
-    ...areaLocation(area),
-    context: {
-      url: `https://openbeta.io/area/${area.uuid}`,
-      type: null,
-      sections,
-      tags: [],
-      statistics,
-    },
-  };
-}
-
-function matchesArea(
-  seed: CatalogueSeed,
-  local: CatalogueLocation,
-  area: z.infer<typeof areaSchema>,
-): boolean {
-  if (local.externalId && seed.providerId === "openbeta") return local.externalId === area.uuid;
-  if (local.externalId && seed.providerId === "mountain-project" && area.metadata.mp_id)
-    return local.externalId === area.metadata.mp_id;
-  return (
-    normalizeCatalogueName(local.name ?? "") === normalizeCatalogueName(area.area_name) &&
-    catalogueAreasAreNearby(local, areaLocation(area))
-  );
-}
 
 function sourceId(seed: CatalogueSeed): string | null {
   if (seed.providerId !== "openbeta") return null;
@@ -476,9 +362,10 @@ export class OpenBetaCatalogueAdapter implements ClimbingCatalogueAdapter {
           { name: areaNameSchema.parse(name) },
         ),
       );
-    const isComplete = !page.errors?.length && page.data.areas.length <= 25;
+    const areas = uniqueAreas(page.data.areas.map(discoveredArea));
+    const isComplete = !page.errors?.length && page.data.areas.length === areas.length;
     return {
-      areas: page.data.areas.slice(0, 25).map(discoveredArea),
+      areas,
       ...coverageResult(isComplete ? "confirmed" : "truncated"),
     };
   }
@@ -517,15 +404,12 @@ export class OpenBetaCatalogueAdapter implements ClimbingCatalogueAdapter {
       .filter((area) =>
         catalogueAreasAreNearby(area, { coordinates: { latitude, longitude } }, radiusMeters),
       );
+    const unique = uniqueAreas(areas);
     // cragsWithin exposes no total, so even an empty viewport is not exhaustive.
     return {
-      areas: areas.slice(0, 25),
+      areas: unique,
       ...coverageResult(
-        areas.length > 25 ||
-          new Set(areas.map((area) => area.externalId)).size < areas.length ||
-          result.data.errors?.length
-          ? "truncated"
-          : "unverified",
+        unique.length !== areas.length || result.data.errors?.length ? "truncated" : "unverified",
       ),
     };
   }
@@ -555,9 +439,10 @@ export class OpenBetaCatalogueAdapter implements ClimbingCatalogueAdapter {
         searchArea,
         ...(childAreas ? { childAreas } : {}),
       };
-    const { candidates, complete } = await this.#routes(area, 200);
+    const { candidates, complete, evidence } = await this.#routes(area, 200);
     return {
       candidates,
+      ...(evidence.length ? { evidence } : {}),
       ...coverageResult(complete ? "confirmed" : "truncated"),
       searchArea,
       ...(childAreas ? { childAreas } : {}),
@@ -596,10 +481,19 @@ export class OpenBetaCatalogueAdapter implements ClimbingCatalogueAdapter {
       unique.size === full.totalClimbs &&
       full.totalClimbs === area.totalClimbs &&
       full.metadata.leaf === true;
-    const candidates = [...unique.values()].map((climb) =>
-      candidate({ ...climb, parent: full, pathTokens: full.pathTokens, ancestors: full.ancestors }),
-    );
-    return { candidates, complete, full, count: retained.data.length };
+    const candidates: CatalogueCandidate[] = [],
+      evidence: CatalogueCandidate[] = [];
+    for (const climb of retained.data) {
+      const row = candidate({
+        ...climb,
+        parent: full,
+        pathTokens: full.pathTokens,
+        ancestors: full.ancestors,
+      });
+      if (unique.get(climb.uuid) === climb) candidates.push(row);
+      else evidence.push(row);
+    }
+    return { candidates, evidence, complete, full, count: retained.data.length };
   }
 
   async #local(
@@ -624,54 +518,70 @@ export class OpenBetaCatalogueAdapter implements ClimbingCatalogueAdapter {
       ).values(),
     ];
     const candidates = new Map<string, CatalogueCandidate>();
+    const evidence: CatalogueCandidate[] = [];
     let hydratedClimbs = 0;
     let truncated = areas.length > 3;
     let unverified = areas.length === 0;
     let searchArea: CatalogueLocation = local;
-    for (const selected of areas.slice(0, 3)) {
-      if (hydratedClimbs >= 200) {
-        truncated = true;
-        break;
+    try {
+      for (const selected of areas.slice(0, 3)) {
+        if (hydratedClimbs >= 200) {
+          truncated = true;
+          break;
+        }
+        const summary = z
+          .object({
+            errors: z.array(z.unknown()).optional(),
+            data: z.object({ area: contextAreaSchema.nullable() }),
+          })
+          .safeParse(
+            await this.#graph(
+              `query CatalogueArea($uuid:ID) { area(uuid:$uuid) { ${areaFields} ${contextFields} } }`,
+              { uuid: selected.uuid },
+            ),
+          );
+        if (!summary.success || summary.data.errors?.length || !summary.data.data.area)
+          throw new Error(
+            "OpenBeta catalogue area metadata is unavailable or invalid. Retry later.",
+          );
+        const area = summary.data.data.area;
+        cache.set(area.uuid, area);
+        if (area.uuid !== selected.uuid || !matchesArea(seed, local, area))
+          throw new Error(
+            "OpenBeta catalogue area identity does not match the selected local area. Retry later.",
+          );
+        if (areas.length === 1) searchArea = areaLocation(area);
+        if (area.metadata.leaf !== true) {
+          unverified = true;
+          continue;
+        }
+        if (area.totalClimbs > 200 - hydratedClimbs) {
+          truncated = true;
+          continue;
+        }
+        const result = await this.#routes(area, 200 - hydratedClimbs);
+        if (!matchesArea(seed, local, result.full))
+          throw new Error(
+            "OpenBeta catalogue area identity does not match the selected local area. Retry later.",
+          );
+        hydratedClimbs += result.count;
+        if (!result.complete) truncated = true;
+        evidence.push(...result.evidence);
+        for (const route of result.candidates) {
+          const previous = candidates.get(route.externalId);
+          if (previous) {
+            evidence.push(previous);
+            truncated = true;
+          }
+          candidates.set(route.externalId, route);
+        }
       }
-      const summary = z
-        .object({
-          errors: z.array(z.unknown()).optional(),
-          data: z.object({ area: contextAreaSchema.nullable() }),
-        })
-        .safeParse(
-          await this.#graph(
-            `query CatalogueArea($uuid:ID) { area(uuid:$uuid) { ${areaFields} ${contextFields} } }`,
-            { uuid: selected.uuid },
-          ),
-        );
-      if (!summary.success || summary.data.errors?.length || !summary.data.data.area)
-        throw new Error("OpenBeta catalogue area metadata is unavailable or invalid. Retry later.");
-      const area = summary.data.data.area;
-      cache.set(area.uuid, area);
-      if (area.uuid !== selected.uuid || !matchesArea(seed, local, area))
-        throw new Error(
-          "OpenBeta catalogue area identity does not match the selected local area. Retry later.",
-        );
-      if (areas.length === 1) searchArea = areaLocation(area);
-      if (area.metadata.leaf !== true) {
-        unverified = true;
-        continue;
-      }
-      if (area.totalClimbs > 200 - hydratedClimbs) {
-        truncated = true;
-        continue;
-      }
-      const result = await this.#routes(area, 200 - hydratedClimbs);
-      if (!matchesArea(seed, local, result.full))
-        throw new Error(
-          "OpenBeta catalogue area identity does not match the selected local area. Retry later.",
-        );
-      hydratedClimbs += result.count;
-      if (!result.complete) truncated = true;
-      for (const route of result.candidates) candidates.set(route.externalId, route);
+    } catch (error) {
+      interruptSearch(error, [...candidates.values()], evidence);
     }
     return {
       candidates: [...candidates.values()],
+      ...(evidence.length ? { evidence } : {}),
       ...coverageResult(truncated ? "truncated" : unverified ? "unverified" : "confirmed"),
       searchArea,
     };
@@ -681,30 +591,45 @@ export class OpenBetaCatalogueAdapter implements ClimbingCatalogueAdapter {
     result: CatalogueSearchResult,
     cache: Map<string, z.infer<typeof contextAreaSchema>>,
   ): Promise<CatalogueSearchResult> {
-    for (const candidate of result.candidates) {
-      const local = candidate.locations.filter((location) => location.scope === "area").at(-1);
-      if (!local?.externalId) continue;
-      const area = await this.#area(local.externalId, cache);
-      const names = area.pathTokens ?? [];
-      const ancestors = area.ancestors ?? [];
-      if (ancestors.length && (ancestors.length !== names.length || ancestors.at(-1) !== area.uuid))
-        throw new Error("OpenBeta catalogue area ancestry is invalid. Retry or contact support.");
-      const parentId = ancestors.at(-2);
-      const parent = parentId && parentId !== area.uuid ? await this.#area(parentId, cache) : null;
-      if (ancestors.length) {
-        const climbLocations = candidate.locations.filter((location) => location.scope === "climb");
-        candidate.locations = [
-          ...climbLocations,
-          ...ancestors.map((id, index): CatalogueLocation => {
-            if (id === area.uuid) return contextLocation(area);
-            if (parent && id === parent.uuid) return contextLocation(parent);
-            return { externalId: id, name: names[index] ?? null, scope: "area", coordinates: null };
-          }),
-        ];
-      } else {
-        const index = candidate.locations.indexOf(local);
-        candidate.locations[index] = contextLocation(area);
+    try {
+      for (const candidate of result.candidates) {
+        const local = candidate.locations.filter((location) => location.scope === "area").at(-1);
+        if (!local?.externalId) continue;
+        const area = await this.#area(local.externalId, cache);
+        const names = area.pathTokens ?? [];
+        const ancestors = area.ancestors ?? [];
+        if (
+          ancestors.length &&
+          (ancestors.length !== names.length || ancestors.at(-1) !== area.uuid)
+        )
+          throw new Error("OpenBeta catalogue area ancestry is invalid. Retry or contact support.");
+        const parentId = ancestors.at(-2);
+        const parent =
+          parentId && parentId !== area.uuid ? await this.#area(parentId, cache) : null;
+        if (ancestors.length) {
+          const climbLocations = candidate.locations.filter(
+            (location) => location.scope === "climb",
+          );
+          candidate.locations = [
+            ...climbLocations,
+            ...ancestors.map((id, index): CatalogueLocation => {
+              if (id === area.uuid) return contextLocation(area);
+              if (parent && id === parent.uuid) return contextLocation(parent);
+              return {
+                externalId: id,
+                name: names[index] ?? null,
+                scope: "area",
+                coordinates: null,
+              };
+            }),
+          ];
+        } else {
+          const index = candidate.locations.indexOf(local);
+          candidate.locations[index] = contextLocation(area);
+        }
       }
+    } catch (error) {
+      throw new InterruptedSearch(error, { ...result, ...coverageResult("truncated") });
     }
     return result;
   }
@@ -745,10 +670,15 @@ export class OpenBetaCatalogueAdapter implements ClimbingCatalogueAdapter {
 
   async search(seed: CatalogueSeed): Promise<CatalogueSearchResult> {
     const cache = new Map<string, z.infer<typeof contextAreaSchema>>();
-    const id = sourceId(seed);
+    const native = sourceId(seed);
+    const id = native ?? uuid.safeParse(referencedId(seed, this.providerId)).data;
     if (id)
       return this.#context(
-        { candidates: [await this.#climb(id)], ...coverageResult("unverified") },
+        {
+          candidates: [await this.#climb(id)],
+          ...(native && !seed.externalId ? { resolvedSourceId: native } : {}),
+          ...coverageResult("unverified"),
+        },
         cache,
       );
     const local = catalogueLocalArea(seed.locations);
@@ -765,57 +695,96 @@ export class OpenBetaCatalogueAdapter implements ClimbingCatalogueAdapter {
       page: 1,
       seen: new Set<string>(),
     }));
+    if (!pending.length && !areaResult) return { candidates: [], ...coverageResult("unverified") };
+    const mpId =
+      seed.providerId === "mountain-project"
+        ? seed.externalId
+        : referencedId(seed, "mountain-project");
+    const unmatched = new Set<string>();
     let partial = false;
-    for (let request = 0; request < MAX_PAGES && pending.length; request++) {
-      const current = pending.shift();
-      if (!current) break;
-      const url = new URL(SEARCH);
-      url.search = new URLSearchParams({
-        q: current.name,
-        query_by: "climbName",
-        per_page: String(PAGE_SIZE),
-        page: String(current.page),
-      }).toString();
-      const response = searchSchema.safeParse(
-        await this.#request(url.href, {
-          method: "GET",
-          headers: { "X-TYPESENSE-API-KEY": PUBLIC_SEARCH_KEY },
-        }),
-      );
-      if (!response.success)
-        throw new Error(
-          "OpenBeta catalogue search response is invalid. Retry when public access is available.",
+    let failure: unknown;
+    try {
+      for (let request = 0; request < MAX_PAGES && pending.length; request++) {
+        const current = pending.shift();
+        if (!current) break;
+        const url = new URL(SEARCH);
+        url.search = new URLSearchParams({
+          q: current.name,
+          query_by: "climbName",
+          per_page: String(PAGE_SIZE),
+          page: String(current.page),
+        }).toString();
+        const response = searchSchema.safeParse(
+          await this.#request(url.href, {
+            method: "GET",
+            headers: { "X-TYPESENSE-API-KEY": PUBLIC_SEARCH_KEY },
+          }),
         );
-      const result = response.data;
-      if (result.page !== current.page) {
-        partial = true;
-        continue;
-      }
-      let repeated = false;
-      for (const hit of result.hits) {
-        if (current.seen.has(hit.document.climbUUID)) repeated = true;
-        current.seen.add(hit.document.climbUUID);
-        if (
-          [seed.name, ...(seed.aliases ?? [])].some(
-            (name) => catalogueNameMatch(name, { name: hit.document.climbName }) !== null,
+        if (!response.success)
+          throw new Error(
+            "OpenBeta catalogue search response is invalid. Retry when public access is available.",
+          );
+        const result = response.data;
+        if (result.page !== current.page) {
+          partial = true;
+          continue;
+        }
+        let repeated = false;
+        for (const hit of result.hits) {
+          if (current.seen.has(hit.document.climbUUID)) repeated = true;
+          current.seen.add(hit.document.climbUUID);
+          if (
+            [seed.name, ...(seed.aliases ?? [])].some(
+              (name) => catalogueNameMatch(name, { name: hit.document.climbName }) !== null,
+            )
           )
-        )
-          ids.add(hit.document.climbUUID);
+            ids.add(hit.document.climbUUID);
+          else if (mpId) unmatched.add(hit.document.climbUUID);
+        }
+        if (result.search_cutoff || repeated) partial = true;
+        else if (current.seen.size >= result.found) continue;
+        else if (result.hits.length < PAGE_SIZE) partial = true;
+        else {
+          current.page++;
+          pending.push(current);
+        }
       }
-      if (result.search_cutoff || repeated) partial = true;
-      else if (current.seen.size >= result.found) continue;
-      else if (result.hits.length < PAGE_SIZE) partial = true;
-      else {
-        current.page++;
-        pending.push(current);
+    } catch (error) {
+      if (!ids.size && !candidates.size) throw error;
+      failure = error;
+    }
+    try {
+      // Check a small, exhausted shortlist only when a provider ID can prove a rename.
+      if (
+        mpId &&
+        !ids.size &&
+        !candidates.size &&
+        unmatched.size <= 3 &&
+        !partial &&
+        !pending.length &&
+        !failure
+      ) {
+        for (const id of unmatched) {
+          const row = await this.#climb(id);
+          if (
+            row.references?.some(
+              (ref) => ref.providerId === "mountain-project" && ref.externalId === mpId,
+            )
+          )
+            candidates.set(id, row);
+        }
       }
+      for (const id of ids) {
+        if (!candidates.has(id)) candidates.set(id, await this.#climb(id));
+      }
+    } catch (error) {
+      interruptSearch(error, [...candidates.values()], areaResult?.evidence);
     }
-    for (const id of ids) {
-      if (!candidates.has(id)) candidates.set(id, await this.#climb(id));
-    }
+    if (failure) interruptSearch(failure, [...candidates.values()], areaResult?.evidence);
     return this.#context(
       {
         candidates: [...candidates.values()],
+        ...(areaResult?.evidence ? { evidence: areaResult.evidence } : {}),
         ...coverageResult(
           partial || pending.length > 0 || areaResult?.coverage === "truncated"
             ? "truncated"

@@ -6,241 +6,31 @@ import type {
   CatalogueSearchResult,
   CatalogueSeed,
 } from "./contracts.ts";
-import type { GpsCoordinates } from "./geometry.ts";
-
-export type ClimbIdentityDescription = {
-  providerId: string;
-  name: string | null;
-  grade: string | null;
-  kind: string | null;
-  areaPath: readonly string[];
-  coordinates: GpsCoordinates | null;
-  extra?: readonly unknown[];
-};
-
-export type LocatedArea = {
-  area: { id: string; providerId: string; name: string; coordinates: GpsCoordinates | null };
-  parents: readonly { name: string }[];
-  owner: string;
-  setting: "indoor" | "outdoor" | null;
-  conflictingSettings: boolean;
-  regionKind?: "us-state";
-};
-
-export function normalizeClimbIdentity(value: string): string {
-  return value.trim().replace(/\s+/gu, " ").toLocaleLowerCase();
-}
-
-export function climbIdentityKey(description: ClimbIdentityDescription): string | null {
-  if (!description.name?.trim() || !description.grade?.trim() || !description.areaPath.length)
-    return null;
-  const areaNames = description.areaPath.map(normalizeClimbIdentity);
-  if (areaNames.some((name) => !name)) return null;
-  return JSON.stringify([
-    description.kind,
-    normalizeClimbIdentity(description.grade),
-    normalizeClimbIdentity(description.name),
-    areaNames,
-    description.extra ?? null,
-  ]);
-}
-
-export function groupClimbs<T>(
-  items: readonly T[],
-  describe: (item: T) => ClimbIdentityDescription | ClimbIdentityDescription[],
-): T[][] {
-  const occurrences = new Map<
-    string,
-    { items: T[]; providers: Set<string>; coordinates: GpsCoordinates[] }[]
-  >();
-  const groups: T[][] = [];
-  for (const item of items) {
-    const description = describe(item);
-    const observations = Array.isArray(description) ? description : [description];
-    const first = observations[0];
-    const key = first && climbIdentityKey(first);
-    const pins = observations.flatMap(({ coordinates }) => (coordinates ? [coordinates] : []));
-    const nearby = (left: GpsCoordinates, right: GpsCoordinates) =>
-      catalogueAreasAreNearby({ coordinates: left }, { coordinates: right });
-    if (
-      !first ||
-      !key ||
-      observations.some((other) => climbIdentityKey(other) !== key) ||
-      pins.some((pin, index) => pins.slice(index + 1).some((other) => !nearby(pin, other)))
-    ) {
-      groups.push([item]);
-      continue;
-    }
-    const buckets = occurrences.get(key) ?? [];
-    const bucket = buckets.find(
-      (candidate) =>
-        !candidate.providers.has(first.providerId) &&
-        pins.every((pin) => candidate.coordinates.every((other) => nearby(pin, other))),
-    );
-    if (bucket) {
-      bucket.items.push(item);
-      bucket.providers.add(first.providerId);
-      bucket.coordinates.push(...pins);
-    } else {
-      const created = {
-        items: [item],
-        providers: new Set([first.providerId]),
-        coordinates: pins,
-      };
-      buckets.push(created);
-      occurrences.set(key, buckets);
-      groups.push(created.items);
-    }
-  }
-  return groups;
-}
-
-const facilityWords = new Set([
-  "the",
-  "and",
-  "climbing",
-  "climb",
-  "boulder",
-  "bouldering",
-  "gym",
-  "gymnasium",
-  "rock",
-  "fitness",
-  "center",
-  "centre",
-  "club",
-]);
-
-function gymNamesAgree(firstName: string, secondName: string): boolean {
-  const tokens = (name: string) =>
-    new Set(
-      normalizeCatalogueName(name)
-        .split(" ")
-        .filter((word) => word && !facilityWords.has(word)),
-    );
-  const leftTokens = tokens(firstName);
-  const rightTokens = tokens(secondName);
-  const shared = [...leftTokens].filter((word) => rightTokens.has(word)).length;
-  return (
-    shared > 0 &&
-    ((shared === leftTokens.size && shared === rightTokens.size) ||
-      (shared >= 2 && shared === Math.min(leftTokens.size, rightTokens.size)))
-  );
-}
-
-function gymsAgree(firstArea: LocatedArea, secondArea: LocatedArea): boolean {
-  if (
-    firstArea.parents.length !== secondArea.parents.length ||
-    firstArea.parents.some((parent, index) => {
-      const otherParent = secondArea.parents[index];
-      return !otherParent || !gymNamesAgree(parent.name, otherParent.name);
-    })
-  )
-    return false;
-  return (
-    gymNamesAgree(firstArea.area.name, secondArea.area.name) &&
-    catalogueAreasAreNearby(firstArea.area, secondArea.area, 200)
-  );
-}
-
-function outdoorAreasAgree(
-  firstArea: LocatedArea,
-  secondArea: LocatedArea,
-  context?: "search" | "nearby" | "children",
-): boolean {
-  const firstName = normalizeCatalogueName(firstArea.area.name);
-  if (!firstName || firstName !== normalizeCatalogueName(secondArea.area.name)) return false;
-  if (context === "search" && (firstArea.regionKind || secondArea.regionKind))
-    return firstArea.regionKind === "us-state" && secondArea.regionKind === "us-state";
-  const nearby = catalogueAreasAreNearby(firstArea.area, secondArea.area);
-  if (firstArea.area.coordinates && secondArea.area.coordinates && !nearby) return false;
-  const firstParents = firstArea.parents.map((parent) => normalizeCatalogueName(parent.name));
-  const secondParents = secondArea.parents.map((parent) => normalizeCatalogueName(parent.name));
-  if (
-    firstParents.length === secondParents.length &&
-    firstParents.every((name, index) => name !== "" && name === secondParents[index])
-  )
-    return true;
-  const parent = firstParents.at(-1);
-  if (
-    (context === "children" || ((context === "search" || context === "nearby") && nearby)) &&
-    parent &&
-    parent === secondParents.at(-1)
-  )
-    return true;
-  const sharedDepth = Math.min(firstParents.length, secondParents.length);
-  if (sharedDepth < 2 && !(sharedDepth === 1 && nearby)) return false;
-  const localParents = (parents: string[]) =>
-    parents
-      .slice(-sharedDepth)
-      .map((name, index) => (index === sharedDepth - 1 ? name.replace(/ park$/u, "") : name));
-  const otherParents = localParents(secondParents);
-  return localParents(firstParents).every(
-    (name, index) => name !== "" && name === otherParents[index],
-  );
-}
-
-function areasAgree(
-  firstArea: LocatedArea,
-  secondArea: LocatedArea,
-  context?: "search" | "nearby" | "children",
-): boolean {
-  if (
-    firstArea.owner !== secondArea.owner ||
-    firstArea.area.providerId === secondArea.area.providerId ||
-    firstArea.conflictingSettings ||
-    secondArea.conflictingSettings
-  )
-    return false;
-  const firstIsIndoor = firstArea.setting === "indoor";
-  if (firstIsIndoor !== (secondArea.setting === "indoor")) return false;
-  return firstIsIndoor
-    ? gymsAgree(firstArea, secondArea)
-    : outdoorAreasAgree(firstArea, secondArea, context);
-}
-
-export function groupCatalogueAreas(
-  areas: ReadonlyMap<string, LocatedArea | [LocatedArea, ...LocatedArea[]]>,
-  context?: "search" | "nearby" | "children",
-): Map<string, string> {
-  const nodes = [...areas].map(
-    ([key, value]) => [key, Array.isArray(value) ? value : ([value] as const)] as const,
-  );
-  const neighbors = new Map(nodes.map(([key]) => [key, new Set<string>()]));
-  nodes.forEach(([leftKey, left], index) => {
-    for (const [rightKey, right] of nodes.slice(index + 1)) {
-      if (!left.every((first) => right.every((second) => areasAgree(first, second, context))))
-        continue;
-      neighbors.get(leftKey)?.add(rightKey);
-      neighbors.get(rightKey)?.add(leftKey);
-    }
-  });
-  const groups = new Map<string, string>();
-  for (const [key] of nodes) {
-    if (groups.has(key)) continue;
-    const pendingKeys = [key];
-    const componentKeys = new Set<string>();
-    while (pendingKeys.length > 0) {
-      const currentKey = pendingKeys.pop();
-      if (!currentKey || componentKeys.has(currentKey)) continue;
-      componentKeys.add(currentKey);
-      pendingKeys.push(...(neighbors.get(currentKey) ?? []));
-    }
-    const members = nodes.filter(([memberKey]) => componentKeys.has(memberKey));
-    const unambiguous = members.every(
-      ([memberKey]) => neighbors.get(memberKey)?.size === members.length - 1,
-    );
-    const anchorId = unambiguous ? members.map(([, node]) => node[0].area.id).sort()[0] : undefined;
-    for (const [memberKey, member] of members) groups.set(memberKey, anchorId ?? member[0].area.id);
-  }
-  return groups;
-}
+import {
+  CATALOGUE_LOCAL_AREA_METRES,
+  type ClimbIdentityDescription,
+  catalogueAreasAreNearby,
+  climbIdentityKey,
+  groupCatalogueAreas,
+  groupClimbs,
+  type LocatedArea,
+  normalizeCatalogueName,
+  normalizeClimbIdentity,
+  unambiguousGroups,
+} from "./matching-groups.ts";
 
 type NameMatch = "exact" | "alias" | "approximate";
 type Geography = "compatible" | "conflict" | "unknown";
 type AttributedMatch = CatalogueMatch & {
   evidence: string[];
 };
+
+export function referencedId(seed: CatalogueSeed, providerId: string) {
+  const ids = new Set(
+    seed.references?.filter((ref) => ref.providerId === providerId).map((ref) => ref.externalId),
+  );
+  return ids.size === 1 ? [...ids][0] : undefined;
+}
 
 /** Distinct upstream queries: preserve meaningful words and punctuation. */
 export function catalogueSearchNames(seed: CatalogueSeed): string[] {
@@ -250,17 +40,6 @@ export function catalogueSearchNames(seed: CatalogueSeed): string[] {
     if (name && !names.has(name.toLowerCase())) names.set(name.toLowerCase(), name);
   }
   return [...names.values()];
-}
-
-/** Normalize presentation, retaining directional, start, extension and pitch words. */
-export function normalizeCatalogueName(value: string): string {
-  const article = value.normalize("NFKC").replace(/^(.*),\s*(the|a|an)\s*$/isu, "$2 $1");
-  return article
-    .toLowerCase()
-    .replace(/['’‘ʼ]/gu, "")
-    .replace(/[^\p{L}\p{N}\p{M}\s]/gu, " ")
-    .trim()
-    .replace(/\s+/gu, " ");
 }
 
 /** Fuzzy results are discovery suggestions, never identity evidence. */
@@ -275,33 +54,36 @@ export function catalogueNameMatch(
   );
   if (needle === names[0]) return "exact";
   if (names.slice(1).includes(needle)) return "alias";
-  const suggestions = new Fuse(names, { threshold: 0.25, ignoreLocation: true }).search(needle);
+  if (/^v?\d+ (plus|minus)$/u.test(needle)) return null;
+  const fold = (value: string) =>
+    value
+      .normalize("NFD")
+      .replace(/\p{M}/gu, "")
+      .replace(/^(the|an|a) /u, "");
+  const query = fold(needle);
+  const alternatives = names.map(fold);
+  if (alternatives.includes(query)) return "approximate";
+  if (query.length <= 2 || /^(the|an)$/u.test(query))
+    return alternatives.some((value) => value.split(" ").includes(query)) ? "approximate" : null;
+  const suggestions = new Fuse(alternatives, { threshold: 0.25, ignoreLocation: true }).search(
+    query,
+  );
   return suggestions.length ? "approximate" : null;
+}
+
+export function nameRank(match: NameMatch | null) {
+  return match === "exact" ? 0 : match === "alias" ? 1 : match === "approximate" ? 2 : 3;
+}
+
+export function isPlaceholder(name: string | null) {
+  return /^(?:unknown|un?named|project|route|boulder|problem)(?: \d+)?$|^(?:v\d+|5 \d+[a-d]?)(?: plus| minus)?$/u.test(
+    normalizeCatalogueName(name ?? ""),
+  );
 }
 
 /** Provider ancestry is root to leaf; route points never substitute for area evidence. */
 export function catalogueLocalArea(locations: CatalogueLocation[]): CatalogueLocation | null {
   return locations.filter((location) => location.scope === "area").at(-1) ?? null;
-}
-
-export const CATALOGUE_LOCAL_AREA_METRES = 100;
-
-export function catalogueAreasAreNearby(
-  left: Pick<CatalogueLocation, "coordinates">,
-  right: Pick<CatalogueLocation, "coordinates">,
-  maximumMetres = CATALOGUE_LOCAL_AREA_METRES,
-): boolean {
-  if (!left.coordinates || !right.coordinates) return false;
-  const radians = Math.PI / 180;
-  const origin = left.coordinates;
-  const destination = right.coordinates;
-  const haversine =
-    Math.sin(((destination.latitude - origin.latitude) * radians) / 2) ** 2 +
-    Math.cos(origin.latitude * radians) *
-      Math.cos(destination.latitude * radians) *
-      Math.sin(((destination.longitude - origin.longitude) * radians) / 2) ** 2;
-  const metres = 2 * 6_371_000 * Math.asin(Math.sqrt(Math.min(1, haversine)));
-  return metres <= maximumMetres;
 }
 
 function sameAreaName(left: CatalogueLocation, right: CatalogueLocation): boolean {
@@ -370,31 +152,78 @@ function referenceEvidence(seed: CatalogueSeed, candidate: CatalogueCandidate) {
   return { linked, conflicts: [...conflicts] };
 }
 
+export const candidateKey = (row: Pick<CatalogueCandidate, "providerId" | "externalId">) =>
+  `${row.providerId}:${row.externalId}`;
+
+// Tags and grade updates are descriptive, not competing identity observations.
+export const catalogueIdentityFacts = (row: CatalogueCandidate) =>
+  JSON.stringify([
+    normalizeCatalogueName(row.name ?? ""),
+    row.kind,
+    row.setting,
+    row.locations.map(({ scope, externalId, name, coordinates }) => [
+      scope,
+      externalId,
+      name,
+      coordinates,
+    ]),
+    row.references?.map(candidateKey).sort() ?? [],
+  ]);
+
 /** Compare current discovery and original logged geography independently; never rewrite source facts. */
 export function matchCatalogueCandidates(
   seed: CatalogueSeed,
   found: CatalogueSearchResult,
   recordedLocations: CatalogueLocation[],
   otherNativeLocations: CatalogueLocation[][] = [],
+  nativeConflict = false,
 ): AttributedMatch[] {
   const areaConflict = (left: CatalogueLocation[], right: CatalogueLocation[]) =>
     `Nearest local areas conflict: ${catalogueLocalArea(left)?.name} / ${catalogueLocalArea(right)?.name}.`;
   const sources = [recordedLocations, seed.locations, ...otherNativeLocations];
-  const sourceConflicts: string[] = [];
+  const sourceConflicts: string[] = nativeConflict
+    ? ["Native climb observations conflict in kind or setting."]
+    : [];
   for (const [index, left] of sources.entries()) {
     for (const right of sources.slice(index + 1)) {
       if (geography(left, right, true) === "conflict")
         sourceConflicts.push(areaConflict(left, right));
     }
   }
-  const candidates = [
-    ...new Map(
-      found.candidates.map((candidate) => [
-        `${candidate.providerId}:${candidate.externalId}`,
-        candidate,
-      ]),
-    ).values(),
-  ];
+  // Choose one display row per identity, keeping contradictory observations as a veto.
+  const grouped = new Map<string, CatalogueCandidate[]>();
+  for (const row of found.candidates) {
+    const id = candidateKey(row);
+    const group = grouped.get(id);
+    if (group) group.push(row);
+    else grouped.set(id, [row]);
+  }
+  const duplicates = new Set<string>();
+  const identities = new Map<string, string>();
+  const claims = new Map<string, Set<string>>();
+  for (const row of new Set([...found.candidates, ...(found.evidence ?? [])])) {
+    const id = candidateKey(row);
+    const facts = catalogueIdentityFacts(row);
+    if (identities.has(id) && identities.get(id) !== facts) duplicates.add(id);
+    identities.set(id, facts);
+    if (referenceEvidence(seed, row).linked) {
+      const ids = claims.get(row.providerId) ?? new Set<string>();
+      ids.add(row.externalId);
+      claims.set(row.providerId, ids);
+    }
+  }
+  const candidates = [...grouped.entries()].flatMap(([id, rows]) => {
+    const disputed = duplicates.has(id);
+    const displayed = disputed
+      ? rows.sort(
+          (left, right) =>
+            nameRank(nameEvidence(seed, left)) - nameRank(nameEvidence(seed, right)) ||
+            catalogueIdentityFacts(left).localeCompare(catalogueIdentityFacts(right)),
+        )[0]
+      : rows.at(-1);
+    if (!displayed) return [];
+    return [displayed];
+  });
   const assessed = candidates
     .map((candidate) => {
       const native =
@@ -409,6 +238,10 @@ export function matchCatalogueCandidates(
       const supportingLocations =
         currentPlace === "compatible" ? seed.locations : recordedLocations;
       const conflicts = [...references.conflicts, ...sourceConflicts];
+      if (duplicates.has(candidateKey(candidate)))
+        conflicts.push("Conflicting duplicate observations for this provider ID.");
+      if (reference && (claims.get(candidate.providerId)?.size ?? 0) > 1)
+        conflicts.push("Conflicting candidates claim the same provider reference.");
       for (const locations of otherNativeLocations) {
         if (geography(locations, candidate.locations, sameProvider) === "conflict")
           conflicts.push(areaConflict(locations, candidate.locations));
@@ -433,6 +266,11 @@ export function matchCatalogueCandidates(
     })
     .filter((match) => match.native || match.reference || match.name !== null);
   const plausible = assessed.filter((match) => match.conflicts.length === 0);
+  assessed.sort(
+    (left, right) =>
+      nameRank(left.name) - nameRank(right.name) ||
+      Number(left.conflicts.length > 0) - Number(right.conflicts.length > 0),
+  );
   const matches = assessed.map<AttributedMatch>(
     ({ candidate, native, reference, name, place, supportingLocations, conflicts }) => {
       if (native)
@@ -469,7 +307,10 @@ export function matchCatalogueCandidates(
       if (!complete) evidence.push("Discovery is incomplete for the matched local area.");
       if (plausible.length > 1)
         evidence.push("Another plausible local or unlocated candidate remains.");
+      const generic = isPlaceholder(seed.name) || isPlaceholder(candidate.name);
+      if (generic) evidence.push("Generic names require an explicit provider reference.");
       const corroborated =
+        !generic &&
         (name === "exact" || name === "alias") &&
         kind &&
         outdoor &&
@@ -483,3 +324,16 @@ export function matchCatalogueCandidates(
   const order = { source: 0, reference: 1, corroborated: 2, possible: 3 };
   return matches.sort((left, right) => order[left.confidence] - order[right.confidence]);
 }
+
+export {
+  CATALOGUE_LOCAL_AREA_METRES,
+  type ClimbIdentityDescription,
+  catalogueAreasAreNearby,
+  climbIdentityKey,
+  groupCatalogueAreas,
+  groupClimbs,
+  type LocatedArea,
+  normalizeCatalogueName,
+  normalizeClimbIdentity,
+  unambiguousGroups,
+};

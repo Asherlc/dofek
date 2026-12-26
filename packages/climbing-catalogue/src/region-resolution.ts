@@ -1,4 +1,5 @@
-import { normalizeCatalogueName } from "./matching.ts";
+import type { GpsCoordinates } from "./geometry.ts";
+import { catalogueAreasAreNearby, normalizeCatalogueName } from "./matching.ts";
 import {
   canonicalCountryKey,
   classifyPaths,
@@ -76,15 +77,53 @@ function mergeSamePlaces<AreaType extends RegionArea>(areas: readonly AreaType[]
     // Sources that disagree about where an entry is give no path to merge it by.
     const [key] = distinct.size === 1 ? distinct : [];
     const providers = new Set(area.sources.map((source) => source.attribution.providerId));
-    return { area, claims: key ? [...providers].map((provider) => `${provider} ${key}`) : [], key };
+    return {
+      area,
+      depth: paths[0]?.path.length ?? 0,
+      claims: key ? [...providers].map((provider) => `${provider} ${key}`) : [],
+      key,
+    };
   });
   const claimed = new Set<string>();
   const repeated = new Set<string>();
   for (const claim of entries.flatMap((entry) => entry.claims))
     (claimed.has(claim) ? repeated : claimed).add(claim);
+  // A missing pin cannot bridge two incompatible observations. Require local
+  // agreement at leaf crags or below only a state/country. A deeper regional
+  // path can have different representative points (e.g. Yosemite Valley).
+  const pins = new Map<
+    string,
+    {
+      coordinates: GpsCoordinates;
+      leaf: boolean;
+    }[]
+  >();
+  const disputed = new Set<string>();
+  for (const { area, key, depth } of entries) {
+    if (!key) continue;
+    const seen = pins.get(key) ?? [];
+    for (const { area: source } of area.sources) {
+      if (!source.coordinates) continue;
+      const pin = { coordinates: source.coordinates, leaf: source.childAreasCount === 0 };
+      if (
+        seen.some(
+          (other) =>
+            !catalogueAreasAreNearby(
+              pin,
+              other,
+              pin.leaf || other.leaf || depth <= 3 ? undefined : 2000,
+            ),
+        )
+      )
+        disputed.add(key);
+      seen.push(pin);
+    }
+    pins.set(key, seen);
+  }
   const places = new Map<string | AreaType, AreaType>();
   for (const { area, claims, key } of entries) {
-    const slot = !key || claims.some((claim) => repeated.has(claim)) ? area : key;
+    const slot =
+      !key || disputed.has(key) || claims.some((claim) => repeated.has(claim)) ? area : key;
     const found = places.get(slot);
     places.set(slot, found ? { ...found, sources: [...found.sources, ...area.sources] } : area);
   }

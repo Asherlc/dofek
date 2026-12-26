@@ -1,27 +1,28 @@
+import { groupClimbMembers } from "./catalogue-references.ts";
 import {
   areaNameSchema,
   type CatalogueAreaResult,
   type CatalogueCandidate,
   type CatalogueCoverage,
-  type CatalogueMatch,
   type CatalogueProviderId,
   type CatalogueSearchResult,
   type CatalogueSeed,
   type CatalogueSourceResult,
   type ClimbingCatalogueAdapter,
+  type ClimbingCatalogueAttribution,
+  type ClimbingCatalogueClimb,
+  type ClimbingCatalogueClimbSource,
   catalogueAdapterId,
   catalogueCoverage,
   coverageResult,
   nearbySchema,
 } from "./contracts.ts";
 import {
-  type ClimbIdentityDescription,
   catalogueAreasAreNearby,
-  climbIdentityKey,
+  catalogueNameMatch,
   groupCatalogueAreas,
-  groupClimbs,
   type LocatedArea,
-  matchCatalogueCandidates,
+  nameRank,
   normalizeCatalogueName,
 } from "./matching.ts";
 import {
@@ -44,12 +45,7 @@ const providerLabels: Record<CatalogueProviderId, string> = {
   "eight-a": "8a.nu",
 };
 
-export type ClimbingCatalogueAttribution = {
-  sourceLabel: string;
-  providerId: CatalogueProviderId;
-  externalId: string;
-  url: string;
-};
+export type { ClimbingCatalogueAttribution, ClimbingCatalogueClimb, ClimbingCatalogueClimbSource };
 
 export type ClimbingCatalogueIssue = {
   sourceLabel: string;
@@ -69,21 +65,6 @@ export type ClimbingCatalogueArea = {
   area: CatalogueAreaResult["areas"][number];
   attribution: ClimbingCatalogueAttribution;
   sources: readonly ClimbingCatalogueAreaSource[];
-};
-
-export type ClimbingCatalogueClimbSource = {
-  adapterId?: string;
-  climb: CatalogueCandidate;
-  attribution: ClimbingCatalogueAttribution;
-  confidence?: CatalogueMatch["confidence"];
-  evidence?: readonly string[];
-};
-
-export type ClimbingCatalogueClimb = {
-  climb: CatalogueCandidate;
-  attribution: ClimbingCatalogueAttribution;
-  sources: readonly ClimbingCatalogueClimbSource[];
-  verifiedIds: Partial<Record<CatalogueProviderId, string>>;
 };
 
 export type ClimbingCatalogueAreasResult = {
@@ -302,249 +283,6 @@ function areaMembers(results: readonly DiscoveryResult<CatalogueAreaResult>[]): 
       });
   }
   return members;
-}
-
-function climbDescriptor(member: ClimbMember): ClimbIdentityDescription {
-  const areaLocations = member.climb.locations.filter((location) => location.scope === "area");
-  const nearestArea = areaLocations.at(-1);
-  const references = [...(member.climb.references ?? [])]
-    .map((reference) => `${reference.providerId}:${reference.externalId}`)
-    .sort();
-  return {
-    providerId: member.climb.providerId,
-    name: member.climb.name,
-    grade: member.climb.grade,
-    kind: member.climb.kind,
-    areaPath: areaLocations.map((location) => location.name ?? ""),
-    coordinates: nearestArea?.coordinates ?? null,
-    extra: [member.climb.setting, references],
-  };
-}
-
-function climbSeed(candidate: CatalogueCandidate): CatalogueSeed {
-  return {
-    providerId: candidate.providerId,
-    externalId: candidate.externalId,
-    sourceUrl: candidate.url,
-    name: candidate.name,
-    kind: candidate.kind,
-    setting: candidate.setting,
-    locations: candidate.locations,
-    ...(candidate.references ? { references: candidate.references } : {}),
-    ...(candidate.aliases ? { aliases: candidate.aliases } : {}),
-  };
-}
-
-function candidateKey(candidate: CatalogueCandidate): string {
-  return `${candidate.providerId}:${candidate.externalId}`;
-}
-
-function directlyReferences(left: CatalogueCandidate, right: CatalogueCandidate): boolean {
-  return (
-    left.references?.some(
-      (reference) =>
-        reference.providerId === right.providerId && reference.externalId === right.externalId,
-    ) === true ||
-    right.references?.some(
-      (reference) =>
-        reference.providerId === left.providerId && reference.externalId === left.externalId,
-    ) === true
-  );
-}
-
-function verifiedReference(left: CatalogueCandidate, right: CatalogueCandidate): boolean {
-  if (!directlyReferences(left, right)) return false;
-  const match = matchCatalogueCandidates(
-    climbSeed(left),
-    { candidates: [right], complete: false },
-    left.locations,
-  ).find((candidateMatch) => candidateKey(candidateMatch.candidate) === candidateKey(right));
-  return match?.confidence === "reference";
-}
-
-function referenceIsUncontested(
-  source: CatalogueCandidate,
-  targetProviderId: CatalogueProviderId,
-  targetId: string,
-  evidence: readonly CatalogueCandidate[],
-): boolean {
-  const sourceKey = candidateKey(source);
-  const sourceReferences = evidence
-    .filter((candidate) => candidateKey(candidate) === sourceKey)
-    .flatMap((candidate) => candidate.references ?? [])
-    .filter((reference) => reference.providerId === targetProviderId);
-  const targetIds = new Set(sourceReferences.map((reference) => reference.externalId));
-  if (targetIds.size !== 1 || !targetIds.has(targetId)) return false;
-  const claimants = new Set(
-    evidence
-      .filter((candidate) =>
-        candidate.references?.some(
-          (reference) =>
-            reference.providerId === targetProviderId && reference.externalId === targetId,
-        ),
-      )
-      .map(candidateKey),
-  );
-  return (
-    claimants.size === 1 &&
-    claimants.has(sourceKey) &&
-    !evidence.some(
-      (candidate) =>
-        candidate.providerId === targetProviderId &&
-        candidate.externalId !== targetId &&
-        candidate.references?.some(
-          (reference) =>
-            reference.providerId === source.providerId &&
-            reference.externalId === source.externalId,
-        ),
-    )
-  );
-}
-
-function referenceEdges(
-  members: readonly ClimbMember[],
-  evidence: readonly CatalogueCandidate[] = members.map((member) => member.climb),
-): Set<string> {
-  const edges = new Set<string>();
-  for (let leftIndex = 0; leftIndex < members.length; leftIndex++) {
-    const leftMember = members[leftIndex];
-    if (!leftMember) continue;
-    for (const rightMember of members.slice(leftIndex + 1)) {
-      const left = leftMember.climb;
-      const right = rightMember.climb;
-      if (left.providerId === right.providerId || !directlyReferences(left, right)) continue;
-      const leftObservations = evidence.filter(
-        (candidate) => candidateKey(candidate) === candidateKey(left),
-      );
-      const rightObservations = evidence.filter(
-        (candidate) => candidateKey(candidate) === candidateKey(right),
-      );
-      if (
-        leftObservations.length === 0 ||
-        rightObservations.length === 0 ||
-        !leftObservations.every((leftObservation) =>
-          rightObservations.every((rightObservation) =>
-            verifiedReference(leftObservation, rightObservation),
-          ),
-        )
-      )
-        continue;
-      const leftClaimsRight = leftObservations.some((candidate) =>
-        candidate.references?.some((reference) => reference.providerId === right.providerId),
-      );
-      const rightClaimsLeft = rightObservations.some((candidate) =>
-        candidate.references?.some((reference) => reference.providerId === left.providerId),
-      );
-      if (
-        (leftClaimsRight &&
-          !referenceIsUncontested(left, right.providerId, right.externalId, evidence)) ||
-        (rightClaimsLeft &&
-          !referenceIsUncontested(right, left.providerId, left.externalId, evidence))
-      )
-        continue;
-      edges.add([candidateKey(left), candidateKey(right)].sort().join("|"));
-    }
-  }
-  return edges;
-}
-
-function groupClimbMembers(
-  members: readonly ClimbMember[],
-  evidence: readonly CatalogueCandidate[] = members.map((member) => member.climb),
-): ClimbingCatalogueClimb[] {
-  const byNativeId = new Map<string, [ClimbMember, ...ClimbMember[]]>();
-  for (const member of members) {
-    const key = candidateKey(member.climb);
-    const group = byNativeId.get(key);
-    if (!group) byNativeId.set(key, [member]);
-    else if (!group.some((other) => other.adapterId === member.adapterId)) group.push(member);
-  }
-  const unique = [...byNativeId.values()].map(([first]) => first);
-  const allEvidence = [...evidence];
-  const edges = referenceEdges(unique, allEvidence);
-  const edgeKey = (left: ClimbMember, right: ClimbMember) =>
-    [candidateKey(left.climb), candidateKey(right.climb)].sort().join("|");
-  const groups: ClimbMember[][] = [];
-  const linked = new Set<string>();
-  for (const member of unique) {
-    if (linked.has(candidateKey(member.climb))) continue;
-    const group = [member];
-    for (const candidate of unique) {
-      if (candidate === member || linked.has(candidateKey(candidate.climb))) continue;
-      if (group.every((source) => edges.has(edgeKey(source, candidate)))) group.push(candidate);
-    }
-    if (group.length > 1) {
-      for (const item of group) linked.add(candidateKey(item.climb));
-      groups.push(group);
-    }
-  }
-  const identityProviders = new Map<string, Map<string, Set<string>>>();
-  for (const member of members) {
-    const identity = climbIdentityKey(climbDescriptor(member));
-    if (!identity) continue;
-    const providers = identityProviders.get(identity) ?? new Map<string, Set<string>>();
-    const ids = providers.get(member.climb.providerId) ?? new Set<string>();
-    ids.add(member.climb.externalId);
-    providers.set(member.climb.providerId, ids);
-    identityProviders.set(identity, providers);
-  }
-  const displayable = unique.filter((member) => {
-    if (linked.has(candidateKey(member.climb))) return false;
-    const identity = climbIdentityKey(climbDescriptor(member));
-    return (
-      !identity ||
-      [...(identityProviders.get(identity)?.values() ?? [])].every((ids) => ids.size === 1)
-    );
-  });
-  const ambiguous = unique.filter(
-    (member) => !linked.has(candidateKey(member.climb)) && !displayable.includes(member),
-  );
-  groups.push(...ambiguous.map((member) => [member]));
-  groups.push(
-    ...groupClimbs(displayable, (member) =>
-      (byNativeId.get(candidateKey(member.climb)) ?? [member]).map(climbDescriptor),
-    ),
-  );
-  groups.sort((left, right) => {
-    const leftFirst = left[0];
-    const rightFirst = right[0];
-    return (
-      (leftFirst ? unique.indexOf(leftFirst) : 0) - (rightFirst ? unique.indexOf(rightFirst) : 0)
-    );
-  });
-  return groups.map((sourceMembers) => {
-    const primary = sourceMembers[0];
-    if (!primary) throw new Error("Catalogue climb group is empty.");
-    const verifiedIds: Partial<Record<CatalogueProviderId, string>> = {
-      [primary.climb.providerId]: primary.climb.externalId,
-    };
-    for (const member of sourceMembers.slice(1))
-      if (edges.has(edgeKey(primary, member)))
-        verifiedIds[member.climb.providerId] = member.climb.externalId;
-    for (const reference of primary.climb.references ?? []) {
-      const targetReturned = allEvidence.some(
-        (candidate) =>
-          candidateKey(candidate) === `${reference.providerId}:${reference.externalId}`,
-      );
-      if (
-        !targetReturned &&
-        referenceIsUncontested(
-          primary.climb,
-          reference.providerId,
-          reference.externalId,
-          allEvidence,
-        ) &&
-        !verifiedIds[reference.providerId]
-      )
-        verifiedIds[reference.providerId] = reference.externalId;
-    }
-    return {
-      climb: primary.climb,
-      attribution: primary.attribution,
-      sources: sourceMembers.flatMap((member) => byNativeId.get(candidateKey(member.climb)) ?? []),
-      verifiedIds,
-    };
-  });
 }
 
 function climbSearchMembers(sources: readonly CatalogueSourceResult[]): ClimbMember[] {
@@ -773,7 +511,17 @@ export class ClimbingCatalogue {
       }
     }
     return {
-      climbs: groupClimbMembers(results.flatMap(routeMembers)),
+      climbs: groupClimbMembers(
+        results.flatMap(routeMembers),
+        results.flatMap((result) =>
+          result.status === "ok" ? [...result.candidates, ...(result.evidence ?? [])] : [],
+        ),
+        new Set(
+          results.flatMap((result) =>
+            result.status === "failed" && result.providerId ? [result.providerId] : [],
+          ),
+        ),
+      ),
       childAreas: groupAreas(children, "children"),
       ...combinedCoverage(
         results.flatMap((result) =>
@@ -814,8 +562,20 @@ export class ClimbingCatalogue {
       sources = error.sources;
       failures = error.failures;
     }
+    const ranked = groupClimbMembers(
+      climbSearchMembers(sources),
+      returnedCandidates,
+      new Set(failures.map((failure) => failure.providerId)),
+    ).map((group) => ({
+      group,
+      rank: Math.min(
+        ...group.sources.map((source) => nameRank(catalogueNameMatch(searchName, source.climb))),
+      ),
+    }));
+    // Equal relevance retains configured source priority and provider order.
+    ranked.sort((left, right) => left.rank - right.rank);
     return {
-      climbs: groupClimbMembers(climbSearchMembers(sources), returnedCandidates),
+      climbs: ranked.map(({ group }) => group),
       ...combinedCoverage([
         ...sources.map((source) => source.searchCoverage ?? "unverified"),
         ...failures.map(() => "unverified" as const),
