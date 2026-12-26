@@ -112,7 +112,7 @@ export async function handlePasswordRegister(req: Request, res: Response): Promi
 }
 
 export async function handlePasswordLogin(req: Request, res: Response): Promise<void> {
-  const handlerStartedAt = Date.now();
+  const handlerStartedAt = performance.now();
   const passwordBodyStartedAt: unknown = res.locals.passwordBodyStartedAt;
   try {
     const parsed = PasswordLoginRequestSchema.safeParse(req.body);
@@ -131,8 +131,8 @@ export async function handlePasswordLogin(req: Request, res: Response): Promise<
     const sessionInfo = await withAccountErasureUserWriteFence(db, userId, (transaction) =>
       createSession(transaction, userId),
     );
-    const sessionCreationMs = performance.now() - sessionCreationStartedAt;
-    const sessionCreatedAt = Date.now();
+    const sessionCreatedAt = performance.now();
+    const sessionCreationMs = sessionCreatedAt - sessionCreationStartedAt;
     const returnTo = getReturnTo(req);
     const redirectTo = getPostLoginRedirect(returnTo, false);
 

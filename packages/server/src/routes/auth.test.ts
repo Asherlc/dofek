@@ -514,14 +514,17 @@ describe("createAuthRouter", () => {
     it("creates a session for valid credentials", async () => {
       const app = express();
       let bodyStartedAt: unknown;
+      let elapsed = 1_000;
       app.use((_req, res, next) => {
+        elapsed = 1_050;
         res.on("finish", () => {
           bodyStartedAt = res.locals.passwordBodyStartedAt;
         });
         next();
       });
       app.use(createAuthRouter(createDatabaseFromEnv()));
-      const dateSpy = vi.spyOn(Date, "now").mockReturnValue(1_234);
+      const performanceSpy = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+      const dateSpy = vi.spyOn(Date, "now").mockReturnValue(100);
       try {
         const res = await request(app, "post", "/auth/login/password", {
           headers: { Accept: "application/json" },
@@ -536,9 +539,10 @@ describe("createAuthRouter", () => {
         expect(data.session).toBe("sess-1");
         expect(data.isNewUser).toBe(false);
         expect(setSessionCookie).toHaveBeenCalled();
-        expect(bodyStartedAt).toBe(1_234);
+        expect(bodyStartedAt).toBe(1_050);
       } finally {
         dateSpy.mockRestore();
+        performanceSpy.mockRestore();
       }
     });
   });

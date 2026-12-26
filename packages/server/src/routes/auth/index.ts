@@ -61,7 +61,7 @@ export function createAuthRouter(database: import("dofek/db").Database): Router 
     "/auth/login/password",
     authRateLimiter,
     (_req, res, next) => {
-      res.locals.passwordBodyStartedAt = Date.now();
+      res.locals.passwordBodyStartedAt = performance.now();
       next();
     },
     express.json(),

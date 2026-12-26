@@ -45234,9 +45234,9 @@ for details on reading a single snapshot.
   includes cookie and redirect work through server finish.
 - **Interpret the phases.** `beforeBodyMs + bodyParsingMs + handlerMs +
   responseMs = totalMs`. Subtract `accountLookupMs`, `passwordVerificationMs`,
-  and `sessionCreationMs` from `handlerMs` to isolate handler overhead, allowing
-  for millisecond rounding. Compare that residual and the four wall-clock
-  phases with the 123 ms event to see whether the unexplained time persists.
+  and `sessionCreationMs` from `handlerMs` to isolate handler overhead. Compare
+  that residual and the four monotonic-clock phases with the 123 ms event to see
+  whether the unexplained time persists.
 
 ## 2026-12-16 — Mobile session validation delay
 
