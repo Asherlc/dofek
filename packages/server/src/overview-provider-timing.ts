@@ -1,5 +1,4 @@
 import type { TRPCRequestInfo } from "@trpc/server/http";
-import type { ProcedureTiming } from "./trpc-timing.ts";
 
 export type OverviewProviderTransportMode = "buffered" | "streamed";
 export type OverviewProviderRequestInfo = Pick<TRPCRequestInfo, "isBatchCall" | "accept">;
@@ -24,6 +23,12 @@ export type SyncProvidersTiming = {
 export interface SyncProvidersCacheTiming {
   hit: boolean;
   lookupMs: number;
+}
+
+interface ProviderTimingState {
+  path: string;
+  providerCache?: SyncProvidersCacheTiming;
+  syncProvidersTiming?: SyncProvidersTiming;
 }
 
 export function projectOverviewProviderTransportMode(
@@ -67,14 +72,14 @@ function snapshotSyncProvidersTiming(timing: SyncProvidersTiming): SyncProviders
 }
 
 export function recordSyncProvidersTiming(
-  state: ProcedureTiming | undefined,
+  state: ProviderTimingState | undefined,
   timing: SyncProvidersTiming,
 ): void {
   if (state?.path === "sync.providers")
     state.syncProvidersTiming = snapshotSyncProvidersTiming(timing);
 }
 
-export function providerTimingFields(state: ProcedureTiming) {
+export function providerTimingFields(state: ProviderTimingState) {
   if (state.path !== "sync.providers") return;
   return {
     providerCache: state.providerCache
