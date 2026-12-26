@@ -3,7 +3,14 @@ import type { ServerResponse } from "node:http";
 import { z } from "zod";
 import type { OperationStatus } from "./lib/operation-progress.ts";
 import { logger } from "./logger.ts";
-import type { SensorQueryTiming } from "./repositories/activity-chart-read-timing.ts";
+
+export interface SensorQueryTiming {
+  queryOffsetMs?: number;
+  queryMs?: number;
+  clickHouseElapsedMs?: number;
+  bodyAndJsonMs?: number;
+  mapRowsMs?: number;
+}
 
 interface ClickHouseReadTiming {
   offsetMs: number;

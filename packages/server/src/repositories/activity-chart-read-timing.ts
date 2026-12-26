@@ -1,15 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
 import { logger } from "../logger.ts";
-import { activeProcedure } from "../trpc-timing.ts";
-
-export interface SensorQueryTiming {
-  queryOffsetMs?: number;
-  queryMs?: number;
-  clickHouseElapsedMs?: number;
-  bodyAndJsonMs?: number;
-  mapRowsMs?: number;
-}
+import { activeProcedure, type SensorQueryTiming } from "../trpc-timing.ts";
 
 interface ActivityChartReadTiming extends SensorQueryTiming {
   zoneReadKind?: "default" | "sourceSpecific";

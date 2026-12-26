@@ -5,10 +5,7 @@ import { z } from "zod";
 import type { AccessWindow } from "../billing/entitlement.ts";
 import { dateWindowInput, endDateSchema } from "../lib/date-window.ts";
 import { logger } from "../logger.ts";
-import {
-  activityChartReadTiming,
-  type SensorQueryTiming,
-} from "../repositories/activity-chart-read-timing.ts";
+import { activityChartReadTiming } from "../repositories/activity-chart-read-timing.ts";
 import type { ActivitySensorStore } from "../repositories/activity-repository.ts";
 import type { AnomalyCheckResult } from "../repositories/anomaly-detection-repository.ts";
 import { ProcessingRepository } from "../repositories/processing-repository.ts";
@@ -26,7 +23,7 @@ import {
   mobileTrainingTabV2OutputSchema,
 } from "../services/mobile-training-tab.ts";
 import { CacheTTL, cachedProtectedQuery, router } from "../trpc.ts";
-import { activeProcedure } from "../trpc-timing.ts";
+import { activeProcedure, type SensorQueryTiming } from "../trpc-timing.ts";
 
 const MOBILE_TRAINING_CACHE_KEY_VERSION = "training-vertical-ascent-links-v9";
 const MOBILE_TRAINING_V2_CACHE_KEY_VERSION = "training-combined-climbing-ascent-links-v3";
