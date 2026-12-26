@@ -1,3 +1,4 @@
+// cspell:words Calanques Eastside Verdon
 import { expect, it } from "vitest";
 import type { CatalogueLocation } from "./contracts.ts";
 import {
