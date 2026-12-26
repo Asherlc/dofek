@@ -71,7 +71,12 @@ describe("TrpcTiming", () => {
   );
 
   it.each([
-    ["nonbatch mixed", false, "application/jsonl", ["sync.providers", "dailyMetrics.trends"]],
+    [
+      "mixed calls outside a batch",
+      false,
+      "application/jsonl",
+      ["sync.providers", "dailyMetrics.trends"],
+    ],
     [
       "batch without provider",
       true,
