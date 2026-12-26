@@ -455,6 +455,26 @@ After release, compare handler times and foreground Overview waits.
   investigate DNS. Use the label as a clue. It cannot explain earlier
   incidents. Oversized transport errors omit the field.
 
+## 2026-12-26 (UTC) — Mobile Training climbing volume delayed sibling charts
+
+- **Evidence and impact.** A sanitized Axiom `dofek-logs` `trpc.slow_request`
+  at Dec 24 22:25:34.904 UTC recorded a 219 ms mobile Training request.
+  Strengths ran from 5 to 98 ms after the request began. Volume ran from 6 to
+  217 ms. Strengths finished 119 ms before volume. The visible strengths wait
+  was reported as roughly 0.1–1 second. Exact client attribution is unavailable.
+  One matching request was observed in four days. Web already streams these
+  calls. See the earlier [climbing strengths measurement in #3821](https://github.com/Asherlc/dofek/pull/3821).
+- **Cause.** The mobile tRPC batch held strengths and other siblings behind
+  the non-streaming volume query. The server's internal timing cause remains
+  unknown and needs separate investigation.
+- **Fix and validation.** Route only `climbing.volumeOverTime` through the
+  existing individual-query link. Preserve its input and response. A link
+  regression verifies strengths and a climbing sibling still batch and finish
+  while volume is held. No SQL, chart, measurement, or web change.
+- **Release follow-up.** After mobile release, compare existing display
+  measurements and request timing separately. Client batching does not explain
+  the server's internal 211 ms.
+
 ## 2026-12-20 (UTC) — `climbing.strengths` request timing
 
 - **Evidence and impact.** Axiom `dofek-logs` [`trpc.slow_request`](axiom-observability-runbook.md#slow-trpc-requests) filtered to `climbing.strengths` from Dec 20 01:00:43 UTC inclusive to 01:06:39 exclusive showed a mixed batch taking 4,569 ms, followed by 58 slow standalone calls. This pattern is consistent with polling. User impact is unknown.
