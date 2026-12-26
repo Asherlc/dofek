@@ -68,6 +68,15 @@ interface ActivityMetricSourcesTiming extends ActivitySensorWindowTiming {
   sourceTreeMs?: number;
 }
 
+interface DailyMetricsTrendsTiming {
+  dispatchOffsetMs?: number;
+  restingHeartRateMs?: number;
+  baselineMs?: number;
+  processingStatusMs?: number;
+  sleepDurationMs?: number;
+  trendsMs?: number;
+}
+
 type ActivityMetricSourcesStage = "hardwareMs" | "ancestryMs" | "logSessionsMs";
 
 export interface ProcedureTiming {
@@ -85,6 +94,7 @@ export interface ProcedureTiming {
   activityRoute?: ActivitySensorWindowTiming;
   activityMetricSources?: ActivityMetricSourcesTiming;
   activityPowerZones?: ActivityPowerZonesTiming;
+  dailyMetricsTrends?: DailyMetricsTrendsTiming;
 }
 
 export const activeProcedure = new AsyncLocalStorage<ProcedureTiming>();
@@ -243,6 +253,17 @@ export class TrpcTiming {
                 ancestryMs: state.activityMetricSources.ancestryMs,
                 logSessionsMs: state.activityMetricSources.logSessionsMs,
                 sourceTreeMs: state.activityMetricSources.sourceTreeMs,
+              }
+            : undefined,
+        dailyMetricsTrends:
+          state.path === "dailyMetrics.trends" && state.dailyMetricsTrends
+            ? {
+                dispatchOffsetMs: state.dailyMetricsTrends.dispatchOffsetMs,
+                restingHeartRateMs: state.dailyMetricsTrends.restingHeartRateMs,
+                baselineMs: state.dailyMetricsTrends.baselineMs,
+                processingStatusMs: state.dailyMetricsTrends.processingStatusMs,
+                sleepDurationMs: state.dailyMetricsTrends.sleepDurationMs,
+                trendsMs: state.dailyMetricsTrends.trendsMs,
               }
             : undefined,
       })),
