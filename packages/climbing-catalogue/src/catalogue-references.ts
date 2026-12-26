@@ -1,8 +1,10 @@
 import type {
+  CatalogueCandidate,
+  CatalogueProviderId,
+  CatalogueSeed,
   ClimbingCatalogueClimb,
   ClimbingCatalogueClimbSource as ClimbMember,
-} from "./catalogue.ts";
-import type { CatalogueCandidate, CatalogueProviderId, CatalogueSeed } from "./contracts.ts";
+} from "./contracts.ts";
 import {
   candidateKey,
   catalogueAreasAreNearby,

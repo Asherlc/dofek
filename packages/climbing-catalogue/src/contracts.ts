@@ -166,6 +166,28 @@ export type CatalogueSearchResult = z.infer<typeof catalogueSearchResultSchema>;
 export type CatalogueSourceResult = z.infer<typeof catalogueSourceResultSchema>;
 export type CatalogueMatch = CatalogueSourceResult["matches"][number];
 
+export type ClimbingCatalogueAttribution = {
+  sourceLabel: string;
+  providerId: CatalogueProviderId;
+  externalId: string;
+  url: string;
+};
+
+export type ClimbingCatalogueClimbSource = {
+  adapterId?: string;
+  climb: CatalogueCandidate;
+  attribution: ClimbingCatalogueAttribution;
+  confidence?: CatalogueMatch["confidence"];
+  evidence?: readonly string[];
+};
+
+export type ClimbingCatalogueClimb = {
+  climb: CatalogueCandidate;
+  attribution: ClimbingCatalogueAttribution;
+  sources: readonly ClimbingCatalogueClimbSource[];
+  verifiedIds: Partial<Record<CatalogueProviderId, string>>;
+};
+
 export const catalogueAreaResultSchema = z
   .strictObject({
     areas: z.array(

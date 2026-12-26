@@ -4,12 +4,14 @@ import {
   type CatalogueAreaResult,
   type CatalogueCandidate,
   type CatalogueCoverage,
-  type CatalogueMatch,
   type CatalogueProviderId,
   type CatalogueSearchResult,
   type CatalogueSeed,
   type CatalogueSourceResult,
   type ClimbingCatalogueAdapter,
+  type ClimbingCatalogueAttribution,
+  type ClimbingCatalogueClimb,
+  type ClimbingCatalogueClimbSource,
   catalogueAdapterId,
   catalogueCoverage,
   coverageResult,
@@ -43,12 +45,7 @@ const providerLabels: Record<CatalogueProviderId, string> = {
   "eight-a": "8a.nu",
 };
 
-export type ClimbingCatalogueAttribution = {
-  sourceLabel: string;
-  providerId: CatalogueProviderId;
-  externalId: string;
-  url: string;
-};
+export type { ClimbingCatalogueAttribution, ClimbingCatalogueClimb, ClimbingCatalogueClimbSource };
 
 export type ClimbingCatalogueIssue = {
   sourceLabel: string;
@@ -68,21 +65,6 @@ export type ClimbingCatalogueArea = {
   area: CatalogueAreaResult["areas"][number];
   attribution: ClimbingCatalogueAttribution;
   sources: readonly ClimbingCatalogueAreaSource[];
-};
-
-export type ClimbingCatalogueClimbSource = {
-  adapterId?: string;
-  climb: CatalogueCandidate;
-  attribution: ClimbingCatalogueAttribution;
-  confidence?: CatalogueMatch["confidence"];
-  evidence?: readonly string[];
-};
-
-export type ClimbingCatalogueClimb = {
-  climb: CatalogueCandidate;
-  attribution: ClimbingCatalogueAttribution;
-  sources: readonly ClimbingCatalogueClimbSource[];
-  verifiedIds: Partial<Record<CatalogueProviderId, string>>;
 };
 
 export type ClimbingCatalogueAreasResult = {
