@@ -1,5 +1,12 @@
 # Production Incident Baseline
 
+## 2026-12-26 (UTC) — Mobile Sleep batch delayed status delivery
+
+- **Evidence.** At 05:53:45.245 UTC, a mixed mobile Sleep batch finished in 1,303 ms. Status was ready at +86 ms and consistency at +926 ms. Trend and consistency occupied both regular query slots when the comparison queued for 645 ms; it ran for 594 ms after admission. The same slow comparison was last to finish in three mixed batches from Dec 20–26. Axiom grouped trend, consistency, and comparison on one service instance; sleep stages ran elsewhere.
+- **Impact.** This establishes delayed response delivery within the batch. User-visible impact is unknown.
+- **Fix.** Route `recovery.sleepConsistency` and `sleep.lateWorkouts` through the existing one-item batch link. This adds two HTTP requests for this group. POST transport, queue behavior, and access rules stay unchanged. The [transport regression](../packages/mobile/lib/trpc-links.test.ts) checks status and chart delivery while both reads are held, then consistency delivery while the comparison remains held. The [mobile transport](../packages/mobile/lib/trpc-links.ts) keeps each read independent.
+- **Follow-up.** After mobile release, compare split response delivery and wait times across service instances. Production improvement is not yet verified.
+
 ## 2026-12-23 (UTC) — Overview strength findings ranked unrelated groups
 
 - **Evidence and impact.** On Dec 22 UTC, four `insights.findings` calls took
