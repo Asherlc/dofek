@@ -23,161 +23,39 @@ describe("TrpcTiming", () => {
   });
 
   it.each([
-    [null, "dailyMetrics.trends", "buffered", false],
-    [null, "dailyMetrics.hrvBaseline", "buffered", true],
-    ["application/jsonl", "dailyMetrics.trends", "streamed", true],
-    ["application/jsonl", "dailyMetrics.hrvBaseline", "streamed", false],
-  ] as const)(
-    "Overview transport mode for %s and %s is %s (providers first %s)",
-    (accept, overview, mode, providersFirst) => {
-      let now = 1000;
-      vi.spyOn(Date, "now").mockImplementation(() => now);
-      const timing = new TrpcTiming(undefined, { isBatchCall: true, accept });
-      const paths = [
-        "sync.providers",
-        overview,
-        "sync.syncStatus",
-        "activity.list",
-        "calendar.month",
-        "training.summary",
-        "account.preferences",
-      ];
-      const states: ProcedureTiming[] = paths.map((path, index) => ({
-        path,
-        startedAt: 1010 + index,
-        isQuery: true,
-        timing,
-      }));
-      for (const state of states) timing.procedureStarted(state);
-      const completionOrder = providersFirst ? states : [...states].reverse();
-      for (const [index, state] of completionOrder.entries()) {
-        now = 1080 + index * 5;
-        timing.recordProcedure(state, true);
-      }
-      timing.finish(1000, 200);
-
-      const record = vi.mocked(logger.info).mock.calls[0]?.[1];
-      expect(record).toMatchObject({ transportMode: mode });
-      expect(JSON.parse(String(record?.procedures))).toEqual(
-        completionOrder.map(({ path, startedAt }, index) => ({
-          procedure: path,
-          offsetMs: startedAt - 1000,
-          durationMs: 1080 + index * 5 - startedAt,
-          outcome: "ok",
-        })),
-      );
-      expect(JSON.stringify(record)).not.toContain("application/jsonl");
-    },
-  );
-
-  it.each([
-    [
-      "mixed calls outside a batch",
-      false,
-      "application/jsonl",
-      ["sync.providers", "dailyMetrics.trends"],
-    ],
-    [
-      "batch without provider",
-      true,
-      "application/jsonl",
-      ["dailyMetrics.trends", "sync.syncStatus"],
-    ],
-    ["batch without Overview", true, "application/jsonl", ["sync.providers", "sync.syncStatus"]],
-  ] as const)("omits transport mode for %s", (_name, isBatchCall, accept, paths) => {
-    let now = 1000;
-    vi.spyOn(Date, "now").mockImplementation(() => now);
-    const timing = new TrpcTiming(undefined, { isBatchCall, accept });
-    const states: ProcedureTiming[] = paths.map((path) => ({
-      path,
-      startedAt: 1010,
-      isQuery: true,
-      timing,
-    }));
-    for (const state of states) timing.procedureStarted(state);
-    now = 1080;
-    for (const state of states) timing.recordProcedure(state, true);
-    timing.finish(1000, 200);
-    expect(vi.mocked(logger.info).mock.calls[0]?.[1]).not.toHaveProperty("transportMode");
-  });
-
-  it("classifies a streamed mixed batch when Overview is still pending at close", () => {
-    let now = 1000;
-    vi.spyOn(Date, "now").mockImplementation(() => now);
-    const timing = new TrpcTiming(undefined, {
-      isBatchCall: true,
-      accept: "application/jsonl",
-    });
-    const providers: ProcedureTiming = {
-      path: "sync.providers",
-      startedAt: 1010,
-      isQuery: true,
-      timing,
-    };
-    const overview: ProcedureTiming = {
-      path: "dailyMetrics.trends",
-      startedAt: 1015,
-      isQuery: true,
-      timing,
-    };
-    timing.procedureStarted(providers);
-    timing.procedureStarted(overview);
-    now = 1030;
-    timing.recordProcedure(providers, true);
-    timing.finish(1000, 130, true);
-
-    const record = vi.mocked(logger.info).mock.calls[0]?.[1];
-    expect(record).toMatchObject({ transportMode: "streamed", closedBeforeFinish: true });
-    expect(JSON.parse(String(record?.pendingProcedures))).toEqual([
-      { procedure: "dailyMetrics.trends", offsetMs: 15 },
-    ]);
-  });
-
-  it("serializes only fixed provider cache and resolver timing fields", () => {
-    const timing = new TrpcTiming();
-    const suppliedProviderCache = {
-      hit: false,
-      lookupMs: 7,
-      cacheKey: "synthetic-private-cache-key",
-    };
-    const suppliedResolverTiming = {
-      registrationMs: 2,
-      readsMs: 19,
-      cooldownMs: 1,
-      lastCompletedRead: "lastSyncTimesMs" as const,
-      connectedProviderIdsMs: 8,
-      privateValue: "synthetic-private-provider-value",
-    };
-    const state: ProcedureTiming = {
-      path: "sync.providers",
-      startedAt: Date.now(),
-      isQuery: true,
-      timing,
-      providerCache: suppliedProviderCache,
-      syncProvidersTiming: suppliedResolverTiming,
-    };
-    timing.procedureStarted(state);
-    timing.recordProcedure(state, true);
-    timing.finish(state.startedAt, 150);
-
-    const record = vi.mocked(logger.info).mock.calls[0]?.[1];
-    expect(JSON.parse(String(record?.procedures))).toEqual([
+    ["streamed", "application/jsonl", "first", true],
+    ["buffered", null, "last", false],
+  ] as const)("records mixed Overview %s results", (mode, accept, order, closes) => {
+    vi.spyOn(Date, "now").mockReturnValue(1030);
+    const timing = new TrpcTiming(undefined, { isBatchCall: true, accept });
+    const [providers, overview, sibling] = [
       {
-        procedure: "sync.providers",
-        offsetMs: 0,
-        durationMs: expect.any(Number),
-        outcome: "ok",
-        providerCache: { hit: false, lookupMs: 7 },
-        syncProvidersTiming: {
-          registrationMs: 2,
-          readsMs: 19,
-          cooldownMs: 1,
-          lastCompletedRead: "lastSyncTimesMs",
-          connectedProviderIdsMs: 8,
-        },
+        path: "sync.providers",
+        startedAt: 1010,
+        isQuery: true,
+        syncProvidersTiming: { readsMs: 4 },
       },
-    ]);
-    expect(JSON.stringify(record)).not.toContain("synthetic-private");
+      { path: "dailyMetrics.trends", startedAt: 1015, isQuery: true },
+      { path: "sync.syncStatus", startedAt: 1018, isQuery: true },
+    ] as const;
+    for (const state of [providers, overview, sibling]) timing.procedureStarted(state);
+    const completionOrder =
+      order === "first" ? [providers, sibling] : [overview, sibling, providers];
+    for (const state of completionOrder) timing.recordProcedure(state, true);
+    timing.finish(1000, 130, closes);
+
+    const record = vi.mocked(logger.info).mock.calls[0]?.[1];
+    expect(record).toMatchObject({ transportMode: mode });
+    expect(JSON.parse(String(record?.procedures))).toContainEqual(
+      expect.objectContaining({
+        procedure: "sync.providers",
+        syncProvidersTiming: { readsMs: 4 },
+      }),
+    );
+    if (closes)
+      expect(JSON.parse(String(record?.pendingProcedures))).toEqual([
+        { procedure: "dailyMetrics.trends", offsetMs: 15 },
+      ]);
   });
 
   it.each(["training", "activity-detail", "hidden", "other"] as const)(

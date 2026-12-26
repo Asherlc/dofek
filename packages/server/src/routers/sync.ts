@@ -30,6 +30,11 @@ import { z } from "zod";
 import { operationStatusOutputSchema, readOperationProgress } from "../lib/operation-progress.ts";
 import { hasCurrentProviderAuthFailure } from "../lib/provider-auth-state.ts";
 import { logger } from "../logger.ts";
+import {
+  type SyncProvidersReadTimingKey,
+  type SyncProvidersTiming,
+  snapshotSyncProvidersTiming,
+} from "../overview-provider-timing.ts";
 import { SyncRepository } from "../repositories/sync-repository.ts";
 import { evaluateProviderSyncFreshness } from "../services/provider-sync-freshness.ts";
 import {
@@ -40,11 +45,7 @@ import {
   publicProcedure,
   router,
 } from "../trpc.ts";
-import {
-  activeProcedure,
-  type SyncProvidersReadTimingKey,
-  type SyncProvidersTiming,
-} from "../trpc-timing.ts";
+import { activeProcedure } from "../trpc-timing.ts";
 import {
   CUSTOM_AUTH_PROVIDERS,
   ensureProvidersRegistered,
@@ -454,7 +455,7 @@ const syncRouterProcedures = {
         const elapsedMs = performance.now() - handlerStart;
         const procedure = activeProcedure.getStore();
         if (procedure?.path === "sync.providers") {
-          procedure.syncProvidersTiming = { ...timing };
+          procedure.syncProvidersTiming = snapshotSyncProvidersTiming(timing);
         }
         if (elapsedMs > 500) {
           logger.info("sync.providers.timing", { totalMs: Math.round(elapsedMs), ...timing });

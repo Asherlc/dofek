@@ -1,9 +1,17 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ServerResponse } from "node:http";
-import type { TRPCRequestInfo } from "@trpc/server/http";
 import { z } from "zod";
 import type { OperationStatus } from "./lib/operation-progress.ts";
 import { logger } from "./logger.ts";
+import {
+  mixedOverviewProviderTransportMode,
+  type OverviewProviderRequestInfo,
+  type OverviewProviderTransportMode,
+  projectOverviewProviderTransportMode,
+  projectSyncProvidersCacheTiming,
+  type SyncProvidersCacheTiming,
+  type SyncProvidersTiming,
+} from "./overview-provider-timing.ts";
 
 interface ClickHouseReadTiming {
   offsetMs: number;
@@ -17,28 +25,6 @@ export interface SyncStatusTiming {
   invalidateMs?: number;
   status?: OperationStatus["status"];
 }
-
-interface ProviderCacheTiming {
-  hit: boolean;
-  lookupMs: number;
-}
-
-export type SyncProvidersReadTimingKey =
-  | "connectedProviderIdsMs"
-  | "lastSyncTimesMs"
-  | "latestErrorsMs"
-  | "lastSuccessfulSyncTimesMs"
-  | "recentLogsByProviderMs"
-  | "lastProcessedUpdateTimesMs"
-  | "recentPushUpdatesByProviderMs";
-
-export type SyncProvidersTiming = {
-  registrationMs?: number;
-  readsMs?: number;
-  cooldownMs?: number;
-  lastCompletedRead?: SyncProvidersReadTimingKey;
-  failedRead?: SyncProvidersReadTimingKey;
-} & Partial<Record<SyncProvidersReadTimingKey, number>>;
 
 interface ActiveSyncsTiming {
   queueMs?: number;
@@ -101,7 +87,7 @@ export interface ProcedureTiming {
   clickhouseReads?: ClickHouseReadTiming[];
   calendarReadMs?: number;
   syncStatus?: SyncStatusTiming;
-  providerCache?: ProviderCacheTiming;
+  providerCache?: SyncProvidersCacheTiming;
   syncProvidersTiming?: SyncProvidersTiming;
   activeSyncs?: ActiveSyncsTiming;
   foodByDate?: { settingsMs?: number; entriesMs?: number; nutritionMs?: number };
@@ -168,18 +154,11 @@ export class TrpcTiming {
   #pendingReadCount = 0;
   #emitted = false;
   readonly #trainingScreen: z.infer<typeof trainingScreenSchema>;
-  readonly #transportMode: "buffered" | "streamed" | undefined;
+  readonly #transportMode: OverviewProviderTransportMode | undefined;
 
-  constructor(
-    trainingScreen?: string,
-    requestInfo?: Pick<TRPCRequestInfo, "isBatchCall" | "accept">,
-  ) {
+  constructor(trainingScreen?: string, requestInfo?: OverviewProviderRequestInfo) {
     this.#trainingScreen = trainingScreenSchema.safeParse(trainingScreen).data;
-    this.#transportMode = requestInfo?.isBatchCall
-      ? requestInfo.accept === "application/jsonl"
-        ? "streamed"
-        : "buffered"
-      : undefined;
+    this.#transportMode = projectOverviewProviderTransportMode(requestInfo);
   }
 
   finishContext(): void {
@@ -259,25 +238,11 @@ export class TrpcTiming {
         syncStatus: state.syncStatus,
         providerCache:
           state.path === "sync.providers" && state.providerCache
-            ? { hit: state.providerCache.hit, lookupMs: state.providerCache.lookupMs }
+            ? projectSyncProvidersCacheTiming(state.providerCache)
             : undefined,
         syncProvidersTiming:
           state.path === "sync.providers" && state.syncProvidersTiming
-            ? {
-                registrationMs: state.syncProvidersTiming.registrationMs,
-                readsMs: state.syncProvidersTiming.readsMs,
-                cooldownMs: state.syncProvidersTiming.cooldownMs,
-                lastCompletedRead: state.syncProvidersTiming.lastCompletedRead,
-                failedRead: state.syncProvidersTiming.failedRead,
-                connectedProviderIdsMs: state.syncProvidersTiming.connectedProviderIdsMs,
-                lastSyncTimesMs: state.syncProvidersTiming.lastSyncTimesMs,
-                latestErrorsMs: state.syncProvidersTiming.latestErrorsMs,
-                lastSuccessfulSyncTimesMs: state.syncProvidersTiming.lastSuccessfulSyncTimesMs,
-                recentLogsByProviderMs: state.syncProvidersTiming.recentLogsByProviderMs,
-                lastProcessedUpdateTimesMs: state.syncProvidersTiming.lastProcessedUpdateTimesMs,
-                recentPushUpdatesByProviderMs:
-                  state.syncProvidersTiming.recentPushUpdatesByProviderMs,
-              }
+            ? state.syncProvidersTiming
             : undefined,
         activeSyncs:
           state.path === "sync.activeSyncs" && state.activeSyncs
@@ -339,16 +304,11 @@ export class TrpcTiming {
     }
     this.#emitted = true;
     const finishAt = startedAt + totalMs;
-    const procedurePaths = new Set([
+    const procedurePaths = [
       ...this.#procedures.map(({ state }) => state.path),
       ...[...this.#pendingProcedures].map((state) => state.path),
-    ]);
-    const hasOverview =
-      procedurePaths.has("dailyMetrics.trends") || procedurePaths.has("dailyMetrics.hrvBaseline");
-    const transportMode =
-      this.#transportMode && procedurePaths.has("sync.providers") && hasOverview
-        ? this.#transportMode
-        : undefined;
+    ];
+    const transportMode = mixedOverviewProviderTransportMode(this.#transportMode, procedurePaths);
     const lastCompletionAt = this.#lastCompletionAt ?? this.contextStartedAt + this.contextMs;
     const omittedReadCount = this.#omittedReadCount();
     logger.info("trpc.slow_request", {
