@@ -445,20 +445,31 @@ omits its own count.
 - `failed` carries the provider error. Successful results from other providers
   remain available. Invalid area names or nearby inputs reject before dispatch.
 
-Kaya uses the public GraphQL `webSearchForLocation`, `webClimbsForLocation`, and
-`webLocationsForLocation` operations in the [observed web client bundle](https://kaya-app.kayaclimb.com/static/js/main.43b335fd.chunk.js).
+Kaya uses the public GraphQL `webSearchForLocation`, `webSearchForGym`,
+`webClimbsForLocation`, and `webLocationsForLocation` operations in the
+[observed web client bundle](https://kaya-app.kayaclimb.com/static/js/main.43b335fd.chunk.js).
+Area discovery combines `webSearchForLocation` with `webSearchForGym` in one
+request against the live GraphQL endpoint `https://kaya-beta.kayaclimb.com/graphql`,
+echoing gym areas with a `gym:<id>` external ID, the
+[Kaya gym profile URL](https://kaya-app.kayaclimb.com/gym/touchstonepacificpipe),
+and country, region, and city ancestry when present.
 Area routes are filtered to the deepest matching outdoor location,
 deduplicated by climb ID, and paginated in batches of 25. It echoes the
 requested area with null name/coordinates when no returned climb confirms it.
+Gym routes read `webClimbsForGym(gym_id)` at the live GraphQL endpoint
+`https://kaya-beta.kayaclimb.com/graphql` in batches of 25 with offsets capped
+at 150. A full page at offset 150 marks the list as truncated. Unnamed gym
+climbs use color, grade and #climbId.
 When children are requested, climb and child pages share an offset and are
 fetched together while both lists continue to progress. Each list stops
 independently on a short page or when a page adds no new raw IDs. Later-page
 unavailability or cancellation returns collected data as `truncated`, as do
 repeated rows. First-page
 errors, authentication failures, malformed responses, and other errors still
-throw. Apart from one immediate retry for an `INTERNAL_SERVER_ERROR` response,
-there are no retries or fixed page limits, and fully paged results are
-`unverified` because public totals are unavailable. Area search returns at most 25 results.
+throw. Kaya retries an INTERNAL_SERVER_ERROR once.
+Only outdoor locations have child pages and no fixed climb page limit.
+Fully paged climb results are unverified because public totals are unavailable.
+Area search returns up to 25 outdoor locations and 25 gyms independently.
 Destination, area, and subarea type IDs `2`, `3`, and `4` are included while
 other types are excluded. The public climb shape omits wallarea data and nearby
 discovery is unsupported. Area results include the reported parent chain,
