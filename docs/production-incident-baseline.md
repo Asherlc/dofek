@@ -45427,6 +45427,12 @@ on recurrence. The cause and frequency remain open.
 - **Release follow-up.** Pending release. Compare sanitized Overview findings
   wait and health-status phase timing after release.
 
+## 2026-12-26 (UTC) — Overview findings recovery trend timing split
+
+- **Evidence and impact.** A visible iPhone Overview wait lasted about 0.1–1 second. Axiom `dofek-logs` `insights.findings.timing` events at 2026-12-24 22:23:46.910 UTC and 2026-12-26 05:53:11.239 UTC recorded `healthStatusTrendsMs` of 299 ms against 56 ms shared input (365 ms request, 319 ms procedure) and 251 ms against 71 ms shared input (318 ms request), respectively. Seven requests outside the saturation window had 101–372 ms findings and 74–342 ms trends. Sanitized request evidence is in [PR #3906](https://github.com/Asherlc/dofek/pull/3906). The cause within the backend remains unresolved. Traces do not identify the trends query. These overlapping timings do not establish user impact beyond the visible wait.
+- **Change and validation.** `getTrends` reports rounded source and query durations through an optional callback. Query timing starts after both parallel inputs are ready and includes query setup and result validation. Existing callers, results, SQL, errors, and timing fields remain unchanged. Findings timing adds only `healthStatusTrendsSourceMs` and `healthStatusTrendsQueryMs`. Fake-clock coverage exercises both input completion orders and a distinct query delay in the [repository tests](../packages/server/src/repositories/daily-metrics-repository.test.ts) and the [service tests](../packages/server/src/services/insights-findings.test.ts).
+- **Follow-up and limitation.** On the next occurrence, compare the larger overlapping input/source duration with `healthStatusTrendsQueryMs`, which includes setup, pool wait, and validation. The new timings separate these stages. They do not establish a speed improvement.
+
 ## 2026-12-22 (UTC) — Overview findings health-status reads serialized
 
 - **Evidence and impact.** At Dec 21 20:56 UTC, Axiom recorded `insights.findings` health-status totals of 1,321/2,802 ms. Inputs took 42/83 ms, baseline took 228/1,363 ms, trends took 1,027/1,342 ms, and processing took 15/6 ms. Source inspection confirmed that baseline was awaited before trends started. A mobile Overview findings wait was interrupted after roughly 1–2 seconds. No direct client/server correlation or matching child spans were available. User impact beyond that wait is unknown.
