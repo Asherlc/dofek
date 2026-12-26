@@ -45512,3 +45512,22 @@ on recurrence. The cause and frequency remain open.
 - **KAYA evidence.** A public area-routes read returned HTTP 200 with `INTERNAL_SERVER_ERROR`, "Error. Try again later.", on `webClimbsForLocation` and `data: null`, which also dropped the child areas requested in the same operation. Calls seconds apart succeeded, and the responses carried no 429, `Retry-After`, or rate-limit header. KAYA's server-side cause is unresolved. Separately, hand-written probe requests received a Cloudflare block page (403); the adapter's own requests still returned HTTP 200.
 - **theCrag evidence.** `/api/lookup/node` returned 403 with a Cloudflare "Sorry, you have been blocked" page, and the [API article](https://www.thecrag.com/article/API) also returned 403 to the same client. This is a block on automated access, not a request-format error. We do not try to get past it.
 - **Fix and remaining risk.** The KAYA adapter sends a read that hits this server error once more, immediately, through the caller's fetch. If the retry also fails, the first error stands: it surfaces on a first page, and on a later page the collected results are returned as truncated. theCrag needs approved [application API access](https://www.thecrag.com/article/API); no code change.
+
+## 2026-12-24 19:20:15 UTC — Motion delivery deadlock (DOFEK-SERVER-A0)
+
+- **Impact and evidence:** One sync failed. Broader impact is unknown. Read-only
+  PostgreSQL logs and catalog mapping confirmed the sync needed
+  `fitness.activity` while fence refresh needed
+  `fitness.provider_data_generation`. The [release workflow](https://github.com/Asherlc/dofek/actions/runs/51642368649) ran migrations from 19:20:09 to 19:21:14 UTC. The affected release was `64fa786ef`.
+- **Cause and fix:** Fence refresh dropped and recreated named triggers on all
+  managed tables, creating unnecessary conflicting relation locks. Migration
+  0213 reconciles only missing, mismatched, or obsolete named fences while
+  preserving recursive ownership and erasure checks.
+- **Validation and follow-up:** All 22 migration tests passed, including
+  concurrent access and trigger repairs. All 18 delivery, deletion, and erasure
+  PostgreSQL tests passed. `pnpm migrate` succeeded locally. Genuine fence
+  repairs still take table locks. Monitor later releases.
+
+PostgreSQL documents trigger catalog fields in
+[`pg_trigger`](https://www.postgresql.org/docs/18/catalog-pg-trigger.html) and
+relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/explicit-locking.html).
