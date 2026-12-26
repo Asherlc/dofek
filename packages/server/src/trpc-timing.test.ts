@@ -681,6 +681,44 @@ describe("TrpcTiming", () => {
     ]);
   });
 
+  it("serializes only climbing volume timing on its matching procedure", () => {
+    const timing = new TrpcTiming();
+    const stages = { repositorySetupMs: 12, weeklyReadMs: 34, extra: "private" };
+    const climbing: ProcedureTiming = {
+      path: "climbing.volumeOverTime",
+      startedAt: 1000,
+      isQuery: true,
+      climbingVolumeOverTime: stages,
+    };
+    const other: ProcedureTiming = {
+      path: "climbing.volumeByGrade",
+      startedAt: 1001,
+      isQuery: true,
+      climbingVolumeOverTime: { repositorySetupMs: 56 },
+    };
+    const noWork: ProcedureTiming = {
+      path: "climbing.volumeOverTime",
+      startedAt: 1002,
+      isQuery: true,
+    };
+    timing.recordProcedure(climbing, true);
+    timing.recordProcedure(other, true);
+    timing.recordProcedure(noWork, true);
+    timing.finish(1000, 200);
+    const record = vi.mocked(logger.info).mock.calls[0]?.[1];
+    const procedures = JSON.parse(String(record?.procedures));
+    expect(procedures[0]).toMatchObject({
+      procedure: "climbing.volumeOverTime",
+      outcome: "ok",
+    });
+    expect(procedures[0].climbingVolumeOverTime).toEqual({
+      repositorySetupMs: 12,
+      weeklyReadMs: 34,
+    });
+    expect(procedures[1]).not.toHaveProperty("climbingVolumeOverTime");
+    expect(procedures[2]).not.toHaveProperty("climbingVolumeOverTime");
+  });
+
   it("omits unset syncStatus fields from the serialized summary", () => {
     let now = 3000;
     vi.spyOn(Date, "now").mockImplementation(() => now);

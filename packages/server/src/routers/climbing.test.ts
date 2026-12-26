@@ -12,6 +12,7 @@ import {
 import { HangboardingRepository } from "../repositories/hangboarding-repository.ts";
 import type { ClimbingStrengthsObservation } from "../services/climbing-strengths.ts";
 import { observation } from "../services/climbing-strengths-test-helpers.ts";
+import { activeProcedure, type ProcedureTiming } from "../trpc-timing.ts";
 import { createTestCallerFactory, makeMockSensorStore, makeTestCaller } from "./test-helpers.ts";
 
 const { signActivityImage, readActivityImage } = vi.hoisted(() => ({
@@ -461,6 +462,56 @@ describe("climbingRouter", () => {
     const weeks = [{ week: "2026-10-19", attempts: null, minutes: 90 }];
     const { caller } = makeCaller(weeks);
     expect(await caller.volumeOverTime({ days })).toEqual(weeks);
+  });
+  it("records awaited setup and weekly read timing on the climbing volume procedure", async () => {
+    let now = 100;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const weeks = [{ week: "2026-10-19", attempts: 2, minutes: 30 }];
+    const { caller, execute } = makeCaller();
+    execute
+      .mockImplementationOnce(async () => {
+        await Promise.resolve();
+        now += 10.4;
+        return [];
+      })
+      .mockImplementationOnce(async () => {
+        await Promise.resolve();
+        now += 14.8;
+        return weeks;
+      });
+    const state: ProcedureTiming = {
+      path: "climbing.volumeOverTime",
+      startedAt: 0,
+      isQuery: true,
+    };
+    const result = await activeProcedure.run(state, () => caller.volumeOverTime({ days: 30 }));
+    expect(result).toEqual(weeks);
+    expect(state.climbingVolumeOverTime).toEqual({ repositorySetupMs: 10, weeklyReadMs: 15 });
+  });
+  it.each([
+    { stage: "setup", failOn: 1, expected: { repositorySetupMs: 10 } },
+    { stage: "weekly read", failOn: 2, expected: { repositorySetupMs: 10, weeklyReadMs: 15 } },
+  ])("records only attempted stages when $stage rejects", async ({ failOn, expected }) => {
+    let now = 100;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const { caller, execute } = makeCaller();
+    execute.mockImplementation(async () => {
+      await Promise.resolve();
+      now += execute.mock.calls.length === 1 ? 10 : 15;
+      if (execute.mock.calls.length === failOn) throw new Error("Synthetic read failure");
+      return [];
+    });
+    const state: ProcedureTiming = {
+      path: "climbing.volumeOverTime",
+      startedAt: 0,
+      isQuery: true,
+    };
+    await expect(
+      activeProcedure.run(state, () => caller.volumeOverTime({ days: 30 })),
+    ).rejects.toMatchObject({
+      code: "INTERNAL_SERVER_ERROR",
+    });
+    expect(state.climbingVolumeOverTime).toEqual(expected);
   });
   it("accepts an all-time strengths range with an explicit end date", async () => {
     const lookup = vi
