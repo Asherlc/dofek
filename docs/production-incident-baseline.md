@@ -22,6 +22,29 @@
   establish a cause or speedup.
   See the [Axiom slow tRPC request guide](axiom-observability-runbook.md#slow-trpc-requests).
 
+## 2026-12-26 (UTC) — Overview insights reads contend in the ClickHouse queue
+
+- **Symptoms and evidence.** At Dec 25 03:22 UTC, a sanitized Axiom window
+  showed Overview findings waiting up to 2,227 ms in a 2,541 ms request. Four
+  insights ClickHouse reads were submitted in order while the shared queue had
+  two active slots. The first findings read waited 1,756 ms with two active
+  reads and two queued ahead. The first daily summary read waited 4 ms and held
+  a slot for 1,913 ms. The fourth body composition read waited 468 ms and held
+  a slot for 1,440 ms. A mobile Overview wait was interrupted after about
+  0.1–1 second. Queue contention is established. SQL execution cost is not.
+- **Change.** Each full insights computation now uses the existing concurrency
+  limiter to submit at most two of its four ClickHouse reads at once. The
+  Postgres reads and query behavior are unchanged. If a competing regular read
+  is already waiting in the shared FIFO queue, it can start on the first
+  released slot. This bounds outstanding compute reads but can extend their
+  completion when other work is queued.
+- **Synthetic validation and follow-up.** The deferred regression test failed
+  before this change with the competing read at delegate call index 4, the
+  fifth call. Acceptance requires index 2, the third call, while the first
+  compute read remains held. After release, compare sanitized Overview
+  section-wait and server timing aggregates in Axiom. Do not infer production
+  latency improvement from the synthetic ordering check.
+
 ## 2026-12-23 (UTC) — Overview strength findings ranked unrelated groups
 
 - **Evidence and impact.** On Dec 22 UTC, four `insights.findings` calls took
@@ -296,6 +319,13 @@
 - **Diagnosis and change.** Both reads used the same duration-only projection and did not scan sleep stages. Analysis dominated ClickHouse execution. The duration path also materialized `active_sleep` and joined the same sessions again to apply device priorities. It now joins matching device priorities directly in `ranked`, keeps only the longest pattern with `QUALIFY`, and leaves shared `ranked` and island materialization intact.
 - **Matched local validation.** On unchanged SQL, 12 synthetic reads had median query time 61 ms and analysis 43.030 ms. After the change, 12 reads had medians of 46 ms and 28.464 ms. Temporary-table counts were 3 before and 2 after. The focused real-engine suite passed 12 tests, including overlapping patterns and both providers in provenance. These local results do not establish production improvement.
 - **Follow-up.** Most residual delay in the production samples occurred before ClickHouse query start; its cause remains unknown. After release, compare matching production query analysis with Axiom trends and mobile display-wait measurements. Do not assume the query change removes the full delay.
+
+## 2026-12-26 (UTC) — Overview trends source waited for other inputs
+
+- **Evidence and impact.** Seven reviewed `dailyMetrics.trends` slow-request matches showed the daily metrics source started after the other route inputs. On Dec 25, one request had about 593 ms between the first reads finishing and the trends source starting. This motivated timing the processing-status read. In one request at 05:53:11.598 UTC, the trends procedure duration was 608 ms. Approximate timestamp and query-shape matching found a 438 ms admitted duration-only read, about 95 ms before ClickHouse started, 344 ms in the engine including 225 ms of analysis, and a later 24 ms read. These are approximate correlations and do not establish a complete additive breakdown or the cause of the remaining interval. Exact client impact is unverified.
+- **Fix.** Start the trends repository read as the last input in the existing `Promise.all`, sharing the already-started resting-heart-rate promise. Add route-only numeric timings for initial dispatch offset and resting-heart-rate, baseline, processing-status, optional sleep-duration, and trends elapsed time. The slow-request serializer includes only those named fields for `dailyMetrics.trends`.
+- **Validation and SQL assessment.** The focused unit command passed 62 tests. A disposable local ClickHouse comparison ran ten alternating queries. Reference and candidate rows matched, while the candidate was slower in median wall time and `QueryAnalysisMicroseconds`. No SQL change was made. Production timing after the code change is not yet verified.
+- **Follow-up.** On the next slow Overview report, inspect the route-local phase timings in `trpc.slow_request` and compare `trendsMs` with the existing ClickHouse read timing and query-log analysis. Preserve the distinction between application elapsed time and ClickHouse analysis. Do not attribute the residual gap without matching evidence. See [daily metrics trends](../packages/server/src/routers/daily-metrics.ts) and [tRPC slow-request timing](../packages/server/src/trpc-timing.ts).
 
 ## 2026-12-24 (UTC) — Sleep chart analysis repeated device-priority work
 
@@ -45216,6 +45246,27 @@ for details on reading a single snapshot.
 - **Evidence and impact.** At 07:50:20 UTC, one successful password login took 105 ms. No phase timings were retained. No wider impact was established, and the latency cause remains unresolved.
 - **Change and protections.** Successful interactive password login now records `accountLookupMs`, `passwordVerificationMs`, and `sessionCreationMs` on `auth.password_login`. `sessionCreationMs` includes the account-erasure write fence. Password verification, fencing, session handling, errors, and responses remain unchanged. Logs exclude identifiers and private fields.
 - **Follow-up.** After deployment, compare `attributes.custom.accountLookupMs`, `attributes.custom.passwordVerificationMs`, and `attributes.custom.sessionCreationMs` on `auth.password_login` events. Track session validation checks separately under [PR #3788](https://github.com/Asherlc/dofek/pull/3788).
+
+## 2026-12-26 (UTC) — Password login wait timing remains unresolved
+
+- **Evidence and impact.** At 05:53:10.704 UTC, Axiom recorded a successful
+  password login lasting 123 ms, with about 30.65 ms unexplained by the
+  existing measured phases. Deployment of revision `a10f17afe` is inferred
+  from the receipt in [run 51901214406](https://github.com/Asherlc/dofek/actions/runs/51901214406).
+  [PR #3823](https://github.com/Asherlc/dofek/pull/3823) introduced the original
+  account lookup, password verification, and session creation timers.
+  The cause and user impact beyond this observed wait remain unresolved.
+- **Read the next record.** In Axiom, find the next `auth.password_login` and
+  read the eight numeric fields `accountLookupMs`, `passwordVerificationMs`,
+  `sessionCreationMs`, `beforeBodyMs`, `bodyParsingMs`, `handlerMs`,
+  `responseMs`, and `totalMs`. The original three values here were 22.6, 42.1,
+  and 27.6 ms. `beforeBodyMs` includes routing and rate limiting. `responseMs`
+  includes cookie and redirect work through server finish.
+- **Interpret the phases.** `beforeBodyMs + bodyParsingMs + handlerMs +
+  responseMs = totalMs`. Subtract `accountLookupMs`, `passwordVerificationMs`,
+  and `sessionCreationMs` from `handlerMs` to isolate handler overhead. Compare
+  that residual and the four monotonic-clock phases with the 123 ms event to see
+  whether the unexplained time persists.
 
 ## 2026-12-16 — Mobile session validation delay
 
