@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const nativeModule = vi.hoisted(() => ({
   recordRoute: vi.fn(),
   recordPhase: vi.fn(),
+  recordPostPhaseAnimationFrame: vi.fn(),
 }));
 
 const expoState = vi.hoisted(() => ({ throwOnRequire: false, requireCalls: 0 }));
@@ -136,6 +137,75 @@ describe("recordHangTelemetryPhase", () => {
       ["authentication", false],
       ["foreground-focus", true],
     ]);
+  });
+
+  it.each(["splash-hide", "foreground-focus"] as const)(
+    "records a post-end animation frame for %s through the public phase API",
+    (phase) => {
+      const callbacks: FrameRequestCallback[] = [];
+      vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+        callbacks.push(callback);
+        return callbacks.length;
+      });
+      nativeModule.recordPhase.mockReturnValueOnce(9);
+
+      recordHangTelemetryPhase(phase, "end");
+      expect(nativeModule.recordPostPhaseAnimationFrame).not.toHaveBeenCalled();
+      callbacks[0]?.(123);
+
+      expect(nativeModule.recordPostPhaseAnimationFrame).toHaveBeenCalledWith(phase, 9);
+      vi.unstubAllGlobals();
+    },
+  );
+
+  it("does not schedule a frame for a non-target phase", () => {
+    const requestFrame = vi.fn();
+    vi.stubGlobal("requestAnimationFrame", requestFrame);
+    nativeModule.recordPhase.mockReturnValueOnce(9);
+
+    recordHangTelemetryPhase("authentication", "end");
+
+    expect(requestFrame).not.toHaveBeenCalled();
+    expect(nativeModule.recordPostPhaseAnimationFrame).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+
+  it("sanitizes animation-frame scheduling errors", () => {
+    vi.stubGlobal("requestAnimationFrame", () => {
+      throw new Error("SENTINEL private scheduler details");
+    });
+    nativeModule.recordPhase.mockReturnValueOnce(10);
+
+    recordHangTelemetryPhase("splash-hide", "end");
+
+    expect(captureException).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "App hang telemetry frame scheduling failed" }),
+      { source: "app-hang-telemetry-frame" },
+    );
+    expect(JSON.stringify(vi.mocked(captureException).mock.calls)).not.toContain("SENTINEL");
+    vi.unstubAllGlobals();
+  });
+
+  it("sanitizes asynchronous animation-frame native errors", () => {
+    const callbacks: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      callbacks.push(callback);
+      return callbacks.length;
+    });
+    nativeModule.recordPhase.mockReturnValueOnce(11);
+    nativeModule.recordPostPhaseAnimationFrame.mockImplementationOnce(() => {
+      throw new Error("SENTINEL private callback details");
+    });
+
+    recordHangTelemetryPhase("foreground-focus", "end");
+    callbacks[0]?.(456);
+
+    expect(captureException).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "App hang telemetry frame recording failed" }),
+      { source: "app-hang-telemetry-frame" },
+    );
+    expect(JSON.stringify(vi.mocked(captureException).mock.calls)).not.toContain("SENTINEL");
+    vi.unstubAllGlobals();
   });
 
   it("drops arbitrary runtime phase values without reflecting them anywhere", () => {
