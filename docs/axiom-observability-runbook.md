@@ -727,15 +727,18 @@ validated deployment workflow. Swarm config objects are immutable:
 
 ## Slow Overview nutrition reads
 
-For successful `insights.nutrition_read` events, compare `durationMs` with
-`databaseDurationMs`. Reads at or above 750 ms include one bounded
-`postgresWaitCategory`: `lock`, `io`, `lwlock`, `other_wait`,
-`no_reported_wait`, `unmatched`, or `unavailable`. The snapshot uses
-`pg_stat_activity` and matches the read by backend PID and transaction start;
-those identifiers are not emitted. A `no_reported_wait` result does not prove
-the backend was using CPU, and a snapshot can miss a transient wait or be
-unavailable. The PostgreSQL view reports current activity and wait events, not
-a historical wait profile ([official documentation](https://www.postgresql.org/docs/current/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY-VIEW)).
+After a read remains pending for 750 ms, the repository attempts one
+nonblocking snapshot only when the pool has an idle connection and no queued
+requests ([pool counters](https://node-postgres.com/apis/pool)). The bounded
+`postgresWaitCategory` is emitted only on success when the unrounded
+`databaseDurationMs` is at least 750 ms; values are `lock`, `io`, `lwlock`,
+`other_wait`, `no_reported_wait`, `unmatched`, and `unavailable`. `unavailable`
+includes skipped attempts, a still-pending probe, and probe failure. The
+snapshot matches the read by backend PID and transaction start; those
+identifiers are not emitted. A `no_reported_wait` result does not prove CPU
+execution, and a snapshot can miss a transient wait. `pg_stat_activity` is a
+point-in-time view, not a historical wait profile
+([official documentation](https://www.postgresql.org/docs/current/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY-VIEW)).
 
 After release, inspect several slow events and compare the category with the
 query duration and request completion. Treat categories as a point-in-time

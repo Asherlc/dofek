@@ -297,13 +297,22 @@ describe("InsightsRepository nutrition read", () => {
           (row): row is { database_elapsed_ms: number } => "database_elapsed_ms" in row,
         );
         expect(timingRows.length).toBeGreaterThan(0);
+        const rawDatabaseDurationMs = Math.max(
+          0,
+          ...timingRows.map(({ database_elapsed_ms }) => database_elapsed_ms),
+        );
         expect(info).toHaveBeenCalledWith("insights.nutrition_read", {
           event: "insights.nutrition_read",
           outcome: "success",
           durationMs: expect.any(Number),
-          databaseDurationMs: Math.round(
-            Math.max(0, ...timingRows.map(({ database_elapsed_ms }) => database_elapsed_ms)),
-          ),
+          databaseDurationMs: Math.round(rawDatabaseDurationMs),
+          ...(rawDatabaseDurationMs >= 750
+            ? {
+                postgresWaitCategory: expect.stringMatching(
+                  /^(lock|io|lwlock|other_wait|no_reported_wait|unmatched|unavailable)$/,
+                ),
+              }
+            : {}),
         });
       } finally {
         execute.mockRestore();

@@ -53,6 +53,10 @@ type NutritionWaitCategory =
   | "unavailable";
 const nutritionWaitThresholdMs = 750;
 
+type InsightsDatabase = Pick<Database, "execute"> & {
+  $client?: Pick<Database["$client"], "idleCount" | "waitingCount">;
+};
+
 function nutritionWaitKind(waitEventType: string | null): NutritionWaitCategory {
   switch (waitEventType) {
     case null:
@@ -69,13 +73,13 @@ function nutritionWaitKind(waitEventType: string | null): NutritionWaitCategory 
 }
 
 export class InsightsRepository {
-  readonly #db: Pick<Database, "execute">;
+  readonly #db: InsightsDatabase;
   readonly #userId: string;
   readonly #timezone: string;
   readonly #sensorStore: Pick<ActivitySensorStore, "query">;
 
   constructor(
-    db: Pick<Database, "execute">,
+    db: InsightsDatabase,
     userId: string,
     timezone: string,
     sensorStore: Pick<ActivitySensorStore, "query">,
@@ -204,7 +208,10 @@ export class InsightsRepository {
       }
     };
     const waitTimer = setTimeout(() => {
-      void snapshotWait();
+      const pool = this.#db.$client;
+      if (pool !== undefined && pool.idleCount > 0 && pool.waitingCount === 0) {
+        void snapshotWait();
+      }
     }, nutritionWaitThresholdMs);
     try {
       const rows = await executeWithSchema(

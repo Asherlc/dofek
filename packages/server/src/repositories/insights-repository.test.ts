@@ -22,7 +22,7 @@ vi.mock("../logger.ts", () => ({ logger: { info: vi.fn() } }));
 
 function makeDb(nutrition: unknown[] = []) {
   const execute = vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce(nutrition);
-  return { execute };
+  return { execute, $client: { idleCount: 1, waitingCount: 0 } };
 }
 
 const emptyNutritionAnchor = {
@@ -40,13 +40,24 @@ const emptyNutritionAnchor = {
 
 const slowNutritionAnchor = { ...emptyNutritionAnchor, database_elapsed_ms: 800 };
 
-function makeDelayedReadDb(probe: unknown[] | Promise<unknown[]> | (() => Promise<unknown[]>)) {
+function makeDelayedReadDb(
+  probe: unknown[] | Promise<unknown[]> | (() => Promise<unknown[]>),
+  pool = { idleCount: 1, waitingCount: 0 },
+  elapsedMs = 800,
+) {
   return {
+    $client: pool,
     execute: vi
       .fn()
       .mockResolvedValueOnce([])
       .mockImplementationOnce(
-        () => new Promise((resolve) => setTimeout(() => resolve([slowNutritionAnchor]), 800)),
+        () =>
+          new Promise((resolve) =>
+            setTimeout(
+              () => resolve([{ ...slowNutritionAnchor, database_elapsed_ms: elapsedMs }]),
+              800,
+            ),
+          ),
       )
       .mockImplementationOnce(() =>
         typeof probe === "function" ? probe() : Promise.resolve(probe),
@@ -328,6 +339,67 @@ describe("InsightsRepository", () => {
       }
     });
 
+    it.each([
+      { pool: { idleCount: 0, waitingCount: 0 } },
+      { pool: { idleCount: 1, waitingCount: 1 } },
+    ])("skips the wait probe when the pool has no spare connection: $pool", async ({ pool }) => {
+      vi.useFakeTimers();
+      try {
+        const db = makeDelayedReadDb([], pool);
+        const pending = new InsightsRepository(
+          db,
+          "user-1",
+          "UTC",
+          makeSensorStore(),
+        ).computeInsights(30, "2024-06-01");
+        await vi.advanceTimersByTimeAsync(850);
+        await pending;
+        expect(db.execute).toHaveBeenCalledTimes(2);
+        expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
+          [
+            "insights.nutrition_read",
+            {
+              event: "insights.nutrition_read",
+              outcome: "success",
+              durationMs: 800,
+              databaseDurationMs: 800,
+              postgresWaitCategory: "unavailable",
+            },
+          ],
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("does not classify a raw database duration below threshold when rounded to threshold", async () => {
+      vi.useFakeTimers();
+      try {
+        const db = makeDelayedReadDb([], undefined, 749.9);
+        const pending = new InsightsRepository(
+          db,
+          "user-1",
+          "UTC",
+          makeSensorStore(),
+        ).computeInsights(30, "2024-06-01");
+        await vi.advanceTimersByTimeAsync(850);
+        await pending;
+        expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
+          [
+            "insights.nutrition_read",
+            {
+              event: "insights.nutrition_read",
+              outcome: "success",
+              durationMs: 800,
+              databaseDurationMs: 750,
+            },
+          ],
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("does not run the wait probe for a fast read after the threshold passes", async () => {
       vi.useFakeTimers();
       try {
@@ -433,6 +505,7 @@ describe("InsightsRepository", () => {
       try {
         const failure = new Error("nutrition read failed");
         const db = {
+          $client: { idleCount: 1, waitingCount: 0 },
           execute: vi.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(failure),
         };
         const repo = new InsightsRepository(db, "user-1", "UTC", makeSensorStore());
@@ -458,6 +531,7 @@ describe("InsightsRepository", () => {
         const failure = new Error("nutrition read failed");
         getPostgresBackendPid.mockReturnValue(481);
         const db = {
+          $client: { idleCount: 1, waitingCount: 0 },
           execute: vi.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(failure),
         };
         const repo = new InsightsRepository(db, "user-1", "UTC", makeSensorStore());

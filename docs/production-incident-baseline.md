@@ -45249,10 +45249,13 @@ for details on reading a single snapshot.
   mobile Overview wait was interrupted after roughly 0.1–1 second. This does
   not establish that the interrupted wait corresponds to either event or
   identify a PostgreSQL wait cause.
-- **Change.** Successful nutrition reads at or above 750 ms take one
-  nonblocking snapshot of active same-database, same-role PostgreSQL sessions
-  matching the fixed nutrition query marker. The event records only a bounded
-  wait category; backend PID and transaction-start identifiers are excluded.
+- **Change.** A still-pending read triggers one snapshot attempt after 750 ms,
+  only when the pool has an idle connection and no queued requests
+  ([pool counters](https://node-postgres.com/apis/pool)). A category is emitted
+  only for successful reads with unrounded PostgreSQL elapsed time of at least
+  750 ms. `unavailable` includes skipped attempts, a pending probe, or probe
+  failure. Other categories match the fixed nutrition query using backend PID
+  and transaction start; identifiers are excluded from telemetry.
 - **Limitations.** `pg_stat_activity` is a point-in-time view and can miss
   transient waits. `no_reported_wait` does not establish CPU-bound execution;
   `unmatched` and `unavailable` leave the cause unresolved. See the
