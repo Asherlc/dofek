@@ -4,6 +4,7 @@ import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { KayaCatalogueAdapter } from "./kaya.ts";
+import { gymAreaId, gymClimbName } from "./kaya-gyms.ts";
 
 const endpoint = "https://kaya-beta.kayaclimb.com/graphql";
 const server = setupServer();
@@ -52,6 +53,20 @@ function captureRequest(
     return HttpResponse.json(handler(body));
   });
 }
+
+it("rejects invalid gymAreaId formats", () => {
+  expect(gymAreaId("other:gym:413")).toBeUndefined();
+  expect(gymAreaId("gym:413abc")).toBeUndefined();
+});
+
+it("formats gymClimbName correctly", () => {
+  expect(gymClimbName({ id: "9001", grade: null, color: null })).toBe("#9001");
+  expect(gymClimbName({ id: "9001", grade: { name: "v4" }, color: null })).toBe("v4 #9001");
+  expect(gymClimbName({ id: "9001", grade: { name: "   " }, color: { name: "Black" } })).toBe(
+    "Black #9001",
+  );
+  expect(gymClimbName({ id: "9001", grade: null, color: { name: "   " } })).toBe("#9001");
+});
 
 describe("Kaya gym search", () => {
   it("combines the location search with the gym search and keeps only matching gyms", async () => {
