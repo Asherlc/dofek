@@ -317,7 +317,7 @@ export function nameRank(match: NameMatch | null) {
 }
 
 export function isPlaceholder(name: string | null) {
-  return /^(?:unknown|unn?amed|project|route|boulder|problem)(?: \d+)?$|^(?:v\d+|5 \d+[a-d]?)(?: plus| minus)?$/u.test(
+  return /^(?:unknown|un?named|project|route|boulder|problem)(?: \d+)?$|^(?:v\d+|5 \d+[a-d]?)(?: plus| minus)?$/u.test(
     normalizeCatalogueName(name ?? ""),
   );
 }
@@ -413,6 +413,24 @@ function referenceEvidence(seed: CatalogueSeed, candidate: CatalogueCandidate) {
   return { linked, conflicts: [...conflicts] };
 }
 
+export const candidateKey = (row: Pick<CatalogueCandidate, "providerId" | "externalId">) =>
+  `${row.providerId}:${row.externalId}`;
+
+// Tags and grade updates are descriptive, not competing identity observations.
+export const catalogueIdentityFacts = (row: CatalogueCandidate) =>
+  JSON.stringify([
+    normalizeCatalogueName(row.name ?? ""),
+    row.kind,
+    row.setting,
+    row.locations.map(({ scope, externalId, name, coordinates }) => [
+      scope,
+      externalId,
+      name,
+      coordinates,
+    ]),
+    row.references?.map(candidateKey).sort() ?? [],
+  ]);
+
 /** Compare current discovery and original logged geography independently; never rewrite source facts. */
 export function matchCatalogueCandidates(
   seed: CatalogueSeed,
@@ -434,35 +452,19 @@ export function matchCatalogueCandidates(
     }
   }
   // Choose one display row per identity, keeping contradictory observations as a veto.
-  const key = (row: Pick<CatalogueCandidate, "providerId" | "externalId">) =>
-    `${row.providerId}:${row.externalId}`;
   const grouped = new Map<string, CatalogueCandidate[]>();
   for (const row of found.candidates) {
-    const id = key(row);
+    const id = candidateKey(row);
     const group = grouped.get(id);
     if (group) group.push(row);
     else grouped.set(id, [row]);
   }
-  // Tags and grade updates are descriptive, not competing identity observations.
-  const identity = (row: CatalogueCandidate) =>
-    JSON.stringify([
-      normalizeCatalogueName(row.name ?? ""),
-      row.kind,
-      row.setting,
-      row.locations.map(({ scope, externalId, name, coordinates }) => [
-        scope,
-        externalId,
-        name,
-        coordinates,
-      ]),
-      row.references?.map(key).sort() ?? [],
-    ]);
   const duplicates = new Set<string>();
   const identities = new Map<string, string>();
   const claims = new Map<string, Set<string>>();
   for (const row of new Set([...found.candidates, ...(found.evidence ?? [])])) {
-    const id = key(row);
-    const facts = identity(row);
+    const id = candidateKey(row);
+    const facts = catalogueIdentityFacts(row);
     if (identities.has(id) && identities.get(id) !== facts) duplicates.add(id);
     identities.set(id, facts);
     if (referenceEvidence(seed, row).linked) {
@@ -475,9 +477,9 @@ export function matchCatalogueCandidates(
     const disputed = duplicates.has(id);
     const displayed = disputed
       ? rows.sort(
-          (a, b) =>
-            nameRank(nameEvidence(seed, a)) - nameRank(nameEvidence(seed, b)) ||
-            identity(a).localeCompare(identity(b)),
+          (left, right) =>
+            nameRank(nameEvidence(seed, left)) - nameRank(nameEvidence(seed, right)) ||
+            catalogueIdentityFacts(left).localeCompare(catalogueIdentityFacts(right)),
         )[0]
       : rows.at(-1);
     if (!displayed) return [];
@@ -497,7 +499,7 @@ export function matchCatalogueCandidates(
       const supportingLocations =
         currentPlace === "compatible" ? seed.locations : recordedLocations;
       const conflicts = [...references.conflicts, ...sourceConflicts];
-      if (duplicates.has(key(candidate)))
+      if (duplicates.has(candidateKey(candidate)))
         conflicts.push("Conflicting duplicate observations for this provider ID.");
       if (reference && (claims.get(candidate.providerId)?.size ?? 0) > 1)
         conflicts.push("Conflicting candidates claim the same provider reference.");

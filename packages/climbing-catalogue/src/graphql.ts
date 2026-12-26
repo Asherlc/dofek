@@ -155,9 +155,7 @@ export function createCatalogueRoot(sources: readonly ClimbingCatalogueAdapter[]
     const readPosts = (first: number) =>
       getPosts && posts(key + first, () => getPosts(target, first));
     const readRoutes = async () => {
-      const result = await routes(key, () =>
-        search.getAreaRoutes(adapterId ?? providerId, target.id),
-      );
+      const result = await routes(key, () => search.getAreaRoutes(lookupId, target.id));
       if (result.status === "failed")
         throw new GraphQLError("Area route lookup failed.", {
           cause: result.error,

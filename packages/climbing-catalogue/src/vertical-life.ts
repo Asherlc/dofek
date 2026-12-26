@@ -255,7 +255,10 @@ export class VerticalLifeCatalogueAdapter implements ClimbingCatalogueAdapter {
     return publicJson(this.#fetch, path, "catalogue");
   }
 
-  async #hydrate(climbs: Map<number, Climb>): Promise<CatalogueCandidate[]> {
+  async #hydrate(
+    climbs: Map<number, Climb>,
+    evidence?: CatalogueCandidate[],
+  ): Promise<CatalogueCandidate[]> {
     const reads = new Map<string, Promise<unknown>>();
     const read = (path: string) => {
       let result = reads.get(path);
@@ -309,7 +312,7 @@ export class VerticalLifeCatalogueAdapter implements ClimbingCatalogueAdapter {
         );
       }
     } catch (error) {
-      interruptSearch(error, candidates);
+      interruptSearch(error, candidates, evidence);
     }
     return candidates;
   }
@@ -375,10 +378,10 @@ export class VerticalLifeCatalogueAdapter implements ClimbingCatalogueAdapter {
         else if (items.length >= 20) pending.push(current);
       }
     } catch (error) {
-      interruptSearch(error, await this.#hydrate(candidates), evidence);
+      interruptSearch(error, await this.#hydrate(candidates, evidence), evidence);
     }
     return {
-      candidates: await this.#hydrate(candidates),
+      candidates: await this.#hydrate(candidates, evidence),
       ...(evidence.length ? { evidence } : {}),
       ...coverageResult(partial || pending.length > 0 ? "truncated" : "confirmed"),
     };

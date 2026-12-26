@@ -96,15 +96,30 @@ describe("catalogue tick reference safety", () => {
     },
   );
 
-  it("does not forward an absent target from conflicting source observations", async () => {
+  it.each([
+    { kind: "boulder" as const },
+    { setting: "indoor" as const },
+    { name: "Different Route" },
+    {
+      locations: [
+        { name: "Other Wall", externalId: "43", scope: "area" as const, coordinates: null },
+      ],
+    },
+    { references: [{ providerId: "kaya" as const, externalId: "13" }] },
+  ])("does not forward an absent target from a disputed source %j", async (change) => {
     const primary = candidate("openbeta", openBetaId, [
       { providerId: "mountain-project", externalId: mountainProjectId },
     ]);
+    const post = vi.fn(async () => "saved");
     const catalogue = new ClimbingCatalogue({
-      adapters: [source("openbeta", [primary, { ...primary, kind: "boulder" }])],
+      adapters: [source("openbeta", [primary, { ...primary, ...change }])],
+      logbooks: [{ providerId: "mountain-project", routeUrl: () => null, post }],
     });
-    const result = await catalogue.searchClimbs(primary.name ?? "Route");
-    expect(result.climbs[0]?.verifiedIds).toEqual({ openbeta: openBetaId });
+    const result = await catalogue.searchClimbs("Test Route");
+    const selected = required(result.climbs[0]);
+    expect(selected.verifiedIds).toEqual({ openbeta: openBetaId });
+    await catalogue.postTick(selected, tick);
+    expect(post).not.toHaveBeenCalled();
   });
   it("withholds unchecked destination IDs when the destination lookup failed", async () => {
     const primary = candidate("openbeta", openBetaId, [

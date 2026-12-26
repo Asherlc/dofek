@@ -20,7 +20,7 @@ import {
   normalizeCatalogueName,
   referencedId,
 } from "./matching.ts";
-import { interruptSearch } from "./search.ts";
+import { InterruptedSearch, interruptSearch } from "./search.ts";
 import type { ClimbTick, TickProvider } from "./ticks.ts";
 import { isUsStateName } from "./us-states.ts";
 
@@ -751,7 +751,7 @@ export class OpenBetaCatalogueAdapter implements ClimbingCatalogueAdapter {
         }
       }
     } catch (error) {
-      interruptSearch(error, result.candidates);
+      throw new InterruptedSearch(error, { ...result, ...coverageResult("truncated") });
     }
     return result;
   }

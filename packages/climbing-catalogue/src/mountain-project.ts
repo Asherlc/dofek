@@ -15,7 +15,7 @@ import {
   coverageResult,
 } from "./contracts.ts";
 import { catalogueNameMatch, catalogueSearchNames, referencedId } from "./matching.ts";
-import { interruptSearch } from "./search.ts";
+import { InterruptedSearch, interruptSearch } from "./search.ts";
 import { isUsStateName } from "./us-states.ts";
 
 const origin = "https://www.mountainproject.com";
@@ -456,28 +456,32 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
             },
           ],
         });
-        const local = await this.#area(String(route.parent.id));
-        const locations = [areaLocation(local)];
-        if (local.parent && local.parent.id !== local.id)
-          locations.unshift(areaLocation(await this.#area(String(local.parent.id))));
-        const names = ancestry(local.breadcrumbs);
-        const prefix = local.parent ? names.slice(0, -1) : names;
-        candidate.locations = [
-          ...prefix.map(
-            (name): CatalogueLocation => ({
-              externalId: null,
-              name,
-              scope: "area",
-              coordinates: null,
-            }),
-          ),
-          ...locations,
-        ];
-        return {
+        const result = {
           candidates: [candidate],
           ...(sourceUrl && !seed.externalId ? { resolvedSourceId: candidate.externalId } : {}),
-          ...coverageResult("confirmed"),
         };
+        try {
+          const local = await this.#area(String(route.parent.id));
+          const names = ancestry(local.breadcrumbs);
+          candidate.locations = [
+            ...names.map(
+              (name): CatalogueLocation => ({
+                externalId: null,
+                name,
+                scope: "area",
+                coordinates: null,
+              }),
+            ),
+            areaLocation(local),
+          ];
+          if (local.parent && local.parent.id !== local.id) {
+            const parent = areaLocation(await this.#area(String(local.parent.id)));
+            candidate.locations.splice(Math.max(0, names.length - 1), names.length ? 1 : 0, parent);
+          }
+          return { ...result, ...coverageResult("confirmed") };
+        } catch (error) {
+          throw new InterruptedSearch(error, { ...result, ...coverageResult("truncated") });
+        }
       }
     }
     const candidates: CatalogueCandidate[] = [];

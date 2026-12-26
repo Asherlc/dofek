@@ -125,6 +125,34 @@ describe("VerticalLifeCatalogueAdapter", () => {
       expect(result?.matches.map((match) => match.confidence)).toEqual(["possible"]);
     }
   });
+  it.each([false, true])(
+    "retains disputes through failed parent reads after a page failure (%s)",
+    async (failedPage) => {
+      const next = { ...row, zlaggableId: 42, cragId: 88, cragSlug: "another" };
+      const request = client([page([row, { ...row, category: 0 }, next]), {}]);
+      const search = new ClimbingCatalogueSearch([new VerticalLifeCatalogueAdapter(request)]);
+      await expect(
+        search.search({
+          ...seed,
+          aliases: failedPage ? ["Old name"] : [],
+          references: [{ providerId: "eight-a", externalId: String(row.zlaggableId) }],
+        }),
+      ).rejects.toMatchObject({
+        sources: [
+          {
+            searchCoverage: "truncated",
+            matches: [
+              {
+                confidence: "possible",
+                evidence: expect.arrayContaining([expect.stringMatching(/duplicate observations/)]),
+              },
+            ],
+          },
+        ],
+        failures: [{ providerId: "eight-a" }],
+      });
+    },
+  );
   it("retains hits from an earlier name when an alias lookup fails", async () => {
     const adapter = new VerticalLifeCatalogueAdapter(client([{ items: [row] }, {}]));
     await expect(

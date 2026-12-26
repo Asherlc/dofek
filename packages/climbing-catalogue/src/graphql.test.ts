@@ -643,6 +643,26 @@ describe("catalogue query bounds and completion", () => {
       });
     },
   );
+  it("reuses the resolved adapter for explicit and discovered area routes", async () => {
+    const getAreaRoutes = vi.fn(adapter.getAreaRoutes);
+    const result = await graphql({
+      schema: catalogueSchema,
+      rootValue: createCatalogueRoot([
+        {
+          ...adapter,
+          adapterId: "web",
+          getAreaRoutes,
+          searchAreas: async () => ({ areas: [area], complete: true }),
+        },
+        { ...adapter, adapterId: "api" },
+      ]),
+      source:
+        '{area(provider:MOUNTAIN_PROJECT,id:"1",url:"https://www.mountainproject.com/area/1"){climbs(first:1){id}} searchAreas(name:"Wall"){areas{climbs(first:1){id}}}}',
+    });
+    const expected = { climbs: [{ id: "2" }] };
+    expect(result).toEqual({ data: { area: expected, searchAreas: { areas: [expected] } } });
+    expect(getAreaRoutes).toHaveBeenCalledOnce();
+  });
   it("keeps the selected adapters for the entire operation", async () => {
     const adapters = [
       { ...adapter, getDetails: async () => ({ name: "Original", url: area.url }) },

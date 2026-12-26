@@ -92,9 +92,11 @@ the entire call can duplicate ticks that already succeeded.
 The facade does not load credentials, grant provider permissions, or persist
 results. A returned climb selection carries its native candidate and only
 verified destination IDs for tick posting. Direct reference groups are checked
-against returned candidates and conflicting identity facts; a primary's
-explicit provider reference is eligible when its target was not returned and
-no competing claim or conflicting observation exists and the destination lookup did not fail.
+against returned candidates and conflicting identity facts. A primary's
+explicit provider reference is eligible for an absent target only when no
+competing claim or conflicting observation exists. If either provider failed,
+[retained results](src/catalogue.ts) stay visible but cannot authorize a
+cross-provider write. The selected climb keeps its own native ID.
 [Name-filtered hits](src/mountain-project.ts) still count as evidence against a write.
 Display-only grouping never authorizes a
 write. Pass a selection returned by this facade to `postTick`; constructing or
