@@ -211,6 +211,19 @@ export const catalogueAreaResultSchema = z
     path: ["coverage"],
   });
 export type CatalogueAreaResult = z.infer<typeof catalogueAreaResultSchema>;
+export type ClimbingCatalogueAreaSource = {
+  area: CatalogueAreaResult["areas"][number];
+  adapterId?: string;
+  attribution: ClimbingCatalogueAttribution;
+};
+
+export type ClimbingCatalogueArea = {
+  area: CatalogueAreaResult["areas"][number];
+  attribution: ClimbingCatalogueAttribution;
+  sources: readonly ClimbingCatalogueAreaSource[];
+  nestedPath?: readonly string[];
+};
+
 export const catalogueSearchResultSchema = z
   .strictObject({
     candidates: z.array(catalogueCandidateSchema),

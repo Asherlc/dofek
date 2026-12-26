@@ -11,7 +11,14 @@ export type ClimbIdentityDescription = {
 };
 
 export type LocatedArea = {
-  area: { id: string; providerId: string; name: string; coordinates: GpsCoordinates | null };
+  area: {
+    id: string;
+    providerId: string;
+    name: string;
+    coordinates: GpsCoordinates | null;
+    childAreasCount?: number;
+  };
+  childNames?: ReadonlySet<string>;
   parents: readonly { name: string }[];
   owner: string;
   setting: "indoor" | "outdoor" | null;
@@ -172,7 +179,196 @@ function outdoorAreasAgree(
   );
 }
 
+// Only compare alternate labels among direct children. Keep every directional word.
+function regionalName(name: string): string {
+  return normalizeCatalogueName(name)
+    .replace(/^(north|south|east|west)ern (.+)$/u, "$2 $1")
+    .replace(/ (north|south|east|west)side$/u, " $1");
+}
+
+function broadName(label: string): string {
+  return label
+    .replace(/^(?:les?|la|the) (?=\p{L}{5})/u, "")
+    .replace(/^(\p{L}{5,})s (d[eu] |of )/u, "$1 $2");
+}
+
+type DirectionAxes = { ns: -1 | 0 | 1; ew: -1 | 0 | 1; ul: -1 | 0 | 1 };
+
+function directionAxes(value: string): DirectionAxes {
+  const tokens = value.split(" ");
+  let ns: DirectionAxes["ns"] = 0;
+  let ew: DirectionAxes["ew"] = 0;
+  let ul: DirectionAxes["ul"] = 0;
+  for (const word of tokens) {
+    const token = word.replace(
+      /^(north|south|east|west|northeast|northwest|southeast|southwest)ern$/u,
+      "$1",
+    );
+    if (token === "north" || token === "northeast" || token === "northwest") ns ||= 1;
+    if (token === "south" || token === "southeast" || token === "southwest") ns ||= -1;
+    if (token === "east" || token === "northeast" || token === "southeast") ew ||= 1;
+    if (token === "west" || token === "northwest" || token === "southwest") ew ||= -1;
+    if (token === "upper") ul ||= 1;
+    if (token === "lower") ul ||= -1;
+  }
+  return { ns, ew, ul };
+}
+
+function contradictoryDirections(left: DirectionAxes, right: DirectionAxes): boolean {
+  return (
+    (left.ns !== 0 && right.ns !== 0 && left.ns !== right.ns) ||
+    (left.ew !== 0 && right.ew !== 0 && left.ew !== right.ew) ||
+    (left.ul !== 0 && right.ul !== 0 && left.ul !== right.ul)
+  );
+}
+
+const genericNameTokens = new Set([
+  "area",
+  "bloc",
+  "block",
+  "boulder",
+  "central",
+  "corridor",
+  "crag",
+  "east",
+  "face",
+  "gully",
+  "lower",
+  "main",
+  "middle",
+  "north",
+  "northeast",
+  "northwest",
+  "problem",
+  "route",
+  "sector",
+  "slab",
+  "south",
+  "southeast",
+  "southwest",
+  "the",
+  "unknown",
+  "unnamed",
+  "unnumbered",
+  "numbered",
+  "upper",
+  "wall",
+  "west",
+]);
+
+export function isGenericRegionalLabel(name: string): boolean {
+  const tokens = name.split(" ").filter(Boolean);
+  if (tokens.length === 0) return true;
+  return !tokens.some(
+    (token) => !genericNameTokens.has(token) && !/^\d+$/u.test(token) && !/^[a-z]$/u.test(token),
+  );
+}
+
+function isGenericChildNameEvidence(name: string): boolean {
+  const tokens = name.split(" ").filter((token) => token !== "the");
+  if (tokens.length === 0) return true;
+  if (tokens.length > 1 && ["area", "boulder", "sector", "wall"].includes(tokens[0] ?? ""))
+    return true;
+  return isGenericRegionalLabel(tokens.join(" "));
+}
+
+function sharedChildren(left?: ReadonlySet<string>, right?: ReadonlySet<string>): number {
+  if (!left || !right || Math.min(left.size, right.size) < 4) return 0;
+  let common = 0;
+  for (const name of left) {
+    if (!name.includes(" ") || !right.has(name) || isGenericChildNameEvidence(name)) continue;
+    common++;
+  }
+  return common >= 4 && common * 2 >= Math.min(left.size, right.size) ? common : 0;
+}
+
+// A guide can give all of a country's areas one default point. Also gather
+// sibling names to recognize an already selected parent under two labels.
+function childMatches(items: readonly LocatedArea[]) {
+  const pins = new Map<string, Set<string>>();
+  const siblings = new Map<string, Set<string>>();
+  const facts = new Map(
+    items.map((item) => {
+      const { providerId, coordinates: point, name } = item.area;
+      const parent = regionalName(item.parents.at(-1)?.name ?? "");
+      const key = JSON.stringify([item.owner, providerId, parent]);
+      const names = siblings.get(key) ?? new Set<string>();
+      names.add(normalizeCatalogueName(name));
+      siblings.set(key, names);
+      const pin = JSON.stringify([key, point]);
+      const atPoint = pins.get(pin) ?? new Set<string>();
+      atPoint.add(normalizeCatalogueName(name));
+      pins.set(pin, atPoint);
+      const [base, suffix, more] = name.split(/,\s*/u);
+      const label = regionalName(
+        base && suffix && regionalName(suffix) === parent && more === undefined ? base : name,
+      );
+      return [
+        item,
+        {
+          parent,
+          names,
+          atPoint,
+          label,
+          labelDirections: directionAxes(label),
+          parentDirections: directionAxes(parent),
+          genericLabel: isGenericRegionalLabel(label),
+        },
+      ] as const;
+    }),
+  );
+  return (left: LocatedArea, right: LocatedArea) => {
+    const first = facts.get(left);
+    const second = facts.get(right);
+    if (!first?.parent || !second?.parent || !first.label || !second.label) return false;
+    if (first.genericLabel || second.genericLabel) return false;
+    if (contradictoryDirections(first.labelDirections, second.labelDirections)) return false;
+
+    const broad = Math.max(left.area.childAreasCount ?? 0, right.area.childAreasCount ?? 0) >= 2;
+    const broadNameMatch = broad && broadName(first.label) === broadName(second.label);
+    const overlap = sharedChildren(left.childNames, right.childNames);
+    const hasOverlap = overlap > 0;
+    if (first.label !== second.label && !hasOverlap && !broadNameMatch) return false;
+
+    if (first.parent !== second.parent) {
+      const parentDirectionConflict = contradictoryDirections(
+        first.parentDirections,
+        second.parentDirections,
+      );
+      const parentAlias = !parentDirectionConflict && sharedChildren(first.names, second.names) > 0;
+      if (!parentAlias) return false;
+    }
+
+    if (
+      !left.area.coordinates ||
+      !right.area.coordinates ||
+      catalogueAreasAreNearby(left.area, right.area)
+    )
+      return true;
+    if (!hasOverlap && /(?:^| )(?:wall|boulder|crag|sector)(?: |$)/u.test(first.label))
+      return false;
+    if (first.atPoint.size >= 3 || second.atPoint.size >= 3) return true;
+    const strongBroadMatch =
+      broad &&
+      overlap >= 8 &&
+      overlap * 4 >= 3 * Math.max(left.childNames?.size ?? 0, right.childNames?.size ?? 0) &&
+      normalizeCatalogueName(left.area.name) === normalizeCatalogueName(right.area.name) &&
+      normalizeCatalogueName(left.parents.at(-1)?.name ?? "") ===
+        normalizeCatalogueName(right.parents.at(-1)?.name ?? "");
+    // Large areas have representative points, unlike individual walls.
+    return (
+      (broad || hasOverlap) &&
+      catalogueAreasAreNearby(
+        left.area,
+        right.area,
+        strongBroadMatch ? 150_000 : hasOverlap ? 50_000 : 25_000,
+      )
+    );
+  };
+}
+
 function areasAgree(
+  children: ReturnType<typeof childMatches> | undefined,
   firstArea: LocatedArea,
   secondArea: LocatedArea,
   context?: "search" | "nearby" | "children",
@@ -188,7 +384,8 @@ function areasAgree(
   if (firstIsIndoor !== (secondArea.setting === "indoor")) return false;
   return firstIsIndoor
     ? gymsAgree(firstArea, secondArea)
-    : outdoorAreasAgree(firstArea, secondArea, context);
+    : outdoorAreasAgree(firstArea, secondArea, context) ||
+        Boolean(children?.(firstArea, secondArea));
 }
 
 export function groupCatalogueAreas(
@@ -198,9 +395,11 @@ export function groupCatalogueAreas(
   const nodes = [...areas].map(
     ([key, value]) => [key, Array.isArray(value) ? value : ([value] as const)] as const,
   );
+  const children =
+    context === "children" ? childMatches(nodes.flatMap(([, items]) => items)) : undefined;
   const groups = new Map<string, string>();
   for (const members of unambiguousGroups(nodes, ([, left], [, right]) =>
-    left.every((first) => right.every((second) => areasAgree(first, second, context))),
+    left.every((first) => right.every((second) => areasAgree(children, first, second, context))),
   )) {
     const anchorId = members.map(([, node]) => node[0].area.id).sort()[0];
     if (anchorId) for (const [key] of members) groups.set(key, anchorId);
