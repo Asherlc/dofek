@@ -168,7 +168,7 @@ function AlertAction({
   }
   if (alert.action === "retry_import") {
     return (
-      <Link className={actionClass} to="/settings">
+      <Link className={actionClass} to="/settings" search={{ tab: "data-sources" }}>
         {alert.actionLabel}
       </Link>
     );

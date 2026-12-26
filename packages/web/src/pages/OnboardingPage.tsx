@@ -25,6 +25,7 @@ export function OnboardingPage() {
             <p className="mt-3 text-sm leading-6 text-muted">{step.description}</p>
             <Link
               to={step.webPath}
+              search={step.id === "connect-sources" ? { tab: "data-sources" } : undefined}
               className="mt-auto inline-flex min-h-11 items-center justify-center rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-on-accent transition-colors hover:bg-accent/90"
             >
               {step.actionLabel}

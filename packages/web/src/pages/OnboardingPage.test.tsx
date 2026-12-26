@@ -9,15 +9,17 @@ vi.mock("@tanstack/react-router", () => ({
     activeOptions: _activeOptions,
     activeProps: _activeProps,
     children,
+    search,
     to,
     ...props
   }: {
     activeOptions?: unknown;
     activeProps?: unknown;
     children: ReactNode;
+    search?: { tab?: string };
     to: string;
   }) => (
-    <a href={to} {...props}>
+    <a href={`${to}${search?.tab ? `?tab=${search.tab}` : ""}`} {...props}>
       {children}
     </a>
   ),
@@ -31,7 +33,7 @@ describe("OnboardingPage", () => {
     expect(screen.getByText("Connect your sources")).toBeTruthy();
     expect(screen.getByText("Check your dashboard")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Set up data sources" }).getAttribute("href")).toBe(
-      "/settings",
+      "/settings?tab=data-sources",
     );
     expect(screen.getByRole("link", { name: "Open dashboard" }).getAttribute("href")).toBe(
       "/dashboard",

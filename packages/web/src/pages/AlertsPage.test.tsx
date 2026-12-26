@@ -78,7 +78,15 @@ vi.mock("../components/PageLayout.tsx", () => ({
 }));
 
 vi.mock("@tanstack/react-router", () => ({
-  Link: ({ children, to }: { children: ReactNode; to: string }) => <a href={to}>{children}</a>,
+  Link: ({
+    children,
+    search,
+    to,
+  }: {
+    children: ReactNode;
+    search?: { tab?: string };
+    to: string;
+  }) => <a href={`${to}${search?.tab ? `?tab=${search.tab}` : ""}`}>{children}</a>,
 }));
 
 describe("AlertsPage", () => {
@@ -177,6 +185,40 @@ describe("AlertsPage", () => {
     expect(screen.getByText("Occurred: 16d ago")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry Wahoo sync" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Dismiss Wahoo alert" })).toBeTruthy();
+  });
+
+  it("links the retry_import alert to the data-sources settings tab", () => {
+    vi.setSystemTime(new Date("2026-07-24T12:00:00.000Z"));
+    mockAlertsQuery.mockReturnValue({
+      data: {
+        generatedAt: "2026-07-24T12:00:00.000Z",
+        alerts: [
+          {
+            id: "00000000-0000-4000-8000-00000000f503",
+            providerId: "apple_health",
+            providerLabel: "Apple Health",
+            datasetKeys: ["sleep"],
+            datasetLabels: ["Sleep"],
+            occurredAt: "2026-07-08T12:00:00.000Z",
+            title: "Apple Health file wasn’t imported",
+            message:
+              "Dofek couldn’t finish importing the Apple Health file. Check that you selected the correct file, then import it again.",
+            action: "retry_import",
+            actionLabel: "Import Apple Health again",
+          },
+        ],
+      },
+      error: null,
+      isFetching: false,
+      isLoading: false,
+      refetch: mockRefetchAlerts,
+    });
+
+    render(<AlertsPage />);
+
+    expect(
+      screen.getByRole("link", { name: "Import Apple Health again" }).getAttribute("href"),
+    ).toBe("/settings?tab=data-sources");
   });
 
   it("starts the named provider sync and refreshes active alerts", () => {
