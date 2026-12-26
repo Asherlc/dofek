@@ -256,7 +256,7 @@ const genericNameTokens = new Set([
   "west",
 ]);
 
-function isGenericRegionalLabel(name: string): boolean {
+export function isGenericRegionalLabel(name: string): boolean {
   const tokens = name.split(" ").filter(Boolean);
   if (tokens.length === 0) return true;
   return !tokens.some(
@@ -272,14 +272,14 @@ function isGenericChildNameEvidence(name: string): boolean {
   return isGenericRegionalLabel(tokens.join(" "));
 }
 
-function sharedChildren(left?: ReadonlySet<string>, right?: ReadonlySet<string>): boolean {
-  if (!left || !right || Math.min(left.size, right.size) < 4) return false;
+function sharedChildren(left?: ReadonlySet<string>, right?: ReadonlySet<string>): number {
+  if (!left || !right || Math.min(left.size, right.size) < 4) return 0;
   let common = 0;
   for (const name of left) {
     if (!name.includes(" ") || !right.has(name) || isGenericChildNameEvidence(name)) continue;
     common++;
   }
-  return common >= 4 && common * 2 >= Math.min(left.size, right.size);
+  return common >= 4 && common * 2 >= Math.min(left.size, right.size) ? common : 0;
 }
 
 // A guide can give all of a country's areas one default point. Also gather
@@ -327,14 +327,15 @@ function childMatches(items: readonly LocatedArea[]) {
     const broad = Math.max(left.area.childAreasCount ?? 0, right.area.childAreasCount ?? 0) >= 2;
     const broadNameMatch = broad && broadName(first.label) === broadName(second.label);
     const overlap = sharedChildren(left.childNames, right.childNames);
-    if (first.label !== second.label && !overlap && !broadNameMatch) return false;
+    const hasOverlap = overlap > 0;
+    if (first.label !== second.label && !hasOverlap && !broadNameMatch) return false;
 
     if (first.parent !== second.parent) {
       const parentDirectionConflict = contradictoryDirections(
         first.parentDirections,
         second.parentDirections,
       );
-      const parentAlias = !parentDirectionConflict && sharedChildren(first.names, second.names);
+      const parentAlias = !parentDirectionConflict && sharedChildren(first.names, second.names) > 0;
       if (!parentAlias) return false;
     }
 
@@ -344,12 +345,24 @@ function childMatches(items: readonly LocatedArea[]) {
       catalogueAreasAreNearby(left.area, right.area)
     )
       return true;
-    if (!overlap && /(?:^| )(?:wall|boulder|crag|sector)(?: |$)/u.test(first.label)) return false;
+    if (!hasOverlap && /(?:^| )(?:wall|boulder|crag|sector)(?: |$)/u.test(first.label))
+      return false;
     if (first.atPoint.size >= 3 || second.atPoint.size >= 3) return true;
+    const strongBroadMatch =
+      broad &&
+      overlap >= 8 &&
+      overlap * 4 >= 3 * Math.max(left.childNames?.size ?? 0, right.childNames?.size ?? 0) &&
+      normalizeCatalogueName(left.area.name) === normalizeCatalogueName(right.area.name) &&
+      normalizeCatalogueName(left.parents.at(-1)?.name ?? "") ===
+        normalizeCatalogueName(right.parents.at(-1)?.name ?? "");
     // Large areas have representative points, unlike individual walls.
     return (
-      (broad || overlap) &&
-      catalogueAreasAreNearby(left.area, right.area, overlap ? 50_000 : 25_000)
+      (broad || hasOverlap) &&
+      catalogueAreasAreNearby(
+        left.area,
+        right.area,
+        strongBroadMatch ? 150_000 : hasOverlap ? 50_000 : 25_000,
+      )
     );
   };
 }

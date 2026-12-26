@@ -1,4 +1,4 @@
-// cspell:words Calanques Eastside Verdon
+// cspell:words Calanques drilldown Eastside Verdon
 import { expect, it } from "vitest";
 import type { CatalogueLocation } from "./contracts.ts";
 import {
@@ -57,6 +57,27 @@ const childGroups = (...items: LocatedArea[]) =>
   new Set(
     groupCatalogueAreas(new Map(items.map((item) => [item.area.id, item])), "children").values(),
   ).size;
+
+const distinctiveChildNames = new Set([
+  "moonstone beach",
+  "marble mountain",
+  "footsteps rock",
+  "strawberry rock",
+]);
+
+const regionalPair = (leftChildNames: ReadonlySet<string>, rightChildNames: ReadonlySet<string>) =>
+  childGroups(
+    outdoorArea("a", "openbeta", "Northwest California", ["California"], {
+      longitude: -121.4,
+      latitude: 40.8,
+      childNames: leftChildNames,
+    }),
+    outdoorArea("b", "mountain-project", "Redwood Coast", ["California"], {
+      longitude: -121.41,
+      latitude: 40.81,
+      childNames: rightChildNames,
+    }),
+  );
 
 it("groups agreeing outdoor catalogue areas and retains the sorted anchor", () => {
   const areas = new Map([
@@ -435,57 +456,166 @@ it("matches directional area aliases and compatible immediate parent aliases for
 });
 
 it("rejects contradictory directional labels and keeps one-sided regional aliases compatible", () => {
-  const sharedChildNames = new Set([
-    "moonstone beach",
-    "marble mountain",
-    "footsteps rock",
-    "strawberry rock",
-  ]);
-  const directionalPairs = [
-    ["Eastern Sierra", "Western Sierra"],
-    ["Northeast California", "Northwest California"],
-    ["Upper Sierra", "Lower Sierra"],
-    ["North Wall", "South Wall"],
-    ["Northeastern California", "Northwestern California"],
-    ["Sierra Eastern", "Sierra Western"],
+  const cases = [
+    ["Eastern Sierra", "Western Sierra", 2],
+    ["Northeast California", "Northwest California", 2],
+    ["Upper Sierra", "Lower Sierra", 2],
+    ["North Wall", "South Wall", 2],
+    ["Northeastern California", "Northwestern California", 2],
+    ["Sierra Eastern", "Sierra Western", 2],
+    ["North Ridge", "South Ridge", 2],
+    ["Northeast Ridge", "Southeast Ridge", 2],
+    ["Northwest Ridge", "Southwest Ridge", 2],
+    ["Southeast Ridge", "Southwest Ridge", 2],
+    ["Upper Ridge", "Blue Ridge", 1],
+    ["North Ridge", "Blue Ridge", 1],
   ] as const;
+  const pairAreas = (leftName: string, rightName: string) => [
+    outdoorArea("left", "openbeta", leftName, ["California"], {
+      longitude: -121.4,
+      latitude: 40.8,
+      childNames: distinctiveChildNames,
+    }),
+    outdoorArea("right", "mountain-project", rightName, ["California"], {
+      longitude: -121.41,
+      latitude: 40.81,
+      childNames: distinctiveChildNames,
+    }),
+  ];
 
-  for (const [leftName, rightName] of directionalPairs) {
-    expect(
-      childGroups(
-        outdoorArea("left", "openbeta", leftName, ["California"], {
-          longitude: -121.4,
-          latitude: 40.8,
-          childAreasCount: 12,
-          childNames: sharedChildNames,
-        }),
-        outdoorArea("right", "mountain-project", rightName, ["California"], {
-          longitude: -121.41,
-          latitude: 40.81,
-          childAreasCount: 12,
-          childNames: sharedChildNames,
-        }),
-      ),
-    ).toBe(2);
+  for (const [leftName, rightName, expected] of cases) {
+    expect(childGroups(...pairAreas(leftName, rightName))).toBe(expected);
+    expect(childGroups(...pairAreas(rightName, leftName))).toBe(expected);
   }
+});
 
-  // One-sided direction remains compatible when distinctive child evidence matches.
-  expect(
-    childGroups(
-      outdoorArea("nw", "mountain-project", "Northwest California", ["California"], {
-        longitude: -121.4,
-        latitude: 40.8,
-        childAreasCount: 12,
-        childNames: sharedChildNames,
-      }),
-      outdoorArea("redwood", "openbeta", "Redwood Coast", ["California"], {
-        longitude: -121.41,
-        latitude: 40.81,
-        childAreasCount: 12,
-        childNames: sharedChildNames,
-      }),
-    ),
-  ).toBe(1);
+it("requires four distinct shared child names across different regional labels", () => {
+  const threeChildNames = new Set([...distinctiveChildNames].slice(0, 3));
+  expect(regionalPair(distinctiveChildNames, distinctiveChildNames)).toBe(1);
+  expect(regionalPair(threeChildNames, threeChildNames)).toBe(2);
+  const drilldown = (otherParent: string, names: ReadonlySet<string>) =>
+    [...names].flatMap((name) => [
+      outdoorArea(`ob-${name}`, "openbeta", name, ["Northwest California"]),
+      outdoorArea(`mp-${name}`, "mountain-project", name, [otherParent]),
+    ]);
+  expect(childGroups(...drilldown("Redwood Coast", distinctiveChildNames))).toBe(4);
+  expect(childGroups(...drilldown("Northeast California", distinctiveChildNames))).toBe(8);
+  expect(childGroups(...drilldown("Redwood Coast", threeChildNames))).toBe(6);
+});
+
+it("rejects weak overlap of three distinctive and one generic child name", () => {
+  for (const generic of [
+    "the sector blue",
+    "sector blue",
+    "north face",
+    "wall 2",
+    "area a",
+    "unknown",
+    "boulder green",
+    "main wall",
+  ]) {
+    const weakChildNames = new Set([...distinctiveChildNames].slice(0, 3).concat(generic));
+    expect(regionalPair(weakChildNames, weakChildNames)).toBe(2);
+  }
+});
+
+it("relaxes the distance allowance only for repeated pins of three or more siblings", () => {
+  const at = (id: string, providerId: string, name: string, longitude: number) =>
+    outdoorArea(id, providerId, name, ["France"], { longitude, latitude: 40 });
+  const base = [
+    at("r1", "p1", "Distant Rock", -121.4),
+    at("c1", "p1", "Distant Cliff", -121.4),
+    at("r2", "p2", "Distant Rock", -122.6),
+    at("f1", "p2", "Distant Face", -122.6),
+  ];
+  const extra = at("g1", "p1", "Distant Gully", -121.4);
+  expect(childGroups(...base)).toBe(4);
+  expect(childGroups(...base, extra)).toBe(4);
+  expect(childGroups(extra, ...[...base].reverse())).toBe(4);
+});
+
+it("relaxes the distance allowance only for counted areas", () => {
+  const areaAt = (id: string, providerId: string, count: number, latitude: number) =>
+    outdoorArea(id, providerId, "Distant Area", ["France"], {
+      longitude: -121.4,
+      latitude,
+      childAreasCount: count,
+    });
+  expect(childGroups(areaAt("a", "p1", 2, 40), areaAt("b", "p2", 1, 40.1))).toBe(1);
+  expect(childGroups(areaAt("a", "p1", 1, 40), areaAt("b", "p2", 1, 40.1))).toBe(2);
+});
+
+it("does not relax the distance allowance for wall-like labels without overlap", () => {
+  for (const name of ["Granite Wall", "Wall Street"]) {
+    const left = outdoorArea("a", "openbeta", name, ["France"], { latitude: 40 });
+    const right = outdoorArea("b", "mountain-project", name, ["France"], {
+      latitude: 40.1,
+      childAreasCount: 2,
+    });
+    expect(childGroups(left, right)).toBe(2);
+  }
+});
+
+it("allows a far exact broad Colorado area with strong shared child evidence", () => {
+  const shared = new Set(Array.from({ length: 22 }, (_, index) => `distinctive crag ${index}`));
+  const leftNames = new Set([...shared, ...Array.from({ length: 5 }, (_, i) => `left crag ${i}`)]);
+  const rightNames = new Set([
+    ...shared,
+    ...Array.from({ length: 3 }, (_, i) => `right crag ${i}`),
+  ]);
+  const pair = (
+    firstNames: ReadonlySet<string>,
+    secondNames: ReadonlySet<string>,
+    {
+      firstCount = 2,
+      secondCount = 2,
+      secondLatitude = 40.2565,
+      secondName = "Alpine Rock",
+      secondParent = "Colorado",
+    }: {
+      firstCount?: number;
+      secondCount?: number;
+      secondLatitude?: number;
+      secondName?: string;
+      secondParent?: string;
+    } = {},
+  ) => [
+    outdoorArea("a", "openbeta", "Alpine Rock", ["Colorado"], {
+      longitude: -106.26237,
+      latitude: 39.34146,
+      childAreasCount: firstCount,
+      childNames: firstNames,
+    }),
+    outdoorArea("b", "mountain-project", secondName, [secondParent], {
+      longitude: -105.6569,
+      latitude: secondLatitude,
+      childAreasCount: secondCount,
+      childNames: secondNames,
+    }),
+  ];
+  expect(childGroups(...pair(leftNames, rightNames))).toBe(1);
+  expect(childGroups(...[...pair(leftNames, rightNames)].reverse())).toBe(1);
+  expect(childGroups(...pair(leftNames, rightNames, { secondName: "Eastern Sierra" }))).toBe(2);
+
+  const thresholdPair = (sharedCount: number, largerCount: number) => {
+    const common = new Set(Array.from({ length: sharedCount }, (_, i) => `shared crag ${i}`));
+    const larger = new Set([
+      ...common,
+      ...Array.from({ length: largerCount - sharedCount }, (_, i) => `unique crag ${i}`),
+    ]);
+    return pair(larger, common);
+  };
+  expect(childGroups(...thresholdPair(8, 10))).toBe(1);
+  expect(childGroups(...thresholdPair(7, 7))).toBe(2);
+  expect(childGroups(...thresholdPair(9, 12))).toBe(1);
+  expect(childGroups(...thresholdPair(9, 13))).toBe(2);
+  expect(childGroups(...pair(leftNames, rightNames, { firstCount: 1, secondCount: 1 }))).toBe(2);
+  expect(childGroups(...pair(leftNames, rightNames, { secondName: "Alpine Rock, Colorado" }))).toBe(
+    2,
+  );
+  expect(childGroups(...pair(leftNames, rightNames, { secondParent: "Utah" }))).toBe(2);
+  expect(childGroups(...pair(leftNames, rightNames, { secondLatitude: 40.6 }))).toBe(1);
+  expect(childGroups(...pair(leftNames, rightNames, { secondLatitude: 40.61 }))).toBe(2);
 });
 
 it("uses shared distinctive child names for nearby different-label regional areas with both input orders", () => {

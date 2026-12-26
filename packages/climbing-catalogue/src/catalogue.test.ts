@@ -25,6 +25,46 @@ import {
 import type { ClimbTick } from "./ticks.ts";
 
 describe("ClimbingCatalogue", () => {
+  it("adds opt-in nested paths from bounded Mountain Project ancestry searches across regions", async () => {
+    const point = { latitude: 37.89, longitude: -122.26 };
+    const ancestors = ["California", "San Francisco Bay Area", "East Bay Area"];
+    const bay = {
+      ...area("mountain-project", "mp-child", "San Francisco Bay Area", ["California"], point),
+      childAreasCount: 5,
+    };
+    const berkeleyHit = area("mountain-project", "hit", "Berkeley", ancestors, point);
+    const california = area("mountain-project", "mp-parent", "California", ["USA"]);
+    const mpSearch = vi.fn(async (query: string) => ({
+      areas: [query === "California" ? california : berkeleyHit],
+      complete: true,
+    }));
+    const routes = (id: string, areas: ReturnType<typeof area>[]) => ({
+      candidates: [],
+      complete: true as const,
+      searchArea: { externalId: id, scope: "area" as const, name: "California", coordinates: null },
+      childAreas: { complete: true as const, areas },
+    });
+    const mp = adapter("mountain-project", {
+      searchAreas: mpSearch,
+      getAreaRoutes: async (id) => routes(id, [bay]),
+    });
+    const ob = adapter("openbeta", {
+      searchAreas: async () => ({
+        areas: [area("openbeta", openBetaId, "California", ["USA"])],
+        complete: true,
+      }),
+      getAreaRoutes: async (id) =>
+        routes(id, [area("openbeta", "ob-berkeley", "Berkeley", ["USA", "California"], point)]),
+    });
+    const catalogue = new ClimbingCatalogue({ adapters: [mp, ob] });
+    const parent = required((await catalogue.searchAreas("California")).areas[0]);
+    await catalogue.getAreaRoutes(parent);
+    const result = await catalogue.getAreaRoutes(parent, { includeChildPaths: true });
+    expect(
+      result.childAreas.find((child) => child.attribution.providerId === "openbeta")?.nestedPath,
+    ).toEqual(["San Francisco Bay Area", "East Bay Area"]);
+    expect(mpSearch).toHaveBeenCalledTimes(2);
+  });
   it("uses one caller batch to group regional aliases without dropping their original sources", async () => {
     const californiaChild = (provider: "openbeta" | "mountain-project", id: string, name: string) =>
       adapter(provider, {

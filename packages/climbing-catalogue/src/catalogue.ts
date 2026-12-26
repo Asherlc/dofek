@@ -25,6 +25,7 @@ import {
   nameRank,
   normalizeCatalogueName,
 } from "./matching.ts";
+import { addNestedChildPaths } from "./nested-child-paths.ts";
 import {
   findCatalogueRegions,
   type ClimbingCatalogueRegion as RegionResult,
@@ -65,6 +66,7 @@ export type ClimbingCatalogueArea = {
   area: CatalogueAreaResult["areas"][number];
   attribution: ClimbingCatalogueAttribution;
   sources: readonly ClimbingCatalogueAreaSource[];
+  nestedPath?: readonly string[];
 };
 
 export type ClimbingCatalogueAreasResult = {
@@ -427,6 +429,7 @@ export class ClimbingCatalogue {
   async getAreaRoutes(
     area: ClimbingCatalogueArea,
     options?: {
+      includeChildPaths?: boolean;
       /** Optional caller-owned batch lookup, keyed by providerId:externalId. */
       childAreaNamesById?: (
         children: readonly ClimbingCatalogueAttribution[],
@@ -528,6 +531,16 @@ export class ClimbingCatalogue {
     const childNames = children.length
       ? await options?.childAreaNamesById?.(children.map((child) => child.attribution))
       : undefined;
+    const childAreas = groupAreas(children, "children", childNames);
+    const mountainProjectAdapter = options?.includeChildPaths
+      ? this.#adapters.find((adapter) => adapter.providerId === "mountain-project")
+      : undefined;
+    const enrichedChildAreas = mountainProjectAdapter?.searchAreas
+      ? await addNestedChildPaths(
+          childAreas,
+          mountainProjectAdapter.searchAreas.bind(mountainProjectAdapter),
+        )
+      : childAreas;
     return {
       climbs: groupClimbMembers(
         results.flatMap(routeMembers),
@@ -540,7 +553,7 @@ export class ClimbingCatalogue {
           ),
         ),
       ),
-      childAreas: groupAreas(children, "children", childNames),
+      childAreas: enrichedChildAreas,
       ...combinedCoverage(
         results.flatMap((result) =>
           result.status === "ok"
