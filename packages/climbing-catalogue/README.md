@@ -42,9 +42,13 @@ recursively load its descendants. When a source recorded `childAreasCount`
 from a parent listing, the facade reuses that count for the matching source
 if the child area response omits its own count.
 
+Pass an async `childAreaNamesById` callback to `getAreaRoutes(area, { childAreaNamesById })`. It receives the direct children’s attributions in one batch and returns a `Map` from `providerId:externalId` to each child’s own child names. The catalogue makes no extra provider requests.
+
 When upper hierarchies differ, [matching names and immediate parents](src/matching-groups.ts)
 can identify one area if both pins are within 100 metres. Direct children of a
-unified area can match without both pins. Each entry in
+unified area can match without both pins, and child-list grouping can use
+sibling-only regional aliases or shared child-name evidence.
+Each entry in
 [`sources`](https://github.com/Asherlc/dofek/blob/main/packages/climbing-catalogue/src/catalogue.ts)
 retains its adapter ID, provider ID, external ID, URL, and original ancestry.
 

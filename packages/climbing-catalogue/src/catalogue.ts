@@ -153,14 +153,20 @@ function nativeAreaKey(member: AreaMember): string {
   return `${member.attribution.providerId}:${member.area.externalId}`;
 }
 
-function locatedObservation(member: AreaMember, nativeKey: string): LocatedArea {
+function locatedObservation(
+  member: AreaMember,
+  nativeKey: string,
+  children?: readonly string[],
+): LocatedArea {
   return {
     area: {
       id: nativeKey,
       providerId: member.attribution.providerId,
       name: member.area.name,
       coordinates: member.area.coordinates,
+      childAreasCount: member.area.childAreasCount,
     },
+    childNames: children && new Set(children.map(normalizeCatalogueName).filter(Boolean)),
     parents: member.area.ancestors.map((name) => ({ name })),
     owner: "catalogue-search",
     setting: null,
@@ -182,6 +188,7 @@ function conflictingObservations(left: LocatedArea, right: LocatedArea) {
 function groupAreas(
   members: readonly AreaMember[],
   context: "search" | "nearby" | "children" = "search",
+  childNames?: ReadonlyMap<string, readonly string[]>,
 ): ClimbingCatalogueArea[] {
   const unique = new Map<string, AreaMember>();
   for (const member of members) {
@@ -202,7 +209,7 @@ function groupAreas(
     )
       continue;
     const key = nativeAreaKey(member);
-    const observation = locatedObservation(member, key);
+    const observation = locatedObservation(member, key, childNames?.get(key));
     const group = located.get(key);
     if (group) group.push(observation);
     else located.set(key, [observation]);
@@ -417,7 +424,15 @@ export class ClimbingCatalogue {
     };
   }
 
-  async getAreaRoutes(area: ClimbingCatalogueArea): Promise<ClimbingCatalogueRoutesResult> {
+  async getAreaRoutes(
+    area: ClimbingCatalogueArea,
+    options?: {
+      /** Optional caller-owned batch lookup, keyed by providerId:externalId. */
+      childAreaNamesById?: (
+        children: readonly ClimbingCatalogueAttribution[],
+      ) => Promise<ReadonlyMap<string, readonly string[]>>;
+    },
+  ): Promise<ClimbingCatalogueRoutesResult> {
     const results = await Promise.all(
       area.sources.map(async (source) => {
         const lookupId = source.adapterId ?? source.attribution.providerId;
@@ -510,6 +525,9 @@ export class ClimbingCatalogue {
         }
       }
     }
+    const childNames = children.length
+      ? await options?.childAreaNamesById?.(children.map((child) => child.attribution))
+      : undefined;
     return {
       climbs: groupClimbMembers(
         results.flatMap(routeMembers),
@@ -522,7 +540,7 @@ export class ClimbingCatalogue {
           ),
         ),
       ),
-      childAreas: groupAreas(children, "children"),
+      childAreas: groupAreas(children, "children", childNames),
       ...combinedCoverage(
         results.flatMap((result) =>
           result.status === "ok"

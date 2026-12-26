@@ -26,6 +26,37 @@ const locatedArea = (
   ...overrides,
 });
 
+const outdoorArea = (
+  id: string,
+  providerId: string,
+  name: string,
+  parents: string[],
+  options: {
+    longitude?: number;
+    latitude?: number;
+    childAreasCount?: number;
+    childNames?: ReadonlySet<string>;
+  } = {},
+): LocatedArea =>
+  locatedArea(id, providerId, {
+    area: {
+      id,
+      providerId,
+      name,
+      coordinates: { latitude: options.latitude ?? 40, longitude: options.longitude ?? -121.4 },
+      ...(options.childAreasCount !== undefined
+        ? { childAreasCount: options.childAreasCount }
+        : {}),
+    },
+    ...(options.childNames ? { childNames: options.childNames } : {}),
+    parents: parents.map((parent) => ({ name: parent })),
+  });
+
+const childGroups = (...items: LocatedArea[]) =>
+  new Set(
+    groupCatalogueAreas(new Map(items.map((item) => [item.area.id, item])), "children").values(),
+  ).size;
+
 it("groups agreeing outdoor catalogue areas and retains the sorted anchor", () => {
   const areas = new Map([
     ["z", locatedArea("z", "openbeta")],
@@ -376,4 +407,256 @@ it("applies the shared 100 metre great-circle policy at high latitude and reject
   expect(catalogueAreasAreNearby(point(0), point(0.00179))).toBe(true);
   expect(catalogueAreasAreNearby(point(0), point(0.00181))).toBe(false);
   expect(catalogueAreasAreNearby(point(0), { ...point(0), coordinates: null })).toBe(false);
+});
+
+it("matches directional area aliases and compatible immediate parent aliases for children", () => {
+  expect(
+    childGroups(
+      outdoorArea("ob", "openbeta", "Sierra Eastside", ["California"], {
+        longitude: -118.4,
+        latitude: 37.4,
+        childAreasCount: 20,
+      }),
+      outdoorArea("mp", "mountain-project", "Eastern Sierra", ["California"], {
+        longitude: -118.5,
+        latitude: 37.55,
+        childAreasCount: 20,
+      }),
+    ),
+  ).toBe(1);
+
+  expect(
+    childGroups(
+      outdoorArea("ob-child", "openbeta", "Bishop", ["California", "Sierra Eastside"]),
+      outdoorArea("mp-child", "mountain-project", "Bishop", ["California", "Eastern Sierra"]),
+    ),
+  ).toBe(1);
+});
+
+it("rejects contradictory directional labels and keeps one-sided regional aliases compatible", () => {
+  const sharedChildNames = new Set([
+    "moonstone beach",
+    "marble mountain",
+    "footsteps rock",
+    "strawberry rock",
+  ]);
+  const directionalPairs = [
+    ["Eastern Sierra", "Western Sierra"],
+    ["Northeast California", "Northwest California"],
+    ["Upper Sierra", "Lower Sierra"],
+    ["North Wall", "South Wall"],
+  ] as const;
+
+  for (const [leftName, rightName] of directionalPairs) {
+    expect(
+      childGroups(
+        outdoorArea("left", "openbeta", leftName, ["California"], {
+          longitude: -121.4,
+          latitude: 40.8,
+          childAreasCount: 12,
+          childNames: sharedChildNames,
+        }),
+        outdoorArea("right", "mountain-project", rightName, ["California"], {
+          longitude: -121.41,
+          latitude: 40.81,
+          childAreasCount: 12,
+          childNames: sharedChildNames,
+        }),
+      ),
+    ).toBe(2);
+  }
+
+  // One-sided direction remains compatible when distinctive child evidence matches.
+  expect(
+    childGroups(
+      outdoorArea("nw", "mountain-project", "Northwest California", ["California"], {
+        longitude: -121.4,
+        latitude: 40.8,
+        childAreasCount: 12,
+        childNames: sharedChildNames,
+      }),
+      outdoorArea("redwood", "openbeta", "Redwood Coast", ["California"], {
+        longitude: -121.41,
+        latitude: 40.81,
+        childAreasCount: 12,
+        childNames: sharedChildNames,
+      }),
+    ),
+  ).toBe(1);
+});
+
+it("does not merge generic regional labels from repeated pins or identical descendants", () => {
+  const identicalChildren = new Set(["castle crags", "doyle area", "lassen area", "mount shasta"]);
+  const genericNames = ["Main Area", "Unknown", "Boulder 1", "North Wall"] as const;
+
+  for (const name of genericNames) {
+    expect(
+      childGroups(
+        outdoorArea("a", "openbeta", name, ["California"], {
+          longitude: -121.4,
+          childAreasCount: 8,
+          childNames: identicalChildren,
+        }),
+        outdoorArea("b", "mountain-project", name, ["California"], {
+          longitude: -121.41,
+          childAreasCount: 8,
+          childNames: identicalChildren,
+        }),
+      ),
+    ).toBe(2);
+  }
+
+  // Same label and same parent is still not enough when the label is generic.
+  expect(
+    childGroups(
+      outdoorArea("same-parent-a", "openbeta", "Main Area", ["California"], {
+        longitude: -121.4,
+        latitude: 40,
+        childAreasCount: 8,
+        childNames: identicalChildren,
+      }),
+      outdoorArea("same-parent-b", "mountain-project", "Main Area", ["California"], {
+        longitude: -121.5,
+        latitude: 40.05,
+        childAreasCount: 8,
+        childNames: identicalChildren,
+      }),
+    ),
+  ).toBe(2);
+
+  expect(
+    childGroups(
+      outdoorArea("generic-a1", "openbeta", "Main Area", ["California"], { longitude: -121.4 }),
+      outdoorArea("generic-a2", "openbeta", "Another Area", ["California"], { longitude: -121.4 }),
+      outdoorArea("generic-a3", "openbeta", "Third Area", ["California"], { longitude: -121.4 }),
+      outdoorArea("generic-b", "mountain-project", "Main Area", ["California"], {
+        longitude: -121.41,
+      }),
+    ),
+  ).toBe(4);
+});
+it("does not let repeated same-provider placeholder pins veto a strong unique exact child match", () => {
+  const child = (
+    id: string,
+    providerId: string,
+    name: string,
+    parents: string[],
+    longitude = 2,
+    latitude = 46,
+  ) =>
+    locatedArea(id, providerId, {
+      area: { id, providerId, name, coordinates: { latitude, longitude } },
+      parents: parents.map((parent) => ({ name: parent })),
+    });
+  const areas = new Map([
+    ["ob-a", child("a", "openbeta", "A", ["France"])],
+    ["ob-b", child("b", "openbeta", "B", ["France"])],
+    ["ob-c", child("c", "openbeta", "C", ["France"])],
+    ["ob-d", child("d", "openbeta", "Calanques", ["France"])],
+    ["crag-d", child("d2", "thecrag", "Calanques", ["France"], 5.4, 43.2)],
+  ]);
+  const grouped = groupCatalogueAreas(areas, "children");
+  expect(grouped.get("ob-d")).toBe(grouped.get("crag-d"));
+});
+
+it("uses child evidence only under one parent, preserving unrelated and ambiguous siblings", () => {
+  const parent = (
+    id: string,
+    providerId: string,
+    name: string,
+    longitude: number,
+    count?: number,
+  ) =>
+    locatedArea(id, providerId, {
+      area: {
+        id,
+        providerId,
+        name,
+        coordinates: { latitude: 40, longitude },
+        childAreasCount: count,
+      },
+    });
+  const mountainProjectParent = parent("a", "mountain-project", "Northeast California", -121.4, 9);
+  const openBetaParent = parent("b", "openbeta", mountainProjectParent.area.name, -121.6);
+  const rows = (...entries: LocatedArea[]) =>
+    new Map(entries.map((entry) => [entry.area.id, entry]));
+  const countGroups = (...entries: LocatedArea[]) =>
+    new Set(groupCatalogueAreas(rows(...entries), "children").values()).size;
+
+  expect(countGroups(mountainProjectParent, openBetaParent)).toBe(1);
+  expect(
+    new Set(groupCatalogueAreas(rows(mountainProjectParent, openBetaParent), "search").values())
+      .size,
+  ).toBe(2);
+  expect(
+    countGroups(mountainProjectParent, parent("c", "openbeta", "Northwest California", -121.4)),
+  ).toBe(2);
+  expect(
+    countGroups(
+      mountainProjectParent,
+      openBetaParent,
+      parent("d", "openbeta", mountainProjectParent.area.name, -121.61),
+    ),
+  ).toBe(3);
+  expect(
+    countGroups(
+      mountainProjectParent,
+      parent("f", "openbeta", mountainProjectParent.area.name, -115),
+    ),
+  ).toBe(2);
+  expect(
+    countGroups(mountainProjectParent, { ...openBetaParent, parents: [{ name: "Nevada" }] }),
+  ).toBe(2);
+  expect(
+    countGroups(parent("g", "kaya", mountainProjectParent.area.name, -121.4), openBetaParent),
+  ).toBe(2);
+  expect(
+    countGroups(
+      parent("wall", "kaya", "North Wall", -121.4, 5),
+      parent("wall2", "thecrag", "North Wall", -121.6),
+    ),
+  ).toBe(2);
+
+  const sharedChildNames = new Set(["castle crags", "doyle area", "lassen area", "mount shasta"]);
+  const kayaRedwoodCoast = parent("h", "kaya", "Redwood Coast", -121.6);
+  expect(
+    countGroups(
+      { ...mountainProjectParent, childNames: sharedChildNames },
+      { ...kayaRedwoodCoast, childNames: sharedChildNames },
+    ),
+  ).toBe(1);
+  expect(
+    countGroups(
+      { ...mountainProjectParent, childNames: sharedChildNames },
+      { ...kayaRedwoodCoast, childNames: new Set(["castle crags"]) },
+    ),
+  ).toBe(2);
+});
+
+it("recognizes regional names with articles, inflections or an explicit parent suffix", () => {
+  const pair = (left: string, right: string, parent: string) => {
+    const members = [left, right].map((name, index) =>
+      locatedArea(name, String(index), {
+        area: {
+          id: name,
+          providerId: String(index),
+          name,
+          coordinates: null,
+          childAreasCount: index === 0 ? 8 : undefined,
+        },
+        parents: [{ name: parent }],
+      }),
+    );
+    return new Set(
+      groupCatalogueAreas(
+        new Map(members.map((member) => [member.area.id, member])),
+        "children",
+      ).values(),
+    ).size;
+  };
+  expect(pair("Calanques", "Les Calanques", "France")).toBe(1);
+  expect(pair("Gorge du Verdon", "Gorges du Verdon", "France")).toBe(1);
+  expect(pair("Empire", "Empire, Colorado", "Colorado")).toBe(1);
+  expect(pair("Empire", "Empire, Nevada", "Colorado")).toBe(2);
+  expect(pair("Western Sierra", "Eastern Sierra", "California")).toBe(2);
 });
