@@ -414,6 +414,8 @@ interface HealthStatusTimings {
   healthStatusInputMs?: number;
   healthStatusBaselineMs?: number;
   healthStatusTrendsMs?: number;
+  healthStatusTrendsSourceMs?: number;
+  healthStatusTrendsQueryMs?: number;
   healthStatusProcessingMs?: number;
 }
 
@@ -453,7 +455,10 @@ async function loadHealthStatusFindings(
           input.sensorStore,
           input.accessWindow,
         )
-          .getTrends(90, input.endDate, input.restingHeartRateCte)
+          .getTrends(90, input.endDate, input.restingHeartRateCte, (sourceMs, queryMs) => {
+            timings.healthStatusTrendsSourceMs = sourceMs;
+            timings.healthStatusTrendsQueryMs = queryMs;
+          })
           .then((result) => {
             timings.healthStatusTrendsMs = Math.round(performance.now() - trendsStart);
             return result;

@@ -34,9 +34,17 @@ const migrationHashRowsSchema = z.array(z.object({ hash: z.string() }));
 const accountErasureTriggerRowsSchema = z.array(
   z.object({
     function_name: z.string(),
+    function_schema: z.string(),
     table_name: z.string(),
+    enabled: z.string(),
+    trigger_type: z.number(),
+    argument_count: z.number(),
+    arguments: z.string(),
+    no_condition: z.boolean(),
+    all_columns: z.boolean(),
   }),
 );
+const accountErasureProviderFenceRowsSchema = z.array(z.object({ trigger_exists: z.boolean() }));
 const retainedHealthRecordRowsSchema = z.array(
   z.object({
     breathwork_exists: z.boolean(),
@@ -140,12 +148,42 @@ describe("runMigrations", () => {
     const client = new Client({ connectionString: ctx.connectionString });
     await client.connect();
     try {
+      await client.query(`
+        DROP TRIGGER account_erasure_write_fence
+          ON fitness.future_account_erasure_owner;
+        DROP TRIGGER account_erasure_transitive_write_fence
+          ON fitness.future_account_erasure_child;
+        CREATE OR REPLACE TRIGGER account_erasure_write_fence
+          BEFORE INSERT ON fitness.future_account_erasure_owner
+          FOR EACH ROW EXECUTE FUNCTION fitness.reject_account_erasure_write('id');
+        CREATE OR REPLACE TRIGGER account_erasure_transitive_write_fence
+          BEFORE INSERT OR UPDATE ON fitness.future_account_erasure_child
+          FOR EACH ROW EXECUTE FUNCTION fitness.reject_account_erasure_write('user_id');
+        ALTER TABLE fitness.future_account_erasure_child
+          DISABLE TRIGGER account_erasure_transitive_write_fence;
+        CREATE TRIGGER account_erasure_transitive_write_fence
+          BEFORE INSERT OR UPDATE ON fitness.future_account_erasure_owner
+          FOR EACH ROW EXECUTE FUNCTION fitness.reject_transitive_account_erasure_write();
+        CREATE TRIGGER account_erasure_write_fence
+          BEFORE INSERT OR UPDATE ON fitness.provider
+          FOR EACH ROW EXECUTE FUNCTION fitness.reject_account_erasure_write('user_id');
+        SELECT fitness.refresh_account_erasure_write_fences();
+      `);
       const triggerRows = await client.query(
         `SELECT
            trigger_function.proname AS function_name,
-           relation.relname AS table_name
+           trigger_function_namespace.nspname AS function_schema,
+           relation.relname AS table_name,
+           trigger.tgenabled AS enabled,
+           trigger.tgtype AS trigger_type,
+           trigger.tgnargs AS argument_count,
+           encode(trigger.tgargs, 'hex') AS arguments,
+           trigger.tgqual IS NULL AS no_condition,
+           cardinality(trigger.tgattr) = 0 AS all_columns
          FROM pg_trigger AS trigger
          JOIN pg_proc AS trigger_function ON trigger_function.oid = trigger.tgfoid
+         JOIN pg_namespace AS trigger_function_namespace
+           ON trigger_function_namespace.oid = trigger_function.pronamespace
          JOIN pg_class AS relation ON relation.oid = trigger.tgrelid
          JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
          WHERE namespace.nspname = 'fitness'
@@ -158,16 +196,64 @@ describe("runMigrations", () => {
       );
       expect(accountErasureTriggerRowsSchema.parse(triggerRows.rows)).toEqual([
         {
+          argument_count: 0,
+          arguments: "",
+          all_columns: true,
+          enabled: "O",
           function_name: "reject_transitive_account_erasure_write",
+          function_schema: "fitness",
+          no_condition: true,
           table_name: "future_account_erasure_child",
+          trigger_type: 23,
         },
         {
+          argument_count: 1,
+          arguments: "757365725f696400",
+          all_columns: true,
+          enabled: "O",
           function_name: "reject_account_erasure_write",
+          function_schema: "fitness",
+          no_condition: true,
           table_name: "future_account_erasure_owner",
+          trigger_type: 23,
         },
+      ]);
+      const neutralFenceRows = await client.query(
+        `SELECT EXISTS (
+           SELECT 1 FROM pg_trigger AS trigger
+           WHERE trigger.tgrelid = 'fitness.provider'::regclass
+             AND trigger.tgname = 'account_erasure_write_fence'
+             AND NOT trigger.tgisinternal
+         ) AS trigger_exists`,
+      );
+      expect(accountErasureProviderFenceRowsSchema.parse(neutralFenceRows.rows)).toEqual([
+        { trigger_exists: false },
       ]);
     } finally {
       await client.end();
+    }
+  });
+
+  it("reconciles fences without conflicting with motion delivery lock order", async () => {
+    const holder = new Client({ connectionString: ctx.connectionString });
+    const refresher = new Client({ connectionString: ctx.connectionString });
+    await Promise.all([holder.connect(), refresher.connect()]);
+    try {
+      await holder.query("BEGIN");
+      await holder.query("LOCK TABLE fitness.provider_data_generation IN ACCESS SHARE MODE");
+      await refresher.query("BEGIN");
+      await refresher.query("SET LOCAL lock_timeout = '500ms'");
+
+      await expect(
+        refresher.query("SELECT fitness.refresh_account_erasure_write_fences()"),
+      ).resolves.toBeDefined();
+      await holder.query("LOCK TABLE fitness.activity IN ACCESS SHARE MODE NOWAIT");
+      await holder.query(
+        "LOCK TABLE fitness.activity_motion_delivery IN ROW EXCLUSIVE MODE NOWAIT",
+      );
+    } finally {
+      await Promise.all([holder.query("ROLLBACK"), refresher.query("ROLLBACK")]);
+      await Promise.all([holder.end(), refresher.end()]);
     }
   });
 
