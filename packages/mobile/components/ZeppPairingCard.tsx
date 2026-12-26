@@ -148,6 +148,7 @@ export function ZeppPairingCardBody({
           style={styles.input}
           value={pairingCode}
           onChangeText={onPairingCodeChange}
+          accessibilityLabel="Zepp pairing code"
           placeholder="Short code"
           placeholderTextColor={colors.textSecondary}
           autoCapitalize="characters"

@@ -71,6 +71,7 @@ export function SupportPanel({
         style={styles.input}
         value={subject}
         onChangeText={setSubject}
+        accessibilityLabel="Subject"
         placeholder="Subject"
         placeholderTextColor={colors.textSecondary}
         maxLength={255}
@@ -81,6 +82,7 @@ export function SupportPanel({
         style={[styles.input, styles.multiline]}
         value={message}
         onChangeText={setMessage}
+        accessibilityLabel="Message"
         placeholder="How can we help?"
         placeholderTextColor={colors.textSecondary}
         maxLength={4_000}
@@ -94,6 +96,7 @@ export function SupportPanel({
         style={styles.input}
         value={email}
         onChangeText={setEmail}
+        accessibilityLabel="Reply-to email (optional)"
         placeholder="Defaults to your account email"
         placeholderTextColor={colors.textSecondary}
         autoCapitalize="none"

@@ -60,7 +60,9 @@ describe("ZeppPairingCard", () => {
 
     rerender(<ZeppPairingCard initialCode="XYZ789" />);
 
-    expect(screen.getByPlaceholderText("Short code").getAttribute("value")).toBe("XYZ789");
+    expect(screen.getByRole("textbox", { name: "Zepp pairing code" }).getAttribute("value")).toBe(
+      "XYZ789",
+    );
     fireEvent.click(screen.getByRole("button", { name: "Connect Zepp App" }));
     expect(mocks.claim).toHaveBeenCalledWith({ code: "XYZ789" });
   });

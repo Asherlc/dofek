@@ -30,13 +30,13 @@ describe("SupportPanel", () => {
 
     render(<SupportPanel onSubmit={onSubmit} onReset={vi.fn()} isPending={false} />);
 
-    fireEvent.change(screen.getByPlaceholderText("Subject"), {
+    fireEvent.change(screen.getByRole("textbox", { name: "Subject" }), {
       target: { value: "Question" },
     });
-    fireEvent.change(screen.getByPlaceholderText("How can we help?"), {
+    fireEvent.change(screen.getByRole("textbox", { name: "Message" }), {
       target: { value: "Details" },
     });
-    fireEvent.change(screen.getByPlaceholderText("Defaults to your account email"), {
+    fireEvent.change(screen.getByRole("textbox", { name: "Reply-to email (optional)" }), {
       target: { value: "me@example.com" },
     });
     fireEvent.click(screen.getByText("Send Message"));
