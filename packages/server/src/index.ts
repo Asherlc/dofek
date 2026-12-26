@@ -504,16 +504,19 @@ function setupRoutes(
           const timezone = timezoneResult.data;
           const appVersion = getSingleHeaderValue(req.headers["x-app-version"]);
           const assetsVersion = getSingleHeaderValue(req.headers["x-assets-version"]);
-          let accessWindow: Context["accessWindow"];
-          try {
-            accessWindow = session
-              ? await getAccessWindowForUser(db, session.userId, timezone)
-              : undefined;
-          } catch (error) {
-            if (error instanceof BillingProfileNotFoundError) {
-              throw new TRPCError({ code: "NOT_FOUND", message: error.message });
+          let accessWindow: Context["accessWindow"] = undefined;
+          if (session) {
+            const accessWindowStartedAt = Date.now();
+            try {
+              accessWindow = await getAccessWindowForUser(db, session.userId, timezone);
+            } catch (error) {
+              if (error instanceof BillingProfileNotFoundError) {
+                throw new TRPCError({ code: "NOT_FOUND", message: error.message });
+              }
+              throw error;
+            } finally {
+              trpcTiming.accessWindowMs = Date.now() - accessWindowStartedAt;
             }
-            throw error;
           }
           return {
             accountErasureRestoreLedger,
