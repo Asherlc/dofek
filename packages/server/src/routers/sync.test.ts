@@ -1172,6 +1172,33 @@ describe("syncRouter", () => {
       expect(result[2]?.id).toBe("ble_heart_rate");
     });
 
+    it("captures resolver stages below the existing slow log threshold", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      try {
+        mockGetAllProviders.mockReturnValue([]);
+        mockEnsureProvidersRegistered.mockResolvedValueOnce(undefined);
+        const execute = createDelayedProvidersDb(
+          Array.from({ length: 7 }, () => ({ delayMs: 400, rows: [] })),
+        );
+        const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
+        const state: ProcedureTiming = {
+          path: "sync.providers",
+          startedAt: Date.now(),
+          isQuery: true,
+        };
+
+        const pending = activeProcedure.run(state, () => caller.providers());
+        await vi.advanceTimersByTimeAsync(400);
+        await pending;
+
+        expect(state.syncProvidersTiming).toMatchObject({ readsMs: 400 });
+        expect(state.syncProvidersTiming?.readsMs).toBeLessThan(500);
+        expect(mockLoggerInfo).not.toHaveBeenCalledWith("sync.providers.timing", expect.anything());
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("logs one timing event with registration, overlapping read offsets, and cooldown duration when slow", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
       try {
@@ -1281,8 +1308,13 @@ describe("syncRouter", () => {
           { delayMs: 900, rows: [] },
         ]);
         const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
+        const state: ProcedureTiming = {
+          path: "sync.providers",
+          startedAt: Date.now(),
+          isQuery: true,
+        };
 
-        const providersPromise = caller.providers();
+        const providersPromise = activeProcedure.run(state, () => caller.providers());
         const rejection = expect(providersPromise).rejects.toMatchObject({ cause: readError });
         await vi.advanceTimersByTimeAsync(0);
         expect(execute).toHaveBeenCalledTimes(7);
@@ -1306,9 +1338,16 @@ describe("syncRouter", () => {
           ],
         ] as const;
         expect(mockLoggerInfo.mock.calls).toStrictEqual(expectedLog);
+        expect(state.syncProvidersTiming).toMatchObject({
+          readsMs: 600,
+          latestErrorsMs: 600,
+          failedRead: "latestErrorsMs",
+        });
+        const timingSnapshot = { ...(state.syncProvidersTiming ?? {}) };
 
         await vi.advanceTimersByTimeAsync(300);
         expect(mockLoggerInfo.mock.calls).toStrictEqual(expectedLog);
+        expect(state.syncProvidersTiming).toEqual(timingSnapshot);
       } finally {
         vi.useRealTimers();
       }

@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ServerResponse } from "node:http";
+import type { TRPCRequestInfo } from "@trpc/server/http";
 import { z } from "zod";
 import type { OperationStatus } from "./lib/operation-progress.ts";
 import { logger } from "./logger.ts";
@@ -16,6 +17,28 @@ export interface SyncStatusTiming {
   invalidateMs?: number;
   status?: OperationStatus["status"];
 }
+
+interface ProviderCacheTiming {
+  hit: boolean;
+  lookupMs: number;
+}
+
+export type SyncProvidersReadTimingKey =
+  | "connectedProviderIdsMs"
+  | "lastSyncTimesMs"
+  | "latestErrorsMs"
+  | "lastSuccessfulSyncTimesMs"
+  | "recentLogsByProviderMs"
+  | "lastProcessedUpdateTimesMs"
+  | "recentPushUpdatesByProviderMs";
+
+export type SyncProvidersTiming = {
+  registrationMs?: number;
+  readsMs?: number;
+  cooldownMs?: number;
+  lastCompletedRead?: SyncProvidersReadTimingKey;
+  failedRead?: SyncProvidersReadTimingKey;
+} & Partial<Record<SyncProvidersReadTimingKey, number>>;
 
 interface ActiveSyncsTiming {
   queueMs?: number;
@@ -78,6 +101,8 @@ export interface ProcedureTiming {
   clickhouseReads?: ClickHouseReadTiming[];
   calendarReadMs?: number;
   syncStatus?: SyncStatusTiming;
+  providerCache?: ProviderCacheTiming;
+  syncProvidersTiming?: SyncProvidersTiming;
   activeSyncs?: ActiveSyncsTiming;
   foodByDate?: { settingsMs?: number; entriesMs?: number; nutritionMs?: number };
   weekListV2?: WeekListV2Timing;
@@ -143,9 +168,18 @@ export class TrpcTiming {
   #pendingReadCount = 0;
   #emitted = false;
   readonly #trainingScreen: z.infer<typeof trainingScreenSchema>;
+  readonly #transportMode: "buffered" | "streamed" | undefined;
 
-  constructor(trainingScreen?: string) {
+  constructor(
+    trainingScreen?: string,
+    requestInfo?: Pick<TRPCRequestInfo, "isBatchCall" | "accept">,
+  ) {
     this.#trainingScreen = trainingScreenSchema.safeParse(trainingScreen).data;
+    this.#transportMode = requestInfo?.isBatchCall
+      ? requestInfo.accept === "application/jsonl"
+        ? "streamed"
+        : "buffered"
+      : undefined;
   }
 
   finishContext(): void {
@@ -223,6 +257,28 @@ export class TrpcTiming {
         clickhouseReads: state.clickhouseReads,
         calendarReadMs: state.calendarReadMs,
         syncStatus: state.syncStatus,
+        providerCache:
+          state.path === "sync.providers" && state.providerCache
+            ? { hit: state.providerCache.hit, lookupMs: state.providerCache.lookupMs }
+            : undefined,
+        syncProvidersTiming:
+          state.path === "sync.providers" && state.syncProvidersTiming
+            ? {
+                registrationMs: state.syncProvidersTiming.registrationMs,
+                readsMs: state.syncProvidersTiming.readsMs,
+                cooldownMs: state.syncProvidersTiming.cooldownMs,
+                lastCompletedRead: state.syncProvidersTiming.lastCompletedRead,
+                failedRead: state.syncProvidersTiming.failedRead,
+                connectedProviderIdsMs: state.syncProvidersTiming.connectedProviderIdsMs,
+                lastSyncTimesMs: state.syncProvidersTiming.lastSyncTimesMs,
+                latestErrorsMs: state.syncProvidersTiming.latestErrorsMs,
+                lastSuccessfulSyncTimesMs: state.syncProvidersTiming.lastSuccessfulSyncTimesMs,
+                recentLogsByProviderMs: state.syncProvidersTiming.recentLogsByProviderMs,
+                lastProcessedUpdateTimesMs: state.syncProvidersTiming.lastProcessedUpdateTimesMs,
+                recentPushUpdatesByProviderMs:
+                  state.syncProvidersTiming.recentPushUpdatesByProviderMs,
+              }
+            : undefined,
         activeSyncs:
           state.path === "sync.activeSyncs" && state.activeSyncs
             ? { queueMs: state.activeSyncs.queueMs, progressMs: state.activeSyncs.progressMs }
@@ -283,6 +339,16 @@ export class TrpcTiming {
     }
     this.#emitted = true;
     const finishAt = startedAt + totalMs;
+    const procedurePaths = new Set([
+      ...this.#procedures.map(({ state }) => state.path),
+      ...[...this.#pendingProcedures].map((state) => state.path),
+    ]);
+    const hasOverview =
+      procedurePaths.has("dailyMetrics.trends") || procedurePaths.has("dailyMetrics.hrvBaseline");
+    const transportMode =
+      this.#transportMode && procedurePaths.has("sync.providers") && hasOverview
+        ? this.#transportMode
+        : undefined;
     const lastCompletionAt = this.#lastCompletionAt ?? this.contextStartedAt + this.contextMs;
     const omittedReadCount = this.#omittedReadCount();
     logger.info("trpc.slow_request", {
@@ -308,6 +374,7 @@ export class TrpcTiming {
       ...(this.#pendingReadCount > 0 ? { pendingReadCount: this.#pendingReadCount } : {}),
       procedures: this.#serializedProcedures(startedAt),
       ...(this.#trainingScreen ? { trainingScreen: this.#trainingScreen } : {}),
+      ...(transportMode ? { transportMode } : {}),
     });
   }
 }

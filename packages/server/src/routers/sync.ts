@@ -40,7 +40,11 @@ import {
   publicProcedure,
   router,
 } from "../trpc.ts";
-import { activeProcedure } from "../trpc-timing.ts";
+import {
+  activeProcedure,
+  type SyncProvidersReadTimingKey,
+  type SyncProvidersTiming,
+} from "../trpc-timing.ts";
 import {
   CUSTOM_AUTH_PROVIDERS,
   ensureProvidersRegistered,
@@ -285,21 +289,7 @@ const syncRouterProcedures = {
     .output(z.array(syncProviderRowOutputSchema))
     .query(async ({ ctx }) => {
       const handlerStart = performance.now();
-      type ReadTimingKey =
-        | "connectedProviderIdsMs"
-        | "lastSyncTimesMs"
-        | "latestErrorsMs"
-        | "lastSuccessfulSyncTimesMs"
-        | "recentLogsByProviderMs"
-        | "lastProcessedUpdateTimesMs"
-        | "recentPushUpdatesByProviderMs";
-      const timing: {
-        registrationMs?: number;
-        readsMs?: number;
-        cooldownMs?: number;
-        lastCompletedRead?: ReadTimingKey;
-        failedRead?: ReadTimingKey;
-      } & Partial<Record<ReadTimingKey, number>> = {};
+      const timing: SyncProvidersTiming = {};
       const timed = async <T>(
         key: "registrationMs" | "readsMs" | "cooldownMs",
         operation: () => Promise<T>,
@@ -318,7 +308,10 @@ const syncRouterProcedures = {
         const repo = new SyncRepository(ctx.db, ctx.userId, ctx.sensorStore);
 
         const readsStart = performance.now();
-        const trackRead = async <T>(key: ReadTimingKey, operation: Promise<T>): Promise<T> => {
+        const trackRead = async <T>(
+          key: SyncProvidersReadTimingKey,
+          operation: Promise<T>,
+        ): Promise<T> => {
           try {
             return await operation;
           } catch (error) {
@@ -459,6 +452,10 @@ const syncRouterProcedures = {
         return [...registeredProviders, ...pushProviders];
       } finally {
         const elapsedMs = performance.now() - handlerStart;
+        const procedure = activeProcedure.getStore();
+        if (procedure?.path === "sync.providers") {
+          procedure.syncProvidersTiming = { ...timing };
+        }
         if (elapsedMs > 500) {
           logger.info("sync.providers.timing", { totalMs: Math.round(elapsedMs), ...timing });
         }
