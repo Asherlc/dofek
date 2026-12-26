@@ -31,9 +31,9 @@ import { operationStatusOutputSchema, readOperationProgress } from "../lib/opera
 import { hasCurrentProviderAuthFailure } from "../lib/provider-auth-state.ts";
 import { logger } from "../logger.ts";
 import {
+  recordSyncProvidersTiming,
   type SyncProvidersReadTimingKey,
   type SyncProvidersTiming,
-  snapshotSyncProvidersTiming,
 } from "../overview-provider-timing.ts";
 import { SyncRepository } from "../repositories/sync-repository.ts";
 import { evaluateProviderSyncFreshness } from "../services/provider-sync-freshness.ts";
@@ -453,10 +453,7 @@ const syncRouterProcedures = {
         return [...registeredProviders, ...pushProviders];
       } finally {
         const elapsedMs = performance.now() - handlerStart;
-        const procedure = activeProcedure.getStore();
-        if (procedure?.path === "sync.providers") {
-          procedure.syncProvidersTiming = snapshotSyncProvidersTiming(timing);
-        }
+        recordSyncProvidersTiming(activeProcedure.getStore(), timing);
         if (elapsedMs > 500) {
           logger.info("sync.providers.timing", { totalMs: Math.round(elapsedMs), ...timing });
         }

@@ -8,7 +8,7 @@ import {
   type OverviewProviderRequestInfo,
   type OverviewProviderTransportMode,
   projectOverviewProviderTransportMode,
-  projectSyncProvidersCacheTiming,
+  providerTimingFields,
   type SyncProvidersCacheTiming,
   type SyncProvidersTiming,
 } from "./overview-provider-timing.ts";
@@ -236,14 +236,7 @@ export class TrpcTiming {
         clickhouseReads: state.clickhouseReads,
         calendarReadMs: state.calendarReadMs,
         syncStatus: state.syncStatus,
-        providerCache:
-          state.path === "sync.providers" && state.providerCache
-            ? projectSyncProvidersCacheTiming(state.providerCache)
-            : undefined,
-        syncProvidersTiming:
-          state.path === "sync.providers" && state.syncProvidersTiming
-            ? state.syncProvidersTiming
-            : undefined,
+        ...(providerTimingFields(state) ?? {}),
         activeSyncs:
           state.path === "sync.activeSyncs" && state.activeSyncs
             ? { queueMs: state.activeSyncs.queueMs, progressMs: state.activeSyncs.progressMs }

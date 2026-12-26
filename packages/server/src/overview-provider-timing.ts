@@ -1,4 +1,5 @@
 import type { TRPCRequestInfo } from "@trpc/server/http";
+import type { ProcedureTiming } from "./trpc-timing.ts";
 
 export type OverviewProviderTransportMode = "buffered" | "streamed";
 export type OverviewProviderRequestInfo = Pick<TRPCRequestInfo, "isBatchCall" | "accept">;
@@ -44,11 +45,11 @@ export function mixedOverviewProviderTransportMode(
     : undefined;
 }
 
-export function projectSyncProvidersCacheTiming(timing: SyncProvidersCacheTiming) {
+function projectSyncProvidersCacheTiming(timing: SyncProvidersCacheTiming) {
   return { hit: timing.hit, lookupMs: timing.lookupMs };
 }
 
-export function snapshotSyncProvidersTiming(timing: SyncProvidersTiming): SyncProvidersTiming {
+function snapshotSyncProvidersTiming(timing: SyncProvidersTiming): SyncProvidersTiming {
   return {
     registrationMs: timing.registrationMs,
     readsMs: timing.readsMs,
@@ -62,5 +63,25 @@ export function snapshotSyncProvidersTiming(timing: SyncProvidersTiming): SyncPr
     recentLogsByProviderMs: timing.recentLogsByProviderMs,
     lastProcessedUpdateTimesMs: timing.lastProcessedUpdateTimesMs,
     recentPushUpdatesByProviderMs: timing.recentPushUpdatesByProviderMs,
+  };
+}
+
+export function recordSyncProvidersTiming(
+  state: ProcedureTiming | undefined,
+  timing: SyncProvidersTiming,
+): void {
+  if (state?.path === "sync.providers")
+    state.syncProvidersTiming = snapshotSyncProvidersTiming(timing);
+}
+
+export function providerTimingFields(state: ProcedureTiming) {
+  if (state.path !== "sync.providers") return;
+  return {
+    providerCache: state.providerCache
+      ? projectSyncProvidersCacheTiming(state.providerCache)
+      : undefined,
+    syncProvidersTiming: state.syncProvidersTiming
+      ? snapshotSyncProvidersTiming(state.syncProvidersTiming)
+      : undefined,
   };
 }
