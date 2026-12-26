@@ -1291,6 +1291,12 @@ distinguished a held table lock from a blocked event loop. After release,
 check the next slow trace for the same pattern. A specific database wait or
 server pause still needs independent confirmation.
 
+## 2026-12-26 (UTC) — Training summary read waited behind volume
+
+- **Evidence and impact.** On December 24 at 22:25:25 UTC, Training on iPhone showed a short wait. The standalone request took 407 ms. In the 348 ms measured by `mobileDashboard.trainingV2.timing`, the independent `hangboarding_summary` read was sixth in a four-slot queue. It waited 148 ms and ran for 179 ms, finishing last. The regression test reproduced the delayed start.
+- **Direct fix.** Start the independent hangboarding summary immediately after grade progression and before volume-by-grade in the existing bounded read queue. The concurrency cap, result mapping, and timing fields remain unchanged.
+- **Remaining risk and follow-up.** Release timings are needed to establish production effect. Recheck the displaced reads, especially volume-by-grade and session summaries, for increased waits or completion time.
+
 ## 2026-12-14 (UTC) — Training V2 handler time lacked per-branch attribution
 
 A single standalone response at 03:18:44 UTC took 321 ms with 312 ms inside
