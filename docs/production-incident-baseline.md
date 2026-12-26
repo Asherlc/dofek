@@ -45247,6 +45247,27 @@ for details on reading a single snapshot.
 - **Change and protections.** Successful interactive password login now records `accountLookupMs`, `passwordVerificationMs`, and `sessionCreationMs` on `auth.password_login`. `sessionCreationMs` includes the account-erasure write fence. Password verification, fencing, session handling, errors, and responses remain unchanged. Logs exclude identifiers and private fields.
 - **Follow-up.** After deployment, compare `attributes.custom.accountLookupMs`, `attributes.custom.passwordVerificationMs`, and `attributes.custom.sessionCreationMs` on `auth.password_login` events. Track session validation checks separately under [PR #3788](https://github.com/Asherlc/dofek/pull/3788).
 
+## 2026-12-26 (UTC) — Password login wait timing remains unresolved
+
+- **Evidence and impact.** At 05:53:10.704 UTC, Axiom recorded a successful
+  password login lasting 123 ms, with about 30.65 ms unexplained by the
+  existing measured phases. Deployment of revision `a10f17afe` is inferred
+  from the receipt in [run 51901214406](https://github.com/Asherlc/dofek/actions/runs/51901214406).
+  [PR #3823](https://github.com/Asherlc/dofek/pull/3823) introduced the original
+  account lookup, password verification, and session creation timers.
+  The cause and user impact beyond this observed wait remain unresolved.
+- **Read the next record.** In Axiom, find the next `auth.password_login` and
+  read the eight numeric fields `accountLookupMs`, `passwordVerificationMs`,
+  `sessionCreationMs`, `beforeBodyMs`, `bodyParsingMs`, `handlerMs`,
+  `responseMs`, and `totalMs`. The original three values here were 22.6, 42.1,
+  and 27.6 ms. `beforeBodyMs` includes routing and rate limiting. `responseMs`
+  includes cookie and redirect work through server finish.
+- **Interpret the phases.** `beforeBodyMs + bodyParsingMs + handlerMs +
+  responseMs = totalMs`. Subtract `accountLookupMs`, `passwordVerificationMs`,
+  and `sessionCreationMs` from `handlerMs` to isolate handler overhead. Compare
+  that residual and the four monotonic-clock phases with the 123 ms event to see
+  whether the unexplained time persists.
+
 ## 2026-12-16 — Mobile session validation delay
 
 At 05:10:22 UTC, a mobile session check took 267.719 ms on the server.

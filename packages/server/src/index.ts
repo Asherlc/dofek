@@ -266,6 +266,7 @@ function setupRoutes(
   // ── Request logging + metrics ──
   app.use((req, res, next) => {
     const start = Date.now();
+    const requestStartedAt = performance.now();
     const oidcTimingPath = classifyOidcTimingPath(req.path)?.path;
     const oidcWebPath =
       oidcTimingPath ??
@@ -303,6 +304,7 @@ function setupRoutes(
     res.on("finish", () => {
       const finishedAt = Date.now();
       const durationMs = finishedAt - start;
+      res.locals.finishPasswordLogin?.(requestStartedAt, performance.now());
       const route = fixedPath ?? req.route?.path ?? req.originalUrl.split("?")[0];
       httpRequestDuration.observe(
         { method: req.method, route, status_code: res.statusCode },
