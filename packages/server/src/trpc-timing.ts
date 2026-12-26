@@ -8,6 +8,7 @@ interface ClickHouseReadTiming {
   offsetMs: number;
   waitMs: number;
   postAdmissionMs: number;
+  queryId?: string;
 }
 
 export interface SyncStatusTiming {

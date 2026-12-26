@@ -1,5 +1,27 @@
 # Production Incident Baseline
 
+## 2026-12-26 (UTC) — Sleep trend request-time ClickHouse analysis cost
+
+- **Evidence at 05:53 UTC.** `recovery.sleepAnalytics` took 705 ms (673 ms
+  procedure, 659 ms outbound, 0.14 ms queue) alongside a 0.1–1 s visible
+  Sleep wait. Four overlapping chart reads used two temporary tables each and
+  spent 487–921 ms in ClickHouse, including 266–605 ms in query analysis.
+  `sleep.stagesByDate` took 1,203, 348, and 276 ms. Admitted reads were exactly
+  484 + 699 ms for the first request, 336 ms for the second, and 250 ms for the
+  third. `recovery.sleepConsistency` took 866 ms admitted in a 1,303 ms batch.
+- **Cause and limitation.** Request-time ClickHouse analysis is material, but
+  overlapping reads prevent one-to-one attribution to client waits. CPU
+  contention also remains possible. Queueing and Overview are excluded.
+- **Telemetry and follow-up.** Timed reads on the three procedures now carry a
+  server-generated ID through ClickHouse `query_id` and the existing
+  `trpc.slow_request` read timing. After release, match IDs in ClickHouse
+  `system.query_log` to the same slow-request read entries and compare query
+  duration, analysis time, and per-read timing for comparable requests. No
+  latency improvement is established by the current evidence. See the
+  [range integration test](../packages/server/src/repositories/sleep-episode-range.integration.test.ts),
+  [limited store](../packages/server/src/repositories/limited-activity-sensor-store.ts),
+  and [Axiom runbook](axiom-observability-runbook.md).
+
 ## 2026-12-23 (UTC) — Overview strength findings ranked unrelated groups
 
 - **Evidence and impact.** On Dec 22 UTC, four `insights.findings` calls took

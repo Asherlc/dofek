@@ -567,6 +567,37 @@ server does not wait for the worker to finish. The record contains no activity
 identifiers or raw data. Transaction stage durations are rounded independently
 and exclude `refreshSchedulingMs`, so their sum may differ from `transactionMs`.
 
+### Correlating timed Sleep reads
+
+Timed `recovery.sleepAnalytics`, `recovery.sleepConsistency`, and
+`sleep.stagesByDate` entries can include `clickhouseReads[].queryId`. It matches
+ClickHouse's `query_id` for the owning read. Coalesced callers share that read
+and do not create another interval. The request-wide timing record retains at
+most 32 read intervals.
+
+Use exact ID equality and the event day of completion in the ClickHouse server
+timezone. Keep the lookup diagnostic only and do not inspect or export raw SQL,
+query parameters, or result rows.
+
+```sql
+SELECT
+    query_id,
+    event_time,
+    query_duration_ms,
+    ProfileEvents['QueryAnalysisMicroseconds'] / 1000 AS analysis_ms,
+    ProfileEvents['SynchronousReadWaitMicroseconds'] / 1000 AS synchronous_read_wait_ms,
+    arrayCount(table -> startsWith(table, '_temporary'), tables) AS temporary_table_count
+FROM system.query_log
+WHERE query_id = {read_id:String}
+  AND event_date = {event_day:Date}
+  AND type = 'QueryFinish'
+```
+
+Compare analysis and synchronous read wait separately. Synchronous read wait
+is not total read cost. The [ClickHouse JavaScript client documentation](https://clickhouse.com/docs/integrations/javascript)
+describes query options, and the [query log reference](https://clickhouse.com/docs/operations/system-tables/query_log)
+describes retained query metadata.
+
 ### Activity Detail chart reads
 
 The server emits one `activity.chart_read` log for each attempted final chart store read in

@@ -38,6 +38,21 @@ describe("ClickHouseActivitySensorStore", () => {
     });
   });
 
+  it("forwards a query ID to the ClickHouse client", async () => {
+    const { store, query } = makeStore([{ ok: 1 }]);
+
+    await store.query(z.object({ ok: z.number() }), "SELECT 1 AS ok", undefined, {
+      queryId: "generated-query-id",
+    });
+
+    expect(query).toHaveBeenCalledWith({
+      query: "SELECT 1 AS ok",
+      format: "JSONEachRow",
+      query_params: {},
+      query_id: "generated-query-id",
+    });
+  });
+
   it("requests multipart params for large bounded array sets", async () => {
     const { store, query } = makeStore([{ ok: 1 }]);
 
