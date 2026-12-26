@@ -280,14 +280,21 @@ export class DailyMetricsRepository extends BaseRepository {
     days: RangeDays,
     endDate: string,
     restingHeartRateCte: SQL | Promise<SQL> = restingHeartRateValuesCte([]),
+    onTiming?: (sourceMs: number, queryMs: number) => void,
   ): Promise<TrendsRow | null> {
+    const sourceStart = performance.now();
+    let sourceMs = 0;
     const [source, resolvedRestingHeartRateInput] = await Promise.all([
       this.#source(
         days === null ? null : Math.max(days, HEALTH_METRIC_EVIDENCE_WINDOW_DAYS),
         endDate,
-      ),
+      ).then((result) => {
+        sourceMs = Math.round(performance.now() - sourceStart);
+        return result;
+      }),
       restingHeartRateCte,
     ]);
+    const queryStart = performance.now();
     const evidenceWindowPredicate = dateWindowStartPredicate(
       sql`date`,
       endDate,
@@ -426,6 +433,7 @@ export class DailyMetricsRepository extends BaseRepository {
             metric_evidence.evidence AS metric_evidence
           FROM stats LEFT JOIN latest ON true CROSS JOIN metric_evidence`,
     );
+    onTiming?.(sourceMs, Math.round(performance.now() - queryStart));
     return rows[0] ?? null;
   }
 }
