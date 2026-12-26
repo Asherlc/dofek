@@ -3,6 +3,7 @@ import type { ServerResponse } from "node:http";
 import { z } from "zod";
 import type { OperationStatus } from "./lib/operation-progress.ts";
 import { logger } from "./logger.ts";
+import type { SensorQueryTiming } from "./repositories/activity-chart-read-timing.ts";
 
 interface ClickHouseReadTiming {
   offsetMs: number;
@@ -85,6 +86,7 @@ export interface ProcedureTiming {
   activityRoute?: ActivitySensorWindowTiming;
   activityMetricSources?: ActivityMetricSourcesTiming;
   activityPowerZones?: ActivityPowerZonesTiming;
+  dashboardV2Read?: SensorQueryTiming;
 }
 
 export const activeProcedure = new AsyncLocalStorage<ProcedureTiming>();
@@ -243,6 +245,17 @@ export class TrpcTiming {
                 ancestryMs: state.activityMetricSources.ancestryMs,
                 logSessionsMs: state.activityMetricSources.logSessionsMs,
                 sourceTreeMs: state.activityMetricSources.sourceTreeMs,
+              }
+            : undefined,
+        dashboardV2Read:
+          state.path === "mobileDashboard.dashboardV2" &&
+          state.dashboardV2Read?.queryOffsetMs !== undefined
+            ? {
+                queryOffsetMs: state.dashboardV2Read.queryOffsetMs,
+                queryMs: state.dashboardV2Read.queryMs,
+                clickHouseElapsedMs: state.dashboardV2Read.clickHouseElapsedMs,
+                bodyAndJsonMs: state.dashboardV2Read.bodyAndJsonMs,
+                mapRowsMs: state.dashboardV2Read.mapRowsMs,
               }
             : undefined,
       })),

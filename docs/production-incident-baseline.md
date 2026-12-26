@@ -1,5 +1,31 @@
 # Production Incident Baseline
 
+## 2026-12-26 (UTC) — Mobile Overview first dashboard read timing unresolved
+
+- **Symptoms and evidence.** The initial mobile Overview card can wait about
+  0.1–1 second for its first `mobileDashboard.dashboardV2` result. Stale data
+  remains visible during refetch. A sanitized `trpc.slow_request` record at
+  05:53:11.214 UTC showed 276 ms total and 246 ms for the procedure. A
+  separate handler timing record at 05:53:11.181 UTC showed 225 ms. Its
+  ClickHouse read was admitted after 7 ms enqueue time and 0.24 ms queue wait,
+  then spent 218.22 ms admitted. Sampled traces from 05:53:10–12 UTC had no
+  queue span. Read-only `system.query_log` showed one matching query shape
+  starting at 05:53:10.987 UTC and taking 18 ms. This is timestamp correlation
+  only with no common identifier. Most of the 218 ms admitted interval remains
+  unexplained outside engine execution. These records do not establish
+  user-visible paint time.
+- **Change and validation.** The existing generic ClickHouse query phases are
+  attached to the dashboardV2 procedure as numeric `queryOffsetMs`, `queryMs`,
+  `clickHouseElapsedMs`, `bodyAndJsonMs`, and `mapRowsMs`. The query offset
+  separates work before dispatch from query and response processing. No SQL,
+  cache, queue, or client behavior changes. Validation uses synthetic delayed
+  phases and redaction checks. No latency improvement is claimed.
+- **Remaining risk and follow-up.** The sampled event has no service revision,
+  and the serving build cannot be inferred from nearby deployment records.
+  After a release, compare the next matching slow request's enqueue and
+  admission timing with the query header, body decoding, and row mapping to
+  classify the read delay.
+
 ## 2026-12-23 (UTC) — Overview strength findings ranked unrelated groups
 
 - **Evidence and impact.** On Dec 22 UTC, four `insights.findings` calls took

@@ -3,12 +3,17 @@ import { z } from "zod";
 import { logger } from "../logger.ts";
 import { activeProcedure } from "../trpc-timing.ts";
 
-interface ActivityChartReadTiming {
-  zoneReadKind?: "default" | "sourceSpecific";
+export interface SensorQueryTiming {
+  queryOffsetMs?: number;
   queryMs?: number;
+  clickHouseElapsedMs?: number;
   bodyAndJsonMs?: number;
   mapRowsMs?: number;
-  clickHouseElapsedMs?: number;
+}
+
+interface ActivityChartReadTiming extends SensorQueryTiming {
+  zoneReadKind?: "default" | "sourceSpecific";
+  queryTiming?: SensorQueryTiming;
 }
 
 export const activityChartReadTiming = new AsyncLocalStorage<ActivityChartReadTiming>();

@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { activeProcedure } from "../trpc-timing.ts";
+import { activityChartReadTiming } from "./activity-chart-read-timing.ts";
 import { ClickHouseActivitySensorStore } from "./clickhouse-activity-sensor-store.ts";
+import { LimitedActivitySensorStore } from "./limited-activity-sensor-store.ts";
 
 describe("ClickHouseActivitySensorStore", () => {
   function makeStore(rows: Record<string, unknown>[] = []) {
@@ -56,6 +59,171 @@ describe("ClickHouseActivitySensorStore", () => {
       query_params: { ids: [1, 2] },
       use_multipart_params: true,
     });
+  });
+
+  it("records dashboardV2 generic query phases and a numeric procedure offset", async () => {
+    const json = vi.fn().mockResolvedValue([{ value: 42 }]);
+    const query = vi.fn().mockResolvedValue({
+      json,
+      response_headers: { "x-clickhouse-summary": '{"elapsed_ns":"7000000"}' },
+    });
+    const store = new ClickHouseActivitySensorStore({ command: vi.fn(), query });
+    const queryTiming: Record<string, number> = {};
+    const procedure = {
+      path: "mobileDashboard.dashboardV2",
+      startedAt: Date.now() - 80,
+      isQuery: true,
+    };
+    vi.spyOn(performance, "now")
+      .mockReturnValueOnce(10)
+      .mockReturnValueOnce(19)
+      .mockReturnValueOnce(20)
+      .mockReturnValueOnce(32)
+      .mockReturnValueOnce(33)
+      .mockReturnValueOnce(47);
+
+    try {
+      await activeProcedure.run(procedure, () =>
+        activityChartReadTiming.run({ queryTiming }, () =>
+          store.query(z.object({ value: z.number() }), "SELECT 42 AS value", {
+            privateInput: "synthetic-private-value",
+          }),
+        ),
+      );
+
+      expect(queryTiming).toEqual({
+        queryOffsetMs: expect.any(Number),
+        queryMs: 9,
+        clickHouseElapsedMs: 7,
+        bodyAndJsonMs: 12,
+        mapRowsMs: 14,
+      });
+      expect(queryTiming.queryOffsetMs).toBeGreaterThanOrEqual(80);
+      expect(JSON.stringify(queryTiming)).not.toContain("synthetic-private-value");
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("omits unavailable dashboardV2 phases and keeps the read scoped to its procedure", async () => {
+    const query = vi.fn().mockRejectedValue(new Error("synthetic query failure"));
+    const store = new ClickHouseActivitySensorStore({ command: vi.fn(), query });
+    const queryTiming: Record<string, number> = {};
+    const procedure = {
+      path: "mobileDashboard.dashboardV2",
+      startedAt: Date.now(),
+      isQuery: true,
+    };
+
+    await expect(
+      activeProcedure.run(procedure, () =>
+        activityChartReadTiming.run({ queryTiming }, () =>
+          store.query(z.object({ value: z.number() }), "SELECT 1 AS value"),
+        ),
+      ),
+    ).rejects.toThrow("synthetic query failure");
+
+    expect(queryTiming).toMatchObject({ queryOffsetMs: expect.any(Number) });
+    expect(queryTiming).not.toHaveProperty("queryMs");
+    expect(queryTiming).not.toHaveProperty("clickHouseElapsedMs");
+    expect(queryTiming).not.toHaveProperty("bodyAndJsonMs");
+    expect(queryTiming).not.toHaveProperty("mapRowsMs");
+  });
+
+  it("omits an unavailable ClickHouse summary while recording completed dashboardV2 phases", async () => {
+    const json = vi.fn().mockResolvedValue([{ value: 1 }]);
+    const query = vi.fn().mockResolvedValue({ json });
+    const store = new ClickHouseActivitySensorStore({ command: vi.fn(), query });
+    const queryTiming: Record<string, number> = {};
+
+    await activityChartReadTiming.run({ queryTiming }, () =>
+      store.query(z.object({ value: z.number() }), "SELECT 1 AS value"),
+    );
+
+    expect(queryTiming).toMatchObject({
+      queryMs: expect.any(Number),
+      bodyAndJsonMs: expect.any(Number),
+      mapRowsMs: expect.any(Number),
+    });
+    expect(queryTiming).not.toHaveProperty("clickHouseElapsedMs");
+  });
+
+  it("does not instrument generic reads outside an opted-in query context", async () => {
+    const { store } = makeStore([{ value: 1 }]);
+
+    await store.query(z.object({ value: z.number() }), "SELECT 1 AS value");
+
+    expect(activityChartReadTiming.getStore()).toBeUndefined();
+  });
+
+  it("keeps concurrent dashboardV2 timings scoped while the limited store queues one read", async () => {
+    const firstGate = Promise.withResolvers<{
+      json: () => Promise<Array<Record<string, unknown>>>;
+      response_headers: { "x-clickhouse-summary": string };
+    }>();
+    const firstStarted = Promise.withResolvers<void>();
+    const secondStarted = Promise.withResolvers<void>();
+    const query = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        firstStarted.resolve();
+        return firstGate.promise;
+      })
+      .mockImplementationOnce(async () => {
+        secondStarted.resolve();
+        return {
+          json: async () => [{ value: 2 }],
+          response_headers: { "x-clickhouse-summary": '{"elapsed_ns":"22000000"}' },
+        };
+      });
+    const clickHouseStore = new ClickHouseActivitySensorStore({ command: vi.fn(), query });
+    const store = new LimitedActivitySensorStore(clickHouseStore, 1);
+    const firstTiming: Record<string, number> = {};
+    const secondTiming: Record<string, number> = {};
+    const firstProcedure = {
+      path: "mobileDashboard.dashboardV2",
+      startedAt: 10_000,
+      isQuery: true,
+    };
+    const secondProcedure = {
+      path: "mobileDashboard.dashboardV2",
+      startedAt: 20_000,
+      isQuery: true,
+    };
+    const dateNow = vi.spyOn(Date, "now").mockReturnValue(50_000);
+
+    try {
+      const firstRead = activeProcedure.run(firstProcedure, () =>
+        activityChartReadTiming.run({ queryTiming: firstTiming }, () =>
+          store.query(z.object({ value: z.number() }), "first distinct query"),
+        ),
+      );
+      await firstStarted.promise;
+      const secondRead = activeProcedure.run(secondProcedure, () =>
+        activityChartReadTiming.run({ queryTiming: secondTiming }, () =>
+          store.query(z.object({ value: z.number() }), "second distinct query"),
+        ),
+      );
+      await Promise.resolve();
+
+      expect(query).toHaveBeenCalledTimes(1);
+      expect(firstTiming.queryOffsetMs).toBe(40_000);
+      expect(secondTiming.queryOffsetMs).toBeUndefined();
+
+      firstGate.resolve({
+        json: async () => [{ value: 1 }],
+        response_headers: { "x-clickhouse-summary": '{"elapsed_ns":"11000000"}' },
+      });
+      await expect(firstRead).resolves.toEqual([{ value: 1 }]);
+      await secondStarted.promise;
+      await expect(secondRead).resolves.toEqual([{ value: 2 }]);
+
+      expect(secondTiming.queryOffsetMs).toBe(30_000);
+      expect(firstTiming.clickHouseElapsedMs).toBe(11);
+      expect(secondTiming.clickHouseElapsedMs).toBe(22);
+    } finally {
+      dateNow.mockRestore();
+    }
   });
 
   it("queries precomputed activity stream points from the ClickHouse read model", async () => {
