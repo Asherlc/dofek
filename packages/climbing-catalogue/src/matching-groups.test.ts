@@ -6,7 +6,7 @@ import {
   groupClimbs,
   type LocatedArea,
   normalizeClimbIdentity,
-} from "./matching.ts";
+} from "./matching-groups.ts";
 
 const locatedArea = (
   externalId: string,

@@ -1,12 +1,15 @@
+import { http } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import { ClimbingCatalogue } from "./catalogue.ts";
 import type { CatalogueCandidate, ClimbingCatalogueAdapter } from "./contracts.ts";
+import { server } from "./fixtures/server.ts";
 import { adapter as makeAdapter, area as makeArea } from "./fixtures/test-helpers.ts";
 import { MountainProjectCatalogueAdapter } from "./mountain-project.ts";
 import { MountainProjectTicks } from "./ticks.ts";
 
 const openBetaId = "00000000-0000-4000-8000-000000000021";
 const mountainProjectId = "11";
+const searchUrl = "https://www.mountainproject.com/api/v2/search";
 const hosts = {
   openbeta: "https://openbeta.io",
   "mountain-project": "https://www.mountainproject.com",
@@ -64,25 +67,28 @@ describe("catalogue tick reference safety", () => {
         { name: "The Yodel King" },
       );
       const post = vi.fn(async () => "saved");
-      const mountainProject = new MountainProjectCatalogueAdapter(async () =>
-        Response.json({
-          total: { relation: "eq", value: 1 },
-          hits: [
-            {
-              _source: {
-                id: `routes.${mountainProjectId}`,
-                type: "Route",
-                title,
-                url: `${hosts["mountain-project"]}/route/${mountainProjectId}`,
-                breadcrumbs: "California > Goat Rock",
-                location: [-122.1079, 37.2282],
-                tags: ["Boulder"],
-                difficulty: { string: "V4" },
+      server.use(
+        http.post(searchUrl, () =>
+          Response.json({
+            total: { relation: "eq", value: 1 },
+            hits: [
+              {
+                _source: {
+                  id: `routes.${mountainProjectId}`,
+                  type: "Route",
+                  title,
+                  url: `${hosts["mountain-project"]}/route/${mountainProjectId}`,
+                  breadcrumbs: "California > Goat Rock",
+                  location: [-122.1079, 37.2282],
+                  tags: ["Boulder"],
+                  difficulty: { string: "V4" },
+                },
               },
-            },
-          ],
-        }),
+            ],
+          }),
+        ),
       );
+      const mountainProject = new MountainProjectCatalogueAdapter();
       const openBeta = source("openbeta", [primary]);
       const catalogue = new ClimbingCatalogue({
         adapters: reverse ? [mountainProject, openBeta] : [openBeta, mountainProject],
@@ -122,15 +128,13 @@ describe("catalogue tick reference safety", () => {
     expect(post).not.toHaveBeenCalled();
   });
   it("withholds unchecked destination IDs when the destination lookup failed", async () => {
+    server.use(http.post(searchUrl, () => new Response(null, { status: 503 })));
     const primary = candidate("openbeta", openBetaId, [
       { providerId: "mountain-project", externalId: mountainProjectId },
     ]);
     const post = vi.fn(async () => "saved");
     const catalogue = new ClimbingCatalogue({
-      adapters: [
-        source("openbeta", [primary]),
-        new MountainProjectCatalogueAdapter(async () => new Response(null, { status: 503 })),
-      ],
+      adapters: [source("openbeta", [primary]), new MountainProjectCatalogueAdapter()],
       logbooks: [{ providerId: "mountain-project", routeUrl: () => null, post }],
     });
     const result = await catalogue.searchClimbs(primary.name ?? "Route");
@@ -145,25 +149,28 @@ describe("catalogue tick reference safety", () => {
       { name: "The Yodel King" },
     );
     const post = vi.fn(async () => "saved");
-    const mountainProject = new MountainProjectCatalogueAdapter(async () =>
-      Response.json({
-        total: { relation: "eq", value: 1 },
-        hits: [
-          {
-            _source: {
-              id: "routes.99",
-              type: "Route",
-              title: "The Yodel King",
-              url: `${hosts["mountain-project"]}/route/99`,
-              breadcrumbs: "California > Goat Rock",
-              location: [-122.1079, 37.2282],
-              tags: ["Sport"],
-              difficulty: { string: "5.9" },
+    server.use(
+      http.post(searchUrl, () =>
+        Response.json({
+          total: { relation: "eq", value: 1 },
+          hits: [
+            {
+              _source: {
+                id: "routes.99",
+                type: "Route",
+                title: "The Yodel King",
+                url: `${hosts["mountain-project"]}/route/99`,
+                breadcrumbs: "California > Goat Rock",
+                location: [-122.1079, 37.2282],
+                tags: ["Sport"],
+                difficulty: { string: "5.9" },
+              },
             },
-          },
-        ],
-      }),
+          ],
+        }),
+      ),
     );
+    const mountainProject = new MountainProjectCatalogueAdapter();
     const catalogue = new ClimbingCatalogue({
       adapters: [source("openbeta", [primary]), mountainProject],
       logbooks: [{ providerId: "mountain-project", routeUrl: () => null, post }],

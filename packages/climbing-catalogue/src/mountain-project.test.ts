@@ -1,9 +1,12 @@
+import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import type { CatalogueSeed } from "./contracts.ts";
 import { response, route } from "./fixtures/mountain-project.ts";
+import { server } from "./fixtures/server.ts";
 import { MountainProjectCatalogueAdapter } from "./mountain-project.ts";
 import { ClimbingCatalogueSearch } from "./search.ts";
 
+const searchUrl = "https://www.mountainproject.com/api/v2/search";
 const seed: CatalogueSeed = {
   providerId: "manual",
   externalId: null,
@@ -30,12 +33,15 @@ function adapter(fetchFn: typeof fetch) {
 }
 describe("MountainProjectCatalogueAdapter", () => {
   it("retains a validated page and reports an interrupted next page", async () => {
-    const request = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(response([route], 2))
-      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+    server.use(
+      http.post(searchUrl, ({ request }) =>
+        new URL(request.url).searchParams.get("from") === "0"
+          ? response([route], 2)
+          : new Response(null, { status: 503 }),
+      ),
+    );
     await expect(
-      new ClimbingCatalogueSearch([adapter(request)]).search(seed),
+      new ClimbingCatalogueSearch([new MountainProjectCatalogueAdapter()]).search(seed),
     ).rejects.toMatchObject({
       sources: [
         {
@@ -47,28 +53,31 @@ describe("MountainProjectCatalogueAdapter", () => {
     });
   });
   it.each([5, 6])("keeps a URL-only source if area %i fails", async (failed) => {
-    const request = vi.fn<typeof fetch>().mockImplementation(async (input) => {
-      if (String(input).includes("/routes/"))
-        return Response.json({
+    server.use(
+      http.get("https://www.mountainproject.com/api/v2/routes/105734660", () =>
+        HttpResponse.json({
           id: 105734660,
           title: route.title,
           url: route.url,
           types: ["Trad"],
           parent: { id: 5, name: "Face" },
+        }),
+      ),
+      http.get("https://www.mountainproject.com/api/v2/areas/:id", ({ params }) => {
+        if (String(params.id) === String(failed)) return new HttpResponse(null, { status: 503 });
+        return HttpResponse.json({
+          id: 5,
+          title: "Face",
+          parent: { id: 6, name: "Park" },
+          breadcrumbs: "California > Park",
+          sections: [],
+          access_notes: [],
+          route_type_counts: {},
         });
-      if (String(input).endsWith(`/${failed}`)) return new Response(null, { status: 503 });
-      return Response.json({
-        id: 5,
-        title: "Face",
-        parent: { id: 6, name: "Park" },
-        breadcrumbs: "California > Park",
-        sections: [],
-        access_notes: [],
-        route_type_counts: {},
-      });
-    });
+      }),
+    );
     await expect(
-      new ClimbingCatalogueSearch([new MountainProjectCatalogueAdapter(request)]).search({
+      new ClimbingCatalogueSearch([new MountainProjectCatalogueAdapter()]).search({
         ...seed,
         providerId: "mountain-project",
         sourceUrl: route.url,
@@ -96,16 +105,30 @@ describe("MountainProjectCatalogueAdapter", () => {
     });
   });
   it("resolves a native URL before matching without a recorded ID or name", async () => {
-    const request = vi.fn<typeof fetch>().mockResolvedValue(
-      Response.json({
-        id: 105734660,
-        title: route.title,
-        url: route.url,
-        types: ["Trad"],
-        parent: { id: 42, name: "Wall" },
-      }),
+    server.use(
+      http.get("https://www.mountainproject.com/api/v2/routes/105734660", () =>
+        HttpResponse.json({
+          id: 105734660,
+          title: route.title,
+          url: route.url,
+          types: ["Trad"],
+          parent: { id: 42, name: "Wall" },
+        }),
+      ),
+      http.get("https://www.mountainproject.com/api/v2/areas/42", () =>
+        HttpResponse.json({
+          id: 42,
+          title: "Wall",
+          parent: null,
+          sections: [],
+          access_notes: [],
+          route_type_counts: {},
+        }),
+      ),
     );
-    const results = await new ClimbingCatalogueSearch([adapter(request)]).search({
+    const results = await new ClimbingCatalogueSearch([
+      new MountainProjectCatalogueAdapter(),
+    ]).search({
       ...seed,
       providerId: "mountain-project",
       sourceUrl: route.url,
@@ -329,14 +352,15 @@ describe("MountainProjectCatalogueAdapter", () => {
       [boulder, exact],
       [exact, boulder],
     ]) {
-      const result = await adapter(vi.fn<typeof fetch>().mockResolvedValue(response(rows))).search({
+      server.use(http.post(searchUrl, () => response(rows)));
+      const result = await new MountainProjectCatalogueAdapter().search({
         ...seed,
         name: "Sunshine",
       });
       expect(result.coverage).toBe("truncated");
       expect(
         result.candidates
-          .sort((a, b) => (a.name ?? "").localeCompare(b.name ?? ""))
+          .sort((left, right) => (left.name ?? "").localeCompare(right.name ?? ""))
           .map((candidate) => [candidate.name, candidate.kind]),
       ).toEqual([
         ["Sunshine", "route"],
@@ -347,13 +371,12 @@ describe("MountainProjectCatalogueAdapter", () => {
   it("retains conflicting ID rows discovered on separate alias pages", async () => {
     const first = { ...route, title: "Cragmont Crack" };
     const second = { ...route, title: "Up", tags: ["Boulder"] };
-    const result = await adapter(
-      vi
-        .fn<typeof fetch>()
-        .mockImplementation(async (input) =>
-          response(new URL(String(input)).searchParams.get("q") === "Up" ? [second] : [first]),
-        ),
-    ).search({ ...seed, aliases: ["Up"] });
+    server.use(
+      http.post(searchUrl, ({ request }) =>
+        response(new URL(request.url).searchParams.get("q") === "Up" ? [second] : [first]),
+      ),
+    );
+    const result = await new MountainProjectCatalogueAdapter().search({ ...seed, aliases: ["Up"] });
     expect(result.coverage).toBe("truncated");
     expect(result.candidates.map((candidate) => [candidate.name, candidate.kind])).toEqual([
       ["Cragmont Crack", "route"],
@@ -361,9 +384,8 @@ describe("MountainProjectCatalogueAdapter", () => {
     ]);
   });
   it("keeps name-filtered raw hits as evidence for later verification", async () => {
-    const result = await adapter(
-      vi.fn<typeof fetch>().mockResolvedValue(response([{ ...route, title: "Old Route" }])),
-    ).search(seed);
+    server.use(http.post(searchUrl, () => response([{ ...route, title: "Old Route" }])));
+    const result = await new MountainProjectCatalogueAdapter().search(seed);
     expect(result.candidates).toEqual([]);
     expect(result.coverage).toBe("confirmed");
     expect(result.evidence?.map((candidate) => [candidate.externalId, candidate.name])).toEqual([

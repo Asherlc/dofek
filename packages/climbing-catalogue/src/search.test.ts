@@ -1,6 +1,8 @@
+import { http } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import type { CatalogueSeed, ClimbingCatalogueAdapter } from "./contracts.ts";
 import { kayaClimb } from "./fixtures/kaya.ts";
+import { server } from "./fixtures/server.ts";
 import {
   climb,
   kayaBishopSearchRows,
@@ -20,11 +22,12 @@ import { TheCragCatalogueAdapter } from "./thecrag.ts";
 
 describe("ClimbingCatalogueSearch", () => {
   it("reports skipped queries as unverified without interpreting KAYA slugs", async () => {
-    const request = vi.fn<typeof fetch>();
+    const request = vi.fn(() => new Response(null, { status: 503 }));
+    server.use(http.all("*", request));
     const result = await new ClimbingCatalogueSearch([
-      new KayaCatalogueAdapter(request, async () => null),
-      new MountainProjectCatalogueAdapter(request),
-      new OpenBetaCatalogueAdapter(request),
+      new KayaCatalogueAdapter(fetch, async () => null),
+      new MountainProjectCatalogueAdapter(),
+      new OpenBetaCatalogueAdapter(),
     ]).search({
       ...seed,
       providerId: "kaya",
@@ -892,7 +895,7 @@ it("keeps foreign identity disputed when the native record contradicts the log",
     setting: "outdoor",
     locations,
   });
-  expect(results.map((r) => r.matches.map((m) => m.confidence))).toEqual([
+  expect(results.map((result) => result.matches.map((match) => match.confidence))).toEqual([
     ["source"],
     ["possible"],
   ]);

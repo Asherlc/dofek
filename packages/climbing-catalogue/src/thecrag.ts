@@ -603,7 +603,7 @@ export class TheCragCatalogueAdapter implements ClimbingCatalogueAdapter {
     }
     const candidates: CatalogueCandidate[] = [];
     try {
-      for (const [id] of [...ids].sort((a, b) => a[1] - b[1]).slice(0, 5))
+      for (const [id] of [...ids].sort((left, right) => left[1] - right[1]).slice(0, 5))
         candidates.push(await this.#route(id));
     } catch (error) {
       interruptSearch(error, candidates);

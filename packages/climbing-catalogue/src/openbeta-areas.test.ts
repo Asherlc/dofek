@@ -763,13 +763,14 @@ it("skips null OpenBeta pitch entries without renumbering in native and area rea
     { pitchNumber: 0, grades: { yds: "5.6" } },
     { pitchNumber: 2, grades: null },
   ];
+  const native = await lookup({ pitches });
   const area = { ...climb().parent, metadata: { leaf: true }, totalClimbs: 1 };
   const fetchFn = client([
     { data: { area } },
     { data: { area: { ...area, climbs: [climb({ pitches })] } } },
   ]);
   for (const result of [
-    await lookup({ pitches }),
+    native,
     await new OpenBetaCatalogueAdapter(fetchFn).getAreaRoutes(areaId),
   ]) {
     expect(result.candidates[0]?.pitches).toEqual([{ pitchNumber: 4, grades: { yds: "5.7" } }]);

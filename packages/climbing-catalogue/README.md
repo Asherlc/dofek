@@ -42,7 +42,7 @@ recursively load its descendants. When a source recorded `childAreasCount`
 from a parent listing, the facade reuses that count for the matching source
 if the child area response omits its own count.
 
-When upper hierarchies differ, [matching names and immediate parents](https://github.com/Asherlc/dofek/blob/main/packages/climbing-catalogue/src/matching.ts)
+When upper hierarchies differ, [matching names and immediate parents](src/matching-groups.ts)
 can identify one area if both pins are within 100 metres. Direct children of a
 unified area can match without both pins. Each entry in
 [`sources`](https://github.com/Asherlc/dofek/blob/main/packages/climbing-catalogue/src/catalogue.ts)
@@ -95,7 +95,7 @@ verified destination IDs for tick posting. Direct reference groups are checked
 against returned candidates and conflicting identity facts. A primary's
 explicit provider reference is eligible for an absent target only when no
 competing claim or conflicting observation exists. If either provider failed,
-[retained results](src/catalogue.ts) stay visible but cannot authorize a
+[retained results](src/catalogue-references.ts) stay visible but cannot authorize a
 cross-provider write. The selected climb keeps its own native ID.
 [Name-filtered hits](src/mountain-project.ts) still count as evidence against a write.
 Display-only grouping never authorizes a
@@ -568,7 +568,7 @@ word. Generic labels such as “Unnamed” and “V4” need independent ID evid
 The [matcher](src/matching.ts) compares duplicate observations and competing
 references across adapters. A disputed native record stays visible with a
 warning. Contradictory kinds, settings or locations block inferred identity.
-The [display groups](src/catalogue.ts) keep grade variants and source labels.
+The [display groups](src/catalogue-references.ts) keep grade variants and source labels.
 Without an explicit reference, grouping requires compatible outdoor evidence,
 matching kind and local name, compatible known grades and nearby area pins.
 Every pair must agree. Ambiguous chains and same-provider alternatives stay

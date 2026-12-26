@@ -1,9 +1,12 @@
+import { http } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import type { CatalogueSeed } from "./contracts.ts";
 import { kayaClimb as climb } from "./fixtures/kaya.ts";
+import { server } from "./fixtures/server.ts";
 import { KayaCatalogueAdapter, KayaTicks } from "./kaya.ts";
 import { ClimbingCatalogueSearch } from "./search.ts";
 
+const endpoint = "https://kaya-beta.kayaclimb.com/graphql";
 const seed: CatalogueSeed = {
   providerId: "manual",
   externalId: null,
@@ -35,13 +38,9 @@ describe("KayaTicks configuration", () => {
 
 describe("KayaCatalogueAdapter", () => {
   it("retains hits from an earlier name when an alias lookup fails", async () => {
-    const adapter = new KayaCatalogueAdapter(
-      vi
-        .fn<typeof fetch>()
-        .mockResolvedValueOnce(response([climb]))
-        .mockResolvedValueOnce(new Response(null, { status: 503 })),
-      async () => null,
-    );
+    const replies = [response([climb]), new Response(null, { status: 503 })];
+    server.use(http.post(endpoint, () => replies.shift()));
+    const adapter = new KayaCatalogueAdapter(fetch, async () => null);
     await expect(
       new ClimbingCatalogueSearch([adapter]).search({ ...seed, aliases: ["Alias"] }),
     ).rejects.toMatchObject({
@@ -54,10 +53,8 @@ describe("KayaCatalogueAdapter", () => {
       [climb, other],
       [other, climb],
     ]) {
-      const adapter = new KayaCatalogueAdapter(
-        async () => response(rows),
-        async () => null,
-      );
+      server.use(http.post(endpoint, () => response(rows)));
+      const adapter = new KayaCatalogueAdapter(fetch, async () => null);
       const [result] = await new ClimbingCatalogueSearch([adapter]).search({
         ...seed,
         references: [{ providerId: "kaya", externalId: climb.id }],
@@ -66,22 +63,21 @@ describe("KayaCatalogueAdapter", () => {
     }
   });
   it("uses a single numeric reference only with authenticated access", async () => {
-    const request = vi
-      .fn<typeof fetch>()
-      .mockResolvedValue(
-        Response.json({ data: { climb: { ...climb, lead: true, is_trad: false } } }),
-      );
+    const request = vi.fn(() =>
+      Response.json({ data: { climb: { ...climb, lead: true, is_trad: false } } }),
+    );
+    server.use(http.post(endpoint, request));
     const input: CatalogueSeed = {
       ...seed,
       name: null,
       references: [{ providerId: "kaya", externalId: climb.id }],
     };
-    expect((await new KayaCatalogueAdapter(request, async () => null).search(input)).coverage).toBe(
+    expect((await new KayaCatalogueAdapter(fetch, async () => null).search(input)).coverage).toBe(
       "unverified",
     );
     expect(request).not.toHaveBeenCalled();
     expect(
-      (await new KayaCatalogueAdapter(request, async () => "token").search(input)).candidates[0]
+      (await new KayaCatalogueAdapter(fetch, async () => "token").search(input)).candidates[0]
         ?.externalId,
     ).toBe(climb.id);
   });

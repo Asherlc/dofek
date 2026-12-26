@@ -1,6 +1,9 @@
+import { http } from "msw";
 import { vi } from "vitest";
 import type { CatalogueSeed } from "../contracts.ts";
 import { OpenBetaCatalogueAdapter } from "../openbeta.ts";
+import { server } from "./server.ts";
+
 export const id = "6cc9b5d5-02d5-555a-948b-e2fffc9bd82c";
 export const areaId = "7120fcf9-ae19-5adc-ab0d-d04f749c2e91";
 export const seed = {
@@ -33,7 +36,13 @@ export function page(
   return { found, page: current, hits, search_cutoff: false };
 }
 export function client(values: unknown[]) {
-  return vi.fn<typeof fetch>().mockImplementation(async () => Response.json(values.shift()));
+  const next = () => Response.json(values.shift());
+  server.use(
+    http.get("https://typesense-01.openbeta.io/collections/climbs/documents/search", next),
+    http.post("https://api.openbeta.io", next),
+  );
+  // Record the transport options while MSW serves the responses.
+  return vi.fn(fetch);
 }
 export function lookup(overrides = {}) {
   return testAdapter(
@@ -47,19 +56,26 @@ export function lookup(overrides = {}) {
 }
 
 export function testAdapter(fetchFn: typeof fetch, parent = climb().parent) {
+  server.use(
+    http.post("https://api.openbeta.io", async ({ request }) => {
+      const body = await request.clone().json();
+      if (body?.query?.includes("CatalogueParentContext"))
+        return Response.json({
+          data: {
+            area: {
+              uuid: body.variables.uuid,
+              area_name: parent.area_name,
+              metadata: parent.metadata,
+              totalClimbs: 0,
+            },
+          },
+        });
+    }),
+  );
   return new OpenBetaCatalogueAdapter(async (input, init) => {
     const body = init?.body ? JSON.parse(String(init.body)) : null;
-    if (body?.query?.includes("CatalogueParentContext"))
-      return Response.json({
-        data: {
-          area: {
-            uuid: body.variables.uuid,
-            area_name: parent.area_name,
-            metadata: parent.metadata,
-            totalClimbs: 0,
-          },
-        },
-      });
-    return fetchFn(input, init);
+    return body?.query?.includes("CatalogueParentContext")
+      ? fetch(input, init)
+      : fetchFn(input, init);
   });
 }

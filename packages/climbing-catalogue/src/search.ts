@@ -7,7 +7,6 @@ import {
   type CatalogueSeed,
   type CatalogueSourceResult,
   type ClimbingCatalogueAdapter,
-  catalogueAdapterId,
   catalogueCoverage,
   catalogueProviderSchema,
   catalogueSearchResultSchema,
@@ -17,6 +16,12 @@ import {
   validateAreaResult,
 } from "./contracts.ts";
 import { catalogueLocalArea, matchCatalogueCandidates } from "./matching.ts";
+import {
+  type AdapterIdentity,
+  adapterIdentity,
+  resolveAdapter,
+  validateAdapters,
+} from "./search-adapters.ts";
 
 type CatalogueLookupFailure = {
   adapterId?: string;
@@ -103,12 +108,6 @@ export type DiscoveryResult<Result> = {
   | { status: "failed"; error: unknown }
 );
 
-type AdapterIdentity = { adapterId: string; providerId: CatalogueProviderId };
-
-function adapterIdentity(adapter: ClimbingCatalogueAdapter): AdapterIdentity {
-  return { adapterId: catalogueAdapterId(adapter), providerId: adapter.providerId };
-}
-
 async function discover<Result>(
   identity: AdapterIdentity,
   lookup: () => Promise<Result> | undefined,
@@ -126,20 +125,7 @@ async function discover<Result>(
 export class ClimbingCatalogueSearch {
   readonly #adapters: readonly ClimbingCatalogueAdapter[];
   constructor(adapters: readonly ClimbingCatalogueAdapter[]) {
-    const adapterIds = adapters.map((adapter) => catalogueAdapterId(adapter));
-    if (adapterIds.some((adapterId) => adapterId.length === 0))
-      throw new Error("Climbing catalogue adapter IDs must be non-empty.");
-    if (new Set(adapterIds).size !== adapters.length)
-      throw new Error("Each climbing catalogue adapter may be configured only once.");
-    for (const adapter of adapters) {
-      const id = catalogueAdapterId(adapter);
-      if (
-        catalogueProviderSchema.safeParse(id).success &&
-        (id !== adapter.providerId ||
-          adapters.some((other) => other !== adapter && other.providerId === id))
-      )
-        throw new Error("A provider ID can only identify its sole adapter.");
-    }
+    validateAdapters(adapters);
     this.#adapters = [...adapters];
   }
   #areas(lookup: (adapter: ClimbingCatalogueAdapter) => Promise<CatalogueAreaResult> | undefined) {
@@ -150,16 +136,6 @@ export class ClimbingCatalogueSearch {
         ),
       ),
     );
-  }
-
-  #resolveAdapter(lookupId: string): ClimbingCatalogueAdapter | undefined {
-    const byId = this.#adapters.find((adapter) => catalogueAdapterId(adapter) === lookupId);
-    if (byId) return byId;
-    const byProviderId = this.#adapters.filter((adapter) => adapter.providerId === lookupId);
-    if (byProviderId.length === 1) return byProviderId[0];
-    if (byProviderId.length > 1)
-      throw new Error(`Multiple climbing catalogue adapters match ${lookupId}.`);
-    return undefined;
   }
 
   async searchAreas(name: string): Promise<DiscoveryResult<CatalogueAreaResult>[]> {
@@ -184,7 +160,7 @@ export class ClimbingCatalogueSearch {
     | DiscoveryResult<CatalogueSearchResult>
     | { adapterId: string; providerId: null; status: "failed"; error: Error }
   > {
-    const adapter = this.#resolveAdapter(adapterOrProviderId);
+    const adapter = resolveAdapter(this.#adapters, adapterOrProviderId);
     if (!adapter) {
       const provider = catalogueProviderSchema.safeParse(adapterOrProviderId);
       if (provider.success)
