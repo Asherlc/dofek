@@ -195,6 +195,7 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
       query,
       format: "JSONEachRow",
       query_params: params,
+      ...(options.queryId ? { query_id: options.queryId } : {}),
       ...(options.abortSignal ? { abort_signal: options.abortSignal } : {}),
       ...(options.useMultipartParams ? { use_multipart_params: true } : {}),
     });

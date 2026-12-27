@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { activeProcedure } from "../trpc-timing.ts";
+import { activeProcedure, type ProcedureTiming, TrpcTiming } from "../trpc-timing.ts";
 import { activityChartReadTiming } from "./activity-chart-read-timing.ts";
 import { ClickHouseActivitySensorStore } from "./clickhouse-activity-sensor-store.ts";
 import { LimitedActivitySensorStore } from "./limited-activity-sensor-store.ts";
@@ -38,6 +38,21 @@ describe("ClickHouseActivitySensorStore", () => {
       format: "JSONEachRow",
       query_params: {},
       abort_signal: abortController.signal,
+    });
+  });
+
+  it("forwards a query ID to the ClickHouse client", async () => {
+    const { store, query } = makeStore([{ ok: 1 }]);
+
+    await store.query(z.object({ ok: z.number() }), "SELECT 1 AS ok", undefined, {
+      queryId: "generated-query-id",
+    });
+
+    expect(query).toHaveBeenCalledWith({
+      query: "SELECT 1 AS ok",
+      format: "JSONEachRow",
+      query_params: {},
+      query_id: "generated-query-id",
     });
   });
 
@@ -180,15 +195,17 @@ describe("ClickHouseActivitySensorStore", () => {
     const store = new LimitedActivitySensorStore(clickHouseStore, 1);
     const firstTiming: Record<string, number> = {};
     const secondTiming: Record<string, number> = {};
-    const firstProcedure = {
+    const firstProcedure: ProcedureTiming = {
       path: "mobileDashboard.dashboardV2",
       startedAt: 10_000,
       isQuery: true,
+      timing: new TrpcTiming(),
     };
-    const secondProcedure = {
+    const secondProcedure: ProcedureTiming = {
       path: "mobileDashboard.dashboardV2",
       startedAt: 20_000,
       isQuery: true,
+      timing: new TrpcTiming(),
     };
     const dateNow = vi.spyOn(Date, "now").mockReturnValue(50_000);
 
@@ -221,6 +238,11 @@ describe("ClickHouseActivitySensorStore", () => {
       expect(secondTiming.queryOffsetMs).toBe(30_000);
       expect(firstTiming.clickHouseElapsedMs).toBe(11);
       expect(secondTiming.clickHouseElapsedMs).toBe(22);
+      expect(firstProcedure.clickhouseReads?.[0]?.queryId).toBe(query.mock.calls[0]?.[0].query_id);
+      expect(secondProcedure.clickhouseReads?.[0]?.queryId).toBe(query.mock.calls[1]?.[0].query_id);
+      expect(firstProcedure.clickhouseReads?.[0]?.queryId).not.toBe(
+        secondProcedure.clickhouseReads?.[0]?.queryId,
+      );
     } finally {
       dateNow.mockRestore();
     }

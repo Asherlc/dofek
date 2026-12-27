@@ -9,6 +9,7 @@ import {
   nutritionRowSchema,
   sleepRowSchema,
 } from "../insights/schemas.ts";
+import { ConcurrencyLimiter } from "../lib/concurrency-limiter.ts";
 import {
   clickHouseWindowStartPredicate,
   dateWindowEnd,
@@ -54,11 +55,16 @@ export class InsightsRepository {
   async computeInsights(days: RangeDays, endDate: string, accessWindow?: AccessWindow) {
     // The seven-day window cannot yield the 14 dates the engine needs. Skip the full-history read.
     if (accessWindow?.kind === "limited") return [];
+    // Keep a queued findings read eligible for the next shared slot.
+    const clickHouseLimiter = new ConcurrencyLimiter(2);
+    const sensorStore: Pick<ActivitySensorStore, "query"> = {
+      query: (...args) => clickHouseLimiter.run(() => this.#sensorStore.query(...args)),
+    };
     const metricWindowStart = dateWindowStartStringOrUndefined(endDate, days);
     const activityDate = postgresActivityCalendarDate(sql`activity`, this.#timezone);
     const [metricRows, restingHeartRateRows, sleep, activities, nutrition, bodyComp] =
       await Promise.all([
-        this.#sensorStore.query(
+        sensorStore.query(
           dailyRowSchema,
           `WITH ${dailyMetricsWithSpo2ClickHouseCte(days !== null)} SELECT
             toString(daily_metrics.date) AS date,
@@ -83,14 +89,14 @@ export class InsightsRepository {
           },
         ),
         fetchRestingHeartRateRows({
-          sensorStore: this.#sensorStore,
+          sensorStore,
           userId: this.#userId,
           timezone: this.#timezone,
           endDate,
           days,
         }),
         fetchSleepNights({
-          sensorStore: this.#sensorStore,
+          sensorStore,
           userId: this.#userId,
           timezone: this.#timezone,
           endDate,
@@ -123,7 +129,7 @@ export class InsightsRepository {
             ORDER BY activity.started_at ASC`,
         ),
         this.#fetchNutrition(endDate, days),
-        fetchBodyCompRows(this.#sensorStore, this.#userId, this.#timezone, endDate, days),
+        fetchBodyCompRows(sensorStore, this.#userId, this.#timezone, endDate, days),
       ]);
 
     const restingHeartRateByDate = new Map(

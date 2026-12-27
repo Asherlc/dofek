@@ -42,9 +42,18 @@ recursively load its descendants. When a source recorded `childAreasCount`
 from a parent listing, the facade reuses that count for the matching source
 if the child area response omits its own count.
 
+Pass an async `childAreaNamesById` callback to `getAreaRoutes(area, { childAreaNamesById })`. It receives the direct children’s attributions in one batch and returns a `Map` from `providerId:externalId` to each child’s own child names. The catalogue makes no extra provider requests.
+
+Named browse callers may opt into `getAreaRoutes(area, { includeChildPaths: true })`. When returned direct children include Mountain Project areas with subareas, the catalogue can make up to three parallel, quoted OR searches of at most 12 distinct safe child names each through the configured Mountain Project adapter. It uses exact normalized names, nearby coordinates, and matching parent ancestry to add `nestedPath` to a grouped child. A unique nearby exact positive can place a child even when a batch is truncated. Missing results never imply absence. Unresolved, ambiguous, distant, or malformed results are left unplaced. No ancestry searches run by default, and no search is made for each row.
+
 When upper hierarchies differ, [matching names and immediate parents](src/matching-groups.ts)
 can identify one area if both pins are within 100 metres. Direct children of a
-unified area can match without both pins. Each entry in
+unified area can match without both pins, and child-list grouping can use
+sibling-only regional aliases or shared child-name evidence.
+Broad child listings with the same normalized label and immediate parent can
+also use up to 150 km when at least eight distinctive shared child names cover
+75% of the larger child list.
+Each entry in
 [`sources`](https://github.com/Asherlc/dofek/blob/main/packages/climbing-catalogue/src/catalogue.ts)
 retains its adapter ID, provider ID, external ID, URL, and original ancestry.
 

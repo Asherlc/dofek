@@ -380,6 +380,12 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
 - `totalMs` measures time from the HTTP request logger to response finish,
   or to connection close when `closedBeforeFinish` is present (below).
   Shared setup takes `contextMs`, including `sessionMs` for session lookup.
+  `accessWindowMs` is present only when an authenticated session attempted
+  access-window resolution. It measures that awaited call, including failures;
+  zero is a measured zero-duration call. Compute remaining setup as
+  `contextMs - sessionMs - accessWindowMs`. These sequential timers can differ
+  by clock granularity and scheduling. The measurement does not establish
+  visible wait or a speedup.
 - If the connection closes before the response finishes, the server writes
   its one record at close instead, but only past 100 ms with at least one
   started query procedure. The close listener runs only while the response
@@ -578,6 +584,39 @@ measures cache invalidation and scheduling, even if scheduling times out. The
 server does not wait for the worker to finish. The record contains no activity
 identifiers or raw data. Transaction stage durations are rounded independently
 and exclude `refreshSchedulingMs`, so their sum may differ from `transactionMs`.
+
+### Correlating timed Sleep and Overview reads
+
+Timed `recovery.sleepAnalytics`, `recovery.sleepConsistency`, and
+`sleep.stagesByDate` entries, and `mobileDashboard.dashboardV2` reads, can
+include `clickhouseReads[].queryId`. It matches ClickHouse's `query_id` for the
+owning read. Coalesced callers share that read and do not create another
+interval. The request-wide timing record retains at most 32 read intervals.
+
+Use exact ID equality and the event day of completion in the ClickHouse server
+timezone. Keep the lookup diagnostic only and do not inspect or export raw SQL,
+query parameters, or result rows.
+
+```sql
+SELECT
+    type,
+    query_id,
+    event_time,
+    query_duration_ms,
+    ProfileEvents['QueryAnalysisMicroseconds'] / 1000 AS analysis_ms,
+    ProfileEvents['SynchronousReadWaitMicroseconds'] / 1000 AS synchronous_read_wait_ms,
+    arrayCount(table -> startsWith(table, '_temporary'), tables) AS temporary_table_count
+FROM system.query_log
+WHERE query_id = {read_id:String}
+  AND event_date = {event_day:Date}
+  AND type IN ('QueryFinish', 'ExceptionBeforeStart', 'ExceptionWhileProcessing')
+```
+
+Compare analysis and synchronous read wait separately. Synchronous read wait
+is not total read cost. Some failed reads may have no query-log entry.
+The [ClickHouse JavaScript client documentation](https://clickhouse.com/docs/integrations/javascript)
+describes query options, and the [query log reference](https://clickhouse.com/docs/operations/system-tables/query_log)
+describes retained query metadata.
 
 ### Activity Detail chart reads
 

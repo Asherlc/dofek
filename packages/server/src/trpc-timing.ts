@@ -16,6 +16,7 @@ interface ClickHouseReadTiming {
   offsetMs: number;
   waitMs: number;
   postAdmissionMs: number;
+  queryId?: string;
 }
 
 export interface SyncStatusTiming {
@@ -76,6 +77,15 @@ interface ActivityMetricSourcesTiming extends ActivitySensorWindowTiming {
   sourceTreeMs?: number;
 }
 
+interface DailyMetricsTrendsTiming {
+  dispatchOffsetMs?: number;
+  restingHeartRateMs?: number;
+  baselineMs?: number;
+  processingStatusMs?: number;
+  sleepDurationMs?: number;
+  trendsMs?: number;
+}
+
 type ActivityMetricSourcesStage = "hardwareMs" | "ancestryMs" | "logSessionsMs";
 
 export interface ProcedureTiming {
@@ -94,6 +104,7 @@ export interface ProcedureTiming {
   activityMetricSources?: ActivityMetricSourcesTiming;
   activityPowerZones?: ActivityPowerZonesTiming;
   dashboardV2Read?: SensorQueryTiming;
+  dailyMetricsTrends?: DailyMetricsTrendsTiming;
 }
 
 export const activeProcedure = new AsyncLocalStorage<ProcedureTiming>();
@@ -140,6 +151,7 @@ export class TrpcTiming {
   readonly contextStartedAt = Date.now();
   sessionMs = 0;
   contextMs = 0;
+  accessWindowMs: number | undefined;
 
   #lastCompletionAt: number | undefined;
   #firstWriteHeadAt: number | undefined;
@@ -265,6 +277,17 @@ export class TrpcTiming {
                 mapRowsMs: state.dashboardV2Read.mapRowsMs,
               }
             : undefined,
+        dailyMetricsTrends:
+          state.path === "dailyMetrics.trends" && state.dailyMetricsTrends
+            ? {
+                dispatchOffsetMs: state.dailyMetricsTrends.dispatchOffsetMs,
+                restingHeartRateMs: state.dailyMetricsTrends.restingHeartRateMs,
+                baselineMs: state.dailyMetricsTrends.baselineMs,
+                processingStatusMs: state.dailyMetricsTrends.processingStatusMs,
+                sleepDurationMs: state.dailyMetricsTrends.sleepDurationMs,
+                trendsMs: state.dailyMetricsTrends.trendsMs,
+              }
+            : undefined,
       })),
     );
   }
@@ -309,6 +332,7 @@ export class TrpcTiming {
       totalMs,
       contextMs: this.contextMs,
       sessionMs: this.sessionMs,
+      ...(this.accessWindowMs !== undefined ? { accessWindowMs: this.accessWindowMs } : {}),
       ...(closedBeforeFinish
         ? {
             closedBeforeFinish: true,
