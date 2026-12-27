@@ -45749,9 +45749,9 @@ on recurrence. The cause and frequency remain open.
 
 ## 2026-12-26 22:08:40 UTC — Recovery dashboard startup status serialization
 
-- **Evidence and impact:** The Body Overview initial wait trace showed one dashboard request at 106 ms total and 99 ms in the handler. A 23 ms processing status read started before six ClickHouse reads. Impact beyond the observed request is unknown.
+- **Evidence and impact:** Axiom `dofek-traces` for `mobileDashboard.recovery` on Dec 26, 2026 UTC showed one 106 ms request at 22:08:40.581 UTC with a 99 ms handler. The 23 ms PostgreSQL status read began at 22:08:40.588, before six ClickHouse reads starting 22:08:40.612–.614. See the sanitized evidence in [PR #3928](https://github.com/Asherlc/dofek/pull/3928).
 - **Cause and change:** Recovery startup awaited normalized processing status before starting independent reads. The route now passes a required scoped loader that starts once in the existing parallel read group.
-- **Validation and follow-up:** The delayed status test holds the status and first sensor read together and verifies both started before release. After release, check the same span ordering to confirm overlap in production.
+- **Validation and follow-up:** The delayed status test holds the status and first sensor read together and verifies both started before release. After release, verify the same span ordering in production. If required status fails, already-submitted independent reads may finish even though the request fails.
 
 ## 2026-12-24 19:20:15 UTC — Motion delivery deadlock (DOFEK-SERVER-A0)
 
