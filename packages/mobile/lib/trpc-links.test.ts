@@ -439,9 +439,13 @@ describe("createMobileTrpcLinks", () => {
   });
 
   it("delivers sleep chart reads while the late-workouts batch is held", async () => {
-    const releaseGate = Promise.withResolvers<void>();
+    const releaseConsistency = Promise.withResolvers<void>();
+    const releaseLateWorkouts = Promise.withResolvers<void>();
     const chartsDelivered = vi.fn();
-    const batchPaths = vi.fn();
+    const statusDelivered = vi.fn();
+    const consistencyDelivered = vi.fn();
+    const lateWorkoutsDelivered = vi.fn();
+    const requestPaths = vi.fn();
     const analyticsPath = "recovery.sleepAnalytics";
     const stagesPath = "sleep.stagesByDate";
     const consistencyPath = "recovery.sleepConsistency";
@@ -450,12 +454,12 @@ describe("createMobileTrpcLinks", () => {
     const fetchImpl = vi.fn<typeof fetch>(async (input) => {
       const url = new URL(String(input));
       const paths = url.pathname.split("/").at(-1)?.split(",") ?? [];
-      if (paths.includes("sync.providerStats")) {
-        await releaseGate.promise;
+      requestPaths(paths);
+      if (paths.includes(consistencyPath)) {
+        await releaseConsistency.promise;
       }
-      if (paths.includes(latePath)) {
-        batchPaths(paths);
-        await releaseGate.promise;
+      if (paths.includes(latePath) || paths.includes("sync.providerStats")) {
+        await releaseLateWorkouts.promise;
       }
       const results = paths.map((path) => ({ result: { data: path } }));
       return Response.json(url.searchParams.has("batch") ? results : results[0]);
@@ -474,15 +478,24 @@ describe("createMobileTrpcLinks", () => {
     const stages = client.query(stagesPath, { date: endDate });
     const consistency = client.query(consistencyPath, { days });
     const status = client.query(statusPath);
+    void status.then(statusDelivered);
+    void consistency.then(consistencyDelivered);
     const providerStats = client.query("sync.providerStats");
     const lateWorkouts = client.query(latePath, { days, endDate });
+    void lateWorkouts.then(lateWorkoutsDelivered);
     void Promise.all([analytics, stageWithoutInput, stages]).then(chartsDelivered);
 
     try {
       await vi.waitFor(() => {
+        expect(statusDelivered).toHaveBeenCalledWith(statusPath);
         expect(chartsDelivered).toHaveBeenCalledWith([analyticsPath, stagesPath, stagesPath]);
-        expect(batchPaths).toHaveBeenCalledWith([consistencyPath, statusPath, latePath]);
+        expect(requestPaths).toHaveBeenCalledWith([consistencyPath]);
+        expect(requestPaths).toHaveBeenCalledWith([latePath]);
       });
+      expect(lateWorkoutsDelivered).not.toHaveBeenCalled();
+      releaseConsistency.resolve();
+      await vi.waitFor(() => expect(consistencyDelivered).toHaveBeenCalledWith(consistencyPath));
+      expect(lateWorkoutsDelivered).not.toHaveBeenCalled();
 
       const requests = fetchImpl.mock.calls.map(([input, init]) => new Request(input, init));
       const stageRequests = requests.filter(
@@ -495,7 +508,8 @@ describe("createMobileTrpcLinks", () => {
       const stageBodies = await Promise.all(stageRequests.map((request) => request.json()));
       expect(stageBodies).toEqual(expect.arrayContaining([{}, { "0": { date: endDate } }]));
     } finally {
-      releaseGate.resolve();
+      releaseConsistency.resolve();
+      releaseLateWorkouts.resolve();
       await Promise.allSettled([
         analytics,
         stageWithoutInput,

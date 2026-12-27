@@ -56,12 +56,15 @@ export function createMobileTrpcLinks(
   });
 
   return [
-    // A one-item batch sends valid JSON when either query omits input
+    // A one-item batch sends valid JSON when a query omits input
     // and keeps each request independent.
     splitLink({
       condition: (operation) =>
         operation.type === "query" &&
-        (operation.path === "sync.providerStats" || operation.path === "sleep.stagesByDate"),
+        (operation.path === "sync.providerStats" ||
+          operation.path === "sleep.stagesByDate" ||
+          operation.path === "recovery.sleepConsistency" ||
+          operation.path === "sleep.lateWorkouts"),
       true: httpBatchLink<AppRouter>({ ...options, maxItems: 1 }),
       false: innerSplitLink,
     }),
