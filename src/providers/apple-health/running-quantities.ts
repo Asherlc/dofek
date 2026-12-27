@@ -5,7 +5,7 @@ interface RunningQuantityMapping {
   unitScales: Readonly<Record<string, number>>;
 }
 
-const metersPerUnit = {
+export const metersPerUnit: Readonly<Record<string, number>> = {
   m: 1,
   mm: 0.001,
   cm: 0.01,

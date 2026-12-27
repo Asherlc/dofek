@@ -24,9 +24,10 @@ import {
   aggregateSkinTempToDailyMetrics,
   aggregateSpO2ToDailyMetrics,
   BODY_MEASUREMENT_TYPES,
+  collectDailyMetrics,
   DAILY_METRIC_TYPES,
+  type DailyMetricsBySource,
   METRIC_STREAM_TYPES,
-  NUTRITION_TYPES,
   upsertBodyMeasurementBatch,
   upsertDailyMetricsBatch,
   upsertHealthEventBatch,
@@ -48,10 +49,15 @@ import {
   parseFhirMedicationRequest,
   parseFhirObservation,
 } from "./fhir.ts";
-import { type CategoryRecord, type HealthRecord, normalizedCategoryMetadata } from "./records.ts";
-import { normalizeRunningQuantity, RUNNING_QUANTITY_TYPES } from "./running-quantities.ts";
+import {
+  type CategoryRecord,
+  type HealthRecord,
+  normalizedCategoryMetadata,
+  sourceCalendarDay,
+} from "./records.ts";
 import type { ProgressInfo } from "./streaming.ts";
 import { streamHealthExport } from "./streaming.ts";
+import { NUTRITION_TYPES, normalizeXmlQuantity } from "./unit-conversion.ts";
 import { type HealthWorkout, workoutExternalId } from "./workouts.ts";
 
 const appleMedicationDoseEventSchema = z
@@ -260,11 +266,41 @@ export async function runImport(
   }
 
   try {
+    // Daily rows and food are replaced by source date. Stream rows use an instant.
+    const firstDay = since.toISOString().slice(0, 10);
+    function hasDailyAverage(record: HealthRecord) {
+      const field = METRIC_STREAM_TYPES[record.type];
+      return field === "spo2" || field === "skinTemperature";
+    }
+    function includeRecord(record: HealthRecord) {
+      if (!Number.isFinite(record.startDate.getTime())) {
+        throw new Error(`Invalid startDate for ${record.type}`);
+      }
+      if (DAILY_METRIC_TYPES.has(record.type) || NUTRITION_TYPES[record.type]) {
+        return sourceCalendarDay(record) >= firstDay;
+      }
+      return (
+        record.startDate >= since ||
+        (hasDailyAverage(record) && sourceCalendarDay(record) >= firstDay)
+      );
+    }
+
     // Validate the complete imported window before replacing any existing data.
     await streamHealthExport(xmlPath, since, {
+      includeRecord,
       onRecordBatch: async (records) => {
         for (const record of records) {
-          normalizeRunningQuantity(record.type, record.value, record.unit);
+          const nutrition = NUTRITION_TYPES[record.type];
+          if (
+            (nutrition || !ALL_ROUTED_TYPES.has(record.type)) &&
+            !Number.isFinite(record.endDate.getTime())
+          ) {
+            throw new Error(`Invalid endDate for ${record.type}`);
+          }
+          if (nutrition && !Number.isFinite(record.creationDate.getTime())) {
+            throw new Error(`Invalid creationDate for ${record.type}`);
+          }
+          normalizeXmlQuantity(record);
         }
       },
       onSleepBatch: async () => {},
@@ -275,7 +311,7 @@ export async function runImport(
     // Delete existing rows for this provider/time range so re-imports don't
     // create duplicate metric stream samples and additive
     // daily metric upserts don't double-count across re-imports.
-    const sinceDate = sql`${since.toISOString().slice(0, 10)}::date`;
+    const sinceDate = sql`${firstDay}::date`;
     const metricStreamReplacementScope = {
       userId: scopedUserId,
       providerId,
@@ -307,8 +343,10 @@ export async function runImport(
         ),
       );
 
+    const dailyTotals: DailyMetricsBySource = new Map();
     const dailyAggregateMetricRecords: HealthRecord[] = [];
     const counts = await streamHealthExport(xmlPath, since, {
+      includeRecord,
       onProgress,
       onRecordBatch: async (records) => {
         // Single-pass classification instead of 5 separate .filter() calls
@@ -318,12 +356,17 @@ export async function runImport(
         const nutritionRecords: HealthRecord[] = [];
         const unrouted: HealthRecord[] = [];
         for (const r of records) {
-          if (METRIC_STREAM_TYPES[r.type]) metricRecords.push(r);
+          if (hasDailyAverage(r)) {
+            if (sourceCalendarDay(r) >= firstDay) dailyAggregateMetricRecords.push(r);
+            if (r.startDate >= since) metricRecords.push(r);
+          } else if (METRIC_STREAM_TYPES[r.type]) metricRecords.push(r);
           else if (BODY_MEASUREMENT_TYPES.has(r.type)) bodyRecords.push(r);
           else if (DAILY_METRIC_TYPES.has(r.type)) dailyRecords.push(r);
           else if (NUTRITION_TYPES[r.type]) nutritionRecords.push(r);
           else if (!ALL_ROUTED_TYPES.has(r.type)) unrouted.push(r);
         }
+
+        if (dailyRecords.length) collectDailyMetrics(dailyRecords, dailyTotals);
 
         // Run all table inserts in parallel -- they target independent tables
         const results = await Promise.all([
@@ -345,15 +388,9 @@ export async function runImport(
                 metricStreamPublisher,
               )
             : 0,
-          dailyRecords.length > 0 ? upsertDailyMetricsBatch(db, providerId, dailyRecords) : 0,
           nutritionRecords.length > 0 ? upsertNutritionBatch(db, providerId, nutritionRecords) : 0,
           unrouted.length > 0 ? upsertHealthEventBatch(db, providerId, unrouted) : 0,
         ]);
-        for (const record of metricRecords) {
-          if (!Object.hasOwn(RUNNING_QUANTITY_TYPES, record.type)) {
-            dailyAggregateMetricRecords.push(record);
-          }
-        }
         for (const c of results) recordsSynced += c;
       },
       onSleepBatch: async (records) => {
@@ -401,6 +438,9 @@ export async function runImport(
       },
     });
 
+    if (dailyTotals.size) {
+      recordsSynced += await upsertDailyMetricsBatch(db, providerId, dailyTotals);
+    }
     if (dailyAggregateMetricRecords.length > 0) {
       await aggregateSpO2ToDailyMetrics(db, providerId, dailyAggregateMetricRecords);
       await aggregateSkinTempToDailyMetrics(db, providerId, dailyAggregateMetricRecords);

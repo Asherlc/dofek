@@ -288,6 +288,26 @@ itemized food identity for those samples, so they become unnamed
 [`HKSourceRevision`](https://developer.apple.com/documentation/healthkit/hksourcerevision)
 documentation.
 
+During an [Apple Health XML replay](../src/providers/apple-health/import.ts),
+the UTC date of the cutoff selects the first complete source calendar day to
+replace for daily totals and food. Timestamped samples use the exact instant.
+A single oxygen or wrist temperature record can therefore contribute to a
+recomputed daily average even when its stream sample predates the cutoff.
+Replay requires an export covering the complete replacement days.
+The importer validates quantity timestamps needed for selection and storage
+before replacing data. It groups daily totals by source across XML batches
+so that stand minutes are rounded to hours only once per day.
+
+The [XML conversion rules](../src/providers/apple-health/unit-conversion.ts)
+apply before replacement and again when writing samples. They normalize
+body mass, height, waist, body and wrist temperature, walking and wheelchair
+distance, and dietary quantities before aggregation or rounding. Unsupported
+declared units for those quantities stop the import before replacement.
+Untagged values retain their existing input conventions. Food records keep
+the source unit and value. [Body sample identities](../src/providers/apple-health/db-insertion.ts)
+include the source name and timestamp so simultaneous readings from
+different scales stay separate.
+
 **Cronometer CSV** writes `itemized` foods into `food_entry` and
 `food_entry_nutrient`. Daily totals are derived from those rows instead of
 inserted separately.

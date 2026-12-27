@@ -8,11 +8,11 @@ import { makeTransactionalTestDatabase } from "../test-helpers.ts";
 import {
   ALL_ROUTED_TYPES,
   BODY_MEASUREMENT_TYPES,
+  collectDailyMetrics,
   DAILY_METRIC_TYPES,
   IGNORED_PROVIDER_DERIVED_TYPES,
   insertWithDuplicateDiag,
   METRIC_STREAM_TYPES,
-  NUTRITION_TYPES,
   upsertBodyMeasurementBatch,
   upsertDailyMetricsBatch,
   upsertHealthEventBatch,
@@ -24,6 +24,7 @@ import {
 import * as hangTenIntervals from "./hang-ten-intervals.ts";
 import { type HealthRecord, parseRecord } from "./records.ts";
 import type { SleepAnalysisRecord } from "./sleep.ts";
+import { NUTRITION_TYPES } from "./unit-conversion.ts";
 import type { HealthWorkout } from "./workouts.ts";
 
 vi.mock("../../db/provider-data-deletion.ts", async (importOriginal) => {
@@ -715,40 +716,43 @@ describe("upsertBodyMeasurementBatch", () => {
     );
   });
 
-  it("generates externalId from startDate", async () => {
-    const { db, capture } = createMockDb();
-    const date = new Date("2024-06-15T08:00:00Z");
-    const records = [
-      makeRecord({ type: "HKQuantityTypeIdentifierBodyMass", value: 72, startDate: date }),
-    ];
-
-    await upsertBodyMeasurementBatch(db, "p1", records);
-    expect(capture.values[0]?.[0]).toMatchObject({
-      externalId: `ah:body:${date.toISOString()}`,
+  it("keeps simultaneous weights and their identities independent of order and batch boundaries", async () => {
+    const scaleA = makeRecord({
+      type: "HKQuantityTypeIdentifierBodyMass",
+      value: 70,
+      sourceName: "Scale A",
     });
+    const scaleB = { ...scaleA, value: 80, sourceName: "Scale B" };
+    async function readings(...batches: HealthRecord[][]) {
+      const { db, capture } = createMockDb();
+      for (const batch of batches) await upsertBodyMeasurementBatch(db, "p1", batch);
+      return capture.values
+        .flat()
+        .map(({ externalId, deviceId, scalar }) => ({ externalId, deviceId, scalar }))
+        .sort((left, right) => String(left.deviceId).localeCompare(String(right.deviceId)));
+    }
+    const forward = await readings([scaleA, scaleB]);
+    expect(forward).toMatchObject([
+      { deviceId: "Scale A", scalar: 70, externalId: expect.any(String) },
+      { deviceId: "Scale B", scalar: 80, externalId: expect.any(String) },
+    ]);
+    expect(forward[0]?.externalId).not.toBe(forward[1]?.externalId);
+    expect(await readings([scaleB, scaleA])).toEqual(forward);
+    expect(await readings([scaleA], [scaleB])).toEqual(forward);
   });
 
-  it("deduplicates body measurements with the same timestamp from multiple sources", async () => {
-    const { db } = createMockDb();
-    const sharedDate = new Date("2024-06-01T08:00:00Z");
-    const records = [
-      makeRecord({
-        type: "HKQuantityTypeIdentifierBodyMass",
-        value: 72.5,
-        startDate: sharedDate,
-        sourceName: "Apple Watch",
-      }),
-      makeRecord({
-        type: "HKQuantityTypeIdentifierBodyMass",
-        value: 72.4,
-        startDate: sharedDate,
-        sourceName: "iPhone",
-      }),
-    ];
-
-    // Both records have the same timestamp → same externalId → deduplicated to 1
-    const count = await upsertBodyMeasurementBatch(db, "p1", records);
-    expect(count).toBe(1);
+  it("does not merge an unnamed device with one named no-source", async () => {
+    const { db, capture } = createMockDb();
+    const weight = makeRecord({
+      type: "HKQuantityTypeIdentifierBodyMass",
+      value: 70,
+      sourceName: null,
+    });
+    await upsertBodyMeasurementBatch(db, "p1", [
+      weight,
+      { ...weight, sourceName: "no-source", value: 80 },
+    ]);
+    expect(new Set(capture.values.flat().map((row) => row.externalId)).size).toBe(2);
   });
 
   it("skips non-body-measurement record types", async () => {
@@ -819,7 +823,7 @@ describe("upsertDailyMetricsBatch", () => {
     expect(parsedRecord).not.toBeNull();
     if (!parsedRecord) return;
 
-    await upsertDailyMetricsBatch(db, "apple_health", [parsedRecord]);
+    await upsertDailyMetricsBatch(db, "apple_health", collectDailyMetrics([parsedRecord]));
 
     expect(capture.values[0]?.[0]).toMatchObject({ date: "2024-03-01", steps: 3500 });
   });
@@ -839,7 +843,7 @@ describe("upsertDailyMetricsBatch", () => {
       }),
     ];
 
-    const count = await upsertDailyMetricsBatch(db, "p1", records);
+    const count = await upsertDailyMetricsBatch(db, "p1", collectDailyMetrics(records));
     expect(count).toBe(1);
     expect(capture.values[0]?.[0]).toMatchObject({ steps: 2050, date: "2024-03-01" });
   });
@@ -859,7 +863,7 @@ describe("upsertDailyMetricsBatch", () => {
       }),
     ];
 
-    const count = await upsertDailyMetricsBatch(db, "p1", records);
+    const count = await upsertDailyMetricsBatch(db, "p1", collectDailyMetrics(records));
     expect(count).toBe(0);
     expect(capture.values).toHaveLength(0);
   });
@@ -874,7 +878,7 @@ describe("upsertDailyMetricsBatch", () => {
       }),
     ];
 
-    await upsertDailyMetricsBatch(db, "p1", records);
+    await upsertDailyMetricsBatch(db, "p1", collectDailyMetrics(records));
     expect(capture.values[0]?.[0]).toMatchObject({ distanceKm: 5.2 });
   });
 
@@ -888,7 +892,7 @@ describe("upsertDailyMetricsBatch", () => {
       }),
     ];
 
-    await upsertDailyMetricsBatch(db, "p1", records);
+    await upsertDailyMetricsBatch(db, "p1", collectDailyMetrics(records));
     expect(capture.values[0]?.[0]).toMatchObject({ flightsClimbed: 4 });
   });
 
@@ -902,7 +906,7 @@ describe("upsertDailyMetricsBatch", () => {
       }),
     ];
 
-    await upsertDailyMetricsBatch(db, "p1", records);
+    await upsertDailyMetricsBatch(db, "p1", collectDailyMetrics(records));
     expect(capture.values[0]?.[0]).toMatchObject({ exerciseMinutes: 46 });
   });
 
@@ -916,7 +920,7 @@ describe("upsertDailyMetricsBatch", () => {
       }),
     ];
 
-    await upsertDailyMetricsBatch(db, "p1", records);
+    await upsertDailyMetricsBatch(db, "p1", collectDailyMetrics(records));
     expect(capture.values[0]?.[0]).toMatchObject({ standHours: 12 });
   });
 
@@ -930,7 +934,7 @@ describe("upsertDailyMetricsBatch", () => {
       }),
     ];
 
-    await upsertDailyMetricsBatch(db, "p1", records);
+    await upsertDailyMetricsBatch(db, "p1", collectDailyMetrics(records));
     expect(capture.values[0]?.[0]).toMatchObject({ hrv: 45.2 });
   });
 
@@ -944,7 +948,7 @@ describe("upsertDailyMetricsBatch", () => {
       }),
     ];
 
-    const count = await upsertDailyMetricsBatch(db, "p1", records);
+    const count = await upsertDailyMetricsBatch(db, "p1", collectDailyMetrics(records));
     expect(count).toBe(0);
     expect(capture.values).toHaveLength(0);
   });
@@ -959,7 +963,7 @@ describe("upsertDailyMetricsBatch", () => {
       }),
     ];
 
-    await upsertDailyMetricsBatch(db, "p1", records);
+    await upsertDailyMetricsBatch(db, "p1", collectDailyMetrics(records));
     expect(capture.values[0]?.[0]).toMatchObject({ walkingSpeed: 1.4 });
   });
 
@@ -973,7 +977,7 @@ describe("upsertDailyMetricsBatch", () => {
       }),
     ];
 
-    await upsertDailyMetricsBatch(db, "p1", records);
+    await upsertDailyMetricsBatch(db, "p1", collectDailyMetrics(records));
     expect(capture.values[0]?.[0]).toMatchObject({ walkingStepLength: 0.72 });
   });
 
@@ -987,7 +991,7 @@ describe("upsertDailyMetricsBatch", () => {
       }),
     ];
 
-    await upsertDailyMetricsBatch(db, "p1", records);
+    await upsertDailyMetricsBatch(db, "p1", collectDailyMetrics(records));
     expect(capture.values[0]?.[0]).toMatchObject({ walkingDoubleSupportPct: 0.28 });
   });
 
@@ -1001,7 +1005,7 @@ describe("upsertDailyMetricsBatch", () => {
       }),
     ];
 
-    await upsertDailyMetricsBatch(db, "p1", records);
+    await upsertDailyMetricsBatch(db, "p1", collectDailyMetrics(records));
     expect(capture.values[0]?.[0]).toMatchObject({ walkingAsymmetryPct: 0.05 });
   });
 
@@ -1015,7 +1019,7 @@ describe("upsertDailyMetricsBatch", () => {
       }),
     ];
 
-    await upsertDailyMetricsBatch(db, "p1", records);
+    await upsertDailyMetricsBatch(db, "p1", collectDailyMetrics(records));
     expect(capture.values[0]?.[0]).toMatchObject({ walkingSteadiness: 0.95 });
   });
 
@@ -1029,7 +1033,7 @@ describe("upsertDailyMetricsBatch", () => {
       }),
     ];
 
-    const count = await upsertDailyMetricsBatch(db, "p1", records);
+    const count = await upsertDailyMetricsBatch(db, "p1", collectDailyMetrics(records));
     expect(count).toBe(1);
     expect(capture.values).toHaveLength(1);
     expect(capture.values[0]).toHaveLength(1);
@@ -1051,7 +1055,7 @@ describe("upsertDailyMetricsBatch", () => {
       }),
     ];
 
-    const count = await upsertDailyMetricsBatch(db, "p1", records);
+    const count = await upsertDailyMetricsBatch(db, "p1", collectDailyMetrics(records));
     expect(count).toBe(1);
     expect(capture.values).toHaveLength(1);
     expect(capture.values[0]).toHaveLength(1);
@@ -1073,7 +1077,7 @@ describe("upsertDailyMetricsBatch", () => {
       }),
     ];
 
-    const count = await upsertDailyMetricsBatch(db, "p1", records);
+    const count = await upsertDailyMetricsBatch(db, "p1", collectDailyMetrics(records));
     expect(count).toBe(2);
   });
 
@@ -1081,7 +1085,7 @@ describe("upsertDailyMetricsBatch", () => {
     const { db } = createMockDb();
     const records = [makeRecord({ type: "HKQuantityTypeIdentifierHeartRate", value: 72 })];
 
-    const count = await upsertDailyMetricsBatch(db, "p1", records);
+    const count = await upsertDailyMetricsBatch(db, "p1", collectDailyMetrics(records));
     expect(count).toBe(0);
   });
 
@@ -1092,7 +1096,7 @@ describe("upsertDailyMetricsBatch", () => {
       makeRecord({ type: "HKQuantityTypeIdentifierPushCount", value: 30 }),
     ];
 
-    await upsertDailyMetricsBatch(db, "p1", records);
+    await upsertDailyMetricsBatch(db, "p1", collectDailyMetrics(records));
     expect(capture.values[0]?.[0]).toMatchObject({ pushCount: 80 });
   });
 
@@ -1102,7 +1106,7 @@ describe("upsertDailyMetricsBatch", () => {
       makeRecord({ type: "HKQuantityTypeIdentifierDistanceWheelchair", value: 5000 }),
     ];
 
-    await upsertDailyMetricsBatch(db, "p1", records);
+    await upsertDailyMetricsBatch(db, "p1", collectDailyMetrics(records));
     expect(capture.values[0]?.[0]).toMatchObject({ wheelchairDistanceKm: 5 });
   });
 
@@ -1110,7 +1114,7 @@ describe("upsertDailyMetricsBatch", () => {
     const { db, capture } = createMockDb();
     const records = [makeRecord({ type: "HKQuantityTypeIdentifierUVExposure", value: 6.5 })];
 
-    await upsertDailyMetricsBatch(db, "p1", records);
+    await upsertDailyMetricsBatch(db, "p1", collectDailyMetrics(records));
     expect(capture.values[0]?.[0]).toMatchObject({ uvExposure: 6.5 });
   });
 });
@@ -1152,6 +1156,24 @@ describe("upsertNutritionBatch", () => {
     });
     expect(capture.values[1]?.[0]).toMatchObject({ nutrientId: "calories", amount: 500 });
   });
+
+  it.each([
+    ["DietarySodium", "g", 0.5, 500],
+    ["DietaryProtein", "mg", 1250, 1.25],
+    ["DietaryVitaminD", "mg", 0.025, 25],
+    ["DietaryWater", "L", 1.5, 1500],
+    ["DietaryEnergyConsumed", "kJ", 418.4, 100],
+  ] as const)(
+    "normalizes %s before rounding and preserves the original unit",
+    async (suffix, unit, value, amount) => {
+      const { db, capture } = createNutritionMockDb();
+      await upsertNutritionBatch(db, "apple_health", [
+        makeRecord({ type: `HKQuantityTypeIdentifier${suffix}`, unit, value }),
+      ]);
+      expect(capture.values[0]?.[0]).toMatchObject({ raw: { unit, value } });
+      expect(capture.values[1]?.[0]).toMatchObject({ amount: expect.closeTo(amount, 6) });
+    },
+  );
 
   it("stores Apple Health nutrition as unnamed food entry nutrition rows", async () => {
     const { db, capture } = createNutritionMockDb();
@@ -2158,34 +2180,11 @@ describe("upsertSleepBatch", () => {
 // ---------------------------------------------------------------------------
 
 describe("upsertBodyMeasurementBatch — deduplication", () => {
-  it("deduplicates body measurements at the same timestamp from different sources", async () => {
+  it("collapses duplicate samples from the same source and time", async () => {
     const { db, capture } = createMockDb();
-    const sharedTime = new Date("2024-06-01T08:00:00Z");
-
-    const records = [
-      makeRecord({
-        type: "HKQuantityTypeIdentifierBodyMass",
-        sourceName: "Apple Watch",
-        value: 80,
-        unit: "kg",
-        startDate: sharedTime,
-        endDate: sharedTime,
-      }),
-      makeRecord({
-        type: "HKQuantityTypeIdentifierBodyMass",
-        sourceName: "iPhone",
-        value: 80.1,
-        unit: "kg",
-        startDate: sharedTime,
-        endDate: sharedTime,
-      }),
-    ];
-
-    const count = await upsertBodyMeasurementBatch(db, "apple_health", records);
-    // Should produce only 1 row (same timestamp → same externalId)
-    expect(count).toBe(1);
-    expect(capture.values).toHaveLength(1);
-    expect(capture.values[0]).toHaveLength(1);
+    const weight = makeRecord({ type: "HKQuantityTypeIdentifierBodyMass", value: 80, unit: "kg" });
+    expect(await upsertBodyMeasurementBatch(db, "apple_health", [weight, weight])).toBe(1);
+    expect(capture.values.flat()).toMatchObject([{ deviceId: "Apple Watch", scalar: 80 }]);
   });
 });
 
@@ -2211,7 +2210,7 @@ describe("upsertDailyMetricsBatch — per-source rows", () => {
       }),
     ];
 
-    const count = await upsertDailyMetricsBatch(db, "apple_health", records);
+    const count = await upsertDailyMetricsBatch(db, "apple_health", collectDailyMetrics(records));
     // Different sources → separate rows (dedup happens at query time in the view)
     expect(count).toBe(2);
     expect(capture.values).toHaveLength(1);
@@ -2240,7 +2239,7 @@ describe("upsertDailyMetricsBatch — per-source rows", () => {
       }),
     ];
 
-    const count = await upsertDailyMetricsBatch(db, "apple_health", records);
+    const count = await upsertDailyMetricsBatch(db, "apple_health", collectDailyMetrics(records));
     // Same source → summed into one row
     expect(count).toBe(1);
     expect(capture.values[0]?.[0]).toMatchObject({ steps: 5000, sourceName: "Apple Watch" });
@@ -2272,7 +2271,7 @@ describe("upsertDailyMetricsBatch — HRV averaging", () => {
       }),
     ];
 
-    const count = await upsertDailyMetricsBatch(db, "apple_health", records);
+    const count = await upsertDailyMetricsBatch(db, "apple_health", collectDailyMetrics(records));
     expect(count).toBe(1);
     expect(capture.values).toHaveLength(1);
 

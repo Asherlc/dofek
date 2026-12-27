@@ -1064,7 +1064,7 @@ describe("runImport", () => {
       xmlPath,
       `<HealthData>
       <Record type="HKQuantityTypeIdentifierHeartRate" unit="count/min" value="72" startDate="2026-10-28 10:00:00 +0000"/>
-      <Record type="HKQuantityTypeIdentifierDietaryProtein" unit="g" value="20" startDate="2026-10-28 10:00:00 +0000"/>
+      <Record type="HKQuantityTypeIdentifierDietaryProtein" unit="g" value="20" startDate="2026-10-28 10:00:00 +0000" endDate="2026-10-28 10:00:00 +0000" creationDate="2026-10-28 10:00:00 +0000"/>
       <Record type="HKQuantityTypeIdentifier${suffix}" ${unitAttribute} value="3" startDate="2026-10-28 10:00:00 +0000"/>
     </HealthData>`,
     );
@@ -1081,6 +1081,33 @@ describe("runImport", () => {
     expect(spies.deleteFn).not.toHaveBeenCalled();
     expect(spies.insertFn).not.toHaveBeenCalled();
     expect(spies.execute).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["startDate", "2024-03-02 25:00:00 +0000"],
+    ["startDate", "2024-02-31 10:00:00 +0000"],
+    ["startDate", null],
+    ["endDate", "2024-03-02 25:00:00 +0000"],
+    ["creationDate", "2024-03-02 25:00:00 +0000"],
+    ["endDate", "2024-02-31 10:00:00 +0000"],
+    ["creationDate", "2024-02-31 10:00:00 +0000"],
+  ] as const)("rejects invalid dietary %s (%s) before replacing any data", async (field, value) => {
+    const path = join(tmpDir, "invalid-date.xml");
+    const valid = "2024-03-02 10:00:00 +0000";
+    const dates = { startDate: valid, endDate: valid, creationDate: valid, [field]: value };
+    const attributes = Object.entries(dates)
+      .filter(([, date]) => date !== null)
+      .map(([name, date]) => `${name}="${date}"`)
+      .join(" ");
+    writeFileSync(
+      path,
+      `<HealthData><Record type="HKQuantityTypeIdentifierDietaryWater" unit="mL" value="20" ${attributes}/></HealthData>`,
+    );
+    const { db, spies } = createRunImportMockDb();
+    const result = await runImport(db, "apple_health", path, new Date("2024-03-02T12:00:00Z"));
+    expect(result.errors[0]?.message).toContain(field);
+    expect(replaceMetricStreamBatchCalls).toEqual([]);
+    expect(spies.deleteFn).not.toHaveBeenCalled();
   });
 
   it("validates later XML batches before replacing any existing data", async () => {
@@ -1295,13 +1322,19 @@ describe("runImport (control-flow mutation killers)", () => {
     const finishProviderActivityListSync = vi.fn().mockResolvedValue(undefined);
 
     vi.doMock("./db-insertion.ts", () => ({
-      METRIC_STREAM_TYPES: { "metric.type": true },
+      METRIC_STREAM_TYPES: { "metric.type": "spo2" },
       BODY_MEASUREMENT_TYPES: new Set(["body.type"]),
       DAILY_METRIC_TYPES: new Set(["daily.type"]),
-      NUTRITION_TYPES: { "nutrition.type": true },
-      ALL_ROUTED_TYPES: new Set(["metric.type", "body.type", "daily.type", "nutrition.type"]),
+      ALL_ROUTED_TYPES: new Set([
+        "metric.type",
+        "body.type",
+        "daily.type",
+        "HKQuantityTypeIdentifierDietaryProtein",
+      ]),
       upsertMetricStreamBatch,
       upsertBodyMeasurementBatch,
+      collectDailyMetrics: (_records: unknown, totals: Map<string, unknown>) =>
+        totals.set("day", {}),
       upsertDailyMetricsBatch,
       upsertNutritionBatch,
       upsertHealthEventBatch,
@@ -1325,18 +1358,29 @@ describe("runImport (control-flow mutation killers)", () => {
           _xmlPath: string,
           _since: Date,
           handlers: {
-            onRecordBatch: (records: Array<{ type: string }>) => Promise<void>;
+            onRecordBatch: (
+              records: Array<{
+                type: string;
+                startDate?: Date;
+                endDate?: Date;
+                creationDate?: Date;
+              }>,
+            ) => Promise<void>;
             onSleepBatch: (records: Array<Record<string, unknown>>) => Promise<void>;
             onWorkoutBatch: (records: Array<Record<string, unknown>>) => Promise<void>;
             onCategoryBatch: (records: Array<Record<string, unknown>>) => Promise<void>;
           },
         ) => {
           await handlers.onRecordBatch([
-            { type: "metric.type" },
+            { type: "metric.type", startDate: new Date("2026-03-01T10:00:00Z") },
             { type: "body.type" },
             { type: "daily.type" },
-            { type: "nutrition.type" },
-            { type: "unknown.type" },
+            {
+              type: "HKQuantityTypeIdentifierDietaryProtein",
+              endDate: new Date(),
+              creationDate: new Date(),
+            },
+            { type: "unknown.type", endDate: new Date() },
           ]);
           await handlers.onSleepBatch([{}]);
           await handlers.onWorkoutBatch([{ startDate: new Date("2026-03-01T10:00:00Z") }]);
@@ -1396,7 +1440,6 @@ describe("runImport (control-flow mutation killers)", () => {
       METRIC_STREAM_TYPES: {},
       BODY_MEASUREMENT_TYPES: new Set<string>(),
       DAILY_METRIC_TYPES: new Set<string>(),
-      NUTRITION_TYPES: {},
       ALL_ROUTED_TYPES: new Set<string>(),
       upsertMetricStreamBatch: vi.fn().mockResolvedValue(0),
       upsertBodyMeasurementBatch: vi.fn().mockResolvedValue(0),
@@ -1480,7 +1523,6 @@ describe("runImport (control-flow mutation killers)", () => {
       METRIC_STREAM_TYPES: {},
       BODY_MEASUREMENT_TYPES: new Set<string>(),
       DAILY_METRIC_TYPES: new Set<string>(),
-      NUTRITION_TYPES: {},
       ALL_ROUTED_TYPES: new Set<string>(),
       upsertMetricStreamBatch: vi.fn().mockResolvedValue(0),
       upsertBodyMeasurementBatch: vi.fn().mockResolvedValue(0),
@@ -1558,7 +1600,6 @@ describe("runImport (control-flow mutation killers)", () => {
       METRIC_STREAM_TYPES: {},
       BODY_MEASUREMENT_TYPES: new Set<string>(),
       DAILY_METRIC_TYPES: new Set<string>(),
-      NUTRITION_TYPES: {},
       ALL_ROUTED_TYPES: new Set<string>(),
       upsertMetricStreamBatch: vi.fn().mockResolvedValue(0),
       upsertBodyMeasurementBatch: vi.fn().mockResolvedValue(0),
@@ -1618,8 +1659,18 @@ describe("runImport (control-flow mutation killers)", () => {
   it("aggregates only metric records collected across multiple record batches", async () => {
     vi.resetModules();
 
-    const firstMetricRecord = { type: "metric.type", marker: "first" };
-    const secondMetricRecord = { type: "metric.type", marker: "second" };
+    const firstMetricRecord = {
+      type: "HKQuantityTypeIdentifierOxygenSaturation",
+      marker: "first",
+      startDate: new Date("2026-03-01T01:00:00Z"),
+    };
+    const secondMetricRecord = {
+      type: "HKQuantityTypeIdentifierAppleSleepingWristTemperature",
+      marker: "second",
+      unit: "degC",
+      value: 36,
+      startDate: new Date("2026-03-01T02:00:00Z"),
+    };
     const runningRecords = (
       [
         ["RunningSpeed", "m/s"],
@@ -1642,13 +1693,20 @@ describe("runImport (control-flow mutation killers)", () => {
 
     vi.doMock("./db-insertion.ts", () => ({
       METRIC_STREAM_TYPES: {
-        "metric.type": true,
+        [firstMetricRecord.type]: "spo2",
+        [secondMetricRecord.type]: "skinTemperature",
         ...Object.fromEntries(runningRecords.map((record) => [record.type, true])),
       },
       BODY_MEASUREMENT_TYPES: new Set(["body.type"]),
       DAILY_METRIC_TYPES: new Set(["daily.type"]),
-      NUTRITION_TYPES: { "nutrition.type": true },
-      ALL_ROUTED_TYPES: new Set(["metric.type", "body.type", "daily.type", "nutrition.type"]),
+      ALL_ROUTED_TYPES: new Set([
+        firstMetricRecord.type,
+        secondMetricRecord.type,
+        ...runningRecords.map((record) => record.type),
+        "body.type",
+        "daily.type",
+        "HKQuantityTypeIdentifierDietaryProtein",
+      ]),
       upsertMetricStreamBatch,
       upsertBodyMeasurementBatch,
       upsertDailyMetricsBatch: vi.fn().mockResolvedValue(0),
@@ -1737,8 +1795,12 @@ describe("runImport (control-flow mutation killers)", () => {
       METRIC_STREAM_TYPES: { "metric.type": true },
       BODY_MEASUREMENT_TYPES: new Set(["body.type"]),
       DAILY_METRIC_TYPES: new Set(["daily.type"]),
-      NUTRITION_TYPES: { "nutrition.type": true },
-      ALL_ROUTED_TYPES: new Set(["metric.type", "body.type", "daily.type", "nutrition.type"]),
+      ALL_ROUTED_TYPES: new Set([
+        "metric.type",
+        "body.type",
+        "daily.type",
+        "HKQuantityTypeIdentifierDietaryProtein",
+      ]),
       upsertMetricStreamBatch,
       upsertBodyMeasurementBatch,
       upsertDailyMetricsBatch,
@@ -1792,7 +1854,6 @@ describe("runImport (control-flow mutation killers)", () => {
       METRIC_STREAM_TYPES: {},
       BODY_MEASUREMENT_TYPES: new Set(),
       DAILY_METRIC_TYPES: new Set(),
-      NUTRITION_TYPES: {},
       ALL_ROUTED_TYPES: new Set(),
       upsertMetricStreamBatch: vi.fn().mockResolvedValue(0),
       upsertBodyMeasurementBatch: vi.fn().mockResolvedValue(0),
@@ -1864,8 +1925,12 @@ describe("runImport (control-flow mutation killers)", () => {
       METRIC_STREAM_TYPES: { "metric.type": true },
       BODY_MEASUREMENT_TYPES: new Set(["body.type"]),
       DAILY_METRIC_TYPES: new Set(["daily.type"]),
-      NUTRITION_TYPES: { "nutrition.type": true },
-      ALL_ROUTED_TYPES: new Set(["metric.type", "body.type", "daily.type", "nutrition.type"]),
+      ALL_ROUTED_TYPES: new Set([
+        "metric.type",
+        "body.type",
+        "daily.type",
+        "HKQuantityTypeIdentifierDietaryProtein",
+      ]),
       upsertMetricStreamBatch,
       upsertBodyMeasurementBatch,
       upsertDailyMetricsBatch: vi.fn().mockResolvedValue(0),

@@ -8,6 +8,7 @@ import type { MetricStreamEventV2, MetricStreamRowInput } from "../../metric-str
 import {
   aggregateSkinTempToDailyMetrics,
   aggregateSpO2ToDailyMetrics,
+  collectDailyMetrics,
   insertWithDuplicateDiag,
   upsertDailyMetricsBatch,
   upsertHealthEventBatch,
@@ -502,7 +503,11 @@ describe("db-insertion deduplication (integration)", () => {
         healthRecord("HKQuantityTypeIdentifierStepCount", 5000, date, "count", "iPhone"),
       ];
 
-      const count = await upsertDailyMetricsBatch(ctx.db, PROVIDER_ID, records);
+      const count = await upsertDailyMetricsBatch(
+        ctx.db,
+        PROVIDER_ID,
+        collectDailyMetrics(records),
+      );
 
       expect(count).toBe(2);
 
@@ -528,7 +533,11 @@ describe("db-insertion deduplication (integration)", () => {
         healthRecord("HKQuantityTypeIdentifierVO2Max", 48.5, date, "mL/min/kg"),
       ];
 
-      const dailyCount = await upsertDailyMetricsBatch(ctx.db, PROVIDER_ID, records);
+      const dailyCount = await upsertDailyMetricsBatch(
+        ctx.db,
+        PROVIDER_ID,
+        collectDailyMetrics(records),
+      );
       const eventCount = await upsertHealthEventBatch(ctx.db, PROVIDER_ID, records);
 
       expect(dailyCount).toBe(0);

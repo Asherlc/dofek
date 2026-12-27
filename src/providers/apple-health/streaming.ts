@@ -29,6 +29,7 @@ export interface ProgressInfo {
 }
 
 export interface StreamCallbacks {
+  includeRecord?: (record: HealthRecord) => boolean;
   onRecordBatch: (records: HealthRecord[]) => Promise<void>;
   onSleepBatch: (records: SleepAnalysisRecord[]) => Promise<void>;
   onWorkoutBatch: (workouts: HealthWorkout[]) => Promise<void>;
@@ -41,7 +42,7 @@ const BATCH_SIZE = 5000;
 /**
  * Stream-parse an Apple Health export.xml file.
  * Calls back in batches for constant memory usage on large (1GB+) files.
- * Only processes records with startDate >= since.
+ * Quantities default to the same instant cutoff as workouts, categories and sleep.
  */
 export function streamHealthExport(
   filePath: string,
@@ -101,6 +102,13 @@ export function streamHealthExport(
 
     let errored = false;
 
+    function fail(error: unknown) {
+      if (errored) return;
+      errored = true;
+      fileStream.destroy();
+      reject(error);
+    }
+
     function trackFlush(fn: () => Promise<void>) {
       if (errored) return; // Don't start new flushes after an error
       pendingFlushes++;
@@ -120,12 +128,7 @@ export function streamHealthExport(
         })
         .catch((err) => {
           pendingFlushes--;
-          if (!errored) {
-            errored = true;
-            fileStream.destroy();
-            reject(err);
-          }
-          // If already errored, swallow — the first error was already reported
+          fail(err);
         });
     }
 
@@ -181,6 +184,7 @@ export function streamHealthExport(
     }
 
     parser.on("opentag", (node) => {
+      if (errored) return;
       const attrs = getStringAttrs(node);
 
       // Records appear at top level and inside Correlations (e.g. BP pairs)
@@ -194,8 +198,14 @@ export function streamHealthExport(
           const cat = parseCategoryRecord(attrs);
           if (cat && cat.startDate >= since) currentCategory = cat;
         } else {
-          const record = parseRecord(attrs);
-          if (record && record.startDate >= since) addRecord(record);
+          try {
+            const record = parseRecord(attrs);
+            if (record && (callbacks.includeRecord?.(record) ?? record.startDate >= since)) {
+              addRecord(record);
+            }
+          } catch (error) {
+            fail(error);
+          }
         }
       } else if (node.name === "Workout") {
         currentWorkoutMetadata = {};
@@ -248,8 +258,10 @@ export function streamHealthExport(
       }
     });
 
-    parser.on("error", (err) => reject(err));
+    fileStream.on("error", fail);
+    parser.on("error", fail);
     parser.on("end", () => {
+      if (errored) return;
       // Flush any in-progress workout
       flushWorkout();
 

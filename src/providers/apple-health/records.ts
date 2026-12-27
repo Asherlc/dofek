@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { extractCalendarDay, parseHealthDate } from "./dates.ts";
 
 export interface HealthRecord {
@@ -11,20 +12,34 @@ export interface HealthRecord {
   creationDate: Date;
 }
 
+export function sourceCalendarDay(record: HealthRecord): string {
+  return record.startDateCalendarDay ?? record.startDate.toISOString().slice(0, 10);
+}
+
+const validDay = z.iso.date();
+
+// Date silently rolls impossible calendar days into the following month.
+// Keep them invalid so preflight can reject fields used by the selected writer.
+function parseQuantityDate(raw = "", day = extractCalendarDay(raw)): Date {
+  if (day && !validDay.safeParse(day).success) return new Date(Number.NaN);
+  return parseHealthDate(raw);
+}
+
 export function parseRecord(attrs: Record<string, string>): HealthRecord | null {
   const type = attrs.type;
   const value = parseFloat(attrs.value ?? "");
   if (!type || !Number.isFinite(value)) return null;
 
+  const startDateCalendarDay = extractCalendarDay(attrs.startDate ?? "");
   return {
     type,
     sourceName: attrs.sourceName ?? null,
     unit: attrs.unit ?? null,
     value,
-    startDateCalendarDay: extractCalendarDay(attrs.startDate ?? ""),
-    startDate: parseHealthDate(attrs.startDate ?? ""),
-    endDate: parseHealthDate(attrs.endDate ?? ""),
-    creationDate: parseHealthDate(attrs.creationDate ?? ""),
+    startDateCalendarDay,
+    startDate: parseQuantityDate(attrs.startDate, startDateCalendarDay),
+    endDate: parseQuantityDate(attrs.endDate),
+    creationDate: parseQuantityDate(attrs.creationDate),
   };
 }
 

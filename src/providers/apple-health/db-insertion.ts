@@ -18,9 +18,10 @@ import { logger } from "../../logger.ts";
 import type { MetricStreamDeleteScopeInput } from "../../metric-stream/events.ts";
 import type { MetricStreamEventPublisher } from "../../metric-stream/publisher.ts";
 import { replaceHangTenIntervals } from "./hang-ten-intervals.ts";
-import type { HealthRecord } from "./records.ts";
+import { type HealthRecord, sourceCalendarDay } from "./records.ts";
 import { normalizeRunningQuantity, RUNNING_QUANTITY_TYPES } from "./running-quantities.ts";
 import type { SleepAnalysisRecord } from "./sleep.ts";
+import { NUTRITION_TYPES, normalizeXmlQuantity } from "./unit-conversion.ts";
 import { type HealthWorkout, workoutExternalId } from "./workouts.ts";
 
 /**
@@ -124,28 +125,6 @@ const ADDITIVE_DAILY_TYPES = new Set([
   "HKQuantityTypeIdentifierDistanceWheelchair",
 ]);
 
-// Nutrition records -> foodEntry + foodEntryNutrient rows.
-export const NUTRITION_TYPES: Record<string, string> = {
-  HKQuantityTypeIdentifierDietaryEnergyConsumed: "calories",
-  HKQuantityTypeIdentifierDietaryProtein: "proteinG",
-  HKQuantityTypeIdentifierDietaryCarbohydrates: "carbsG",
-  HKQuantityTypeIdentifierDietaryFatTotal: "fatG",
-  HKQuantityTypeIdentifierDietaryFiber: "fiberG",
-  HKQuantityTypeIdentifierDietaryWater: "waterMl",
-  HKQuantityTypeIdentifierDietarySodium: "sodiumMg",
-  HKQuantityTypeIdentifierDietarySugar: "sugarG",
-  HKQuantityTypeIdentifierDietaryCholesterol: "cholesterolMg",
-  HKQuantityTypeIdentifierDietaryFatSaturated: "saturatedFatG",
-  HKQuantityTypeIdentifierDietaryPotassium: "potassiumMg",
-  HKQuantityTypeIdentifierDietaryVitaminA: "vitaminAMcg",
-  HKQuantityTypeIdentifierDietaryVitaminC: "vitaminCMg",
-  HKQuantityTypeIdentifierDietaryVitaminD: "vitaminDMcg",
-  HKQuantityTypeIdentifierDietaryCalcium: "calciumMg",
-  HKQuantityTypeIdentifierDietaryIron: "ironMg",
-  HKQuantityTypeIdentifierDietaryMagnesium: "magnesiumMg",
-  HKQuantityTypeIdentifierDietaryZinc: "zincMg",
-};
-
 // All explicitly routed types -- anything not here goes to health_event
 export const ALL_ROUTED_TYPES = new Set([
   ...Object.keys(METRIC_STREAM_TYPES),
@@ -155,10 +134,6 @@ export const ALL_ROUTED_TYPES = new Set([
   ...Object.keys(NUTRITION_TYPES),
   "HKCategoryTypeIdentifierSleepAnalysis", // handled separately in SAX parser
 ]);
-
-function dateToString(d: Date): string {
-  return d.toISOString().slice(0, 10);
-}
 
 export async function upsertMetricStreamBatch(
   db: SyncDatabase,
@@ -201,7 +176,7 @@ export async function upsertMetricStreamBatch(
         rows.push({ ...base, audioExposure: record.value });
         break;
       case "skinTemperature":
-        rows.push({ ...base, skinTemperature: record.value });
+        rows.push({ ...base, skinTemperature: normalizeXmlQuantity(record) });
         break;
       case "electrodermalActivity":
         rows.push({ ...base, electrodermalActivity: record.value });
@@ -224,21 +199,21 @@ export async function upsertBodyMeasurementBatch(
   replacementScope?: MetricStreamDeleteScopeInput,
   publisher?: MetricStreamEventPublisher,
 ): Promise<number> {
-  // Group by timestamp to combine BP systolic + diastolic into one row
-  const byTime = new Map<string, HealthRecord[]>();
+  // Group body measurements by (timestamp, source) so simultaneous readings from
+  // distinct sources stay separate while same-source duplicates collapse.
+  const byTimeSource = new Map<string, HealthRecord[]>();
   for (const r of records) {
     if (!BODY_MEASUREMENT_TYPES.has(r.type)) continue;
-    const key = r.startDate.toISOString();
-    const group = byTime.get(key) ?? [];
+    const key = `ah:body:${JSON.stringify(r.sourceName)}:${r.startDate.toISOString()}`;
+    const group = byTimeSource.get(key) ?? [];
     group.push(r);
-    byTime.set(key, group);
+    byTimeSource.set(key, group);
   }
 
   const rows: MetricStreamSourceRow[] = [];
-  for (const [, group] of byTime) {
+  for (const [externalId, group] of byTimeSource) {
     const first = group[0];
     if (!first) continue;
-    const externalId = `ah:body:${first.startDate.toISOString()}`;
     const row: MetricStreamSourceRow = {
       providerId,
       externalId,
@@ -249,7 +224,7 @@ export async function upsertBodyMeasurementBatch(
     for (const r of group) {
       switch (r.type) {
         case "HKQuantityTypeIdentifierBodyMass":
-          row.weightKg = r.value;
+          row.weightKg = normalizeXmlQuantity(r);
           break;
         case "HKQuantityTypeIdentifierBodyFatPercentage":
           row.bodyFatPct = r.value * 100;
@@ -264,89 +239,71 @@ export async function upsertBodyMeasurementBatch(
           row.diastolicBp = Math.round(r.value);
           break;
         case "HKQuantityTypeIdentifierBodyTemperature":
-          row.temperatureC = r.value;
+          row.temperatureC = normalizeXmlQuantity(r);
           break;
         case "HKQuantityTypeIdentifierHeight":
-          row.heightCm = r.unit === "m" ? r.value * 100 : r.value;
+          row.heightCm = normalizeXmlQuantity(r);
           break;
         case "HKQuantityTypeIdentifierWaistCircumference":
-          row.waistCircumferenceCm = r.unit === "m" ? r.value * 100 : r.value;
+          row.waistCircumferenceCm = normalizeXmlQuantity(r);
           break;
       }
     }
     rows.push(row);
   }
 
-  // Deduplicate by externalId — Apple Health can export duplicate measurements
-  // from multiple sources (Apple Watch + iPhone) with the same timestamp.
-  // PostgreSQL rejects ON CONFLICT DO UPDATE when the same row appears twice
-  // in a single INSERT statement.
-  const dedupMap = new Map<string, MetricStreamSourceRow>();
-  for (const row of rows) {
-    if (row.externalId) dedupMap.set(row.externalId, row);
-  }
-  const uniqueRows = [...dedupMap.values()];
-
   if (replacementScope) {
-    await writeMetricStreamBatchForScope(
-      db,
-      replacementScope,
-      uniqueRows,
-      SOURCE_TYPE_FILE,
-      publisher,
-    );
+    await writeMetricStreamBatchForScope(db, replacementScope, rows, SOURCE_TYPE_FILE, publisher);
   } else {
-    await writeMetricStreamBatch(db, uniqueRows, SOURCE_TYPE_FILE, undefined, publisher);
+    await writeMetricStreamBatch(db, rows, SOURCE_TYPE_FILE, undefined, publisher);
   }
-  return uniqueRows.length;
+  return rows.length;
+}
+
+export type DailyMetricsBySource = Map<
+  string,
+  {
+    metrics: Map<string, number>;
+    hrvSamples: Array<{ value: number; startDate: Date }>;
+  }
+>;
+
+// XML batches can split a source day. Keep its totals until all records have arrived.
+export function collectDailyMetrics(
+  records: HealthRecord[],
+  byDateSource: DailyMetricsBySource = new Map(),
+) {
+  for (const r of records) {
+    if (!DAILY_METRIC_TYPES.has(r.type)) continue;
+    const key = `${sourceCalendarDay(r)}\0${r.sourceName}`;
+    let day = byDateSource.get(key);
+    if (!day) {
+      day = { metrics: new Map(), hrvSamples: [] };
+      byDateSource.set(key, day);
+    }
+    if (ADDITIVE_DAILY_TYPES.has(r.type)) {
+      day.metrics.set(r.type, (day.metrics.get(r.type) ?? 0) + normalizeXmlQuantity(r));
+    } else if (r.type === "HKQuantityTypeIdentifierHeartRateVariabilitySDNN") {
+      day.hrvSamples.push({ value: r.value, startDate: r.startDate });
+    } else {
+      day.metrics.set(r.type, r.value);
+    }
+  }
+  return byDateSource;
 }
 
 export async function upsertDailyMetricsBatch(
   db: SyncDatabase,
   providerId: string,
-  records: HealthRecord[],
+  byDateSource: DailyMetricsBySource,
 ): Promise<number> {
-  // Aggregate by (date, source) -- each source device gets its own row.
-  // Deduplication happens at query time in the v_daily_metrics materialized view.
-  const byDateSource = new Map<string, Map<string, number>>();
-  const heartRateVariabilitySamplesByDateSource = new Map<
-    string,
-    Array<{ value: number; startDate: Date }>
-  >();
-  for (const r of records) {
-    if (!DAILY_METRIC_TYPES.has(r.type)) continue;
-    const dateKey = r.startDateCalendarDay ?? dateToString(r.startDate);
-    const sourceName = r.sourceName ?? null;
-    const compoundKey = `${dateKey}\0${sourceName}`;
-    if (!byDateSource.has(compoundKey)) byDateSource.set(compoundKey, new Map());
-    const day = byDateSource.get(compoundKey) ?? new Map();
-
-    if (ADDITIVE_DAILY_TYPES.has(r.type)) {
-      day.set(r.type, (day.get(r.type) ?? 0) + r.value);
-    } else if (r.type === "HKQuantityTypeIdentifierHeartRateVariabilitySDNN") {
-      const daySamples = heartRateVariabilitySamplesByDateSource.get(compoundKey) ?? [];
-      daySamples.push({ value: r.value, startDate: r.startDate });
-      heartRateVariabilitySamplesByDateSource.set(compoundKey, daySamples);
-    } else {
-      // Point-in-time: keep latest
-      day.set(r.type, r.value);
-    }
-  }
-
-  // Select overnight HRV for each (date, source) using shared logic
-  for (const [
-    compoundKey,
-    heartRateVariabilitySamples,
-  ] of heartRateVariabilitySamplesByDateSource) {
-    const day = byDateSource.get(compoundKey);
-    const selected = selectDailyHeartRateVariability(heartRateVariabilitySamples);
-    if (day && selected !== null) {
-      day.set("HKQuantityTypeIdentifierHeartRateVariabilitySDNN", selected);
-    }
-  }
-
   const rows: { row: typeof dailyMetrics.$inferInsert }[] = [];
-  for (const [compoundKey, metrics] of byDateSource) {
+  for (const [compoundKey, { metrics, hrvSamples }] of byDateSource) {
+    if (hrvSamples.length) {
+      const selected = selectDailyHeartRateVariability(hrvSamples);
+      if (selected !== null)
+        metrics.set("HKQuantityTypeIdentifierHeartRateVariabilitySDNN", selected);
+    }
     const separatorIndex = compoundKey.indexOf("\0");
     const dateKey = compoundKey.slice(0, separatorIndex);
     const sourceName = compoundKey.slice(separatorIndex + 1);
@@ -438,14 +395,14 @@ export async function upsertDailyMetricsBatch(
               walkingAsymmetryPct: sql`coalesce(excluded.walking_asymmetry_pct, ${dailyMetrics.walkingAsymmetryPct})`,
               walkingSteadiness: sql`coalesce(excluded.walking_steadiness, ${dailyMetrics.walkingSteadiness})`,
               skinTempC: sql`coalesce(excluded.skin_temp_c, ${dailyMetrics.skinTempC})`,
-              // Additive metrics: accumulate across batches (import.ts clears before import)
-              steps: sql`coalesce(${dailyMetrics.steps}, 0) + coalesce(excluded.steps, 0)`,
-              distanceKm: sql`coalesce(${dailyMetrics.distanceKm}, 0) + coalesce(excluded.distance_km, 0)`,
-              flightsClimbed: sql`coalesce(${dailyMetrics.flightsClimbed}, 0) + coalesce(excluded.flights_climbed, 0)`,
-              exerciseMinutes: sql`coalesce(${dailyMetrics.exerciseMinutes}, 0) + coalesce(excluded.exercise_minutes, 0)`,
-              standHours: sql`coalesce(${dailyMetrics.standHours}, 0) + coalesce(excluded.stand_hours, 0)`,
-              pushCount: sql`coalesce(${dailyMetrics.pushCount}, 0) + coalesce(excluded.push_count, 0)`,
-              wheelchairDistanceKm: sql`coalesce(${dailyMetrics.wheelchairDistanceKm}, 0) + coalesce(excluded.wheelchair_distance_km, 0)`,
+              // Each value is already the total for the entire source day.
+              steps: sql`coalesce(excluded.steps, ${dailyMetrics.steps})`,
+              distanceKm: sql`coalesce(excluded.distance_km, ${dailyMetrics.distanceKm})`,
+              flightsClimbed: sql`coalesce(excluded.flights_climbed, ${dailyMetrics.flightsClimbed})`,
+              exerciseMinutes: sql`coalesce(excluded.exercise_minutes, ${dailyMetrics.exerciseMinutes})`,
+              standHours: sql`coalesce(excluded.stand_hours, ${dailyMetrics.standHours})`,
+              pushCount: sql`coalesce(excluded.push_count, ${dailyMetrics.pushCount})`,
+              wheelchairDistanceKm: sql`coalesce(excluded.wheelchair_distance_km, ${dailyMetrics.wheelchairDistanceKm})`,
               // Point-in-time: UV exposure
               uvExposure: sql`coalesce(excluded.uv_exposure, ${dailyMetrics.uvExposure})`,
             },
@@ -474,7 +431,7 @@ async function aggregateMetricRecordsToDailyMetrics(
 
   for (const record of records) {
     if (record.type !== type) continue;
-    const date = dateToString(record.startDate);
+    const date = sourceCalendarDay(record);
     const sourceName = record.sourceName ?? "unknown";
     const key = `${date}\0${sourceName}`;
     const grouped = groupedRecords.get(key) ?? {
@@ -483,7 +440,7 @@ async function aggregateMetricRecordsToDailyMetrics(
       count: 0,
       sourceName,
     };
-    grouped.total += record.value * valueScale;
+    grouped.total += normalizeXmlQuantity(record) * valueScale;
     grouped.count++;
     groupedRecords.set(key, grouped);
   }
@@ -565,7 +522,8 @@ export async function upsertNutritionBatch(
   for (const r of records) {
     const field = NUTRITION_TYPES[r.type];
     if (!field) continue;
-    const dateKey = r.startDateCalendarDay ?? dateToString(r.startDate);
+    const dateKey = sourceCalendarDay(r);
+    const amount = normalizeXmlQuantity(r);
     const externalId = [
       "ah",
       "nutrition",
@@ -627,7 +585,7 @@ export async function upsertNutritionBatch(
         {
           foodEntryId,
           nutrientId,
-          amount: field === "calories" || field === "waterMl" ? Math.round(r.value) : r.value,
+          amount: field === "calories" || field === "waterMl" ? Math.round(amount) : amount,
         },
       ])
       .onConflictDoUpdate({
