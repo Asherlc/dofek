@@ -158,9 +158,6 @@ export const mobileDashboardRouter = router({
     .query(async ({ ctx, input }) => {
       const sensorStore = requireSensorStore(ctx.sensorStore, "mobileDashboard.recovery");
       const tabStart = performance.now();
-      const processingSnapshot = await new ProcessingRepository(ctx.db, ctx.userId).status({
-        datasets: ["recovery"],
-      });
       const result = await loadMobileRecoveryTab(
         {
           db: ctx.db,
@@ -168,7 +165,12 @@ export const mobileDashboardRouter = router({
           timezone: ctx.timezone ?? "UTC",
           accessWindow: requireAccessWindow(ctx.accessWindow, "mobileDashboard.recovery"),
           sensorStore,
-          processingStatus: baselineProcessingStatus(processingSnapshot, "recovery"),
+          loadProcessingStatus: async () => {
+            const processingSnapshot = await new ProcessingRepository(ctx.db, ctx.userId).status({
+              datasets: ["recovery"],
+            });
+            return baselineProcessingStatus(processingSnapshot, "recovery");
+          },
         },
         input.days,
         input.endDate,

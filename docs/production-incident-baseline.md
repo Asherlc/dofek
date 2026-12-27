@@ -45741,3 +45741,9 @@ on recurrence. The cause and frequency remain open.
 PostgreSQL documents trigger catalog fields in
 [`pg_trigger`](https://www.postgresql.org/docs/18/catalog-pg-trigger.html) and
 relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/explicit-locking.html).
+
+## 2026-12-26 22:08:40 UTC — Recovery dashboard startup status serialization
+
+- **Evidence and impact:** The Body Overview initial wait trace showed one dashboard request at 106 ms total and 99 ms in the handler. A 23 ms processing status read started before six ClickHouse reads. Impact beyond the observed request is unknown.
+- **Cause and change:** Recovery startup awaited normalized processing status before starting independent reads. The route now passes a required scoped loader that starts once in the existing parallel read group.
+- **Validation and follow-up:** The delayed status test holds the status and first sensor read together and verifies both started before release. After release, check the same span ordering to confirm overlap in production.
