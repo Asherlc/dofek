@@ -45741,3 +45741,9 @@ on recurrence. The cause and frequency remain open.
 PostgreSQL documents trigger catalog fields in
 [`pg_trigger`](https://www.postgresql.org/docs/18/catalog-pg-trigger.html) and
 relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/explicit-locking.html).
+
+## 2026-12-27 (UTC) — Overview strength findings wait remains unexplained
+
+- **Evidence and impact.** Overview wait interrupted, HTTP took 204 ms, with a 195 ms handler. A strength read took 163 ms while trends took 177 ms; the reads overlap. The `insights.findings.strength_timing` event measured `dbMs` 154.27 ms and 23.12 ms in nearby observations, with no retained child spans. User impact and underlying cause are unknown.
+- **Instrumentation.** The existing scoped event now separates pool checkout (`checkoutMs`) from post-checkout Drizzle/driver execution (`queryDriverMs`), both inside `dbMs`. No query, selection, or response behavior changes. See the [Axiom observability runbook](axiom-observability-runbook.md).
+- **Remaining risk and follow-up.** Overlapping requests and trends remain possible contributors; these intervals do not establish a cause. Compare later events with the same event keys and review request traces where retained. Do not infer a speedup from instrumentation.
