@@ -86,7 +86,7 @@ describe("NutritionRepository", () => {
 
   it("returns empty array when no data", async () => {
     const { repo } = makeRepository([]);
-    expect(await repo.getDailyNutrition("2024-02-14")).toEqual([]);
+    expect(await repo.getDailyNutrition("2024-02-14", "2024-02-15")).toEqual([]);
   });
 
   it("returns NutritionDay instances", async () => {
@@ -109,7 +109,7 @@ describe("NutritionRepository", () => {
         excluded_providers: [],
       },
     ]);
-    const result = await repo.getDailyNutrition("2024-02-14");
+    const result = await repo.getDailyNutrition("2024-02-14", "2024-02-15");
     expect(result).toHaveLength(1);
     expect(result[0]).toBeInstanceOf(NutritionDay);
     expect(result[0]?.date).toBe("2024-03-15");
@@ -117,13 +117,13 @@ describe("NutritionRepository", () => {
 
   it("calls execute once", async () => {
     const { repo, execute } = makeRepository([]);
-    await repo.getDailyNutrition("2024-01-01");
+    await repo.getDailyNutrition("2024-01-01", "2024-02-15");
     expect(execute).toHaveBeenCalledTimes(1);
   });
 
   it("queries the derived daily nutrition view", async () => {
     const { repo, execute } = makeRepository([]);
-    await repo.getDailyNutrition("2024-01-01");
+    await repo.getDailyNutrition("2024-01-01", "2024-02-15");
 
     const query = execute.mock.calls[0]?.[0];
     const chunks = JSON.stringify(query?.queryChunks);

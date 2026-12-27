@@ -4,11 +4,7 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 import type { AccessWindow } from "../billing/entitlement.ts";
 import { BaseRepository } from "../lib/base-repository.ts";
-import {
-  currentDateRangePredicate,
-  dateWindowStartPredicate,
-  type RangeDays,
-} from "../lib/date-window.ts";
+import { dateWindowStartPredicate, type RangeDays } from "../lib/date-window.ts";
 import { dateStringSchema, executeWithSchema } from "../lib/typed-sql.ts";
 import {
   type BodyClickHouseStore,
@@ -168,9 +164,9 @@ export class AdaptiveTdeeEstimate {
 
 export interface MacroRatioRowData {
   date: string;
-  proteinPct: number;
-  carbsPct: number;
-  fatPct: number;
+  proteinPct: number | null;
+  carbsPct: number | null;
+  fatPct: number | null;
   proteinPerKg: number | null;
 }
 
@@ -186,7 +182,7 @@ export class MacroRatioDay {
     return this.#row.date;
   }
 
-  get proteinPct(): number {
+  get proteinPct(): number | null {
     return this.#row.proteinPct;
   }
 
@@ -207,9 +203,9 @@ export class MacroRatioDay {
 
 const macroRatioRowSchema = z.object({
   date: dateStringSchema,
-  protein_g: z.coerce.number(),
-  carbs_g: z.coerce.number(),
-  fat_g: z.coerce.number(),
+  protein_g: z.coerce.number().nullable(),
+  carbs_g: z.coerce.number().nullable(),
+  fat_g: z.coerce.number().nullable(),
   calories: z.coerce.number(),
   weight_kg: z.coerce.number().nullable(),
 });
@@ -346,7 +342,13 @@ export function estimateTdee(
     const windowEnd = smoothedData[index];
 
     if (!windowStart || !windowEnd) continue;
-    if (windowStart.smoothedWeight == null || windowEnd.smoothedWeight == null) continue;
+    if (
+      windowStart.smoothedWeight == null ||
+      windowEnd.smoothedWeight == null ||
+      windowStart.weightKg == null ||
+      windowEnd.weightKg == null
+    )
+      continue;
 
     const weightChange = windowEnd.smoothedWeight - windowStart.smoothedWeight;
     const calorieWindow = smoothedData
@@ -405,7 +407,7 @@ export function estimateTdee(
       unavailableReason =
         bestWindowCalorieDays < MINIMUM_CALORIE_DAYS
           ? `At least ${MINIMUM_CALORIE_DAYS} usable calorie days are required within one ${TDEE_WINDOW}-day fit window; the best window has ${bestWindowCalorieDays}.`
-          : `Body-weight history does not begin early enough to span an eligible ${TDEE_WINDOW}-day fit window.`;
+          : `Record your weight at the start and end of a ${TDEE_WINDOW}-day window with enough logged calorie days.`;
     }
   }
 
@@ -431,6 +433,7 @@ export function estimateTdee(
 
 /** Data access for nutrition analytics (micronutrients, caloric balance, TDEE, macros). */
 export class NutritionAnalyticsRepository extends BaseRepository {
+  readonly #today: string;
   readonly #bodyStore: BodyClickHouseStore | undefined;
 
   constructor(
@@ -442,10 +445,12 @@ export class NutritionAnalyticsRepository extends BaseRepository {
   ) {
     super(db, userId, timezone, accessWindow);
     this.#bodyStore = bodyStore;
+    this.#today = formatDateYmdInTimeZone(new Date(), timezone);
   }
 
   /** Micronutrient adequacy: average daily intake as % of RDA. */
   async getMicronutrientAdequacy(days: RangeDays): Promise<MicronutrientAdequacy[]> {
+    const endDate = this.#today;
     const rows = await executeWithSchema(
       this.db,
       z.object({
@@ -466,7 +471,8 @@ export class NutritionAnalyticsRepository extends BaseRepository {
             FROM fitness.v_nutrition_canonical_nutrient fen
             JOIN fitness.nutrient n ON n.id = fen.nutrient_id
             WHERE fen.user_id = ${this.userId}
-              ${currentDateRangePredicate(sql`fen.date`, days)}
+              ${dateWindowStartPredicate(sql`fen.date`, endDate, days)}
+              AND fen.date <= ${endDate}::date
               AND n.rda IS NOT NULL
               ${this.dateAccessPredicate(sql`fen.date`)}
             GROUP BY fen.date, n.id, n.display_name, n.unit, n.rda
@@ -503,11 +509,15 @@ export class NutritionAnalyticsRepository extends BaseRepository {
       userId: this.userId,
       days,
       dateAccessPredicate: this.dateAccessPredicate(sql`fen.date`),
+      endDate: this.#today,
     });
   }
 
   /** Selected-window source coverage and overlap context for nutrient interpretation. */
-  async getMicronutrientDataQuality(days: RangeDays): Promise<NutritionAnalyticsDataQuality> {
+  async getMicronutrientDataQuality(
+    days: RangeDays,
+    endDate = this.#today,
+  ): Promise<NutritionAnalyticsDataQuality> {
     const rows = await executeWithSchema(
       this.db,
       z.object({
@@ -525,7 +535,8 @@ export class NutritionAnalyticsRepository extends BaseRepository {
             excluded_source_labels
           FROM fitness.v_nutrition_daily
           WHERE user_id = ${this.userId}
-            ${currentDateRangePredicate(sql`date`, days)}
+            ${dateWindowStartPredicate(sql`date`, endDate, days)}
+            AND date <= ${endDate}::date
             ${this.dateAccessPredicate(sql`date`)}
           ORDER BY date`,
     );
@@ -619,7 +630,7 @@ export class NutritionAnalyticsRepository extends BaseRepository {
   /** Adaptive TDEE estimation using weight smoothing and rolling regression. */
   async getAdaptiveTdee(days: RangeDays): Promise<AdaptiveTdeeEstimate> {
     const selectedWindowDays = days ?? MAXIMUM_ADAPTIVE_TDEE_DAYS;
-    const endDate = formatDateYmdInTimeZone(new Date(), this.timezone);
+    const endDate = this.#today;
     const sourceData = await this.getAdaptiveTdeeData(selectedWindowDays, endDate);
     const calendar = buildAdaptiveTdeeCalendar(
       sourceData,
@@ -634,6 +645,7 @@ export class NutritionAnalyticsRepository extends BaseRepository {
 
   /** Macro ratio trends: daily protein/carbs/fat split as percentages. */
   async getMacroRatios(days: RangeDays): Promise<MacroRatioDay[]> {
+    const endDate = this.#today;
     const [rows, latestBodyMeasurement] = await Promise.all([
       this.query(
         macroRatioRowSchema.omit({ weight_kg: true }),
@@ -647,7 +659,8 @@ export class NutritionAnalyticsRepository extends BaseRepository {
               FROM fitness.v_nutrition_daily nd
               WHERE nd.user_id = ${this.userId}
                 AND nd.resolution_status = 'available'
-                ${currentDateRangePredicate(sql`nd.date`, days)}
+                ${dateWindowStartPredicate(sql`nd.date`, endDate, days)}
+                AND nd.date <= ${endDate}::date
                 AND nd.calories > 0
                 ${this.dateAccessPredicate(sql`nd.date`)}
             )
@@ -660,26 +673,34 @@ export class NutritionAnalyticsRepository extends BaseRepository {
             FROM daily d
             ORDER BY d.date ASC`,
       ),
-      fetchLatestBodyMeasurement(this.#requireBodyStore(), this.userId),
+      fetchLatestBodyMeasurement(
+        this.#requireBodyStore(),
+        this.userId,
+        this.timezone,
+        endDate,
+        this.accessWindow,
+      ),
     ]);
     const weightKg =
       latestBodyMeasurement?.weight_kg != null ? Number(latestBodyMeasurement.weight_kg) : null;
 
     return rows.map((row) => {
-      const proteinCal = Number(row.protein_g) * 4;
-      const carbsCal = Number(row.carbs_g) * 4;
-      const fatCal = Number(row.fat_g) * 9;
-      const totalMacroCal = proteinCal + carbsCal + fatCal;
-      const divisor = totalMacroCal > 0 ? totalMacroCal : 1;
+      const { protein_g: protein, carbs_g: carbs, fat_g: fat } = row;
+      const total =
+        protein == null || carbs == null || fat == null ? null : protein * 4 + carbs * 4 + fat * 9;
+      const percentage = (grams: number | null, caloriesPerGram: number) =>
+        total != null && total > 0 && grams != null
+          ? Math.round(((grams * caloriesPerGram) / total) * 1000) / 10
+          : null;
 
       return new MacroRatioDay({
         date: row.date,
-        proteinPct: Math.round((proteinCal / divisor) * 1000) / 10,
-        carbsPct: Math.round((carbsCal / divisor) * 1000) / 10,
-        fatPct: Math.round((fatCal / divisor) * 1000) / 10,
+        proteinPct: percentage(protein, 4),
+        carbsPct: percentage(carbs, 4),
+        fatPct: percentage(fat, 9),
         proteinPerKg:
-          weightKg != null && weightKg > 0
-            ? Math.round((Number(row.protein_g) / weightKg) * 100) / 100
+          weightKg != null && weightKg > 0 && protein != null
+            ? Math.round((protein / weightKg) * 100) / 100
             : null,
       });
     });

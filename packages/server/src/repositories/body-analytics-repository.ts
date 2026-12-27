@@ -392,8 +392,43 @@ export class BodyAnalyticsRepository extends BaseRepository {
   async getWeightTrend(): Promise<WeightRateOfChange> {
     const rows = await this.#fetchBodyWeightRows(35, "now", false);
 
-    const weights = rows.map((row) => Number(row.weight_kg)).filter(isPositiveWeight);
-    return this.#computeWeightTrend(weights);
+    const data = rows
+      .map((row) => ({ date: row.date, value: Number(row.weight_kg) }))
+      .filter((row) => isPositiveWeight(row.value));
+    if (data.length < 8) {
+      return {
+        currentWeekly: null,
+        current4Week: null,
+        trend: "insufficient",
+      };
+    }
+
+    const daily = interpolateMissingDays(data);
+    const smoothed = ewmaSmooth(
+      daily.map((day) => day.value),
+      0.1,
+    );
+    // Interpolation provides calendar spacing, but only observations count as evidence.
+    function rate(windowDays: number, periodDays: number): number {
+      const values = smoothed.slice(-windowDays).map((value, dayIndex) => ({ value, dayIndex }));
+      const { slopePerDay } = leastSquaresSlope(values);
+      return Math.round(slopePerDay * periodDays * 100) / 100;
+    }
+    const recent = daily.slice(-WEIGHT_RATE_REGRESSION_WINDOW_DAYS);
+    const currentWeekly =
+      countActualWeightReadings(recent) >= 8 ? rate(WEIGHT_RATE_REGRESSION_WINDOW_DAYS, 7) : null;
+    const current4Week =
+      data.length >= 29 &&
+      countActualWeightReadings(daily.slice(-28)) >= MIN_ACTUAL_READINGS_FOR_30_DAY_DELTA
+        ? rate(28, 28)
+        : null;
+
+    const changeReference = currentWeekly ?? current4Week;
+    let trend: WeightRateOfChange["trend"] = "stable";
+    if (changeReference == null) return { currentWeekly, current4Week, trend: "insufficient" };
+    if (changeReference > 0.1) trend = "gaining";
+    else if (changeReference < -0.1) trend = "losing";
+    return { currentWeekly, current4Week, trend };
   }
 
   /**
@@ -563,49 +598,6 @@ export class BodyAnalyticsRepository extends BaseRepository {
     }
 
     return result;
-  }
-
-  #computeWeightTrend(weights: number[]): WeightRateOfChange {
-    if (weights.length < 7) {
-      return { currentWeekly: null, current4Week: null, trend: "insufficient" };
-    }
-
-    const smoothed = ewmaSmooth(weights, 0.1);
-    if (smoothed.length === 0) {
-      return { currentWeekly: null, current4Week: null, trend: "insufficient" };
-    }
-
-    // Weekly rate: regression over last 14 smoothed values (or fewer if not enough)
-    const weeklyWindow = Math.min(14, smoothed.length);
-    let currentWeekly: number | null = null;
-    if (smoothed.length >= 8) {
-      const windowValues = smoothed.slice(-weeklyWindow).map((value, index) => ({
-        dayIndex: index,
-        value,
-      }));
-      const { slopePerDay } = leastSquaresSlope(windowValues);
-      currentWeekly = Math.round(slopePerDay * 7 * 100) / 100;
-    }
-
-    // 4-week rate: regression over last 28 smoothed values
-    let current4Week: number | null = null;
-    if (smoothed.length >= 29) {
-      const windowValues = smoothed.slice(-28).map((value, index) => ({
-        dayIndex: index,
-        value,
-      }));
-      const { slopePerDay } = leastSquaresSlope(windowValues);
-      current4Week = Math.round(slopePerDay * 28 * 100) / 100;
-    }
-
-    const changeReference = currentWeekly ?? current4Week;
-    let trend: WeightRateOfChange["trend"] = "stable";
-    if (changeReference != null) {
-      if (changeReference > 0.1) trend = "gaining";
-      else if (changeReference < -0.1) trend = "losing";
-    }
-
-    return { currentWeekly, current4Week, trend };
   }
 
   #computeMetricForecast(data: { date: string; rawWeight: number }[]): MetricForecast | null {

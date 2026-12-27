@@ -13,6 +13,7 @@ type ClickHouseClient = ReturnType<typeof createClient>;
 
 const measurementRowSchema = z.object({
   weight_kg: z.coerce.number(),
+  body_fat_pct: z.coerce.number().nullable(),
 });
 
 describe("daily_body_measurement read-model lifecycle", () => {
@@ -40,14 +41,14 @@ describe("daily_body_measurement read-model lifecycle", () => {
     await materializeDailyBodyMeasurement(activeClient, targetSchema, false);
 
     await expect(readHistoricalMeasurement(activeClient, targetSchema)).resolves.toEqual([
-      { weight_kg: 80 },
+      { weight_kg: 80, body_fat_pct: 21 },
     ]);
 
     await appendHistoricalVersion(activeClient, targetSchema, 75, false, 2, "2026-02-01 00:00:00");
     await materializeDailyBodyMeasurement(activeClient, targetSchema, true);
 
     await expect(readHistoricalMeasurement(activeClient, targetSchema)).resolves.toEqual([
-      { weight_kg: 75 },
+      { weight_kg: 75, body_fat_pct: 21 },
     ]);
 
     await appendHistoricalVersion(activeClient, targetSchema, 75, true, 3, "2026-02-02 00:00:00");
@@ -55,6 +56,32 @@ describe("daily_body_measurement read-model lifecycle", () => {
 
     await expect(readHistoricalMeasurement(activeClient, targetSchema)).resolves.toEqual([]);
     await expect(readHistoricalTombstone(activeClient, targetSchema)).resolves.toBe(1);
+  }, 180_000);
+
+  it("matches a same-ID body-fat clear between incremental and clean builds", async () => {
+    const activeClient = requireClient(client);
+    await seedFixture(activeClient, targetSchema);
+    await materializeDailyBodyMeasurement(activeClient, targetSchema, false);
+
+    await appendHistoricalVersion(
+      activeClient,
+      targetSchema,
+      75,
+      false,
+      2,
+      "2026-02-01 00:00:00",
+      null,
+    );
+    await materializeDailyBodyMeasurement(activeClient, targetSchema, true);
+
+    const incremental = await readHistoricalMeasurement(activeClient, targetSchema);
+
+    await activeClient.command({ query: `TRUNCATE TABLE ${targetSchema}.daily_body_measurement` });
+    await materializeDailyBodyMeasurement(activeClient, targetSchema, false);
+    const rebuilt = await readHistoricalMeasurement(activeClient, targetSchema);
+
+    expect(rebuilt).toEqual([{ weight_kg: 75, body_fat_pct: null }]);
+    expect(incremental).toEqual(rebuilt);
   }, 180_000);
 
   it("processes a historical measurement after the upstream body model refreshes", async () => {
@@ -66,7 +93,7 @@ describe("daily_body_measurement read-model lifecycle", () => {
     await materializeDailyBodyMeasurement(activeClient, targetSchema, true);
 
     await expect(readMeasurement(activeClient, targetSchema, laggedMeasurementId)).resolves.toEqual(
-      [{ weight_kg: 70 }],
+      [{ weight_kg: 70, body_fat_pct: 19 }],
     );
   }, 180_000);
 });
@@ -138,15 +165,7 @@ async function readHistoricalMeasurement(
   client: ClickHouseClient,
   targetSchema: string,
 ): Promise<z.infer<typeof measurementRowSchema>[]> {
-  const result = await client.query({
-    query: `SELECT weight_kg
-      FROM ${targetSchema}.daily_body_measurement FINAL
-      WHERE measurement_id = {measurementId:UUID}
-        AND is_deleted = 0`,
-    query_params: { measurementId: historicalMeasurementId },
-    format: "JSONEachRow",
-  });
-  return z.array(measurementRowSchema).parse(await result.json<unknown>());
+  return readMeasurement(client, targetSchema, historicalMeasurementId);
 }
 
 async function readMeasurement(
@@ -155,7 +174,7 @@ async function readMeasurement(
   measurementId: string,
 ): Promise<z.infer<typeof measurementRowSchema>[]> {
   const result = await client.query({
-    query: `SELECT weight_kg
+    query: `SELECT weight_kg, body_fat_pct
       FROM ${targetSchema}.daily_body_measurement FINAL
       WHERE measurement_id = {measurementId:UUID}
         AND is_deleted = 0`,
@@ -209,6 +228,7 @@ async function appendHistoricalVersion(
   isDeleted: boolean,
   version: number,
   sourceSyncedAt: string,
+  bodyFatPct: number | null = 21,
 ): Promise<void> {
   await client.command({
     query: `INSERT INTO ${targetSchema}.body_measurement VALUES (
@@ -216,7 +236,7 @@ async function appendHistoricalVersion(
       '${testUserId}',
       toDateTime64('2026-01-01 08:00:00', 6, 'UTC'),
       ${weightKg},
-      21,
+      ${bodyFatPct ?? "NULL"},
       ${isDeleted ? 1 : 0},
       ${version},
       toDateTime64('${sourceSyncedAt}', 9, 'UTC')

@@ -7,7 +7,7 @@ import {
 import type { Database } from "dofek/db";
 import { type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
-import { currentDateRangePredicate, type RangeDays } from "../lib/date-window.ts";
+import { dateWindowStartPredicate, type RangeDays } from "../lib/date-window.ts";
 import { executeWithSchema } from "../lib/typed-sql.ts";
 
 export type MicronutrientSafetyStatus =
@@ -171,6 +171,7 @@ export async function fetchMicronutrientSafetyReviews(options: {
   userId: string;
   days: RangeDays;
   dateAccessPredicate: SQL;
+  endDate: string;
 }): Promise<MicronutrientSafetyReview[]> {
   const rows = await executeWithSchema(
     options.db,
@@ -194,7 +195,8 @@ export async function fetchMicronutrientSafetyReviews(options: {
           LEFT JOIN fitness.v_nutrition_entry_classification AS classification
             ON classification.id = fen.food_entry_id
           WHERE fen.user_id = ${options.userId}
-            ${currentDateRangePredicate(sql`fen.date`, options.days)}
+            ${dateWindowStartPredicate(sql`fen.date`, options.endDate, options.days)}
+            AND fen.date <= ${options.endDate}::date
             ${options.dateAccessPredicate}
         ),
         daily_totals AS (

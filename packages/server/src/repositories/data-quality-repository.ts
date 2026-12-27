@@ -240,7 +240,7 @@ export class DataQualityRepository {
         this.#userId,
         this.#timezone,
         this.#accessWindow,
-      ).getMicronutrientDataQuality(window.days),
+      ).getMicronutrientDataQuality(window.days, dateWindowStartString(window.endDateExclusive, 1)),
       activityPromise,
       canCheckOutliers
         ? new AnomalyDetectionRepository(

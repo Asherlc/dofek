@@ -109,8 +109,8 @@ export class NutritionRepository {
     this.#accessWindow = accessWindow;
   }
 
-  /** Daily nutrition totals after the given start date, ordered ascending. */
-  async getDailyNutrition(startDate: string): Promise<NutritionDay[]> {
+  /** Daily nutrition totals between the given start date (exclusive) and endDate (inclusive), ordered ascending. */
+  async getDailyNutrition(startDate: string, endDate: string): Promise<NutritionDay[]> {
     const rows = await executeWithSchema(
       this.#db,
       nutritionDailyDbSchema,
@@ -136,6 +136,7 @@ export class NutritionRepository {
           FROM fitness.v_nutrition_daily
           WHERE user_id = ${this.#userId}
             AND date > ${startDate}::date
+            AND date <= ${endDate}::date
             ${dateAccessPredicate(this.#accessWindow, sql`date`)}
           ORDER BY date ASC`,
     );

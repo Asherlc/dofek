@@ -56,12 +56,15 @@ function makeCaller() {
 }
 
 describe("nutritionAnalyticsRouter selected ranges", () => {
-  it("micronutrientAdequacy uses a lower date bound for finite ranges", async () => {
+  it("micronutrientAdequacy uses both date bounds for finite ranges", async () => {
     const { caller, execute } = makeCaller();
 
     await caller.micronutrientAdequacy({ days: 30 });
 
-    expect(collectSqlText(execute.mock.calls[0]?.[0])).toContain("AND fen.date > CURRENT_DATE -");
+    const queryText = collectSqlText(execute.mock.calls[0]?.[0]);
+    expect(queryText).toContain("AND fen.date >");
+    expect(queryText).toContain("AND fen.date <=");
+    expect(queryText).not.toContain("CURRENT_DATE");
   });
 
   it("micronutrientAdequacy omits the lower date bound when days is null", async () => {
@@ -72,7 +75,8 @@ describe("nutritionAnalyticsRouter selected ranges", () => {
     const queryText = collectSqlText(execute.mock.calls[0]?.[0]);
     expect(queryText).toContain("WHERE fen.user_id =");
     expect(queryText).toContain("fitness.v_nutrition_canonical_nutrient");
-    expect(queryText).not.toContain("CURRENT_DATE -");
+    expect(queryText).not.toContain("AND fen.date >");
+    expect(queryText).toContain("AND fen.date <=");
   });
 
   it("micronutrientAdequacyV2 applies the selected range to canonical contributions", async () => {
@@ -97,7 +101,9 @@ describe("nutritionAnalyticsRouter selected ranges", () => {
     const queryText = execute.mock.calls
       .map((call) => collectSqlText(call[0]))
       .find((text) => text.includes("fitness.v_nutrition_canonical_nutrient"));
-    expect(queryText).toContain("AND fen.date > CURRENT_DATE -");
+    expect(queryText).toContain("AND fen.date >");
+    expect(queryText).toContain("AND fen.date <=");
+    expect(queryText).not.toContain("CURRENT_DATE");
   });
 
   it("adaptiveTdee uses one user-local end date for both data stores", async () => {
@@ -140,12 +146,15 @@ describe("nutritionAnalyticsRouter selected ranges", () => {
     expect(bodyQueryParams).toMatchObject({ days: 365 });
   });
 
-  it("macroRatios uses a lower date bound for finite ranges", async () => {
+  it("macroRatios uses both date bounds for finite ranges", async () => {
     const { caller, execute } = makeCaller();
 
     await caller.macroRatios({ days: 30 });
 
-    expect(collectSqlText(execute.mock.calls[0]?.[0])).toContain("AND nd.date > CURRENT_DATE -");
+    const queryText = collectSqlText(execute.mock.calls[0]?.[0]);
+    expect(queryText).toContain("AND nd.date >");
+    expect(queryText).toContain("AND nd.date <=");
+    expect(queryText).not.toContain("CURRENT_DATE");
   });
 
   it("macroRatios omits the lower date bound when days is null", async () => {
@@ -155,6 +164,7 @@ describe("nutritionAnalyticsRouter selected ranges", () => {
 
     const queryText = collectSqlText(execute.mock.calls[0]?.[0]);
     expect(queryText).toContain("WHERE nd.user_id =");
-    expect(queryText).not.toContain("CURRENT_DATE -");
+    expect(queryText).not.toContain("AND nd.date >");
+    expect(queryText).toContain("AND nd.date <=");
   });
 });

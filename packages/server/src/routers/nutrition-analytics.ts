@@ -1,6 +1,7 @@
 import { selectedChartRangeQuery } from "../lib/chart-range.ts";
 import {
   type AdaptiveTdeeEvidence,
+  type MacroRatioRowData,
   type MicronutrientSafetyReview,
   type NutritionAnalyticsDataQuality,
   NutritionAnalyticsRepository,
@@ -44,13 +45,7 @@ export interface AdaptiveTdeeRow {
   estimatedTdee: number | null;
 }
 
-export interface MacroRatioRow {
-  date: string;
-  proteinPct: number;
-  carbsPct: number;
-  fatPct: number;
-  proteinPerKg: number | null;
-}
+export type MacroRatioRow = MacroRatioRowData;
 
 // ── Router ───────────────────────────────────────────────────────────
 
@@ -69,6 +64,7 @@ export const nutritionAnalyticsRouter = router({
       const models = await repo.getMicronutrientAdequacy(range.days);
       return models.map((model) => model.toDetail());
     },
+    { expiresAt: "localDayBoundary" },
   ),
 
   micronutrientAdequacyV2: selectedChartRangeQuery(
@@ -91,6 +87,7 @@ export const nutritionAnalyticsRouter = router({
         dataQuality,
       };
     },
+    { expiresAt: "localDayBoundary" },
   ),
 
   adaptiveTdee: selectedChartRangeQuery(
@@ -107,6 +104,7 @@ export const nutritionAnalyticsRouter = router({
       const estimate = await repo.getAdaptiveTdee(range.days);
       return estimate.toDetail();
     },
+    { expiresAt: "localDayBoundary" },
   ),
 
   macroRatios: selectedChartRangeQuery(
@@ -123,5 +121,6 @@ export const nutritionAnalyticsRouter = router({
       const models = await repo.getMacroRatios(range.days);
       return models.map((model) => model.toDetail());
     },
+    { expiresAt: "localDayBoundary" },
   ),
 });

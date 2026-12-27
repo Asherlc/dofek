@@ -246,6 +246,21 @@ nutrients remain canonical; nutrition views project only the resolved food
 contribution set. The migration drops dependent views explicitly before their
 tables, following [PostgreSQL view dependency rules](https://www.postgresql.org/docs/current/sql-dropview.html).
 
+### Body measurements and trends
+
+The [body measurement model](../analytics/models/read_models/body_measurement.sql)
+attributes a combined reading to the source supplying the weight when one
+exists. Each channel uses the highest-priority source reporting that channel,
+breaking ties by measurement ID. The [daily model](../analytics/models/read_models/daily_body_measurement.sql)
+preserves cleared body-fat values during incremental refreshes.
+
+The [weight trend](../packages/server/src/repositories/body-analytics-repository.ts)
+fits smoothed values on calendar days. Interpolation fills gaps but contributes
+no observations to the evidence count. The weekly rate requires eight readings
+in the last 14 days ending at the latest observation. The four-week rate
+requires 29 reading days in the 35-day query. With neither rate available,
+the direction is unknown.
+
 ### Daily Nutrition vs Food Entries
 
 `fitness.food_entry` plus `fitness.food_entry_nutrient` is the raw source of truth
@@ -279,6 +294,15 @@ inserted separately.
 
 **FatSecret** and manual food logging write `itemized`
 entries through the normalized food path.
+
+[Nutrition analytics](../packages/server/src/repositories/nutrition-analytics-repository.ts)
+use the account's local day as the inclusive upper bound unless a historical
+end date is supplied. A macro split requires all three macronutrients and a
+positive total. Protein per kilogram requires recorded protein and a positive
+weight within the account's accessible history through its current day.
+A recorded zero remains zero. Each adaptive expenditure estimate
+requires measured weights 28 days apart and at least 20 usable intake days
+in the interval. Smoothing across gaps does not create new observations.
 
 Serving code reads `fitness.v_nutrition_daily` and
 `fitness.v_nutrition_canonical_nutrient`. Selection prefers itemized sources,

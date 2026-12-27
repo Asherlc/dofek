@@ -270,7 +270,7 @@ best AS (
             ranked.priority AS priority,
             row_number() OVER (
                 PARTITION BY final_groups.user_id, final_groups.group_id
-                ORDER BY ranked.priority ASC, toString(ranked.id) ASC
+                ORDER BY isNull(ranked.weight_kg) ASC, ranked.priority ASC, toString(ranked.id) ASC
             ) AS row_number
         FROM final_groups
         INNER JOIN ranked
@@ -287,48 +287,64 @@ current_body_measurements AS (
         best.external_id AS external_id,
         best.recorded_at AS recorded_at,
         best.created_at AS created_at,
-        argMinIf(ranked.weight_kg, ranked.priority, ranked.weight_kg IS NOT NULL) AS weight_kg,
+        argMinIf(
+            ranked.weight_kg,
+            tuple(ranked.priority, toString(ranked.id)),
+            ranked.weight_kg IS NOT NULL
+        ) AS weight_kg,
         argMinIf(
             ranked.body_fat_pct,
-            ranked.priority,
+            tuple(ranked.priority, toString(ranked.id)),
             ranked.body_fat_pct IS NOT NULL
         ) AS body_fat_pct,
         argMinIf(
             ranked.muscle_mass_kg,
-            ranked.priority,
+            tuple(ranked.priority, toString(ranked.id)),
             ranked.muscle_mass_kg IS NOT NULL
         ) AS muscle_mass_kg,
         argMinIf(
             ranked.bone_mass_kg,
-            ranked.priority,
+            tuple(ranked.priority, toString(ranked.id)),
             ranked.bone_mass_kg IS NOT NULL
         ) AS bone_mass_kg,
-        argMinIf(ranked.water_pct, ranked.priority, ranked.water_pct IS NOT NULL) AS water_pct,
-        argMinIf(ranked.bmi, ranked.priority, ranked.bmi IS NOT NULL) AS bmi,
-        argMinIf(ranked.height_cm, ranked.priority, ranked.height_cm IS NOT NULL) AS height_cm,
+        argMinIf(
+            ranked.water_pct,
+            tuple(ranked.priority, toString(ranked.id)),
+            ranked.water_pct IS NOT NULL
+        ) AS water_pct,
+        argMinIf(
+            ranked.bmi,
+            tuple(ranked.priority, toString(ranked.id)),
+            ranked.bmi IS NOT NULL
+        ) AS bmi,
+        argMinIf(
+            ranked.height_cm,
+            tuple(ranked.priority, toString(ranked.id)),
+            ranked.height_cm IS NOT NULL
+        ) AS height_cm,
         argMinIf(
             ranked.waist_circumference_cm,
-            ranked.priority,
+            tuple(ranked.priority, toString(ranked.id)),
             ranked.waist_circumference_cm IS NOT NULL
         ) AS waist_circumference_cm,
         argMinIf(
             ranked.systolic_bp,
-            ranked.priority,
+            tuple(ranked.priority, toString(ranked.id)),
             ranked.systolic_bp IS NOT NULL
         ) AS systolic_bp,
         argMinIf(
             ranked.diastolic_bp,
-            ranked.priority,
+            tuple(ranked.priority, toString(ranked.id)),
             ranked.diastolic_bp IS NOT NULL
         ) AS diastolic_bp,
         argMinIf(
             ranked.heart_pulse,
-            ranked.priority,
+            tuple(ranked.priority, toString(ranked.id)),
             ranked.heart_pulse IS NOT NULL
         ) AS heart_pulse,
         argMinIf(
             ranked.temperature_c,
-            ranked.priority,
+            tuple(ranked.priority, toString(ranked.id)),
             ranked.temperature_c IS NOT NULL
         ) AS temperature_c,
         best.source_name AS source_name,

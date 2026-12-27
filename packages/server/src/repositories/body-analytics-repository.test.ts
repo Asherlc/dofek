@@ -768,14 +768,14 @@ describe("BodyAnalyticsRepository", () => {
       expect(result.trend).toBe("insufficient");
     });
 
-    it("returns non-insufficient with exactly 7 data points (boundary)", async () => {
+    it("requires eight observations before reporting a weight trend", async () => {
       const rows = Array.from({ length: 7 }, (_, index) => ({
         date: `2024-01-${String(index + 1).padStart(2, "0")}`,
         weight_kg: "80",
       }));
       const { repo } = makeRepository(rows);
       const result = await repo.getWeightTrend();
-      expect(result.trend).not.toBe("insufficient");
+      expect(result.trend).toBe("insufficient");
     });
 
     it("classifies stable when weight is constant (0 change)", async () => {
@@ -811,6 +811,31 @@ describe("BodyAnalyticsRepository", () => {
 
       expect(result.currentWeekly).not.toBeNull();
       expect(result.current4Week).not.toBeNull();
+    });
+
+    it("returns insufficient and null weekly rate for four-day-spaced readings", async () => {
+      const rows = Array.from({ length: 8 }, (_, index) => ({
+        date: `2024-01-${String(1 + index * 4).padStart(2, "0")}`,
+        weight_kg: String(70 + index),
+      }));
+      const { repo } = makeRepository(rows);
+      const result = await repo.getWeightTrend();
+
+      expect(result.trend).toBe("insufficient");
+      expect(result.currentWeekly).toBeNull();
+    });
+
+    it("fits the same calendar slope across an interior measurement gap", async () => {
+      const rows = Array.from({ length: 12 }, (_, index) => ({
+        date: new Date(Date.UTC(2024, 0, 1 + index)).toISOString().slice(0, 10),
+        weight_kg: String(70 + index),
+      }));
+      const dense = await makeRepository(rows).repo.getWeightTrend();
+      const sparse = await makeRepository(
+        rows.filter((_, index) => index < 4 || index >= 8),
+      ).repo.getWeightTrend();
+      expect(dense.currentWeekly).toBeGreaterThan(0);
+      expect(sparse).toEqual(dense);
     });
 
     it("uses regression-based weekly rate on smoothed values", async () => {
@@ -883,6 +908,7 @@ describe("BodyAnalyticsRepository", () => {
       const { repo } = makeRepository(rows);
       const result = await repo.getWeightTrend();
       expect(result.currentWeekly).toBeNull();
+      expect(result.trend).toBe("insufficient");
     });
 
     it("returns non-null currentWeekly with exactly 8 data points (>= 8 boundary)", async () => {
@@ -893,21 +919,6 @@ describe("BodyAnalyticsRepository", () => {
       const { repo } = makeRepository(rows);
       const result = await repo.getWeightTrend();
       expect(result.currentWeekly).not.toBeNull();
-    });
-
-    it("falls back to current4Week for trend when currentWeekly is null", async () => {
-      // 7 points = no weekly, but if there were 29+ we'd have 4-week
-      // With only 7 points, both are null, so trend uses changeReference=null → stable
-      const rows = Array.from({ length: 7 }, (_, index) => ({
-        date: `2024-01-${String(index + 1).padStart(2, "0")}`,
-        weight_kg: "80",
-      }));
-      const { repo } = makeRepository(rows);
-      const result = await repo.getWeightTrend();
-      // With 7 points but < 8 for weekly: currentWeekly is null
-      // With < 29 for 4-week: current4Week is null
-      // changeReference = null, so trend = "stable"
-      expect(result.trend).toBe("stable");
     });
 
     it("rounds weeklyChange to 2 decimal places via Math.round(x * 100) / 100", async () => {

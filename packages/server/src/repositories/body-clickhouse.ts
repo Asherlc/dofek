@@ -248,7 +248,11 @@ export async function fetchBodyCompProvenanceRows(
 export async function fetchLatestBodyMeasurement(
   store: BodyClickHouseStore,
   userId: string,
+  timezone: string,
+  endDate: string,
+  accessWindow: AccessWindow,
 ): Promise<z.infer<typeof bodyLatestClickHouseSchema> | null> {
+  const localDateExpression = "toDate(toTimeZone(recorded_at, {timezone:String}))";
   const rows = await store.query(
     bodyLatestClickHouseSchema,
     `
@@ -257,10 +261,12 @@ export async function fetchLatestBodyMeasurement(
       WHERE user_id = {userId:UUID}
         AND weight_kg IS NOT NULL
         AND weight_kg > 0
+        AND ${localDateExpression} <= ${endDateExpression(endDate)}
+        ${accessWindowDateClause(accessWindow, localDateExpression)}
       ORDER BY recorded_at DESC
       LIMIT 1
     `,
-    { userId },
+    { userId, timezone, endDate, ...accessWindowParams(accessWindow) },
   );
   return rows[0] ?? null;
 }

@@ -538,6 +538,28 @@ describe("estimateTdee", () => {
     expect(rejected.unavailableReason).toContain("the best window has 19");
   });
 
+  it("requires observed weights at both ends and retains a valid earlier fit", () => {
+    const fit = (measurements: number[]) =>
+      estimateTdee(
+        smoothWeightData(
+          Array.from({ length: 30 }, (_, index) => ({
+            date: dateAtOffset("2024-01-01", index),
+            caloriesIn: 2200,
+            nutritionStatus: "available" as const,
+            lowerPrioritySourcesExcluded: false,
+            weightKg: measurements.includes(index) ? 75 : null,
+          })),
+        ),
+      );
+    expect(fit([0]).status).toBe("unavailable");
+    expect(fit([0, 29]).status).toBe("unavailable");
+    expect(fit([0, 28])).toMatchObject({
+      status: "available",
+      estimatedTdee: 2200,
+      evidence: { acceptedWindows: 1 },
+    });
+  });
+
   it("does not count zero, conflict, or missing calorie values as usable", () => {
     const dailyData = Array.from({ length: 29 }, (_, index) => ({
       date: dateAtOffset("2024-01-01", index),
@@ -595,7 +617,7 @@ describe("estimateTdee", () => {
     }));
 
     expect(estimateTdee(dailyData, 29).unavailableReason).toBe(
-      "Body-weight history does not begin early enough to span an eligible 28-day fit window.",
+      "Record your weight at the start and end of a 28-day window with enough logged calorie days.",
     );
   });
 
@@ -880,6 +902,58 @@ describe("NutritionAnalyticsRepository", () => {
       );
       const result = await repo.getMacroRatios(30);
       expect(result[0]?.toDetail().proteinPerKg).toBeNull();
+    });
+
+    it("distinguishes missing macros from measured zero with known weight", async () => {
+      const day = { date: "2024-03-15", calories: 400, carbs_g: 100, fat_g: 0 };
+      const { repo } = makeRepository(
+        [
+          { ...day, protein_g: null },
+          { ...day, protein_g: 0 },
+          { ...day, protein_g: 80, carbs_g: null },
+          { ...day, protein_g: 0, carbs_g: 0 },
+        ],
+        [{ weight_kg: 80, body_fat_pct: null }],
+      );
+      const ratios = (await repo.getMacroRatios(30)).map((row) => row.toDetail());
+      const unknown = { proteinPct: null, carbsPct: null, fatPct: null };
+      expect(ratios).toMatchObject([
+        { ...unknown, proteinPerKg: null },
+        { proteinPct: 0, carbsPct: 100, fatPct: 0, proteinPerKg: 0 },
+        { ...unknown, proteinPerKg: 1 },
+        { ...unknown, proteinPerKg: 0 },
+      ]);
+    });
+
+    it("bounds the weight denominator by the local day and accessible dates", async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(new Date("2026-07-10T02:00:00Z"));
+        const query = vi.fn().mockResolvedValue([]);
+        const repo = new NutritionAnalyticsRepository(
+          { execute: vi.fn().mockResolvedValue([]) },
+          "user-1",
+          "America/Los_Angeles",
+          {
+            kind: "limited",
+            paid: false,
+            reason: "free_recent_week",
+            startDate: "2026-07-03",
+            endDateExclusive: "2026-07-10",
+          },
+          { query },
+        );
+        await repo.getMacroRatios(30);
+        const [, , params] = query.mock.calls[0] ?? [];
+        expect(params).toMatchObject({
+          timezone: "America/Los_Angeles",
+          endDate: "2026-07-09",
+          accessStart: "2026-07-03",
+          accessEnd: "2026-07-10",
+        });
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("reads macro ratios from canonical available days", async () => {

@@ -8,6 +8,8 @@ import {
   getClickHouseTestClient,
 } from "../routers/clickhouse-integration-test-helpers.ts";
 
+import { type BodyClickHouseStore, fetchLatestBodyMeasurement } from "./body-clickhouse.ts";
+
 const rowCountSchema = z.array(
   z.object({
     count: z.coerce.number().int(),
@@ -42,10 +44,11 @@ function renderBodyMeasurementSql(isIncremental: boolean, targetTable?: string):
 
 describe("body measurement read model", () => {
   let testContext: TestContext;
+  let store: BodyClickHouseStore;
 
   beforeAll(async () => {
     testContext = await setupTestDatabase();
-    await createClickHouseTestActivitySensorStore(testContext);
+    store = await createClickHouseTestActivitySensorStore(testContext);
   });
 
   afterAll(async () => {
@@ -121,6 +124,91 @@ describe("body measurement read model", () => {
     });
 
     expect(rowCountSchema.parse(await result.json())).toEqual([{ count: 3, user_count: 2 }]);
+  });
+
+  it("breaks equal priority ties deterministically by stable id ordering", async () => {
+    const client = getClickHouseTestClient(testContext);
+    const userId = randomUUID();
+    // Exercise both source orderings across independent groups.
+    await client.command({
+      query: `INSERT INTO analytics.body_measurement_sample (
+        id, provider_id, user_id, recorded_at, channel, external_id, device_id,
+        source_type, scalar, _peerdb_synced_at, _peerdb_is_deleted, _peerdb_version
+      )
+      SELECT
+        generateUUIDv4(), 'test_provider', {userId:UUID},
+        toDateTime('2026-07-20 00:00:00', 'UTC') + intDiv(number, 2) * 3600,
+        'body_weight', toString(number), if(number % 2, 'A', 'B'), 'api',
+        if(number % 2, 90, 80), now64(9), 0, 1
+      FROM numbers(32)`,
+      query_params: { userId },
+    });
+
+    const result = await client.query({
+      query: `SELECT result.source_name, result.weight_kg
+        FROM (${renderBodyMeasurementSql(false)}) AS result
+        WHERE result.user_id = {userId:UUID}
+        SETTINGS join_use_nulls = 1`,
+      query_params: { userId },
+      format: "JSONEachRow",
+    });
+
+    const rows = await result.json<unknown>();
+    expect(rows).toHaveLength(16);
+    for (const row of rows) {
+      expect([
+        { source_name: "A", weight_kg: 90 },
+        { source_name: "B", weight_kg: 80 },
+      ]).toContainEqual(row);
+    }
+  }, 180_000);
+
+  it("attributes a combined reading to the scale supplying weight", async () => {
+    const client = getClickHouseTestClient(testContext);
+    const userId = randomUUID();
+    const [fatId, weightId] = [randomUUID(), randomUUID()].sort();
+    await client.command({
+      query: `INSERT INTO analytics.body_measurement_sample (
+        id, provider_id, user_id, recorded_at, channel, external_id, device_id,
+        source_type, scalar, _peerdb_synced_at, _peerdb_is_deleted, _peerdb_version
+      ) VALUES
+        ({fatId:UUID}, 'test_provider', {userId:UUID}, '2026-07-20 00:00:00', 'body_fat_percentage', '1', 'Scanner', 'api', 21, now64(9), 0, 1),
+        ({weightId:UUID}, 'test_provider', {userId:UUID}, '2026-07-20 00:01:00', 'body_weight', '2', 'Scale', 'api', 80, now64(9), 0, 1)`,
+      query_params: { userId, fatId, weightId },
+    });
+    const result = await client.query({
+      query: `SELECT result.id, result.source_name, result.weight_kg, result.body_fat_pct
+        FROM (${renderBodyMeasurementSql(false)}) AS result
+        WHERE result.user_id = {userId:UUID}
+        SETTINGS join_use_nulls = 1`,
+      query_params: { userId },
+      format: "JSONEachRow",
+    });
+    expect(await result.json()).toEqual([
+      { id: weightId, source_name: "Scale", weight_kg: 80, body_fat_pct: 21 },
+    ]);
+  });
+
+  it("selects the latest accessible weight through the account-local end date", async () => {
+    const client = getClickHouseTestClient(testContext);
+    const userId = randomUUID();
+    await client.command({
+      query: `INSERT INTO analytics.v_body_measurement (id, user_id, recorded_at, weight_kg)
+      SELECT generateUUIDv4(), {userId:UUID},
+        toDateTime('2026-07-20 06:00:00', 'UTC') + number * 7200, 80 + number
+      FROM numbers(2)`,
+      query_params: { userId },
+    });
+    const latest = (startDate: string) =>
+      fetchLatestBodyMeasurement(store, userId, "America/Los_Angeles", "2026-07-19", {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate,
+        endDateExclusive: "2026-07-26",
+      });
+    expect(await latest("2026-07-19")).toMatchObject({ weight_kg: 80 });
+    expect(await latest("2026-07-20")).toBeNull();
   });
 
   it("tombstones a previously materialized measurement when its source is deleted", async () => {

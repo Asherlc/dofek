@@ -17,6 +17,7 @@ function makeQuery(rows: Record<string, unknown>[] = []) {
       db: { execute },
       userId: "user-1",
       days: 30,
+      endDate: "2026-07-22",
       dateAccessPredicate: sql``,
     });
   return { execute, run };

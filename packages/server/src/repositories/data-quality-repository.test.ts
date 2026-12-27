@@ -521,7 +521,7 @@ describe("DataQualityRepository", () => {
     }).overview("2026-07-22");
 
     expect(overview.window).toEqual({ days: 30, endDate: "2026-07-22" });
-    expect(mockNutritionQuality).toHaveBeenCalledWith(30);
+    expect(mockNutritionQuality).toHaveBeenCalledWith(30, "2026-07-22");
     expect(mockAnomalyHistory).not.toHaveBeenCalled();
   });
 
@@ -553,7 +553,7 @@ describe("DataQualityRepository", () => {
     }).overview("2026-07-22");
 
     expect(overview.window).toEqual({ days: 27, endDate: "2026-07-22" });
-    expect(mockNutritionQuality).toHaveBeenCalledWith(27);
+    expect(mockNutritionQuality).toHaveBeenCalledWith(27, "2026-07-19");
     expect(mockAnomalyHistory).not.toHaveBeenCalled();
   });
 
@@ -627,7 +627,7 @@ describe("DataQualityRepository", () => {
     }).overview("2026-07-22");
 
     expect(overview.window).toEqual({ days: 30, endDate: "2026-07-22" });
-    expect(mockNutritionQuality).toHaveBeenCalledWith(30);
+    expect(mockNutritionQuality).toHaveBeenCalledWith(30, "2026-07-22");
     expect(mockAnomalyHistory).toHaveBeenCalledWith(30, "2026-07-22");
   });
 
@@ -696,7 +696,7 @@ describe("DataQualityRepository", () => {
       title: "Outlier detection unavailable",
       details: [],
     });
-    expect(mockNutritionQuality).toHaveBeenCalledWith(4);
+    expect(mockNutritionQuality).toHaveBeenCalledWith(4, "2026-07-22");
     expect(mockAnomalyHistory).not.toHaveBeenCalled();
     expect(mockActivityWeekList).toHaveBeenCalledWith({
       weeks: 1,

@@ -106,7 +106,8 @@ rows_to_write AS (
         coalesce(live_body.date, existing_rows.date) AS date,
         coalesce(live_body.recorded_at, existing_rows.recorded_at) AS recorded_at,
         coalesce(live_body.weight_kg, existing_rows.weight_kg) AS weight_kg,
-        coalesce(live_body.body_fat_pct, existing_rows.body_fat_pct) AS body_fat_pct,
+        -- A live measurement may explicitly clear a previous body fat value.
+        if(live_body.measurement_id IS NULL, existing_rows.body_fat_pct, live_body.body_fat_pct) AS body_fat_pct,
         if(live_body.measurement_id IS NULL, 1, 0) AS is_deleted,
         changed_user_watermarks.source_synced_at AS source_synced_at
     FROM measurement_keys

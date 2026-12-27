@@ -1,3 +1,4 @@
+import { formatDateYmdInTimeZone } from "@dofek/format/format";
 import { nutritionSourceResolutionSchema } from "@dofek/nutrition/selected-date-summary";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -173,6 +174,9 @@ describe("canonical nutrition contribution set", () => {
     });
     const range = { startDate: before, endDate: endExclusive };
 
+    await expect(paid.nutrition.daily({ days: 1, endDate: first })).resolves.toMatchObject([
+      { date: first },
+    ]);
     await expect(paid.food.list(range)).resolves.toMatchObject(dates.map((date) => ({ date })));
     await expect(limited.food.list(range)).resolves.toMatchObject([
       { date: first },
@@ -884,6 +888,45 @@ describe("canonical nutrition contribution set", () => {
       nutritionStatus: "available",
       lowerPrioritySourcesExcluded: true,
       weightKg: null,
+    });
+  });
+
+  it("bounds coverage, nutrients and macro ratios by the account calendar day", async () => {
+    const now = new Date();
+    const timezone = now.getUTCHours() < 11 ? "Pacific/Pago_Pago" : "Pacific/Kiritimati";
+    const today = formatDateYmdInTimeZone(now, timezone);
+    const userId = crypto.randomUUID();
+    await context.db.execute(
+      sql`INSERT INTO fitness.user_profile (id, name) VALUES (${userId}, 'Calendar fixture')`,
+    );
+    for (const offset of [-1, 0, 1]) {
+      const date = new Date(today);
+      date.setUTCDate(date.getUTCDate() + offset);
+      await addEntry({
+        userId,
+        providerId: "dofek",
+        date: date.toISOString().slice(0, 10),
+        grain: "itemized",
+        foodName: "Meal",
+        meal: "lunch",
+        nutrients: { calories: 600, carbohydrate: 75, vitamin_c: offset === 0 ? 50 : 100 },
+      });
+    }
+    const repo = new NutritionAnalyticsRepository(context.db, userId, timezone, undefined, {
+      query: async (schema) => [schema.parse({ weight_kg: 75, body_fat_pct: null })],
+    });
+    expect(await repo.getMicronutrientDataQuality(1)).toMatchObject({
+      usableDays: 1,
+      completenessPercent: 100,
+    });
+    const macros = (await repo.getMacroRatios(1)).map((row) => row.toDetail());
+    expect(macros).toMatchObject([{ date: today, proteinPerKg: null, carbsPct: null }]);
+    const adequacy = await repo.getMicronutrientAdequacy(1);
+    expect(adequacy.find((row) => row.nutrient === "Vitamin C")?.avgIntake).toBe(50);
+    const reviews = (await repo.getMicronutrientSafetyReview(1)).map((row) => row.toDetail());
+    expect(reviews.find((row) => row.nutrientId === "vitamin_c")?.intake).toMatchObject({
+      daysTracked: 1,
+      totalDailyAverage: 50,
     });
   });
 

@@ -545,4 +545,18 @@ describe("NutritionAnalyticsScreen", () => {
       "true",
     );
   });
+
+  it("does not show protein per kg summary when latest day has missing protein", async () => {
+    mocks.macroRatios.mockReturnValue(
+      queryResult(mocks.macroRatiosRefetch, {
+        data: [{ proteinPerKg: 0 }, { proteinPerKg: null }],
+      }),
+    );
+
+    const { default: NutritionAnalyticsScreen } = await import("../app/nutrition-analytics");
+    render(<NutritionAnalyticsScreen />);
+
+    expect(screen.getByText("Protein per kg Bodyweight")).toBeTruthy();
+    expect(screen.queryByText(/g\/kg/)).toBeNull();
+  });
 });

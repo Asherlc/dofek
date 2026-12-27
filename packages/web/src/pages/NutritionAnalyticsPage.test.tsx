@@ -209,4 +209,16 @@ describe("NutritionAnalyticsPage", () => {
     expect(screen.getByText("Micronutrient rows: 1")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retrying..." })).toBeDisabled();
   });
+
+  it("does not show protein summary when latest day has missing protein", () => {
+    mocks.macroRatios.mockReturnValue(
+      queryResult(mocks.macroRatiosRefetch, {
+        data: [{ proteinPerKg: 0 }, { proteinPerKg: null }],
+      }),
+    );
+
+    render(<NutritionAnalyticsPage />);
+
+    expect(screen.queryByText("g protein / kg bodyweight")).toBeNull();
+  });
 });

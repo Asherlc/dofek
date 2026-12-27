@@ -215,6 +215,25 @@ describe("sleepRouter", () => {
 
 describe("nutritionRouter", () => {
   describe("daily", () => {
+    it("uses the account day by default and respects explicit end dates", async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(new Date("2026-07-09T20:00:00Z"));
+        const execute = vi.fn().mockResolvedValue([]);
+        const caller = createTestCallerFactory(nutritionRouter)({
+          db: { execute },
+          userId: "user-1",
+          timezone: "Asia/Tokyo",
+        });
+        await caller.daily({ days: 1 });
+        await caller.daily({ days: 1, endDate: "2026-06-29" });
+        expect(JSON.stringify(execute.mock.calls[0])).toContain("2026-07-10");
+        expect(JSON.stringify(execute.mock.calls[1])).toContain("2026-06-29");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("returns nutrition rows", async () => {
       const rows = [
         {
