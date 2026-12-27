@@ -520,6 +520,17 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   See [activity power-zone instrumentation](../packages/server/src/routers/activity.ts),
   [threshold reads](../packages/server/src/repositories/cycling-threshold-repository.ts),
   and [request timing serialization](../packages/server/src/trpc-timing.ts).
+- `climbing.volumeOverTime` may include numeric elapsed durations in
+  `climbingVolumeOverTime`: `repositorySetupMs` covers repository creation,
+  including grade preference loading, and `weeklyReadMs` covers the awaited
+  volume query. These measure elapsed time, not SQL execution time alone.
+  Missing fields indicate work was skipped or not reached after a failure.
+  When both fields are present, `durationMs` minus their sum is an approximate
+  residual for other procedure work and measurement overhead. A rejection still
+  records the attempted stage duration. These fields do not establish user wait
+  or user-visible delay. See
+  [climbing volume instrumentation](../packages/server/src/routers/climbing.ts)
+  and [request timing serialization](../packages/server/src/trpc-timing.ts).
 - The record is a snapshot taken at HTTP response finish, or at connection
   close for a `closedBeforeFinish` record. It does not wait
   for reads that are still outstanding, and a read that completes after

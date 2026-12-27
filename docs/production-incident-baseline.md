@@ -45662,6 +45662,12 @@ on recurrence. The cause and frequency remain open.
 - **Fix and validation.** The existing `update-integration-test-timings.ts merge` refreshed the baseline from all five jobs of successful [run 51517474200](https://github.com/Asherlc/dofek/actions/runs/51517474200), with output byte-identical to its complete artifact. The repository sequencer still assigns all 455 files exactly once, and the busiest replayed shard drops to 691 s. Tests, coverage, and time limits are unchanged.
 - **Remaining risk and follow-up.** The replay excludes the five unfinished files and does not model runner speed. If shards keep approaching the limit with complete measurements, investigate the per-runner CPU difference.
 
+## 2026-12-24 (UTC) — Climbing volume request had an unexplained latency gap
+
+- **Evidence and impact.** At 22:25:34.904 UTC, a Training climbing batch took 219 ms with 5 ms of context time. The `climbing.volumeOverTime` procedure began at offset 6 ms and took 211 ms. A sibling procedure took 93 ms. No saved child spans identified the time within climbing volume repository setup or its awaited weekly read. The latency cause and user impact beyond this observed slow request are unknown.
+- **Instrumentation.** The slow request summary now records `repositorySetupMs` around climbing repository creation, including grade preference loading, and `weeklyReadMs` around the awaited volume query. Both measure approximate wall-clock time and are emitted only for `climbing.volumeOverTime`. This is diagnostic instrumentation and does not claim a speed improvement or establish which stage caused the observed latency.
+- **Remaining risk and follow-up.** Procedure work outside those two awaits remains grouped in procedure duration, and timing values include normal scheduling and measurement overhead. Compare additional slow requests to determine whether setup, the weekly read, or remaining procedure work accounts for the observed gap. Investigate a stage only if repeated evidence points to it.
+
 ## 2026-12-25 (UTC) — Integration shard 1 exceeded its time limit
 
 - **Evidence and impact.** In [run 51719619923](https://github.com/Asherlc/dofek/actions/runs/51719619923/job/159884056622), the first fatal line was `The action 'Run pnpm exec vitest run --project integration --coverage --shard=1/5' has timed out after 12 minutes.` All 90 files and 748 tests had passed, but Vitest took 722.59 s and the step ended while finishing coverage. This blocked [PR #3896](https://github.com/Asherlc/dofek/pull/3896); no assertion failed.

@@ -63,6 +63,11 @@ interface ActivityPowerZonesTiming {
   zoneReadMs?: number;
 }
 
+interface ClimbingVolumeOverTimeTiming {
+  repositorySetupMs?: number;
+  weeklyReadMs?: number;
+}
+
 const trainingScreenSchema = z.enum(["training", "activity-detail", "hidden", "other"]).optional();
 
 export interface ActivitySensorWindowTiming {
@@ -105,6 +110,7 @@ export interface ProcedureTiming {
   pmcChart?: PmcChartTiming;
   activityRoute?: ActivitySensorWindowTiming;
   activityMetricSources?: ActivityMetricSourcesTiming;
+  climbingVolumeOverTime?: ClimbingVolumeOverTimeTiming;
   activityPowerZones?: ActivityPowerZonesTiming;
   dailyMetricsTrends?: DailyMetricsTrendsTiming;
 }
@@ -138,6 +144,21 @@ export async function measurePowerZonePhase<T>(
   } finally {
     procedure.activityPowerZones ??= {};
     procedure.activityPowerZones[phase] = Math.round(performance.now() - startedAt);
+  }
+}
+
+export async function measureClimbingVolumeOverTimePhase<T>(
+  phase: keyof ClimbingVolumeOverTimeTiming,
+  work: () => Promise<T>,
+): Promise<T> {
+  const procedure = activeProcedure.getStore();
+  if (procedure?.path !== "climbing.volumeOverTime") return work();
+  const startedAt = performance.now();
+  try {
+    return await work();
+  } finally {
+    procedure.climbingVolumeOverTime ??= {};
+    procedure.climbingVolumeOverTime[phase] = Math.round(performance.now() - startedAt);
   }
 }
 
@@ -258,6 +279,13 @@ export class TrpcTiming {
         pmcChart: state.pmcChart,
         activityPowerZones:
           state.path === "activity.powerZones" ? state.activityPowerZones : undefined,
+        climbingVolumeOverTime:
+          state.path === "climbing.volumeOverTime" && state.climbingVolumeOverTime
+            ? {
+                repositorySetupMs: state.climbingVolumeOverTime.repositorySetupMs,
+                weeklyReadMs: state.climbingVolumeOverTime.weeklyReadMs,
+              }
+            : undefined,
         activityRoute: state.path === "activity.route" ? state.activityRoute : undefined,
         activityMetricSources:
           state.path === "activity.metricSources" && state.activityMetricSources
