@@ -2423,6 +2423,31 @@ After release, group `client_display_wait` events in web PostHog and mobile Axio
   [Passing CI job](https://github.com/Asherlc/dofek/actions/runs/45409126832/job/138499652967)
   · [Host attribution query](../deploy/fly-runner/README.md#see-which-host-ran-sync-jobs)
 
+## 2026-12-26 (UTC) — Sleep trend request-time ClickHouse analysis cost
+
+- **Evidence at 05:53 UTC.** The request trace for `recovery.sleepAnalytics`
+  was 705 ms and its slow-request log reported 704 ms. It recorded 673 ms
+  procedure time and 0.14 ms queue. Outbound timing was 659 ms, while its
+  admitted read interval was 663 ms. A nearby visible Sleep wait was 0.1–1 s.
+  Four overlapping chart reads used two temporary tables each and spent 487–921 ms
+  in ClickHouse, including 266–605 ms in query analysis. See the
+  [sanitized timing record](https://github.com/Asherlc/dofek/pull/3918#sanitized-timing-record).
+  `sleep.stagesByDate` took 1,203, 348, and 276 ms. Admitted reads were exactly
+  484 + 699 ms for the first request, 336 ms for the second, and 250 ms for the
+  third. `recovery.sleepConsistency` took 866 ms admitted in a 1,303 ms batch.
+- **Cause and limitation.** Request-time ClickHouse analysis is material, but
+  overlapping reads prevent one-to-one attribution to client waits. CPU
+  contention also remains possible. Queueing and Overview are excluded.
+- **Telemetry and follow-up.** Timed reads on the three procedures now carry a
+  server-generated ID through ClickHouse `query_id` and the existing
+  `trpc.slow_request` read timing. After release, match IDs in ClickHouse
+  `system.query_log` to the same slow-request read entries and compare query
+  duration, analysis time, and per-read timing for comparable requests. No
+  latency improvement is established by the current evidence. See the
+  [range integration test](../packages/server/src/repositories/sleep-episode-range.integration.test.ts),
+  [limited store](../packages/server/src/repositories/limited-activity-sensor-store.ts),
+  and [Axiom runbook](axiom-observability-runbook.md).
+
 ## 2026-12-13 (UTC) — Mobile Sleep screen cold-load delay from a shared tRPC batch
 
 A sanitized Axiom trace at 03:51:22 UTC showed the first slow parent at 4989 ms
