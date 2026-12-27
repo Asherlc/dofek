@@ -45765,3 +45765,20 @@ on recurrence. The cause and frequency remain open.
 PostgreSQL documents trigger catalog fields in
 [`pg_trigger`](https://www.postgresql.org/docs/18/catalog-pg-trigger.html) and
 relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/explicit-locking.html).
+
+## 2026-12-27 (UTC) — Mobile Overview baseline waited for trends
+
+- **Evidence and impact.** Sanitized Dec 26 Overview timings recorded daily
+  mixed HTTP responses at 287/255 ms. Baseline completed in 132/95 ms, trends
+  in 274/246 ms, and provider checks in 217/114 ms. Approximate section waits
+  were interrupted then ready in the 0.1–1 s bucket. The full batch duration
+  is not attributable to baseline; there is no exact paint or savings measure.
+- **Cause and fix.** The mobile tRPC link batched
+  `dailyMetrics.hrvBaseline` with the slower trends and status reads. Route the
+  baseline through the existing individual-query link; trends and processing
+  status remain grouped. The deferred regression holds trends and proves only
+  baseline resolves before trends is released; insights errors afterward.
+- **Validation and follow-up.** The original-routing regression failed with
+  two requests instead of three. Synthetic request independence does not
+  establish a production latency saving. After release, compare sanitized
+  Overview section-wait aggregates with server timing windows in Axiom.
