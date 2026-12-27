@@ -8,6 +8,7 @@ import {
   getClickHouseTestClient,
   syncClickHouseTestActivitySensorStore,
 } from "../routers/clickhouse-integration-test-helpers.ts";
+import { BodyAnalyticsRepository } from "./body-analytics-repository.ts";
 import { type BodyClickHouseStore, fetchBodyDecisionMeasurements } from "./body-clickhouse.ts";
 import { BodyRepository } from "./body-repository.ts";
 
@@ -130,6 +131,52 @@ describe("BodyRepository exact local-date range", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]?.id).toBe(latestMeasurementId);
     expect(rows[0]?.weightKg).toBe(90);
+  });
+
+  it("selects weight and body fat independently for trends, but pairs recomposition rows", async () => {
+    const client = getClickHouseTestClient(testContext);
+    const userId = randomUUID();
+    await client.command({
+      query: `INSERT INTO analytics.daily_body_measurement (
+        measurement_id, user_id, date, recorded_at, weight_kg, body_fat_pct,
+        is_deleted, source_synced_at, refresh_version, refreshed_at
+      ) VALUES
+        (generateUUIDv4(), {userId:UUID}, '2026-05-14', '2026-05-14 15:00:00', 80, NULL, 0, now64(9), 1, now64(9)),
+        (generateUUIDv4(), {userId:UUID}, '2026-05-14', '2026-05-14 16:00:00', 81, 20, 0, now64(9), 1, now64(9)),
+        (generateUUIDv4(), {userId:UUID}, '2026-05-15', '2026-05-15 16:00:00', 82, NULL, 0, now64(9), 1, now64(9)),
+        (generateUUIDv4(), {userId:UUID}, '2026-05-16', '2026-05-16 16:00:00', 83, 0, 0, now64(9), 1, now64(9)),
+        (generateUUIDv4(), {userId:UUID}, '2026-05-18', '2026-05-18 16:00:00', 84, 16, 0, now64(9), 1, now64(9))`,
+      query_params: { userId },
+    });
+
+    const repository = new BodyAnalyticsRepository(
+      testContext.db,
+      userId,
+      "America/Los_Angeles",
+      {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2026-05-14",
+        endDateExclusive: "2026-05-18",
+      },
+      store,
+    );
+
+    await expect(repository.getSmoothedWeight(null, "2026-05-18")).resolves.toMatchObject([
+      { date: "2026-05-14", rawWeight: 80 },
+      { date: "2026-05-15", rawWeight: 82 },
+      { date: "2026-05-16", rawWeight: 83 },
+    ]);
+    await expect(repository.getSmoothedBodyFat(null, "2026-05-18")).resolves.toMatchObject([
+      { date: "2026-05-14", rawBodyFatPct: 20 },
+      { date: "2026-05-15", rawBodyFatPct: null, interpolated: true },
+      { date: "2026-05-16", rawBodyFatPct: 0, interpolated: false },
+    ]);
+    await expect(repository.getRecomposition(null, "2026-05-18")).resolves.toMatchObject([
+      { date: "2026-05-14", weightKg: 81, bodyFatPct: 20 },
+      { date: "2026-05-16", weightKg: 83, bodyFatPct: 0 },
+    ]);
   });
 
   it("reconciles same-day providers using body priority and retains source values", async () => {
