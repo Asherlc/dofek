@@ -45747,6 +45747,12 @@ on recurrence. The cause and frequency remain open.
 - **Fix and validation.** Add bounded iOS-only receipts after the end of `splash-hide` and `foreground-focus`: one native main-queue callback and one independent JavaScript animation-frame callback, paired by a generation that drops callbacks superseded by a later phase start/end. The receipts reuse the launch clock and serial Sentry write path, with fixed keys and no request or user payloads. No focus, bootstrap, or UI behavior changes.
 - **Remaining risk and follow-up.** Receipt timing is diagnostic context, not proof of a hang, frame presentation, or cause. Verify a same-process event after installing a new native build; the timeline cannot be added to reports from a prior process. Keep the issue open until that evidence exists.
 
+## 2026-12-26 22:08:40 UTC — Recovery dashboard startup status serialization
+
+- **Evidence and impact:** Axiom `dofek-traces` for `mobileDashboard.recovery` on Dec 26, 2026 UTC showed one 106 ms request at 22:08:40.581 UTC with a 99 ms handler. The 23 ms PostgreSQL status read began at 22:08:40.588, before six ClickHouse reads starting 22:08:40.612–.614. See the sanitized evidence in [PR #3928](https://github.com/Asherlc/dofek/pull/3928).
+- **Cause and change:** Recovery startup awaited normalized processing status before starting independent reads. The route now passes a required scoped loader that starts once in the existing parallel read group.
+- **Validation and follow-up:** The delayed status test holds the status and first sensor read together and verifies both started before release. After release, verify the same span ordering in production. If required status fails, already-submitted independent reads may finish even though the request fails.
+
 ## 2026-12-24 19:20:15 UTC — Motion delivery deadlock (DOFEK-SERVER-A0)
 
 - **Impact and evidence:** One sync failed. Broader impact is unknown. Read-only

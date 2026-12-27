@@ -171,6 +171,7 @@ export async function runRecoveryTab(
     timezone: "UTC",
     accessWindow: { kind: "full" as const, paid: true as const, reason: "paid_grant" as const },
     sensorStore,
+    loadProcessingStatus: async () => null,
   };
 
   vi.spyOn(
