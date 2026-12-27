@@ -106,6 +106,15 @@ export interface BodyFatPrediction {
   projectionLine: Array<{ date: string; projectedBodyFatPct: number }>;
 }
 
+function extractBodyFatData(
+  rows: Awaited<ReturnType<typeof fetchBodyWeightRows>>,
+): { date: string; rawBodyFatPct: number }[] {
+  return rows
+    .filter((row) => row.body_fat_pct !== null)
+    .map((row) => ({ date: row.date, rawBodyFatPct: Number(row.body_fat_pct) }))
+    .filter((row) => Number.isFinite(row.rawBodyFatPct));
+}
+
 interface SmoothedMetricPoint {
   date: string;
   rawValue: number | null;
@@ -328,10 +337,8 @@ export class BodyAnalyticsRepository extends BaseRepository {
    * 10% from the prior trend toward each day's body-fat percentage.
    */
   async getSmoothedBodyFat(days: RangeDays, endDate: string): Promise<SmoothedBodyFatRow[]> {
-    const rows = await this.#fetchBodyWeightRows(null, endDate, true);
-    const data = rows
-      .map((row) => ({ date: row.date, rawBodyFatPct: Number(row.body_fat_pct) }))
-      .filter((row) => Number.isFinite(row.rawBodyFatPct));
+    const rows = await this.#fetchBodyWeightRows(null, endDate, false);
+    const data = extractBodyFatData(rows);
     const smoothedBodyFat = this.#computeSmoothedBodyFat(data);
     if (days === null) return smoothedBodyFat;
 
@@ -419,10 +426,8 @@ export class BodyAnalyticsRepository extends BaseRepository {
 
   /** Comprehensive body-fat prediction for the shared body-composition trend. */
   async getBodyFatPrediction(_days: RangeDays, endDate: string): Promise<BodyFatPrediction> {
-    const rows = await this.#fetchBodyWeightRows(null, endDate, true);
-    const data = rows
-      .map((row) => ({ date: row.date, rawBodyFatPct: Number(row.body_fat_pct) }))
-      .filter((row) => Number.isFinite(row.rawBodyFatPct));
+    const rows = await this.#fetchBodyWeightRows(null, endDate, false);
+    const data = extractBodyFatData(rows);
 
     return this.#computeBodyFatPrediction(data);
   }

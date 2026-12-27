@@ -1,5 +1,29 @@
 # Production Incident Baseline
 
+## 2026-12-27 (UTC) — Recovery body reads queued behind redundant percentage filters
+
+- **Evidence and impact.** The mobile Recovery overview's synthetic empty replay
+  showed five regular ClickHouse reads before the change and four after; the
+  dashboard read count was unchanged, and the final context read was unchanged.
+  The initial visible Body Overview wait was at 2026-12-26 22:08:40 UTC; the
+  matching HTTP request took 106 ms and its handler 99 ms. Axiom recorded held
+  reads at queue depths 0, 1, and 2 with waits of about 22, 34, and 46 ms. The
+  last read then ran for about 20 ms. Historical reads have no individual
+  names; mapping them to body reads is inferred from invocation order.
+- **Cause and fix.** Body-fat trend and prediction each requested rows filtered
+  to measurements with body fat, despite using only the independently selected
+  daily percentage. Their separate cache key admitted a duplicate ClickHouse
+  read. Both now share the existing weight-row read within the request and
+  access window, and skip null percentages before numeric conversion.
+  Recomposition retains its paired weight-and-percentage query and cache
+  behavior.
+- **Validation and follow-up.** The focused unit regression failed before the
+  change and passes after it, including concurrent trend/prediction reads and
+  null-row parity. A real ClickHouse regression covers separate first weight
+  and percentage selections, missing-percentage interpolation, paired
+  recomposition, and limited-access isolation. After release, compare
+  sanitized Recovery queue waits and read counts with this synthetic baseline.
+
 ## 2026-12-25 (UTC) — Mobile Overview context wait attribution incomplete
 
 - **Evidence and impact.** An iPhone Overview wait was interrupted at
@@ -45747,3 +45771,20 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
 - **Evidence and impact:** The Body Overview initial wait trace showed one dashboard request at 106 ms total and 99 ms in the handler. A 23 ms processing status read started before six ClickHouse reads. Impact beyond the observed request is unknown.
 - **Cause and change:** Recovery startup awaited normalized processing status before starting independent reads. The route now passes a required scoped loader that starts once in the existing parallel read group.
 - **Validation and follow-up:** The delayed status test holds the status and first sensor read together and verifies both started before release. After release, check the same span ordering to confirm overlap in production.
+
+## 2026-12-27 (UTC) — Mobile Overview baseline waited for trends
+
+- **Evidence and impact.** Sanitized Dec 26 Overview timings recorded daily
+  mixed HTTP responses at 287/255 ms. Baseline completed in 132/95 ms, trends
+  in 274/246 ms, and provider checks in 217/114 ms. Approximate section waits
+  were interrupted then ready in the 0.1–1 s bucket. The full batch duration
+  is not attributable to baseline; there is no exact paint or savings measure.
+- **Cause and fix.** The mobile tRPC link batched
+  `dailyMetrics.hrvBaseline` with the slower trends and status reads. Route the
+  baseline through the existing individual-query link; trends and processing
+  status remain grouped. The deferred regression holds trends and proves only
+  baseline resolves before trends is released; insights errors afterward.
+- **Validation and follow-up.** The original-routing regression failed with
+  two requests instead of three. Synthetic request independence does not
+  establish a production latency saving. After release, compare sanitized
+  Overview section-wait aggregates with server timing windows in Axiom.
