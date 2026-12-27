@@ -451,9 +451,9 @@
   ClickHouse read was admitted after 7 ms enqueue time and 0.24 ms queue wait,
   then spent 218.22 ms admitted. Sampled traces from 05:53:10–12 UTC had no
   queue span. Read-only `system.query_log` showed one matching query shape
-  starting at 05:53:10.987 UTC and taking 18 ms. This is timestamp correlation
-  only with no common identifier. Most of the 218 ms admitted interval remains
-  unexplained outside engine execution. These records do not establish
+  starting at 05:53:10.987 UTC and taking 18 ms. The records share no
+  identifier, so the timestamps alone cannot confirm a match. How much of the
+  218 ms the database used remains unknown. These records do not establish
   user-visible paint time.
 - **Change and validation.** The existing generic ClickHouse query phases are
   attached to the dashboardV2 procedure as numeric `queryOffsetMs`, `queryMs`,
