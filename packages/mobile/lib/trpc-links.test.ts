@@ -303,6 +303,8 @@ describe("createMobileTrpcLinks", () => {
   it("delivers Overview metrics and status while insights.compute is pending", async () => {
     const computeStarted = Promise.withResolvers<void>();
     const releaseCompute = Promise.withResolvers<void>();
+    const trendsStarted = Promise.withResolvers<void>();
+    const releaseTrends = Promise.withResolvers<void>();
     const fetchImpl = vi.fn<typeof fetch>(async (input) => {
       const url = new URL(String(input));
       const paths = url.pathname.split("/").at(-1)?.split(",") ?? [];
@@ -313,6 +315,10 @@ describe("createMobileTrpcLinks", () => {
           { error: { code: -32603, message: "Synthetic server failure" } },
           { status: 500 },
         );
+      }
+      if (paths.includes("dailyMetrics.trends")) {
+        trendsStarted.resolve();
+        await releaseTrends.promise;
       }
       const results = paths.map((path) => ({ result: { data: path } }));
       return Response.json(url.searchParams.has("batch") ? results : results[0]);
@@ -336,26 +342,45 @@ describe("createMobileTrpcLinks", () => {
 
     try {
       await computeStarted.promise;
-      await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
+      await trendsStarted.promise;
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
       const requests = fetchImpl.mock.calls.map(([input, init]) => new Request(input, init));
-      expect(requests.map((request) => new URL(request.url).pathname)).toEqual([
+      const paths = requests.map((request) => new URL(request.url).pathname);
+      expect(paths.sort()).toEqual([
+        "/api/trpc/dailyMetrics.hrvBaseline",
+        "/api/trpc/dailyMetrics.trends,processing.status",
         "/api/trpc/insights.compute",
-        "/api/trpc/dailyMetrics.trends,dailyMetrics.hrvBaseline,processing.status",
       ]);
       expect(requests.every((request) => request.method === "POST")).toBe(true);
       expect(requests.every((request) => request.headers.get("x-test") === "synthetic")).toBe(true);
-      expect(new URL(requests[0].url).searchParams.has("batch")).toBe(false);
-      expect(new URL(requests[1].url).searchParams.get("batch")).toBe("1");
+      const baselineRequest = requests.find(
+        (request) => new URL(request.url).pathname === "/api/trpc/dailyMetrics.hrvBaseline",
+      );
+      const computeRequest = requests.find(
+        (request) => new URL(request.url).pathname === "/api/trpc/insights.compute",
+      );
+      const trendsStatusRequest = requests.find((request) =>
+        new URL(request.url).pathname.endsWith("dailyMetrics.trends,processing.status"),
+      );
+      if (!baselineRequest || !computeRequest || !trendsStatusRequest) {
+        throw new Error("Expected Overview requests were not dispatched");
+      }
+      expect(new URL(computeRequest.url).searchParams.has("batch")).toBe(false);
+      expect(new URL(baselineRequest.url).searchParams.has("batch")).toBe(false);
+      expect(new URL(trendsStatusRequest.url).searchParams.get("batch")).toBe("1");
+      await expect(baselineRequest.json()).resolves.toEqual(overviewInput);
 
-      await expect(Promise.all([trends, baseline, status])).resolves.toEqual([
+      await expect(baseline).resolves.toEqual("dailyMetrics.hrvBaseline");
+      releaseTrends.resolve();
+      await expect(Promise.all([trends, status])).resolves.toEqual([
         "dailyMetrics.trends",
-        "dailyMetrics.hrvBaseline",
         "processing.status",
       ]);
       releaseCompute.resolve();
       await expect(compute).rejects.toThrow("Synthetic server failure");
     } finally {
       releaseCompute.resolve();
+      releaseTrends.resolve();
       await Promise.allSettled([compute, trends, baseline, status]);
     }
   });

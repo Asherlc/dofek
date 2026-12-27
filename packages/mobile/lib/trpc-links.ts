@@ -47,6 +47,7 @@ export function createMobileTrpcLinks(
           operation.path === "recovery.workloadRatio" ||
           operation.path === "insights.findings" ||
           operation.path === "insights.compute" ||
+          operation.path === "dailyMetrics.hrvBaseline" ||
           operation.path === "activity.byId" ||
           operation.path === "climbing.volumeOverTime" ||
           operation.path === "activitySensorRotation.timelinePage" ||

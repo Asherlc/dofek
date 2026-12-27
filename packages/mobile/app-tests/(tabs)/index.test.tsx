@@ -413,6 +413,19 @@ describe("TodayScreen independent loading states", () => {
     });
   });
 
+  it("shows the heart-rate chart while Overview trends are pending", async () => {
+    mockTrendsQuery.mockReturnValue({ data: undefined, isLoading: true });
+    mockHeartRateQuery.mockReturnValue(overviewEvidenceFixture.heartRate);
+    mockInsightsQuery.mockReturnValue(overviewEvidenceFixture.insights);
+    const { default: OverviewScreen } = await import("../../app/(tabs)/index");
+    render(<OverviewScreen />);
+
+    const chartView = screen.getByText("7-day average").nextElementSibling;
+    if (!chartView) throw new Error("Overview heart-rate chart container is missing");
+    fireEvent(chartView, new CustomEvent("layout", { detail: { width: 140, height: 51 } }));
+    expect(chartView.querySelector("polyline")).not.toBeNull();
+  });
+
   it.each([
     ["empty", () => []],
     [
