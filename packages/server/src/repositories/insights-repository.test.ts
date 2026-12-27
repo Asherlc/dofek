@@ -6,9 +6,13 @@ import type { ActivitySensorStore } from "./activity-repository.ts";
 import { InsightsRepository } from "./insights-repository.ts";
 import { LimitedActivitySensorStore } from "./limited-activity-sensor-store.ts";
 
-const { getPostgresBackendPid } = vi.hoisted(() => ({ getPostgresBackendPid: vi.fn() }));
+const { captureException, getPostgresBackendPid } = vi.hoisted(() => ({
+  captureException: vi.fn(),
+  getPostgresBackendPid: vi.fn(),
+}));
 
 vi.mock("dofek/db", () => ({ getPostgresBackendPid }));
+vi.mock("dofek/lib/error-reporting", () => ({ captureException }));
 
 vi.mock("../insights/engine.ts", () => ({
   computeInsights: vi.fn().mockReturnValue([]),
@@ -18,7 +22,47 @@ vi.mock("../logger.ts", () => ({ logger: { info: vi.fn() } }));
 
 function makeDb(nutrition: unknown[] = []) {
   const execute = vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce(nutrition);
-  return { execute };
+  return { execute, $client: { idleCount: 1, waitingCount: 0 } };
+}
+
+const emptyNutritionAnchor = {
+  date: null,
+  calories: null,
+  protein_g: null,
+  carbs_g: null,
+  fat_g: null,
+  fiber_g: null,
+  water_ml: null,
+  database_elapsed_ms: -3.4,
+  backend_pid: 42,
+  transaction_start_us: "1760000000000000",
+};
+
+const slowNutritionAnchor = { ...emptyNutritionAnchor, database_elapsed_ms: 800 };
+
+function makeDelayedReadDb(
+  probe: unknown[] | Promise<unknown[]> | (() => Promise<unknown[]>),
+  pool = { idleCount: 1, waitingCount: 0 },
+  elapsedMs = 800,
+) {
+  return {
+    $client: pool,
+    execute: vi
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) =>
+            setTimeout(
+              () => resolve([{ ...slowNutritionAnchor, database_elapsed_ms: elapsedMs }]),
+              800,
+            ),
+          ),
+      )
+      .mockImplementationOnce(() =>
+        typeof probe === "function" ? probe() : Promise.resolve(probe),
+      ),
+  };
 }
 
 function makeSensorStore(): Pick<ActivitySensorStore, "query"> {
@@ -192,9 +236,21 @@ describe("InsightsRepository", () => {
             ...expectedRows[0],
             date: new Date("2024-05-30T00:00:00Z"),
             database_elapsed_ms: 14.4,
+            backend_pid: 42,
+            transaction_start_us: "1760000000000000",
           },
-          { ...expectedRows[1], database_elapsed_ms: 15.7 },
-          { ...expectedRows[2], database_elapsed_ms: 13.8 },
+          {
+            ...expectedRows[1],
+            database_elapsed_ms: 15.7,
+            backend_pid: 42,
+            transaction_start_us: "1760000000000000",
+          },
+          {
+            ...expectedRows[2],
+            database_elapsed_ms: 13.8,
+            backend_pid: 42,
+            transaction_start_us: "1760000000000000",
+          },
         ]);
         const repo = new InsightsRepository(db, "user-1", "UTC", makeSensorStore());
         await repo.computeInsights(90, "2024-06-01");
@@ -219,18 +275,7 @@ describe("InsightsRepository", () => {
       const { computeInsights } = await import("../insights/engine.ts");
       vi.spyOn(performance, "now").mockReturnValueOnce(2000).mockReturnValueOnce(2012);
       try {
-        const db = makeDb([
-          {
-            date: null,
-            calories: null,
-            protein_g: null,
-            carbs_g: null,
-            fat_g: null,
-            fiber_g: null,
-            water_ml: null,
-            database_elapsed_ms: -3.4,
-          },
-        ]);
+        const db = makeDb([emptyNutritionAnchor]);
         const repo = new InsightsRepository(db, "user-1", "UTC", makeSensorStore());
 
         await repo.computeInsights(30, "2024-06-01");
@@ -252,11 +297,215 @@ describe("InsightsRepository", () => {
       }
     });
 
+    it.each([
+      { snapshot: [{ wait_event_type: "Lock" }], expected: "lock" },
+      { snapshot: [{ wait_event_type: "IO" }], expected: "io" },
+      { snapshot: [{ wait_event_type: "LWLock" }], expected: "lwlock" },
+      { snapshot: [{ wait_event_type: null }], expected: "no_reported_wait" },
+      { snapshot: [{ wait_event_type: "Untrusted event" }], expected: "other_wait" },
+      { snapshot: [{ wait_event_type: "Lock", backend_pid: 43 }], expected: "unmatched" },
+      {
+        snapshot: [{ wait_event_type: "Lock", transaction_start_us: "1760000000000001" }],
+        expected: "unmatched",
+      },
+      { snapshot: [], expected: "unmatched" },
+    ] as const)("classifies a slow read as $expected", async ({ snapshot, expected }) => {
+      vi.useFakeTimers();
+      const loggerInfo = vi.mocked(logger.info);
+      const identity = { backend_pid: 42, transaction_start_us: "1760000000000000" };
+      const db = makeDelayedReadDb(snapshot.map((row) => ({ ...identity, ...row })));
+      try {
+        const repo = new InsightsRepository(db, "user-1", "UTC", makeSensorStore());
+        const pending = repo.computeInsights(30, "2024-06-01");
+        await vi.advanceTimersByTimeAsync(750);
+        await vi.advanceTimersByTimeAsync(100);
+        await pending;
+
+        expect(db.execute).toHaveBeenCalledTimes(3);
+        expect(loggerInfo.mock.calls).toStrictEqual([
+          [
+            "insights.nutrition_read",
+            {
+              event: "insights.nutrition_read",
+              outcome: "success",
+              durationMs: 800,
+              databaseDurationMs: 800,
+              postgresWaitCategory: expected,
+            },
+          ],
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each([
+      { pool: { idleCount: 0, waitingCount: 0 } },
+      { pool: { idleCount: 1, waitingCount: 1 } },
+    ])("skips the wait probe when the pool has no spare connection: $pool", async ({ pool }) => {
+      vi.useFakeTimers();
+      try {
+        const db = makeDelayedReadDb([], pool);
+        const pending = new InsightsRepository(
+          db,
+          "user-1",
+          "UTC",
+          makeSensorStore(),
+        ).computeInsights(30, "2024-06-01");
+        await vi.advanceTimersByTimeAsync(850);
+        await pending;
+        expect(db.execute).toHaveBeenCalledTimes(2);
+        expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
+          [
+            "insights.nutrition_read",
+            {
+              event: "insights.nutrition_read",
+              outcome: "success",
+              durationMs: 800,
+              databaseDurationMs: 800,
+              postgresWaitCategory: "unavailable",
+            },
+          ],
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("does not classify a raw database duration below threshold when rounded to threshold", async () => {
+      vi.useFakeTimers();
+      try {
+        const db = makeDelayedReadDb([], undefined, 749.9);
+        const pending = new InsightsRepository(
+          db,
+          "user-1",
+          "UTC",
+          makeSensorStore(),
+        ).computeInsights(30, "2024-06-01");
+        await vi.advanceTimersByTimeAsync(850);
+        await pending;
+        expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
+          [
+            "insights.nutrition_read",
+            {
+              event: "insights.nutrition_read",
+              outcome: "success",
+              durationMs: 800,
+              databaseDurationMs: 750,
+            },
+          ],
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("does not run the wait probe for a fast read after the threshold passes", async () => {
+      vi.useFakeTimers();
+      try {
+        const db = makeDb([{ ...emptyNutritionAnchor, database_elapsed_ms: 12 }]);
+        const pending = new InsightsRepository(
+          db,
+          "user-1",
+          "UTC",
+          makeSensorStore(),
+        ).computeInsights(30, "2024-06-01");
+        await vi.advanceTimersByTimeAsync(800);
+        await pending;
+        await vi.advanceTimersByTimeAsync(800);
+        expect(db.execute).toHaveBeenCalledTimes(2);
+        expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
+          [
+            "insights.nutrition_read",
+            {
+              event: "insights.nutrition_read",
+              outcome: "success",
+              durationMs: expect.any(Number),
+              databaseDurationMs: 12,
+            },
+          ],
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("marks a still-pending wait probe unavailable without late logging", async () => {
+      vi.useFakeTimers();
+      let resolveProbe: (rows: unknown[]) => void = () => undefined;
+      const pendingProbe = new Promise<unknown[]>((resolve) => {
+        resolveProbe = resolve;
+      });
+      const db = makeDelayedReadDb(pendingProbe);
+      try {
+        const pending = new InsightsRepository(
+          db,
+          "user-1",
+          "UTC",
+          makeSensorStore(),
+        ).computeInsights(30, "2024-06-01");
+        await vi.advanceTimersByTimeAsync(850);
+        await pending;
+        expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
+          [
+            "insights.nutrition_read",
+            {
+              event: "insights.nutrition_read",
+              outcome: "success",
+              durationMs: 800,
+              databaseDurationMs: 800,
+              postgresWaitCategory: "unavailable",
+            },
+          ],
+        ]);
+        resolveProbe([
+          { backend_pid: 42, transaction_start_us: "1760000000000000", wait_event_type: "Lock" },
+        ]);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(logger.info).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("captures a fixed sanitized error and marks a rejected wait probe unavailable", async () => {
+      vi.useFakeTimers();
+      const db = makeDelayedReadDb(() => Promise.reject(new Error("sensitive query payload")));
+      try {
+        const pending = new InsightsRepository(
+          db,
+          "user-1",
+          "UTC",
+          makeSensorStore(),
+        ).computeInsights(30, "2024-06-01");
+        await vi.advanceTimersByTimeAsync(850);
+        await pending;
+        expect(captureException).toHaveBeenCalledExactlyOnceWith(
+          new Error("Unable to read PostgreSQL wait snapshot for nutrition read"),
+        );
+        expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
+          [
+            "insights.nutrition_read",
+            {
+              event: "insights.nutrition_read",
+              outcome: "success",
+              durationMs: 800,
+              databaseDurationMs: 800,
+              postgresWaitCategory: "unavailable",
+            },
+          ],
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("logs a privacy-safe nutrition_read failure event and rethrows", async () => {
       vi.spyOn(performance, "now").mockReturnValueOnce(2000).mockReturnValueOnce(2013.4);
       try {
         const failure = new Error("nutrition read failed");
         const db = {
+          $client: { idleCount: 1, waitingCount: 0 },
           execute: vi.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(failure),
         };
         const repo = new InsightsRepository(db, "user-1", "UTC", makeSensorStore());
@@ -282,6 +531,7 @@ describe("InsightsRepository", () => {
         const failure = new Error("nutrition read failed");
         getPostgresBackendPid.mockReturnValue(481);
         const db = {
+          $client: { idleCount: 1, waitingCount: 0 },
           execute: vi.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(failure),
         };
         const repo = new InsightsRepository(db, "user-1", "UTC", makeSensorStore());

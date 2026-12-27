@@ -770,3 +770,22 @@ Collector changes must use a new Swarm config-object version and the normal
 validated deployment workflow. Swarm config objects are immutable:
 [Docker configs](https://docs.docker.com/engine/swarm/configs/),
 [deployment procedure](../deploy/README.md).
+
+## Slow Overview nutrition reads
+
+After a read remains pending for 750 ms, the repository attempts one
+nonblocking snapshot only when the pool has an idle connection and no queued
+requests ([pool counters](https://node-postgres.com/apis/pool)). The bounded
+`postgresWaitCategory` is emitted only on success when the unrounded
+`databaseDurationMs` is at least 750 ms; values are `lock`, `io`, `lwlock`,
+`other_wait`, `no_reported_wait`, `unmatched`, and `unavailable`. `unavailable`
+includes skipped attempts, a still-pending probe, and probe failure. The
+snapshot matches the read by backend PID and transaction start; those
+identifiers are not emitted. A `no_reported_wait` result does not prove CPU
+execution, and a snapshot can miss a transient wait. `pg_stat_activity` is a
+point-in-time view, not a historical wait profile
+([official documentation](https://www.postgresql.org/docs/current/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY-VIEW)).
+
+After release, inspect several slow events and compare the category with the
+query duration and request completion. Treat categories as a point-in-time
+diagnostic; use database traces or query plans to establish execution cost.

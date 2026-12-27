@@ -1,4 +1,5 @@
 import { type Database, getPostgresBackendPid } from "dofek/db";
+import { captureException } from "dofek/lib/error-reporting";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import type { AccessWindow } from "../billing/entitlement.ts";
@@ -32,16 +33,53 @@ import { fetchRestingHeartRateRows } from "./resting-heart-rate-query.ts";
 const timedNutritionRowSchema = nutritionRowSchema.extend({
   date: nutritionRowSchema.shape.date.nullable(),
   database_elapsed_ms: z.number(),
+  backend_pid: z.number(),
+  transaction_start_us: z.string(),
 });
 
+const nutritionWaitSnapshotSchema = z.object({
+  backend_pid: z.number(),
+  transaction_start_us: z.string(),
+  wait_event_type: z.string().nullable(),
+});
+
+type NutritionWaitCategory =
+  | "lock"
+  | "io"
+  | "lwlock"
+  | "other_wait"
+  | "no_reported_wait"
+  | "unmatched"
+  | "unavailable";
+const nutritionWaitThresholdMs = 750;
+
+type InsightsDatabase = Pick<Database, "execute"> & {
+  $client?: Pick<Database["$client"], "idleCount" | "waitingCount">;
+};
+
+function nutritionWaitKind(waitEventType: string | null): NutritionWaitCategory {
+  switch (waitEventType) {
+    case null:
+      return "no_reported_wait";
+    case "Lock":
+      return "lock";
+    case "IO":
+      return "io";
+    case "LWLock":
+      return "lwlock";
+    default:
+      return "other_wait";
+  }
+}
+
 export class InsightsRepository {
-  readonly #db: Pick<Database, "execute">;
+  readonly #db: InsightsDatabase;
   readonly #userId: string;
   readonly #timezone: string;
   readonly #sensorStore: Pick<ActivitySensorStore, "query">;
 
   constructor(
-    db: Pick<Database, "execute">,
+    db: InsightsDatabase,
     userId: string,
     timezone: string,
     sensorStore: Pick<ActivitySensorStore, "query">,
@@ -147,13 +185,42 @@ export class InsightsRepository {
     const startedAt = performance.now();
     let success = false;
     let databaseDurationMs = 0;
-    let postgresBackendPid: number | undefined;
+    let failureBackendPid: number | undefined;
+    let waitCategory: NutritionWaitCategory | undefined;
+    let waitSnapshotRows: z.infer<typeof nutritionWaitSnapshotSchema>[] | undefined;
+    const snapshotWait = async () => {
+      try {
+        waitSnapshotRows = await executeWithSchema(
+          this.#db,
+          nutritionWaitSnapshotSchema,
+          sql`SELECT pid AS backend_pid,
+                (EXTRACT(EPOCH FROM xact_start) * 1000000)::bigint::text AS transaction_start_us,
+                wait_event_type
+            FROM pg_stat_activity
+            WHERE datname = current_database()
+              AND usename = current_user
+              AND pid <> pg_backend_pid()
+              AND state = 'active'
+              AND query LIKE '/* insights.nutrition_read */%'`,
+        );
+      } catch {
+        captureException(new Error("Unable to read PostgreSQL wait snapshot for nutrition read"));
+      }
+    };
+    const waitTimer = setTimeout(() => {
+      const pool = this.#db.$client;
+      if (pool !== undefined && pool.idleCount > 0 && pool.waitingCount === 0) {
+        void snapshotWait();
+      }
+    }, nutritionWaitThresholdMs);
     try {
       const rows = await executeWithSchema(
         this.#db,
         timedNutritionRowSchema,
         // Keep one row so PostgreSQL still returns timing when nutrition is empty.
-        sql`SELECT daily.*,
+        sql`/* insights.nutrition_read */ SELECT daily.*,
+              pg_backend_pid() AS backend_pid,
+              (EXTRACT(EPOCH FROM transaction_timestamp()) * 1000000)::bigint::text AS transaction_start_us,
               (EXTRACT(EPOCH FROM clock_timestamp() - transaction_timestamp()) * 1000)::double precision
                 AS database_elapsed_ms
           FROM (SELECT 1) AS anchor
@@ -168,22 +235,46 @@ export class InsightsRepository {
           ORDER BY daily.date ASC`,
       );
       const nutrition: z.infer<typeof nutritionRowSchema>[] = [];
-      for (const { date, database_elapsed_ms, ...row } of rows) {
+      for (const {
+        date,
+        database_elapsed_ms,
+        backend_pid: _backendPid,
+        transaction_start_us: _transactionStartUs,
+        ...row
+      } of rows) {
         databaseDurationMs = Math.max(databaseDurationMs, database_elapsed_ms);
         if (date !== null) nutrition.push({ date, ...row });
+      }
+      if (databaseDurationMs >= nutritionWaitThresholdMs) {
+        const anchor = rows[0];
+        const match = waitSnapshotRows?.find(
+          (candidate) =>
+            candidate.backend_pid === anchor?.backend_pid &&
+            candidate.transaction_start_us === anchor?.transaction_start_us,
+        );
+        waitCategory =
+          waitSnapshotRows === undefined
+            ? "unavailable"
+            : match === undefined
+              ? "unmatched"
+              : nutritionWaitKind(match.wait_event_type);
       }
       success = true;
       return nutrition;
     } catch (error) {
-      postgresBackendPid = getPostgresBackendPid(error);
+      failureBackendPid = getPostgresBackendPid(error);
       throw error;
     } finally {
+      clearTimeout(waitTimer);
       logger.info("insights.nutrition_read", {
         event: "insights.nutrition_read",
         outcome: success ? "success" : "failure",
         durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
         ...(success ? { databaseDurationMs: Math.round(databaseDurationMs) } : {}),
-        ...(postgresBackendPid !== undefined ? { postgresBackendPid } : {}),
+        ...(waitCategory !== undefined ? { postgresWaitCategory: waitCategory } : {}),
+        ...(!success && failureBackendPid !== undefined
+          ? { postgresBackendPid: failureBackendPid }
+          : {}),
       });
     }
   }

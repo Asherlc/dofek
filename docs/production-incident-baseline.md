@@ -45297,6 +45297,30 @@ for details on reading a single snapshot.
 - **Synthetic validation.** With 240 owned entries and 72 nutrient decisions, the 20-day full query fell from 174.943 to 90.708 ms. The 160-day query fell from 206.871 to 94.826 ms. Recursive rows×loops fell from 8,400 to 6,960 in both windows. The explicit-grain projection went from 14 `food_entry_nutrient` scan loops to zero. These are local synthetic measurements, not production timings.
 - **Follow-up.** After release, compare `insights.nutrition_read` database and total durations. Production improvement remains pending.
 
+## 2026-12-26 (UTC) — Overview nutrition read wait attribution
+
+- **Evidence and impact.** In Axiom's Dec 25 03:21:50–03:22:20 UTC window,
+  two `insights.nutrition_read` events recorded durations of 1,941 and 1,957 ms,
+  with `databaseDurationMs` values of 1,664 and 1,483 ms. The first matching
+  mobile Overview wait was interrupted after roughly 0.1–1 second. This does
+  not establish that the interrupted wait corresponds to either event or
+  identify a PostgreSQL wait cause.
+- **Change.** A still-pending read triggers one snapshot attempt after 750 ms,
+  only when the pool has an idle connection and no queued requests
+  ([pool counters](https://node-postgres.com/apis/pool)). A category is emitted
+  only for successful reads with unrounded PostgreSQL elapsed time of at least
+  750 ms. `unavailable` includes skipped attempts, a pending probe, or probe
+  failure. Other categories match the fixed nutrition query using backend PID
+  and transaction start; identifiers are excluded from telemetry.
+- **Limitations.** `pg_stat_activity` is a point-in-time view and can miss
+  transient waits. `no_reported_wait` does not establish CPU-bound execution;
+  `unmatched` and `unavailable` leave the cause unresolved. See the
+  [Axiom runbook](axiom-observability-runbook.md#slow-overview-nutrition-reads)
+  and the [PostgreSQL activity view documentation](https://www.postgresql.org/docs/current/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY-VIEW).
+- **Follow-up.** After release, compare several slow event categories with
+  `durationMs`, `databaseDurationMs`, and request completion. Keep the cause
+  unresolved unless later evidence supports an attribution.
+
 ## 2026-12-20 (UTC) — Password login latency phases were unmeasured
 
 - **Evidence and impact.** At 07:50:20 UTC, one successful password login took 105 ms. No phase timings were retained. No wider impact was established, and the latency cause remains unresolved.
