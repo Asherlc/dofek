@@ -45747,6 +45747,12 @@ on recurrence. The cause and frequency remain open.
 - **Fix and validation.** Add bounded iOS-only receipts after the end of `splash-hide` and `foreground-focus`: one native main-queue callback and one independent JavaScript animation-frame callback, paired by a generation that drops callbacks superseded by a later phase start/end. The receipts reuse the launch clock and serial Sentry write path, with fixed keys and no request or user payloads. No focus, bootstrap, or UI behavior changes.
 - **Remaining risk and follow-up.** Receipt timing is diagnostic context, not proof of a hang, frame presentation, or cause. Verify a same-process event after installing a new native build; the timeline cannot be added to reports from a prior process. Keep the issue open until that evidence exists.
 
+## 2026-12-26 22:08:40 UTC — Recovery dashboard startup status serialization
+
+- **Evidence and impact:** The Body Overview initial wait trace showed one dashboard request at 106 ms total and 99 ms in the handler. A 23 ms processing status read started before six ClickHouse reads. Impact beyond the observed request is unknown.
+- **Cause and change:** Recovery startup awaited normalized processing status before starting independent reads. The route now passes a required scoped loader that starts once in the existing parallel read group.
+- **Validation and follow-up:** The delayed status test holds the status and first sensor read together and verifies both started before release. After release, check the same span ordering to confirm overlap in production.
+
 ## 2026-12-24 19:20:15 UTC — Motion delivery deadlock (DOFEK-SERVER-A0)
 
 - **Impact and evidence:** One sync failed. Broader impact is unknown. Read-only
@@ -45766,11 +45772,11 @@ PostgreSQL documents trigger catalog fields in
 [`pg_trigger`](https://www.postgresql.org/docs/18/catalog-pg-trigger.html) and
 relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/explicit-locking.html).
 
-## 2026-12-26 22:08:40 UTC — Recovery dashboard startup status serialization
+## 2026-12-27 (UTC) — Overview strength findings wait remains unexplained
 
-- **Evidence and impact:** The Body Overview initial wait trace showed one dashboard request at 106 ms total and 99 ms in the handler. A 23 ms processing status read started before six ClickHouse reads. Impact beyond the observed request is unknown.
-- **Cause and change:** Recovery startup awaited normalized processing status before starting independent reads. The route now passes a required scoped loader that starts once in the existing parallel read group.
-- **Validation and follow-up:** The delayed status test holds the status and first sensor read together and verifies both started before release. After release, check the same span ordering to confirm overlap in production.
+- **Evidence and impact.** Overview wait interrupted, HTTP took 204 ms, with a 195 ms handler. A strength read took 163 ms while trends took 177 ms; the reads overlap. The `insights.findings.strength_timing` event measured `dbMs` 154.27 ms and 23.12 ms in nearby observations, with no retained child spans. User impact and underlying cause are unknown.
+- **Instrumentation.** The existing scoped event now separates pool checkout (`checkoutMs`) from post-checkout Drizzle/driver execution (`queryDriverMs`), both inside `dbMs`. No query, selection, or response behavior changes. See the [Axiom observability runbook](axiom-observability-runbook.md).
+- **Remaining risk and follow-up.** Overlapping requests and trends remain possible contributors; these intervals do not establish a cause. Compare later events with the same event keys and review request traces where retained. Do not infer a speedup from instrumentation.
 
 ## 2026-12-27 (UTC) — Mobile Overview baseline waited for trends
 
