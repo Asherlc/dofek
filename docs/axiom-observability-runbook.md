@@ -409,6 +409,12 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   record proves the server saw the connection close before finishing the
   response and shows which queries were in flight then. It does not prove
   who closed the connection, why, or that a pending query caused the close.
+- For a batch containing `sync.providers` and either
+  `dailyMetrics.trends` or `dailyMetrics.hrvBaseline`, `transportMode` is the
+  fixed `buffered` or `streamed` classification derived from tRPC request
+  metadata. Compare each procedure's `offsetMs` and `durationMs` to see its
+  interval and completion order. This reports server transport mode. It does
+  not establish a client's render or individual UI wait.
 - Parse `procedures` as JSON. Each entry gives the registered `procedure`,
   its `offsetMs` from request start, `durationMs` and `outcome`. Separate
   invocations of the same procedure name remain separate entries, listed
@@ -434,6 +440,13 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   have a successful status check. The [timing serializer](../packages/server/src/trpc-timing.ts)
   places these fields under `syncStatus` and omits skipped steps.
   No identifiers, progress values or messages are added.
+- A `sync.providers` entry has `providerCache.hit` and `providerCache.lookupMs`
+  after its cache lookup completes. Resolver timing fields are absent on cache
+  hits. On a miss, `syncProvidersTiming` reports registration, grouped reads,
+  cooldown lookup, and per-read elapsed times. Individual stages are omitted
+  when they did not run. These stages can overlap. Compare them with the
+  procedure interval rather than summing them. They are recorded below the
+  separate 500 ms `sync.providers.timing` log threshold too.
 - `sync.activeSyncs` summaries may include a numeric `activeSyncs` object with
   `queueMs` and `progressMs`. `queueMs` covers parallel queue enumeration
   through completion. `progressMs` sums progress reads for owned jobs and is
@@ -572,6 +585,39 @@ measures cache invalidation and scheduling, even if scheduling times out. The
 server does not wait for the worker to finish. The record contains no activity
 identifiers or raw data. Transaction stage durations are rounded independently
 and exclude `refreshSchedulingMs`, so their sum may differ from `transactionMs`.
+
+### Correlating timed Sleep reads
+
+Timed `recovery.sleepAnalytics`, `recovery.sleepConsistency`, and
+`sleep.stagesByDate` entries can include `clickhouseReads[].queryId`. It matches
+ClickHouse's `query_id` for the owning read. Coalesced callers share that read
+and do not create another interval. The request-wide timing record retains at
+most 32 read intervals.
+
+Use exact ID equality and the event day of completion in the ClickHouse server
+timezone. Keep the lookup diagnostic only and do not inspect or export raw SQL,
+query parameters, or result rows.
+
+```sql
+SELECT
+    type,
+    query_id,
+    event_time,
+    query_duration_ms,
+    ProfileEvents['QueryAnalysisMicroseconds'] / 1000 AS analysis_ms,
+    ProfileEvents['SynchronousReadWaitMicroseconds'] / 1000 AS synchronous_read_wait_ms,
+    arrayCount(table -> startsWith(table, '_temporary'), tables) AS temporary_table_count
+FROM system.query_log
+WHERE query_id = {read_id:String}
+  AND event_date = {event_day:Date}
+  AND type IN ('QueryFinish', 'ExceptionBeforeStart', 'ExceptionWhileProcessing')
+```
+
+Compare analysis and synchronous read wait separately. Synchronous read wait
+is not total read cost. Some failed reads may have no query-log entry.
+The [ClickHouse JavaScript client documentation](https://clickhouse.com/docs/integrations/javascript)
+describes query options, and the [query log reference](https://clickhouse.com/docs/operations/system-tables/query_log)
+describes retained query metadata.
 
 ### Activity Detail chart reads
 

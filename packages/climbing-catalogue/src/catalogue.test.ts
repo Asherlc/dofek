@@ -1,6 +1,6 @@
 import { ClimbingCatalogue } from "@dofek/climbing-catalogue/catalogue";
 import { describe, expect, it, vi } from "vitest";
-import type { ClimbingCatalogueAdapter } from "./contracts.ts";
+import type { ClimbingCatalogueAdapter, ClimbingCatalogueAttribution } from "./contracts.ts";
 import { boyScout, separateAreasCases } from "./fixtures/boy-scout.ts";
 import {
   adapter,
@@ -25,6 +25,131 @@ import {
 import type { ClimbTick } from "./ticks.ts";
 
 describe("ClimbingCatalogue", () => {
+  it("adds opt-in nested paths from bounded Mountain Project ancestry searches across regions", async () => {
+    const point = { latitude: 37.89, longitude: -122.26 };
+    const ancestors = ["California", "San Francisco Bay Area", "East Bay Area"];
+    const bay = {
+      ...area("mountain-project", "mp-child", "San Francisco Bay Area", ["California"], point),
+      childAreasCount: 5,
+    };
+    const berkeleyHit = area("mountain-project", "hit", "Berkeley", ancestors, point);
+    const california = area("mountain-project", "mp-parent", "California", ["USA"]);
+    const mpSearch = vi.fn(async function (this: ClimbingCatalogueAdapter, query: string) {
+      expect(this.adapterId).toBe("mountain-project-search");
+      return { areas: [query === "California" ? california : berkeleyHit], complete: true };
+    });
+    const routes = (id: string, areas: ReturnType<typeof area>[]) => ({
+      candidates: [],
+      complete: true as const,
+      searchArea: { externalId: id, scope: "area" as const, name: "California", coordinates: null },
+      childAreas: { complete: true as const, areas },
+    });
+    const routesOnly = {
+      ...adapter("mountain-project", { getAreaRoutes: async (id) => routes(id, [bay]) }),
+      adapterId: "mountain-project-routes-only",
+    };
+    const mp = {
+      ...adapter("mountain-project", {
+        searchAreas: mpSearch,
+        getAreaRoutes: async (id) => routes(id, [bay]),
+      }),
+      adapterId: "mountain-project-search",
+    };
+    const ob = adapter("openbeta", {
+      searchAreas: async () => ({
+        areas: [area("openbeta", openBetaId, "California", ["USA"])],
+        complete: true,
+      }),
+      getAreaRoutes: async (id) =>
+        routes(id, [area("openbeta", "ob-berkeley", "Berkeley", ["USA", "California"], point)]),
+    });
+    const catalogue = new ClimbingCatalogue({ adapters: [routesOnly, mp, ob] });
+    const parent = required((await catalogue.searchAreas("California")).areas[0]);
+    const direct = await catalogue.getAreaRoutes(parent);
+    expect(direct.childAreas.every((child) => child.nestedPath === undefined)).toBe(true);
+    const result = await catalogue.getAreaRoutes(parent, { includeChildPaths: true });
+    expect(
+      result.childAreas.find((child) => child.attribution.providerId === "openbeta")?.nestedPath,
+    ).toEqual(["San Francisco Bay Area", "East Bay Area"]);
+    expect(mpSearch).toHaveBeenCalledTimes(2);
+  });
+  it("uses one caller batch to group regional aliases without dropping their original sources", async () => {
+    const californiaChild = (provider: "openbeta" | "mountain-project", id: string, name: string) =>
+      adapter(provider, {
+        searchAreas: async () => ({
+          areas: [area(provider, id, "California", ["USA"])],
+          complete: true,
+        }),
+        getAreaRoutes: async (externalId) => ({
+          candidates: [],
+          complete: true,
+          searchArea: { externalId, scope: "area", name: "California", coordinates: null },
+          childAreas: {
+            complete: true,
+            areas: [
+              area(
+                provider,
+                provider === "openbeta" ? "00000000-0000-4000-8000-000000000022" : "105734661",
+                name,
+                ["California"],
+              ),
+            ],
+          },
+        }),
+      });
+    const catalogue = new ClimbingCatalogue({
+      adapters: [
+        californiaChild("mountain-project", mountainProjectId, "Northwest California"),
+        californiaChild("openbeta", openBetaId, "Redwood Coast"),
+      ],
+    });
+    const californiaArea = required((await catalogue.searchAreas("California")).areas[0]);
+    expect((await catalogue.getAreaRoutes(californiaArea)).childAreas).toHaveLength(2);
+
+    const childAreaNamesById = vi.fn(
+      async (_children: readonly ClimbingCatalogueAttribution[]) =>
+        new Map([
+          [
+            "mountain-project:105734661",
+            ["Moonstone Beach", "Marble Mountain", "Footsteps Rock", "Strawberry Rock"],
+          ],
+          [
+            "openbeta:00000000-0000-4000-8000-000000000022",
+            ["Moonstone Beach", "Marble Mountain", "Footsteps Rock", "Strawberry Rock"],
+          ],
+        ]),
+    );
+
+    const listing = await catalogue.getAreaRoutes(californiaArea, { childAreaNamesById });
+
+    expect(childAreaNamesById).toHaveBeenCalledTimes(1);
+    expect(childAreaNamesById).toHaveBeenCalledWith([
+      expect.objectContaining({
+        providerId: "mountain-project",
+        externalId: "105734661",
+        url: "https://www.mountainproject.com/area/105734661",
+      }),
+      expect.objectContaining({
+        providerId: "openbeta",
+        externalId: "00000000-0000-4000-8000-000000000022",
+        url: "https://openbeta.io/area/00000000-0000-4000-8000-000000000022",
+      }),
+    ]);
+    expect(
+      listing.childAreas.map((childArea) =>
+        childArea.sources.map((source) => ({
+          name: source.area.name,
+          providerId: source.attribution.providerId,
+        })),
+      ),
+    ).toEqual([
+      [
+        { name: "Northwest California", providerId: "mountain-project" },
+        { name: "Redwood Coast", providerId: "openbeta" },
+      ],
+    ]);
+  });
+
   it("groups Alaska and California sources and pairs direct children", async () => {
     const catalogue = new ClimbingCatalogue({ adapters: boyScout.adapters });
     const { areas } = await catalogue.searchAreas("Boy Scout");

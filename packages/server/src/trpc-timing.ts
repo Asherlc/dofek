@@ -3,11 +3,21 @@ import type { ServerResponse } from "node:http";
 import { z } from "zod";
 import type { OperationStatus } from "./lib/operation-progress.ts";
 import { logger } from "./logger.ts";
+import {
+  mixedOverviewProviderTransportMode,
+  type OverviewProviderRequestInfo,
+  type OverviewProviderTransportMode,
+  projectOverviewProviderTransportMode,
+  providerTimingFields,
+  type SyncProvidersCacheTiming,
+  type SyncProvidersTiming,
+} from "./overview-provider-timing.ts";
 
 interface ClickHouseReadTiming {
   offsetMs: number;
   waitMs: number;
   postAdmissionMs: number;
+  queryId?: string;
 }
 
 export interface SyncStatusTiming {
@@ -68,6 +78,15 @@ interface ActivityMetricSourcesTiming extends ActivitySensorWindowTiming {
   sourceTreeMs?: number;
 }
 
+interface DailyMetricsTrendsTiming {
+  dispatchOffsetMs?: number;
+  restingHeartRateMs?: number;
+  baselineMs?: number;
+  processingStatusMs?: number;
+  sleepDurationMs?: number;
+  trendsMs?: number;
+}
+
 type ActivityMetricSourcesStage = "hardwareMs" | "ancestryMs" | "logSessionsMs";
 
 export interface ProcedureTiming {
@@ -78,6 +97,8 @@ export interface ProcedureTiming {
   clickhouseReads?: ClickHouseReadTiming[];
   calendarReadMs?: number;
   syncStatus?: SyncStatusTiming;
+  providerCache?: SyncProvidersCacheTiming;
+  syncProvidersTiming?: SyncProvidersTiming;
   activeSyncs?: ActiveSyncsTiming;
   foodByDate?: { settingsMs?: number; entriesMs?: number; nutritionMs?: number };
   weekListV2?: WeekListV2Timing;
@@ -85,6 +106,7 @@ export interface ProcedureTiming {
   activityRoute?: ActivitySensorWindowTiming;
   activityMetricSources?: ActivityMetricSourcesTiming;
   activityPowerZones?: ActivityPowerZonesTiming;
+  dailyMetricsTrends?: DailyMetricsTrendsTiming;
 }
 
 export const activeProcedure = new AsyncLocalStorage<ProcedureTiming>();
@@ -144,9 +166,11 @@ export class TrpcTiming {
   #pendingReadCount = 0;
   #emitted = false;
   readonly #trainingScreen: z.infer<typeof trainingScreenSchema>;
+  readonly #transportMode: OverviewProviderTransportMode | undefined;
 
-  constructor(trainingScreen?: string) {
+  constructor(trainingScreen?: string, requestInfo?: OverviewProviderRequestInfo) {
     this.#trainingScreen = trainingScreenSchema.safeParse(trainingScreen).data;
+    this.#transportMode = projectOverviewProviderTransportMode(requestInfo);
   }
 
   finishContext(): void {
@@ -224,6 +248,7 @@ export class TrpcTiming {
         clickhouseReads: state.clickhouseReads,
         calendarReadMs: state.calendarReadMs,
         syncStatus: state.syncStatus,
+        ...(providerTimingFields(state) ?? {}),
         activeSyncs:
           state.path === "sync.activeSyncs" && state.activeSyncs
             ? { queueMs: state.activeSyncs.queueMs, progressMs: state.activeSyncs.progressMs }
@@ -244,6 +269,17 @@ export class TrpcTiming {
                 ancestryMs: state.activityMetricSources.ancestryMs,
                 logSessionsMs: state.activityMetricSources.logSessionsMs,
                 sourceTreeMs: state.activityMetricSources.sourceTreeMs,
+              }
+            : undefined,
+        dailyMetricsTrends:
+          state.path === "dailyMetrics.trends" && state.dailyMetricsTrends
+            ? {
+                dispatchOffsetMs: state.dailyMetricsTrends.dispatchOffsetMs,
+                restingHeartRateMs: state.dailyMetricsTrends.restingHeartRateMs,
+                baselineMs: state.dailyMetricsTrends.baselineMs,
+                processingStatusMs: state.dailyMetricsTrends.processingStatusMs,
+                sleepDurationMs: state.dailyMetricsTrends.sleepDurationMs,
+                trendsMs: state.dailyMetricsTrends.trendsMs,
               }
             : undefined,
       })),
@@ -284,6 +320,11 @@ export class TrpcTiming {
     }
     this.#emitted = true;
     const finishAt = startedAt + totalMs;
+    const procedurePaths = [
+      ...this.#procedures.map(({ state }) => state.path),
+      ...[...this.#pendingProcedures].map((state) => state.path),
+    ];
+    const transportMode = mixedOverviewProviderTransportMode(this.#transportMode, procedurePaths);
     const lastCompletionAt = this.#lastCompletionAt ?? this.contextStartedAt + this.contextMs;
     const omittedReadCount = this.#omittedReadCount();
     logger.info("trpc.slow_request", {
@@ -310,6 +351,7 @@ export class TrpcTiming {
       ...(this.#pendingReadCount > 0 ? { pendingReadCount: this.#pendingReadCount } : {}),
       procedures: this.#serializedProcedures(startedAt),
       ...(this.#trainingScreen ? { trainingScreen: this.#trainingScreen } : {}),
+      ...(transportMode ? { transportMode } : {}),
     });
   }
 }

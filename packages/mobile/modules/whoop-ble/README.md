@@ -232,7 +232,11 @@ the first queued device and reserves whole chunks for that device within the
 request limits. A batch can have room left when the next chunk would exceed a
 limit. If the head chunk alone is too large, the store expands it to indexed
 rows so it can upload in parts. Capture order is preserved within each device
-and stream. Indexed rows and split chunks can change how devices interleave.
+and stream. The chunk queue keeps its `(stream, device, id)` index for ordered
+head and per-device erasure scans; a redundant `(stream, id)` index is removed
+because those scans use device-keyed seeks, following SQLite's
+[query planner guidance](https://www.sqlite.org/queryplanner.html). Indexed
+rows and split chunks can change how devices interleave.
 A new reservation tags its source rows and stores a zero-length BLOB in
 `batches.body` in the same transaction. It returns the generated JSON for the
 initial send. On retry, the store validates the references and rebuilds the body

@@ -112,6 +112,8 @@ export async function handlePasswordRegister(req: Request, res: Response): Promi
 }
 
 export async function handlePasswordLogin(req: Request, res: Response): Promise<void> {
+  const handlerStartedAt = performance.now();
+  const passwordBodyStartedAt: unknown = res.locals.passwordBodyStartedAt;
   try {
     const parsed = PasswordLoginRequestSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -129,15 +131,24 @@ export async function handlePasswordLogin(req: Request, res: Response): Promise<
     const sessionInfo = await withAccountErasureUserWriteFence(db, userId, (transaction) =>
       createSession(transaction, userId),
     );
-    const sessionCreationMs = performance.now() - sessionCreationStartedAt;
+    const sessionCreatedAt = performance.now();
+    const sessionCreationMs = sessionCreatedAt - sessionCreationStartedAt;
     const returnTo = getReturnTo(req);
     const redirectTo = getPostLoginRedirect(returnTo, false);
 
-    logger.info("auth.password_login", {
-      accountLookupMs,
-      passwordVerificationMs,
-      sessionCreationMs,
-    });
+    if (typeof passwordBodyStartedAt === "number") {
+      res.locals.finishPasswordLogin = (startedAt: number, finishedAt: number) =>
+        logger.info("auth.password_login", {
+          accountLookupMs,
+          passwordVerificationMs,
+          sessionCreationMs,
+          beforeBodyMs: passwordBodyStartedAt - startedAt,
+          bodyParsingMs: handlerStartedAt - passwordBodyStartedAt,
+          handlerMs: sessionCreatedAt - handlerStartedAt,
+          responseMs: finishedAt - sessionCreatedAt,
+          totalMs: finishedAt - startedAt,
+        });
+    }
 
     if (wantsJsonResponse(req)) {
       setSessionCookie(res, sessionInfo.sessionId, sessionInfo.expiresAt);

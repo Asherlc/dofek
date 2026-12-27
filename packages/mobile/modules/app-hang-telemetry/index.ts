@@ -14,7 +14,8 @@ type AppHangPhase = (typeof APP_HANG_PHASES)[number];
 
 interface AppHangTelemetryNativeModule {
   recordRoute(routeTemplate: string): void;
-  recordPhase(phase: AppHangPhase, started: boolean): void;
+  recordPhase(phase: AppHangPhase, started: boolean): number | null;
+  recordPostPhaseAnimationFrame(phase: AppHangPhase, generation: number): void;
 }
 
 // Runtime phase values are validated against the fixed allowlist above
@@ -68,7 +69,28 @@ export function recordHangTelemetryPhase(phase: AppHangPhase, boundary: "start" 
     return;
   }
   try {
-    resolveNativeModule()?.recordPhase(phase, boundary === "start");
+    const generation = resolveNativeModule()?.recordPhase(phase, boundary === "start");
+    if (
+      boundary === "end" &&
+      generation != null &&
+      (phase === "splash-hide" || phase === "foreground-focus")
+    ) {
+      try {
+        requestAnimationFrame(() => {
+          try {
+            resolveNativeModule()?.recordPostPhaseAnimationFrame(phase, generation);
+          } catch {
+            captureException(new Error("App hang telemetry frame recording failed"), {
+              source: "app-hang-telemetry-frame",
+            });
+          }
+        });
+      } catch {
+        captureException(new Error("App hang telemetry frame scheduling failed"), {
+          source: "app-hang-telemetry-frame",
+        });
+      }
+    }
   } catch {
     captureException(new Error("App hang telemetry phase recording failed"), {
       source: "app-hang-telemetry-phase",

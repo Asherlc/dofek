@@ -22,6 +22,42 @@ describe("TrpcTiming", () => {
     vi.clearAllMocks();
   });
 
+  it.each([
+    ["streamed", "application/jsonl", "first", true],
+    ["buffered", null, "last", false],
+  ] as const)("records mixed Overview %s results", (mode, accept, order, closes) => {
+    vi.spyOn(Date, "now").mockReturnValue(1030);
+    const timing = new TrpcTiming(undefined, { isBatchCall: true, accept });
+    const [providers, overview, sibling] = [
+      {
+        path: "sync.providers",
+        startedAt: 1010,
+        isQuery: true,
+        syncProvidersTiming: { readsMs: 4 },
+      },
+      { path: "dailyMetrics.trends", startedAt: 1015, isQuery: true },
+      { path: "sync.syncStatus", startedAt: 1018, isQuery: true },
+    ] as const;
+    for (const state of [providers, overview, sibling]) timing.procedureStarted(state);
+    const completionOrder =
+      order === "first" ? [providers, sibling] : [overview, sibling, providers];
+    for (const state of completionOrder) timing.recordProcedure(state, true);
+    timing.finish(1000, 130, closes);
+
+    const record = vi.mocked(logger.info).mock.calls[0]?.[1];
+    expect(record).toMatchObject({ transportMode: mode });
+    expect(JSON.parse(String(record?.procedures))).toContainEqual(
+      expect.objectContaining({
+        procedure: "sync.providers",
+        syncProvidersTiming: { readsMs: 4 },
+      }),
+    );
+    if (closes)
+      expect(JSON.parse(String(record?.pendingProcedures))).toEqual([
+        { procedure: "dailyMetrics.trends", offsetMs: 15 },
+      ]);
+  });
+
   it.each(["training", "activity-detail", "hidden", "other"] as const)(
     "serializes PMC chart timing with the accepted screen hint %s",
     async (trainingScreen) => {
