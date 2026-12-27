@@ -2,6 +2,16 @@
 
 # Axiom logs, traces, and field limits
 
+## Strength findings latency
+
+For slow `insights.findings` requests, inspect `insights.findings.strength_timing`
+in `dofek-logs`. When a node-postgres pool is available, `checkoutMs` and
+`queryDriverMs` split pool checkout from post-checkout Drizzle/driver execution;
+both are subintervals of `dbMs`. The fields are omitted when the interval is
+unknown. Compare multiple events before drawing conclusions: these measurements
+do not establish a cause or imply a speed improvement. See the timing code in
+[`strength-progression-repository.ts`](../packages/server/src/repositories/strength-progression-repository.ts).
+
 ## Dataset contract
 
 Application and infrastructure logs go to `dofek-logs`; spans go to

@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { loggedStrengthExerciseIdentity } from "@dofek/training/training";
+import type { Database } from "dofek/db";
 import { type SQL, sql } from "drizzle-orm";
+import type { Pool } from "pg";
 import { z } from "zod";
 import type { LoggedSetComparison, LoggedSetExercise } from "../contracts/logged-set-comparison.ts";
 import {
@@ -16,6 +18,10 @@ import { dateStringSchema, executeWithSchema } from "../lib/typed-sql.ts";
 import { logger } from "../logger.ts";
 import { activeProcedure } from "../trpc-timing.ts";
 import { selectStrengthProgressionEvidence } from "./strength-progression-evidence.ts";
+import {
+  executeWithPoolTiming,
+  type PoolQueryTiming,
+} from "./strength-progression-query-timing.ts";
 import { rowSchema, summaryRowSchema } from "./strength-progression-rows.ts";
 import { EstimatedOneRepMax } from "./strength-repository.ts";
 import {
@@ -224,7 +230,9 @@ function encodeCursor(row: Row, userId: string, shape: string): string {
 }
 
 /** Exact-range, anomaly-safe strength progression over canonical activity groups. */
-export class StrengthProgressionRepository extends BaseRepository {
+export class StrengthProgressionRepository extends BaseRepository<
+  Pick<Database, "execute"> & { $client?: Pool }
+> {
   #localDateSql() {
     return sql`CASE
       WHEN a.local_time_source IN (
@@ -938,12 +946,16 @@ export class StrengthProgressionRepository extends BaseRepository {
     const timed = activeProcedure.getStore()?.path === "insights.findings";
     const start = timed ? performance.now() : 0;
     let readEnd: number | undefined;
+    const poolTiming: PoolQueryTiming = {};
     let validated: number | undefined;
     let status = "error";
     const executor: SqlExecutor = timed
       ? {
           execute: async (query) => {
-            const result = await this.db.execute(query);
+            const pool = this.db.$client;
+            const result = pool
+              ? await executeWithPoolTiming(pool, query, poolTiming)
+              : await this.db.execute(query);
             readEnd = performance.now();
             return result;
           },
@@ -973,6 +985,7 @@ export class StrengthProgressionRepository extends BaseRepository {
           status,
           totalMs: end - start,
           dbMs: (readEnd ?? end) - start,
+          ...poolTiming,
           validationMs: (validated ?? end) - (readEnd ?? end),
           processingMs: end - (validated ?? end),
         });
