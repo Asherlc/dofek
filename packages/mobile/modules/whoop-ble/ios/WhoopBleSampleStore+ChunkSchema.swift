@@ -13,7 +13,7 @@ extension WhoopBleSampleStore {
                     id INTEGER PRIMARY KEY, stream TEXT NOT NULL, device TEXT NOT NULL,
                     count INTEGER NOT NULL, oldest REAL NOT NULL, newest REAL NOT NULL, payload BLOB NOT NULL, batch TEXT)
                 """)
-            try execute("CREATE INDEX IF NOT EXISTS sample_chunks_stream ON sample_chunks(stream, id)")
+            try execute("DROP INDEX IF EXISTS sample_chunks_stream")
             try execute("""
                 CREATE INDEX IF NOT EXISTS sample_chunks_stream_device ON sample_chunks(stream, device, id)
                 """)
