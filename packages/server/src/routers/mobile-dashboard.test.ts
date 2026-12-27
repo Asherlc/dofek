@@ -137,9 +137,11 @@ vi.mock("../repositories/processing-repository.ts", () => ({
 }));
 
 import { logger } from "../logger.ts";
+import { activityChartReadTiming } from "../repositories/activity-chart-read-timing.ts";
 import { isRecent, loadDashboardOverview } from "../services/dashboard-overview.ts";
 import * as mobileRecoveryTab from "../services/mobile-recovery-tab.ts";
 import * as mobileTrainingTab from "../services/mobile-training-tab.ts";
+import { activeProcedure, type ProcedureTiming } from "../trpc-timing.ts";
 import { mobileDashboardRouter } from "./mobile-dashboard.ts";
 
 const createCaller = createTestCallerFactory(mobileDashboardRouter);
@@ -173,6 +175,45 @@ describe("mobileDashboard.dashboardV2", () => {
         accessWindow: { kind: "full" },
       }),
     );
+  });
+
+  it("opts only dashboardV2 into generic query timing", async () => {
+    const loader = vi.mocked(loadDashboardOverview);
+    const original = loader.getMockImplementation();
+    if (!original) throw new Error("Expected the dashboard overview loader implementation");
+    let dashboardQueryTiming: unknown;
+    let dashboardV2QueryTiming: unknown;
+    let dashboardV2ProcedureState: ProcedureTiming | undefined;
+    loader
+      .mockImplementationOnce(async (input) => {
+        dashboardQueryTiming = activityChartReadTiming.getStore()?.queryTiming;
+        return original(input);
+      })
+      .mockImplementationOnce(async (input) => {
+        dashboardV2QueryTiming = activityChartReadTiming.getStore()?.queryTiming;
+        dashboardV2ProcedureState = activeProcedure.getStore();
+        return original(input);
+      });
+    const caller = createCaller({
+      db: { execute: vi.fn() },
+      userId: "user-1",
+      timezone: "UTC",
+      sensorStore: makeSensorStore(),
+    });
+
+    const dashboardV2Procedure: ProcedureTiming = {
+      path: "mobileDashboard.dashboardV2",
+      startedAt: Date.now(),
+      isQuery: true,
+    };
+    await caller.dashboard({ endDate: "2026-03-28" });
+    await activeProcedure.run(dashboardV2Procedure, () =>
+      caller.dashboardV2({ endDate: "2026-03-28" }),
+    );
+
+    expect(dashboardQueryTiming).toBeUndefined();
+    expect(dashboardV2QueryTiming).toEqual({});
+    expect(dashboardV2ProcedureState?.dashboardV2Read).toBe(dashboardV2QueryTiming);
   });
 
   it("logs the elapsed dashboardV2 time", async () => {

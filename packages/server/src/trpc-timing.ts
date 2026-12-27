@@ -13,6 +13,14 @@ import {
   type SyncProvidersTiming,
 } from "./overview-provider-timing.ts";
 
+export interface SensorQueryTiming {
+  queryOffsetMs?: number;
+  queryMs?: number;
+  clickHouseElapsedMs?: number;
+  bodyAndJsonMs?: number;
+  mapRowsMs?: number;
+}
+
 interface ClickHouseReadTiming {
   offsetMs: number;
   waitMs: number;
@@ -112,6 +120,7 @@ export interface ProcedureTiming {
   activityMetricSources?: ActivityMetricSourcesTiming;
   climbingVolumeOverTime?: ClimbingVolumeOverTimeTiming;
   activityPowerZones?: ActivityPowerZonesTiming;
+  dashboardV2Read?: SensorQueryTiming;
   dailyMetricsTrends?: DailyMetricsTrendsTiming;
 }
 
@@ -297,6 +306,17 @@ export class TrpcTiming {
                 ancestryMs: state.activityMetricSources.ancestryMs,
                 logSessionsMs: state.activityMetricSources.logSessionsMs,
                 sourceTreeMs: state.activityMetricSources.sourceTreeMs,
+              }
+            : undefined,
+        dashboardV2Read:
+          state.path === "mobileDashboard.dashboardV2" &&
+          state.dashboardV2Read?.queryOffsetMs !== undefined
+            ? {
+                queryOffsetMs: state.dashboardV2Read.queryOffsetMs,
+                queryMs: state.dashboardV2Read.queryMs,
+                clickHouseElapsedMs: state.dashboardV2Read.clickHouseElapsedMs,
+                bodyAndJsonMs: state.dashboardV2Read.bodyAndJsonMs,
+                mapRowsMs: state.dashboardV2Read.mapRowsMs,
               }
             : undefined,
         dailyMetricsTrends:

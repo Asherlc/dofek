@@ -161,6 +161,43 @@ describe("TrpcTiming", () => {
     expect(JSON.stringify(record)).not.toContain(privateSentinel);
   });
 
+  it("serializes only numeric dashboardV2 read timing on its own procedure", () => {
+    const timing = new TrpcTiming();
+    const startedAt = Date.now();
+    const suppliedDashboardTiming = {
+      queryOffsetMs: 18,
+      queryMs: 40,
+      clickHouseElapsedMs: 35,
+      bodyAndJsonMs: 6,
+      mapRowsMs: 2,
+      privateInput: "synthetic-private-value",
+    };
+    const states = [
+      { path: "mobileDashboard.dashboardV2", dashboardV2Read: suppliedDashboardTiming },
+      { path: "mobileDashboard.dashboard", dashboardV2Read: { queryOffsetMs: 3 } },
+      { path: "mobileDashboard.dashboardV2", dashboardV2Read: {} },
+    ] satisfies Array<Pick<ProcedureTiming, "path" | "dashboardV2Read">>;
+    states.forEach(({ path, dashboardV2Read }) => {
+      const state: ProcedureTiming = { path, startedAt, isQuery: true, timing, dashboardV2Read };
+      timing.procedureStarted(state);
+      timing.recordProcedure(state, true);
+    });
+    timing.finish(startedAt, 1000);
+
+    const record = vi.mocked(logger.info).mock.calls[0]?.[1];
+    const procedures = JSON.parse(String(record?.procedures));
+    expect(procedures[0].dashboardV2Read).toEqual({
+      queryOffsetMs: 18,
+      queryMs: 40,
+      clickHouseElapsedMs: 35,
+      bodyAndJsonMs: 6,
+      mapRowsMs: 2,
+    });
+    expect(procedures[1]).not.toHaveProperty("dashboardV2Read");
+    expect(procedures[2]).not.toHaveProperty("dashboardV2Read");
+    expect(JSON.stringify(record)).not.toContain("synthetic-private-value");
+  });
+
   it("serializes numeric weekListV2 timing for a slow real calendar page", async () => {
     vi.useFakeTimers();
     const database = makeDatabase();

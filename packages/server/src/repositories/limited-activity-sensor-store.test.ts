@@ -76,7 +76,12 @@ function makeDelegate(overrides: Partial<ActivitySensorStore>): ActivitySensorSt
 describe("LimitedActivitySensorStore", () => {
   beforeEach(() => mockLoggerInfo.mockClear());
 
-  it.each(["recovery.sleepAnalytics", "recovery.sleepConsistency", "sleep.stagesByDate"])(
+  it.each([
+    "recovery.sleepAnalytics",
+    "recovery.sleepConsistency",
+    "sleep.stagesByDate",
+    "mobileDashboard.dashboardV2",
+  ])(
     "correlates coalesced and subsequent reads for %s without exposing inputs or results",
     async (path) => {
       const firstRows = deferred<Array<{ value: string; queryId: string }>>();

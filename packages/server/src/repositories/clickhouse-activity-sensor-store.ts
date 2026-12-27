@@ -22,6 +22,7 @@ import {
   type RangeDays,
   rangeDaysParams,
 } from "../lib/date-window.ts";
+import { activeProcedure } from "../trpc-timing.ts";
 import { activityChartReadTiming, readClickHouseElapsedMs } from "./activity-chart-read-timing.ts";
 import {
   activityMetricParams,
@@ -182,8 +183,14 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
     options: ActivitySensorQueryOptions = {},
   ): Promise<z.infer<TSchema>[]> {
     const context = activityChartReadTiming.getStore();
-    const timing = context?.zoneReadKind ? context : undefined;
+    const timing = context?.zoneReadKind ? context : context?.queryTiming;
     const startedAt = timing ? performance.now() : 0;
+    if (context?.queryTiming) {
+      const procedureStartedAt = activeProcedure.getStore()?.startedAt;
+      if (procedureStartedAt !== undefined) {
+        context.queryTiming.queryOffsetMs = Date.now() - procedureStartedAt;
+      }
+    }
     const result = await this.#client.query<Record<string, unknown>>({
       query,
       format: "JSONEachRow",

@@ -475,6 +475,18 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   intervals. These durations are request-local stage measurements. Read
   intervals can overlap and are not additive. No activity identifiers or
   query inputs are included.
+- `mobileDashboard.dashboardV2` summaries may include a numeric
+  `dashboardV2Read` object for the generic ClickHouse query. `queryOffsetMs`
+  measures from procedure start to query dispatch. `queryMs` measures from the
+  client query call until response headers arrive; it includes driver, server,
+  and transport time. `clickHouseElapsedMs` is the server-side snapshot from
+  `X-ClickHouse-Summary` and can overlap `queryMs`. `bodyAndJsonMs` measures
+  waiting for and decoding the response body. `mapRowsMs` covers row
+  validation. The object appears only when this procedure dispatches a query;
+  missing summary values and phases that do not complete are omitted. The
+  fields contain durations only, with no SQL, parameters, headers, or rows.
+  These timings distinguish stages but do not establish a visible client wait
+  or a latency improvement.
 - A coarse allowlisted `trainingScreen` request field can identify `training`,
   `activity-detail`, `hidden`, or `other` dispatch context for a streamed batch
   containing `activity.byId` and `pmc.chart` or `training.weeklyVolume`.
@@ -597,13 +609,13 @@ server does not wait for the worker to finish. The record contains no activity
 identifiers or raw data. Transaction stage durations are rounded independently
 and exclude `refreshSchedulingMs`, so their sum may differ from `transactionMs`.
 
-### Correlating timed Sleep reads
+### Correlating timed Sleep and Overview reads
 
 Timed `recovery.sleepAnalytics`, `recovery.sleepConsistency`, and
-`sleep.stagesByDate` entries can include `clickhouseReads[].queryId`. It matches
-ClickHouse's `query_id` for the owning read. Coalesced callers share that read
-and do not create another interval. The request-wide timing record retains at
-most 32 read intervals.
+`sleep.stagesByDate` entries, and `mobileDashboard.dashboardV2` reads, can
+include `clickhouseReads[].queryId`. It matches ClickHouse's `query_id` for the
+owning read. Coalesced callers share that read and do not create another
+interval. The request-wide timing record retains at most 32 read intervals.
 
 Use exact ID equality and the event day of completion in the ClickHouse server
 timezone. Keep the lookup diagnostic only and do not inspect or export raw SQL,

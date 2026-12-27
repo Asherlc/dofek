@@ -121,7 +121,8 @@ export class LimitedActivitySensorStore implements ActivitySensorStore {
       state?.timing &&
       (state.path === "recovery.sleepAnalytics" ||
         state.path === "recovery.sleepConsistency" ||
-        state.path === "sleep.stagesByDate")
+        state.path === "sleep.stagesByDate" ||
+        state.path === "mobileDashboard.dashboardV2")
         ? randomUUID()
         : undefined;
     const queryOptions = queryId ? { ...delegateOptions, queryId } : delegateOptions;
