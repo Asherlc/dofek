@@ -1,5 +1,29 @@
 # Production Incident Baseline
 
+## 2026-12-27 (UTC) — Recovery body reads queued behind redundant percentage filters
+
+- **Evidence and impact.** The mobile Recovery overview's synthetic empty replay
+  showed five regular ClickHouse reads before the change and four after; the
+  dashboard read count was unchanged, and the final context read was unchanged.
+  The initial visible Body Overview wait was at 2026-12-26 22:08:40 UTC; the
+  matching HTTP request took 106 ms and its handler 99 ms. Axiom recorded held
+  reads at queue depths 0, 1, and 2 with waits of about 22, 34, and 46 ms. The
+  last read then ran for about 20 ms. Historical reads have no individual
+  names; mapping them to body reads is inferred from invocation order.
+- **Cause and fix.** Body-fat trend and prediction each requested rows filtered
+  to measurements with body fat, despite using only the independently selected
+  daily percentage. Their separate cache key admitted a duplicate ClickHouse
+  read. Both now share the existing weight-row read within the request and
+  access window, and skip null percentages before numeric conversion.
+  Recomposition retains its paired weight-and-percentage query and cache
+  behavior.
+- **Validation and follow-up.** The focused unit regression failed before the
+  change and passes after it, including concurrent trend/prediction reads and
+  null-row parity. A real ClickHouse regression covers separate first weight
+  and percentage selections, missing-percentage interpolation, paired
+  recomposition, and limited-access isolation. After release, compare
+  sanitized Recovery queue waits and read counts with this synthetic baseline.
+
 ## 2026-12-25 (UTC) — Mobile Overview context wait attribution incomplete
 
 - **Evidence and impact.** An iPhone Overview wait was interrupted at
