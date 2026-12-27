@@ -30,6 +30,11 @@ import { z } from "zod";
 import { operationStatusOutputSchema, readOperationProgress } from "../lib/operation-progress.ts";
 import { hasCurrentProviderAuthFailure } from "../lib/provider-auth-state.ts";
 import { logger } from "../logger.ts";
+import {
+  recordSyncProvidersTiming,
+  type SyncProvidersReadTimingKey,
+  type SyncProvidersTiming,
+} from "../overview-provider-timing.ts";
 import { SyncRepository } from "../repositories/sync-repository.ts";
 import { evaluateProviderSyncFreshness } from "../services/provider-sync-freshness.ts";
 import {
@@ -285,21 +290,7 @@ const syncRouterProcedures = {
     .output(z.array(syncProviderRowOutputSchema))
     .query(async ({ ctx }) => {
       const handlerStart = performance.now();
-      type ReadTimingKey =
-        | "connectedProviderIdsMs"
-        | "lastSyncTimesMs"
-        | "latestErrorsMs"
-        | "lastSuccessfulSyncTimesMs"
-        | "recentLogsByProviderMs"
-        | "lastProcessedUpdateTimesMs"
-        | "recentPushUpdatesByProviderMs";
-      const timing: {
-        registrationMs?: number;
-        readsMs?: number;
-        cooldownMs?: number;
-        lastCompletedRead?: ReadTimingKey;
-        failedRead?: ReadTimingKey;
-      } & Partial<Record<ReadTimingKey, number>> = {};
+      const timing: SyncProvidersTiming = {};
       const timed = async <T>(
         key: "registrationMs" | "readsMs" | "cooldownMs",
         operation: () => Promise<T>,
@@ -318,7 +309,10 @@ const syncRouterProcedures = {
         const repo = new SyncRepository(ctx.db, ctx.userId, ctx.sensorStore);
 
         const readsStart = performance.now();
-        const trackRead = async <T>(key: ReadTimingKey, operation: Promise<T>): Promise<T> => {
+        const trackRead = async <T>(
+          key: SyncProvidersReadTimingKey,
+          operation: Promise<T>,
+        ): Promise<T> => {
           try {
             return await operation;
           } catch (error) {
@@ -459,6 +453,7 @@ const syncRouterProcedures = {
         return [...registeredProviders, ...pushProviders];
       } finally {
         const elapsedMs = performance.now() - handlerStart;
+        recordSyncProvidersTiming(activeProcedure.getStore(), timing);
         if (elapsedMs > 500) {
           logger.info("sync.providers.timing", { totalMs: Math.round(elapsedMs), ...timing });
         }

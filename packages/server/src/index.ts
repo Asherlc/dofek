@@ -474,8 +474,11 @@ function setupRoutes(
     app,
     createExpressMiddleware({
       router: appRouter,
-      createContext: async ({ req, res }): Promise<Context> => {
-        const trpcTiming = new TrpcTiming(getSingleHeaderValue(req.headers["x-training-screen"]));
+      createContext: async ({ req, res, info }): Promise<Context> => {
+        const trpcTiming = new TrpcTiming(
+          getSingleHeaderValue(req.headers["x-training-screen"]),
+          info,
+        );
         res.locals.trpcTiming = trpcTiming;
         trpcTiming.observeResponse(res);
         try {

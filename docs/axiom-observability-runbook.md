@@ -409,6 +409,12 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   record proves the server saw the connection close before finishing the
   response and shows which queries were in flight then. It does not prove
   who closed the connection, why, or that a pending query caused the close.
+- For a batch containing `sync.providers` and either
+  `dailyMetrics.trends` or `dailyMetrics.hrvBaseline`, `transportMode` is the
+  fixed `buffered` or `streamed` classification derived from tRPC request
+  metadata. Compare each procedure's `offsetMs` and `durationMs` to see its
+  interval and completion order. This reports server transport mode. It does
+  not establish a client's render or individual UI wait.
 - Parse `procedures` as JSON. Each entry gives the registered `procedure`,
   its `offsetMs` from request start, `durationMs` and `outcome`. Separate
   invocations of the same procedure name remain separate entries, listed
@@ -434,6 +440,13 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   have a successful status check. The [timing serializer](../packages/server/src/trpc-timing.ts)
   places these fields under `syncStatus` and omits skipped steps.
   No identifiers, progress values or messages are added.
+- A `sync.providers` entry has `providerCache.hit` and `providerCache.lookupMs`
+  after its cache lookup completes. Resolver timing fields are absent on cache
+  hits. On a miss, `syncProvidersTiming` reports registration, grouped reads,
+  cooldown lookup, and per-read elapsed times. Individual stages are omitted
+  when they did not run. These stages can overlap. Compare them with the
+  procedure interval rather than summing them. They are recorded below the
+  separate 500 ms `sync.providers.timing` log threshold too.
 - `sync.activeSyncs` summaries may include a numeric `activeSyncs` object with
   `queueMs` and `progressMs`. `queueMs` covers parallel queue enumeration
   through completion. `progressMs` sums progress reads for owned jobs and is

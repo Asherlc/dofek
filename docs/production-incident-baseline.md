@@ -45158,6 +45158,37 @@ Check the next iOS build for recurrence and confirm genuine failures remain visi
 - **Follow-up.** After release, monitor the same timing fields. No live speedup
   is claimed.
 
+## 2026-12-25 (UTC) — Mixed Overview provider completion and cache stage unclear
+
+- **Evidence and impact.** At 06:20:58.058 UTC, Axiom recorded a 103 ms
+  mixed request. The Overview procedures started about 6 ms after request
+  start. Trends took 4 ms, HRV baseline took 45 ms, and `sync.providers` took
+  92 ms and completed last. The request had a 5 ms tail. The 47 ms completion
+  gap is derived from the procedure timings, not a reported wait. Across the
+  Dec 24–26 inspection window, one of ten mixed summaries had providers
+  complete last. An earlier 274 ms request ended in trends. Nearby interrupted
+  and ready client waits cannot be joined to these server requests, so
+  individual UI impact is unknown. The client build
+  was unidentified.
+- **Cause.** Unresolved. Existing server timing did not say whether a mixed
+  batch used buffered or streamed transport, nor split `sync.providers` time
+  into cache lookup and resolver stages. Relevant server files in production
+  candidate `3901288b` and main `d0398ae3` agreed. Isolated insights work in
+  #3850 is not evidence about this mixed provider request.
+- **Change.** Add a fixed transport classification to the existing
+  `trpc.slow_request` record only for batches containing `sync.providers` and
+  `dailyMetrics.trends` or `dailyMetrics.hrvBaseline`. Record provider cache
+  hit and lookup duration, plus existing provider resolver stage timings, on
+  that procedure entry. Keep the existing over-500 ms resolver log and
+  request behavior. See [the Axiom runbook](axiom-observability-runbook.md#slow-trpc-requests),
+  [`TrpcTiming`](../packages/server/src/trpc-timing.ts), the [cache middleware](../packages/server/src/trpc.ts),
+  and the [provider resolver](../packages/server/src/routers/sync.ts).
+- **Remaining risk and follow-up.** The transport label describes server
+  response mode, not client rendering or a specific UI wait. After release,
+  compare mixed procedure offsets, durations, completion order, cache hit and
+  lookup time, and resolver stages in Axiom. Do not infer individual UI impact
+  from an unjoined client wait.
+
 ## 2026-12-14 (UTC) — Connected-providers list read scanned all sync history
 
 - **Evidence.** At 04:57:19.310 UTC a `[trpc] Slow query` warning for
