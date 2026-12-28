@@ -257,8 +257,9 @@ See [docs/schema.md](docs/schema.md) and the
 
 The production image uses Node 26 and contains the Express server, built web
 assets, migrations, workers, sync entrypoints, and the native FIT decoder.
-GitHub Actions deploys the image and infrastructure as a single Docker Swarm
-release to the OCI host.
+GitHub Actions deploys the application image as a single Docker Swarm release
+to the OCI host. Terraform is an explicit infrastructure operation; server
+release admission checks apply evidence when Terraform declarations change.
 
 Do not deploy production manually from this overview. Follow
 [`deploy/README.md`](deploy/README.md) for migration ordering, Infisical

@@ -18,7 +18,7 @@ export const MCP_OAUTH_SUPPORTED_SCOPES = [
 ] as const;
 
 export const MCP_SCOPE_LABELS: Record<McpScope, string> = {
-  "activity:read": "Search your activities",
+  "activity:read": "Read your activities and activity summaries",
   "health:read": "View your daily health summaries",
   "nutrition:read": "View your nutrition summaries",
   "nutrition:write": "Modify your food records",

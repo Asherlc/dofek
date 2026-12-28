@@ -48,6 +48,7 @@ interface TrendsResult {
 interface SeedSleep {
   userId: string;
   providerId: string;
+  sourceName?: string;
   wakeDate: string;
   durationMinutes: number | null;
   isNap?: boolean;
@@ -88,11 +89,11 @@ describe("dailyMetrics.trends sleep duration status", () => {
     await testCtx.db.execute(sql`
       INSERT INTO fitness.sleep_session (
         provider_id, user_id, started_at, ended_at, duration_minutes,
-        deep_minutes, rem_minutes, light_minutes, awake_minutes,
+        deep_minutes, rem_minutes, light_minutes, awake_minutes, source_name,
         efficiency_pct, staging_available, sleep_type, is_nap
       ) VALUES (
         ${input.providerId}, ${input.userId}, ${startedAt}, ${endedAt}, ${input.durationMinutes},
-        ${stages.deep}, ${stages.rem}, ${stages.light}, ${stages.awake},
+        ${stages.deep}, ${stages.rem}, ${stages.light}, ${stages.awake}, ${input.sourceName ?? null},
         88, ${input.stagingAvailable ?? false}, ${input.isNap ? "nap" : "sleep"}, ${input.isNap ?? false}
       )
     `);
@@ -135,6 +136,10 @@ describe("dailyMetrics.trends sleep duration status", () => {
       sql`INSERT INTO fitness.provider_priority (provider_id, priority, sleep_priority)
           VALUES ('whoop', 1, 1), ('apple_health', 2, 2), ('fitbit', 3, 3)
           ON CONFLICT (provider_id) DO UPDATE SET sleep_priority = excluded.sleep_priority`,
+    );
+    await testCtx.db.execute(
+      sql`INSERT INTO fitness.device_priority (provider_id, source_name_pattern, sleep_priority)
+          VALUES ('apple_health', 'Device%', 20), ('apple_health', 'Device Pro%', 0)`,
     );
 
     // Full-access nights. Prior durations 420/400/450/390 (mean 415). Apple
@@ -295,6 +300,22 @@ describe("dailyMetrics.trends sleep duration status", () => {
       durationMinutes: 410,
       stagingAvailable: true,
       stages: { deep: 80, rem: 110, light: 210, awake: 30 },
+    });
+    await seedSession({
+      userId: reviewUserId,
+      providerId: "apple_health",
+      sourceName: "Device Pro Strap",
+      wakeDate: dateWindowStartString(endDate, 12),
+      durationMinutes: 450,
+      stagingAvailable: true,
+      stages: { deep: 70, rem: 100, light: 240, awake: 40 },
+    });
+    await seedSession({
+      userId: reviewUserId,
+      providerId: "whoop",
+      sourceName: "Device Lite Strap",
+      wakeDate: dateWindowStartString(endDate, 12),
+      durationMinutes: 430,
     });
 
     sensorStore = await createClickHouseTestSleepEpisodeStore(testCtx);
@@ -515,6 +536,20 @@ describe("dailyMetrics.trends sleep duration status", () => {
         query: `ALTER TABLE postgres_fitness.sleep_session RENAME COLUMN ${renamedColumn} TO efficiency_pct`,
       });
     }
+  });
+
+  it("uses the longest matching device priority", async () => {
+    const fullAccessWindow: AccessWindow = { kind: "full", paid: true, reason: "paid_grant" };
+    const readerResult = await getSleepDurationReading({
+      sensorStore,
+      userId: reviewUserId,
+      timezone: "UTC",
+      accessWindow: fullAccessWindow,
+      endDate: dateWindowStartString(endDate, 12),
+    });
+
+    expect(readerResult.value).toBe(410);
+    expect(readerResult.provenance.sourceProviders).toEqual(["apple_health", "whoop"]);
   });
 
   it("attributes an early UTC wake to the prior local date", async () => {

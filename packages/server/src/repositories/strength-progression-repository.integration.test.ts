@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { type SQLWrapper, sql } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
 import { executeWithSchema, timestampStringSchema } from "../lib/typed-sql.ts";
+import { logger } from "../logger.ts";
+import { activeProcedure } from "../trpc-timing.ts";
 import { StrengthProgressionRepository } from "./strength-progression-repository.ts";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -38,6 +40,37 @@ function countExecutedPlanNodes(plan: unknown, regex: RegExp, requireGroupKey = 
     const text = output.filter((part): part is string => typeof part === "string").join(" ");
     return regex.test(text);
   }).length;
+}
+
+function rankedActualRows(plan: unknown): number[] {
+  const nodes: Record<string, unknown>[] = [];
+  collectPlanNodes(plan, nodes);
+  return nodes.flatMap((node) =>
+    node["Subplan Name"] === "CTE ranked" && typeof node["Actual Rows"] === "number"
+      ? [node["Actual Rows"]]
+      : [],
+  );
+}
+
+function captureAnalyzedPlans(context: TestContext) {
+  const plans: unknown[] = [];
+  const db = {
+    execute: async <TRow extends Record<string, unknown>>(
+      query: SQLWrapper | string,
+    ): Promise<TRow[]> => {
+      if (typeof query !== "string") {
+        const [planRow] = await executeWithSchema(
+          context.db,
+          z.object({ "QUERY PLAN": z.unknown() }),
+          sql`EXPLAIN (ANALYZE, VERBOSE, FORMAT JSON) ${query.getSQL()}`,
+        );
+        if (!planRow) throw new Error("Analyzed plan row is required");
+        plans.push(planRow["QUERY PLAN"]);
+      }
+      return context.db.execute<TRow>(query);
+    },
+  };
+  return { db, plans };
 }
 
 describe("StrengthProgressionRepository database semantics", () => {
@@ -605,23 +638,7 @@ describe("StrengthProgressionRepository database semantics", () => {
 
     // Capture analyzed plans around each generated summary SQL via EXPLAIN,
     // then execute normally for result validation.
-    const analyzedPlans: unknown[] = [];
-    const capturingDb = {
-      execute: async <TRow extends Record<string, unknown>>(
-        query: SQLWrapper | string,
-      ): Promise<TRow[]> => {
-        if (typeof query !== "string") {
-          const [planRow] = await executeWithSchema(
-            context.db,
-            z.object({ "QUERY PLAN": z.unknown() }),
-            sql`EXPLAIN (ANALYZE, VERBOSE, FORMAT JSON) ${query.getSQL()}`,
-          );
-          if (!planRow) throw new Error("Analyzed plan row is required");
-          analyzedPlans.push(planRow["QUERY PLAN"]);
-        }
-        return context.db.execute<TRow>(query);
-      },
-    };
+    const { db: capturingDb, plans: analyzedPlans } = captureAnalyzedPlans(context);
 
     const summaryResult = await new StrengthProgressionRepository(
       capturingDb,
@@ -854,11 +871,14 @@ describe("StrengthProgressionRepository strength evidence", () => {
   });
 
   it("returns newest-first evidence with ownership, 56-day, deduplication, and optional-effort semantics", async () => {
+    const { db: capturingDb, plans } = captureAnalyzedPlans(context);
     const rows = await new StrengthProgressionRepository(
-      context.db,
+      capturingDb,
       userId,
       "UTC",
     ).getStrengthProgression();
+    const rankedRows = plans.flatMap(rankedActualRows);
+    expect(rankedRows).toEqual([13]);
     expect(rows.map(({ exerciseName }) => exerciseName)).toEqual([
       "Shoulder Press",
       "Bench Press",
@@ -913,5 +933,38 @@ describe("StrengthProgressionRepository strength evidence", () => {
       endDateExclusive: day(17),
     }).getStrengthProgression();
     expect(limited).toEqual([]);
+  });
+
+  it("records bounded pool and driver timing for a real scoped database read", async () => {
+    const info = vi.spyOn(logger, "info").mockReturnValue(logger);
+    const result = await activeProcedure.run(
+      { path: "insights.findings", startedAt: Date.now(), isQuery: true },
+      () => new StrengthProgressionRepository(context.db, userId, "UTC").getStrengthProgression(),
+    );
+
+    expect(result).toEqual(
+      await new StrengthProgressionRepository(context.db, userId, "UTC").getStrengthProgression(),
+    );
+    expect(info).toHaveBeenCalledWith(
+      "insights.findings.strength_timing",
+      expect.objectContaining({
+        status: "ok",
+        checkoutMs: expect.any(Number),
+        queryDriverMs: expect.any(Number),
+      }),
+    );
+    const event = info.mock.calls.find(
+      ([name]) => name === "insights.findings.strength_timing",
+    )?.[1];
+    expect(Object.keys(event ?? {}).sort()).toEqual([
+      "checkoutMs",
+      "dbMs",
+      "processingMs",
+      "queryDriverMs",
+      "status",
+      "totalMs",
+      "validationMs",
+    ]);
+    info.mockRestore();
   });
 });

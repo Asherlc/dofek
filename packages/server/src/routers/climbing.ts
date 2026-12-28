@@ -59,6 +59,7 @@ import {
   protectedProcedure,
   router,
 } from "../trpc.ts";
+import { measureClimbingVolumeOverTimePhase } from "../trpc-timing.ts";
 
 const daysInputSchema = z.object({ days: z.number().int().min(1).max(365).default(90) });
 const climbingInputSchema = daysInputSchema.extend(climbingFiltersSchema.shape);
@@ -478,9 +479,13 @@ export const climbingRouter = router({
     )
     .query(async ({ ctx, input }) =>
       runClimbingQuery(async () => {
-        const repository = await createClimbingRepository(ctx);
+        const repository = await measureClimbingVolumeOverTimePhase("repositorySetupMs", () =>
+          createClimbingRepository(ctx),
+        );
         const { days, ...filters } = input;
-        return repository.getVolumeOverTime(days, filters);
+        return measureClimbingVolumeOverTimePhase("weeklyReadMs", () =>
+          repository.getVolumeOverTime(days, filters),
+        );
       }),
     ),
 

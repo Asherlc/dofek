@@ -1,6 +1,6 @@
 {
   "name": "@dofek/climbing-catalogue",
-  "version": "0.1.7",
+  "version": "0.1.18",
   "description": "Cross-provider climbing route search and conservative identity matching with attributed evidence",
   "type": "module",
   "license": "MIT",
@@ -31,6 +31,7 @@
   "exports": {
     ".": "./src/search.ts",
     "./catalogue": "./src/catalogue.ts",
+    "./graphql": "./src/graphql.ts",
     "./contracts": "./src/contracts.ts",
     "./matching": "./src/matching.ts",
     "./geometry": "./src/geometry.ts",
@@ -40,7 +41,8 @@
     "./openbeta": "./src/openbeta.ts",
     "./thecrag": "./src/thecrag.ts",
     "./vertical-life": "./src/vertical-life.ts",
-    "./ticks": "./src/ticks.ts"
+    "./ticks": "./src/ticks.ts",
+    "./regions": "./src/regions.ts"
   },
   "publishConfig": {
     "access": "public",
@@ -48,6 +50,10 @@
       ".": {
         "types": "./dist/search.d.ts",
         "import": "./dist/search.js"
+      },
+      "./graphql": {
+        "types": "./dist/graphql.d.ts",
+        "import": "./dist/graphql.js"
       },
       "./catalogue": {
         "types": "./dist/catalogue.d.ts",
@@ -92,6 +98,10 @@
       "./ticks": {
         "types": "./dist/ticks.d.ts",
         "import": "./dist/ticks.js"
+      },
+      "./regions": {
+        "types": "./dist/regions.d.ts",
+        "import": "./dist/regions.js"
       }
     }
   },
@@ -105,10 +115,22 @@
   },
   "dependencies": {
     "cheerio": "1.2.0",
+    "dataloader": "2.2.3",
     "fuse.js": "7.5.0",
+    "i18n-iso-countries": "7.14.0",
+    "tough-cookie": "6.1.1",
     "zod": "4.6.7"
   },
+  "peerDependencies": {
+    "graphql": "17.1.0"
+  },
+  "peerDependenciesMeta": {
+    "graphql": {
+      "optional": true
+    }
+  },
   "devDependencies": {
+    "graphql": "17.1.0",
     "vitest": "5.1.1"
   }
 }

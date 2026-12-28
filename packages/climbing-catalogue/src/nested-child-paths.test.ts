@@ -1,0 +1,358 @@
+import { describe, expect, it } from "vitest";
+import type { ClimbingCatalogueArea, ClimbingCatalogueAreaSource } from "./catalogue.ts";
+import type { CatalogueAreaResult, CatalogueProviderId } from "./contracts.ts";
+import { area as fixtureArea } from "./fixtures/test-helpers.ts";
+import { addNestedChildPaths } from "./nested-child-paths.ts";
+
+// cspell:words calanques
+const point = { latitude: 37.89, longitude: -122.26 };
+
+function source(
+  providerId: CatalogueProviderId,
+  externalId: string,
+  name: string,
+  ancestors: string[],
+  coordinates: CatalogueAreaResult["areas"][number]["coordinates"] = point,
+  childAreasCount?: number,
+): ClimbingCatalogueAreaSource {
+  const area = {
+    ...fixtureArea(providerId, externalId, name, ancestors, coordinates),
+    ...(childAreasCount === undefined ? {} : { childAreasCount }),
+  };
+  return {
+    area,
+    attribution: { providerId, externalId, url: area.url, sourceLabel: providerId },
+  };
+}
+
+function grouped(...sources: ClimbingCatalogueAreaSource[]): ClimbingCatalogueArea {
+  const primary = sources[0];
+  if (!primary) throw new Error("Expected at least one area source.");
+  return { area: primary.area, attribution: primary.attribution, sources };
+}
+
+function child(
+  providerId: CatalogueProviderId,
+  id: string,
+  name: string,
+  ancestors: string[],
+  coordinates: CatalogueAreaResult["areas"][number]["coordinates"] = point,
+  childAreasCount?: number,
+) {
+  return grouped(source(providerId, id, name, ancestors, coordinates, childAreasCount));
+}
+
+function hit(id: string, name: string, ancestors: string[], coordinates = point) {
+  return fixtureArea("mountain-project", id, name, ancestors, coordinates);
+}
+
+describe("addNestedChildPaths", () => {
+  it("adds exact nearby paths across regions and accepts a truncated positive", async () => {
+    const parent = child(
+      "mountain-project",
+      "bay",
+      "San Francisco Bay Area",
+      ["California"],
+      point,
+      5,
+    );
+    const berkeley = child("openbeta", "berkeley", "Berkeley", ["USA", "California"]);
+    const queries: string[] = [];
+    const result = await addNestedChildPaths([parent, berkeley], async (query) => {
+      queries.push(query);
+      return {
+        areas: [
+          hit("mp-berkeley", "Berkeley", ["California", "San Francisco Bay Area", "East Bay Area"]),
+        ],
+        complete: false,
+        coverage: "truncated",
+      };
+    });
+    expect(queries).toEqual(['"berkeley"']);
+    expect(result[1]?.nestedPath).toEqual(["San Francisco Bay Area", "East Bay Area"]);
+  });
+
+  it("keeps a one-segment path for Camp Dick under Lyons, Colorado", async () => {
+    const parent = child("mountain-project", "lyons", "Lyons", ["Colorado"], point, 4);
+    const campDick = child("openbeta", "camp-dick", "Camp Dick", ["USA", "Colorado"]);
+    const result = await addNestedChildPaths([parent, campDick], async () => ({
+      areas: [hit("mp-camp-dick", "Camp Dick", ["Colorado", "Lyons"])],
+      complete: true,
+    }));
+    expect(result[1]?.nestedPath).toEqual(["Lyons"]);
+  });
+
+  it("uses actual parent ancestry outside the US", async () => {
+    const parent = child(
+      "mountain-project",
+      "provence",
+      "Provence",
+      ["Europe", "France"],
+      point,
+      4,
+    );
+    const calanques = child("eight-a", "calanques", "Calanques", ["Europe", "France"]);
+    const result = await addNestedChildPaths([parent, calanques], async () => ({
+      areas: [hit("mp-calanques", "Calanques", ["Europe", "France", "Provence", "Les Calanques"])],
+      complete: true,
+    }));
+    expect(result[1]?.nestedPath).toEqual(["Provence", "Les Calanques"]);
+  });
+
+  it("requires one actual listed parent path", async () => {
+    const firstParent = child("mountain-project", "parent-one", "Parent", ["Region"], point, 5);
+    const secondParent = child("mountain-project", "parent-two", "Parent", ["Region"], point, 5);
+    const leaf = child("openbeta", "leaf", "Leaf Crag", ["World", "Region"]);
+    const hitResult = async () => ({
+      areas: [hit("mp-leaf", "Leaf Crag", ["Region", "Parent", "Subarea"])],
+      complete: true,
+    });
+    expect((await addNestedChildPaths([firstParent, leaf], hitResult))[1]?.nestedPath).toEqual([
+      "Parent",
+      "Subarea",
+    ]);
+    expect(
+      (await addNestedChildPaths([firstParent, secondParent, leaf], hitResult))[2]?.nestedPath,
+    ).toBeUndefined();
+    const unrelated = child("mountain-project", "other", "Other Parent", ["Region"], point, 5);
+    expect(
+      (await addNestedChildPaths([unrelated, leaf], hitResult))[1]?.nestedPath,
+    ).toBeUndefined();
+    expect(
+      (
+        await addNestedChildPaths([firstParent, leaf], async () => ({
+          areas: [hit("wrong-prefix", "Leaf Crag", ["Region", "Other Parent", "Subarea"])],
+          complete: true,
+        }))
+      )[1]?.nestedPath,
+    ).toBeUndefined();
+    for (const ancestors of [
+      ["Region", "Parent", "Parent"],
+      ["Region", "Parent", "Leaf Crag"],
+    ])
+      expect(
+        (
+          await addNestedChildPaths([firstParent, leaf], async () => ({
+            areas: [hit("invalid-path", "Leaf Crag", ancestors)],
+            complete: true,
+          }))
+        )[1]?.nestedPath,
+      ).toBeUndefined();
+  });
+
+  it("skips batches without a positive Mountain Project parent", async () => {
+    const leaf = child("openbeta", "leaf", "Distinct Crag", ["World", "Region"]);
+    const noCount = child("mountain-project", "parent", "Parent", ["Region"], point, 0);
+    const otherProvider = child("openbeta", "other-parent", "Parent", ["Region"], point, 5);
+    let calls = 0;
+    const search = async () => {
+      calls++;
+      return { areas: [], complete: true };
+    };
+    await addNestedChildPaths([noCount, leaf], search);
+    await addNestedChildPaths([otherProvider, leaf], search);
+    expect(calls).toBe(0);
+  });
+
+  it("batches only distinct, safe, located child names", async () => {
+    const at = (latitude: number) => ({ latitude, longitude: -122.26 });
+    const parent = child("mountain-project", "parent", "Parent", ["Region"], point, 5);
+    const mixedMountainProject = grouped(
+      source("openbeta", "mixed-mp", "Mixed MP", ["World", "Region"], at(37.895)),
+      source("mountain-project", "mixed-mp", "Mixed MP", ["Region"], at(37.895)),
+    );
+    const mixedCrag = grouped(
+      source("openbeta", "mixed-crag", "Mixed Crag", ["World", "Region"], at(37.896)),
+      source("thecrag", "mixed-crag", "Mixed Crag", ["World", "Region"], at(37.896)),
+    );
+    const rows = [
+      child("openbeta", "safe", "Safe / Crag", ["World", "Region"], at(37.89)),
+      child("eight-a", "another", "Another Crag", ["World", "Region"], at(37.891)),
+      child("kaya", "sixty", "x".repeat(60), ["World", "Region"], at(37.892)),
+      child("kaya", "generic", "Area", ["World", "Region"], at(37.893)),
+      child("openbeta", "no-pin", "Missing Coordinates", ["World", "Region"], null),
+      child("openbeta", "sixty-one", "y".repeat(61), ["World", "Region"], at(37.894)),
+      mixedMountainProject,
+      child("thecrag", "private", "Private Crag", ["World", "Region"], at(37.8955)),
+      mixedCrag,
+      child("openbeta", "duplicate-one", "Duplicate Name", ["World", "Region"], at(37.897)),
+      child("openbeta", "duplicate-two", "Duplicate Name", ["World", "Region"], at(37.898)),
+    ];
+    const queries: string[] = [];
+    await addNestedChildPaths([parent, ...rows], async (query) => {
+      queries.push(query);
+      return { areas: [], complete: true };
+    });
+    expect(queries).toEqual([`"safe crag" | "another crag" | "${"x".repeat(60)}"`]);
+  });
+
+  it("filters by locality before rejecting multiple nearby hit IDs", async () => {
+    const parent = child("mountain-project", "parent", "Parent", ["Region"], point, 5);
+    const leaf = child("openbeta", "leaf", "Leaf Crag", ["World", "Region"]);
+    const discover = (hits: ReturnType<typeof hit>[]) =>
+      addNestedChildPaths([parent, leaf], async () => ({ areas: hits, complete: true }));
+    expect(
+      (
+        await discover([
+          hit("one", "Leaf Crag", ["Region", "Parent", "Subarea"]),
+          hit("two", "Leaf Crag", ["Region", "Parent", "Subarea"]),
+        ])
+      )[1]?.nestedPath,
+    ).toBeUndefined();
+    expect(
+      (
+        await discover([
+          hit("near", "Leaf Crag", ["Region", "Parent", "Subarea"]),
+          hit("far", "Leaf Crag", ["Region", "Parent", "Subarea"], {
+            latitude: 40,
+            longitude: -122,
+          }),
+        ])
+      )[1]?.nestedPath,
+    ).toEqual(["Parent", "Subarea"]);
+    expect(
+      (
+        await discover([
+          hit("far", "Leaf Crag", ["Region", "Parent", "Subarea"], {
+            latitude: 40,
+            longitude: -122,
+          }),
+        ])
+      )[1]?.nestedPath,
+    ).toBeUndefined();
+  });
+
+  it("rejects same-ID conflicting ancestry in either order and accepts repeated identical hits", async () => {
+    const parent = child("mountain-project", "parent", "Parent", ["Region"], point, 5);
+    const leaf = child("openbeta", "leaf", "Leaf Crag", ["World", "Region"]);
+    const first = hit("same-id", "Leaf Crag", ["Region", "Parent", "First Path"]);
+    const second = hit("same-id", "Leaf Crag", ["Region", "Parent", "Other Path"]);
+    const discover = (hits: ReturnType<typeof hit>[], complete = true) =>
+      addNestedChildPaths([parent, leaf], async () => ({
+        areas: hits,
+        complete,
+        ...(complete ? {} : { coverage: "truncated" as const }),
+      }));
+    expect((await discover([first, second]))[1]?.nestedPath).toBeUndefined();
+    expect((await discover([second, first]))[1]?.nestedPath).toBeUndefined();
+    const distantSameId = hit("same-id", "Leaf Crag", second.ancestors, {
+      latitude: 40,
+      longitude: -122,
+    });
+    expect((await discover([first, distantSameId]))[1]?.nestedPath).toEqual([
+      "Parent",
+      "First Path",
+    ]);
+    expect((await discover([first, first], false))[1]?.nestedPath).toEqual([
+      "Parent",
+      "First Path",
+    ]);
+  });
+
+  it("rejects duplicate listed names and conflicting grouped pins", async () => {
+    const parent = child("mountain-project", "parent", "Parent", ["Region"], point, 5);
+    const duplicateLeaves = [
+      child("openbeta", "one", "Leaf Crag", ["World", "Region"]),
+      child("openbeta", "two", "Leaf Crag", ["World", "Region"]),
+    ];
+    let calls = 0;
+    expect(
+      (
+        await addNestedChildPaths([parent, ...duplicateLeaves], async () => {
+          calls++;
+          return { areas: [hit("hit", "Leaf Crag", ["Region", "Parent"])], complete: true };
+        })
+      )
+        .slice(1)
+        .every((area) => !area.nestedPath),
+    ).toBe(true);
+    expect(calls).toBe(0);
+
+    const conflicting = grouped(
+      source("openbeta", "shared", "Leaf Crag", ["World", "Region"], point),
+      source("openbeta", "shared", "Leaf Crag", ["World", "Region"], {
+        latitude: 37.94,
+        longitude: -122.26,
+      }),
+    );
+    const result = await addNestedChildPaths([parent, conflicting], async () => ({
+      areas: [hit("near-one-pin", "Leaf Crag", ["Region", "Parent"])],
+      complete: true,
+    }));
+    expect(result[1]?.nestedPath).toBeUndefined();
+  });
+
+  it("skips private and repeated-placeholder pins and isolates failed batches", async () => {
+    const parent = child("mountain-project", "parent", "Parent", ["Region"], point, 5);
+    const privateArea = grouped(
+      source("openbeta", "public", "Public Crag", ["World", "Region"]),
+      source("thecrag", "private", "Public Crag", ["World", "Region"]),
+    );
+    let calls = 0;
+    await addNestedChildPaths([parent, privateArea], async () => {
+      calls++;
+      return { areas: [], complete: true };
+    });
+    expect(calls).toBe(0);
+
+    const placeholders = ["One Crag", "Two Crag", "Three Crag"].map((name, index) =>
+      child("openbeta", `placeholder-${index}`, name, ["World", "Region"]),
+    );
+    const generic = child("openbeta", "generic", "Area", ["World", "Region"], {
+      latitude: 37.9,
+      longitude: -122.26,
+    });
+    await addNestedChildPaths([parent, ...placeholders], async () => {
+      calls++;
+      return { areas: [], complete: true };
+    });
+    expect(calls).toBe(0);
+    await addNestedChildPaths([parent, generic], async () => {
+      calls++;
+      return { areas: [], complete: true };
+    });
+    expect(calls).toBe(0);
+
+    const valid = child("openbeta", "leaf", "Leaf Crag", ["World", "Region"]);
+    const result = await addNestedChildPaths([parent, valid], async () => {
+      throw new Error("failed ancestry batch");
+    });
+    expect(result[1]?.nestedPath).toBeUndefined();
+  });
+
+  it("caps discovery at three parallel batches of twelve safe names", async () => {
+    const parent = child("mountain-project", "parent", "Parent", ["Region"], point, 5);
+    const leaves = Array.from({ length: 40 }, (_, index) =>
+      child(
+        "openbeta",
+        `leaf-${index}`,
+        index === 0 ? "Distinct Crag / 0" : `Distinct Crag ${index}`,
+        ["World", "Region"],
+        {
+          latitude: 37.89 + index / 100_000,
+          longitude: -122.26,
+        },
+      ),
+    );
+    const queries: string[] = [];
+    const result = await addNestedChildPaths([parent, ...leaves], async (query) => {
+      queries.push(query);
+      if (query.includes('"distinct crag 0"')) throw new Error("first batch failed");
+      return {
+        areas: [hit("mp-leaf-12", "Distinct Crag 12", ["Region", "Parent", "Intermediate"])],
+        complete: true,
+      };
+    });
+    expect(queries).toEqual(
+      Array.from({ length: 3 }, (_, batch) =>
+        Array.from({ length: 12 }, (_, offset) => `"distinct crag ${batch * 12 + offset}"`).join(
+          " | ",
+        ),
+      ),
+    );
+    expect(result.find((area) => area.area.externalId === "leaf-12")?.nestedPath).toEqual([
+      "Parent",
+      "Intermediate",
+    ]);
+  });
+});

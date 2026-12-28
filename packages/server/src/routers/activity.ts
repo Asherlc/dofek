@@ -214,7 +214,7 @@ export const activityRouter = router({
   list: selectedChartCustomRangeQuery(
     "activity.list",
     CacheTTL.MEDIUM,
-    z.object({
+    z.strictObject({
       days: selectedChartRangeSchema("activity.list"),
       endDate: endDateSchema,
       limit: z.number().min(1).max(100).default(20),
@@ -243,7 +243,7 @@ export const activityRouter = router({
       }
     },
     undefined,
-    { keyVersion: "activity-list-maplibre-v4" },
+    { keyVersion: "activity-list-maplibre-v5" },
   ),
 
   byId: cachedProtectedQuery({
