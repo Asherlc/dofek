@@ -45,6 +45,18 @@ const areaContext = {
 };
 
 describe("catalogue contracts", () => {
+  it("validates the resolved native ID and preserves additional observations", () => {
+    const result = {
+      candidates: [candidate],
+      complete: true,
+      resolvedSourceId: candidate.externalId,
+      evidence: [{ ...candidate, name: "Old name" }],
+    };
+    expect(contracts.catalogueSearchResultSchema.parse(result)).toEqual(result);
+    expect(
+      contracts.catalogueSearchResultSchema.safeParse({ ...result, resolvedSourceId: "" }).success,
+    ).toBe(false);
+  });
   it("validates public search results with valid direct child areas", () => {
     const childResult = {
       candidates: [candidate],
@@ -71,6 +83,18 @@ describe("catalogue contracts", () => {
           areas: [{ ...childResult.childAreas.areas[0], scope: "climb" }],
           complete: true,
         },
+      }).success,
+    ).toBe(false);
+    expect(
+      contracts.catalogueAreaResultSchema.parse({
+        areas: [{ ...childResult.childAreas.areas[0], childAreasCount: 0 }],
+        complete: true,
+      }).areas[0]?.childAreasCount,
+    ).toBe(0);
+    expect(
+      contracts.catalogueAreaResultSchema.safeParse({
+        areas: [{ ...childResult.childAreas.areas[0], childAreasCount: -1 }],
+        complete: true,
       }).success,
     ).toBe(false);
   });
@@ -284,6 +308,19 @@ describe("catalogue contracts", () => {
     expect(contracts.catalogueCandidateSchema.safeParse({ ...candidate, url }).success).toBe(false);
   });
 
+  it("accepts adapter IDs longer than one character and rejects empty adapter IDs", () => {
+    const result = {
+      providerId: "thecrag" as const,
+      adapterId: "thecrag-web",
+      searchComplete: true,
+      matches: [],
+    };
+    expect(contracts.catalogueSourceResultSchema.parse(result)).toEqual(result);
+    expect(
+      contracts.catalogueSourceResultSchema.safeParse({ ...result, adapterId: "" }).success,
+    ).toBe(false);
+  });
+
   it("preserves attributed evidence and incomplete local search coverage", () => {
     const result = {
       providerId: "openbeta",
@@ -316,7 +353,34 @@ describe("discovery contracts", () => {
         areas: [{ ...area, name: "  North Face  " }],
         complete: false,
       }),
-    ).toEqual({ areas: [area], complete: false });
+    ).toEqual({ areas: [area], complete: false, coverage: "unverified" });
+  });
+  it("derives coverage from legacy results and rejects contradictory coverage", () => {
+    expect(contracts.catalogueCoverage({ complete: true })).toBe("confirmed");
+    expect(contracts.catalogueCoverage({ complete: false })).toBe("unverified");
+    expect(contracts.coverageResult("confirmed").complete).toBe(true);
+    expect(contracts.coverageResult("truncated").complete).toBe(false);
+    for (const [complete, coverage] of [
+      [true, "truncated"],
+      [true, "unverified"],
+      [false, "confirmed"],
+    ] as const) {
+      const flags = { complete, coverage };
+      expect(contracts.catalogueAreaResultSchema.safeParse({ areas: [], ...flags }).success).toBe(
+        false,
+      );
+      expect(
+        contracts.catalogueSearchResultSchema.safeParse({ candidates: [], ...flags }).success,
+      ).toBe(false);
+      expect(
+        contracts.catalogueSourceResultSchema.safeParse({
+          providerId: "kaya",
+          matches: [],
+          searchComplete: complete,
+          searchCoverage: coverage,
+        }).success,
+      ).toBe(false);
+    }
   });
   it.each([
     "https://example.org/area/north-face",

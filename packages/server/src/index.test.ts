@@ -186,7 +186,7 @@ vi.mock("./lib/readiness.ts", () => ({ checkReadiness: mockCheckReadiness }));
 vi.mock("../routes/activity-export.ts", () => ({
   createActivityExportRouter: vi.fn(() => express.Router()),
 }));
-vi.mock("../routes/auth/index.ts", () => ({ createAuthRouter: vi.fn(() => express.Router()) }));
+vi.mock("./routes/auth/index.ts", () => ({ createAuthRouter: vi.fn(() => express.Router()) }));
 vi.mock("../routes/export.ts", () => ({ createExportRouter: vi.fn(() => express.Router()) }));
 vi.mock("./routes/external-write-api.ts", () => ({
   createExternalWriteApiRouter: mockCreateExternalWriteApiRouter,
@@ -321,7 +321,15 @@ describe("createApp", () => {
     mockSentryCaptureException.mockReset();
   });
 
-  it.each([100, 101, 149, 150])("logs queries above 100ms (%sms)", async (total) => {
+  it.each([
+    { total: 100, accessWindowDuration: 10 },
+    { total: 101, accessWindowDuration: 10 },
+    { total: 149, accessWindowDuration: 10 },
+    { total: 150, accessWindowDuration: 10 },
+    { total: 108, accessWindowDuration: 5 },
+    { total: 321, accessWindowDuration: 154 },
+    { total: 500, accessWindowDuration: 0 },
+  ])("logs queries above 100ms ($total ms)", async ({ total, accessWindowDuration }) => {
     const { createDatabaseFromEnv } = await import("dofek/db");
     const { router, publicProcedure, protectedProcedure } = await import("./trpc.ts");
     let elapsed = 0;
@@ -331,12 +339,12 @@ describe("createApp", () => {
     let finishSpy: MockInstance<TrpcTiming["finish"]> | undefined;
     const closed = Promise.withResolvers<void>();
     try {
-      vi.mocked(getSessionCredentialFromRequest).mockReturnValueOnce({
-        sessionId: "session-id",
-        source: "bearer",
+      vi.mocked(getSessionCredentialFromRequest).mockImplementationOnce(() => {
+        elapsed = 3;
+        return { sessionId: "session-id", source: "bearer" };
       });
       vi.mocked(lookupSession).mockImplementationOnce(async () => {
-        elapsed = 20;
+        elapsed += 20;
         return {
           kind: "valid",
           userId: "user-1",
@@ -344,16 +352,16 @@ describe("createApp", () => {
         };
       });
       vi.mocked(getAccessWindowForUser).mockImplementationOnce(async () => {
-        elapsed = 30;
+        elapsed += accessWindowDuration;
         return undefined;
       });
       const testRouter = router({
         ok: publicProcedure.query(() => {
-          elapsed = 60;
+          elapsed += 30;
           return "ok";
         }),
         fail: protectedProcedure.query(() => {
-          elapsed = 80;
+          elapsed += 20;
           throw new Error("private-sentinel");
         }),
       });
@@ -387,15 +395,26 @@ describe("createApp", () => {
             "trpc.slow_request",
             {
               totalMs: total,
-              contextMs: 30,
+              contextMs: 23 + accessWindowDuration,
               sessionMs: 20,
-              tailMs: total - 80,
-              beforeWriteHeadMs: total - 80,
+              accessWindowMs: accessWindowDuration,
+              tailMs: total - (73 + accessWindowDuration),
+              beforeWriteHeadMs: total - (73 + accessWindowDuration),
               writeHeadToFinishMs: 0,
               omittedCount: 0,
               procedures: JSON.stringify([
-                { procedure: "ok", offsetMs: 30, durationMs: 30, outcome: "ok" },
-                { procedure: "fail", offsetMs: 60, durationMs: 20, outcome: "error" },
+                {
+                  procedure: "ok",
+                  offsetMs: 23 + accessWindowDuration,
+                  durationMs: 30,
+                  outcome: "ok",
+                },
+                {
+                  procedure: "fail",
+                  offsetMs: 53 + accessWindowDuration,
+                  durationMs: 20,
+                  outcome: "error",
+                },
               ]),
             },
           ],
@@ -459,6 +478,7 @@ describe("createApp", () => {
           },
         ],
       ]);
+      expect(slowRequestLogs()[0]?.[1]).not.toHaveProperty("accessWindowMs");
 
       gate.resolve();
       await expect(result.promise).resolves.toBe("private-deferred-result");
@@ -554,6 +574,32 @@ describe("createApp", () => {
     const app = createApp(fakeDb, makeMockSensorStore());
     const res = await request(app, "GET", "/api/nonexistent");
     expect(res.status).toBe(404);
+  });
+
+  it("finishes successful password login timing from the response finish event", async () => {
+    const { createDatabaseFromEnv } = await import("dofek/db");
+    const { createAuthRouter } = await import("./routes/auth/index.ts");
+    const finishPasswordLogin = vi.fn();
+    let elapsed = 1_000;
+    vi.mocked(createAuthRouter).mockImplementationOnce(() => {
+      const router = express.Router();
+      router.get("/__test_password_login", (_req, res) => {
+        res.locals.finishPasswordLogin = finishPasswordLogin;
+        elapsed = 1_400;
+        res.sendStatus(204);
+      });
+      return router;
+    });
+    const performanceSpy = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+    const dateSpy = vi.spyOn(Date, "now").mockReturnValue(100);
+    try {
+      const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
+      await request(app, "GET", "/__test_password_login");
+      expect(finishPasswordLogin).toHaveBeenCalledExactlyOnceWith(1_000, 1_400);
+    } finally {
+      dateSpy.mockRestore();
+      performanceSpy.mockRestore();
+    }
   });
 
   it("passes the configured MCP auth rate limit to the resource router", async () => {
@@ -1631,7 +1677,10 @@ describe("main", () => {
         authenticatedAt: new Date("2026-07-28T00:00:00.000Z"),
       };
     });
-    vi.mocked(getAccessWindowForUser).mockRejectedValueOnce(accessError);
+    vi.mocked(getAccessWindowForUser).mockImplementationOnce(async () => {
+      now = 1280;
+      throw accessError;
+    });
     createApp(fakeDb, makeMockSensorStore());
     const middlewareOptions = mockCreateExpressMiddleware.mock.calls.at(-1)?.[0];
     const locals: Record<string, unknown> = {};
@@ -1650,7 +1699,8 @@ describe("main", () => {
     if (!(timing instanceof TrpcTiming)) {
       throw new Error("expected request timing collector");
     }
-    expect(timing.contextMs).toBeGreaterThan(0);
+    expect(timing.contextMs).toBe(280);
+    expect(timing.accessWindowMs).toBe(250);
   });
 
   it("rejects an invalid request timezone before access-window resolution", async () => {

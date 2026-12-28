@@ -30,6 +30,7 @@ enum AppHangTelemetryRuntime {
         qos: .utility
     )
     private static let receiptLock = NSLock()
+    private static var phaseGeneration = 0
     private static let launchMainQueueCallback: Void = {
         DispatchQueue.main.async {
             recordStartupMilestone(.firstMainQueueAfterLaunch)
@@ -99,9 +100,40 @@ enum AppHangTelemetryRuntime {
         }
     }
 
-    static func recordPhase(_ phase: AppHangJavaScriptPhase, started: Bool) {
+    static func recordPhase(_ phase: AppHangJavaScriptPhase, started: Bool) -> Int? {
+        receiptLock.lock()
+        phaseGeneration += 1
+        let generation = phaseGeneration
+        let receipt = clock.now
+        queue.async {
+            let update = timeline.recordPhase(
+                phase,
+                started: started,
+                generation: started ? nil : generation,
+                at: receipt
+            )
+            write(update)
+        }
+        receiptLock.unlock()
+
+        guard !started, phase.recordsPostEndReceipts else { return nil }
+        DispatchQueue.main.async {
+            recordPostPhaseReceipt(phase, source: .mainQueue, generation: generation)
+        }
+        return generation
+    }
+
+    static func recordPostPhaseAnimationFrame(_ phase: AppHangJavaScriptPhase, generation: Int) {
+        recordPostPhaseReceipt(phase, source: .animationFrame, generation: generation)
+    }
+
+    private static func recordPostPhaseReceipt(
+        _ phase: AppHangJavaScriptPhase,
+        source: AppHangPostPhaseReceipt,
+        generation: Int
+    ) {
         enqueue { receipt in
-            timeline.recordPhase(phase, started: started, at: receipt)
+            timeline.recordPostPhaseReceipt(phase, source: source, generation: generation, at: receipt)
         }
     }
 

@@ -307,7 +307,7 @@ describe("ActivityRepository climbing log unlinking", () => {
   });
 });
 
-describe("ActivityRepository exact-range search", () => {
+describe("ActivityRepository exact-range reads", () => {
   let testContext: TestContext;
   let sensorStore: ActivitySensorStore;
 
@@ -315,34 +315,22 @@ describe("ActivityRepository exact-range search", () => {
     testContext = await setupTestDatabase();
     await testContext.db.execute(
       sql`INSERT INTO fitness.provider (id, name, user_id)
-          VALUES ('mcp_search_test', 'MCP Search Test', ${TEST_USER_ID})`,
+          VALUES ('activity_range_test', 'Activity Range Test', ${TEST_USER_ID})`,
     );
     await testContext.db.execute(
       sql`INSERT INTO fitness.activity (
             provider_id, user_id, external_id, canonical_type, provider_type, started_at, ended_at, name
           ) VALUES
-          ('mcp_search_test', ${TEST_USER_ID}, 'before', 'cycling', 'cycling',
+          ('activity_range_test', ${TEST_USER_ID}, 'before', 'cycling', 'cycling',
             '2026-05-09T22:59:59Z', '2026-05-09T23:59:59Z', 'Boundary Ride Before'),
-          ('mcp_search_test', ${TEST_USER_ID}, 'first', 'cycling', 'cycling',
+          ('activity_range_test', ${TEST_USER_ID}, 'first', 'cycling', 'cycling',
             '2026-05-10T00:00:00Z', '2026-05-10T01:00:00Z', 'Boundary Ride First'),
-          ('mcp_search_test', ${TEST_USER_ID}, 'matching', 'cycling', 'cycling',
+          ('activity_range_test', ${TEST_USER_ID}, 'matching', 'cycling', 'cycling',
             '2026-05-18T23:00:00Z', '2026-05-18T23:30:00Z', 'Evening Ride'),
-          ('mcp_search_test', ${TEST_USER_ID}, 'other', 'walking', 'walking',
+          ('activity_range_test', ${TEST_USER_ID}, 'other', 'walking', 'walking',
             '2026-05-18T12:00:00Z', '2026-05-18T12:30:00Z', 'Lunch Walk'),
-          ('mcp_search_test', ${TEST_USER_ID}, 'after', 'cycling', 'cycling',
-            '2026-05-19T00:00:00Z', '2026-05-19T01:00:00Z', 'Boundary Ride After'),
-          ('mcp_search_test', ${TEST_USER_ID}, 'percent-literal', 'running', 'running',
-            '2026-06-01T08:00:00Z', '2026-06-01T09:00:00Z', '50% Effort'),
-          ('mcp_search_test', ${TEST_USER_ID}, 'percent-other', 'running', 'running',
-            '2026-06-01T10:00:00Z', '2026-06-01T11:00:00Z', '500 Effort'),
-          ('mcp_search_test', ${TEST_USER_ID}, 'underscore-literal', 'running', 'running',
-            '2026-06-01T12:00:00Z', '2026-06-01T13:00:00Z', 'Leg_day Run'),
-          ('mcp_search_test', ${TEST_USER_ID}, 'underscore-other', 'running', 'running',
-            '2026-06-01T14:00:00Z', '2026-06-01T15:00:00Z', 'Leg-day Run'),
-          ('mcp_search_test', ${TEST_USER_ID}, 'backslash-literal', 'running', 'running',
-            '2026-06-01T16:00:00Z', '2026-06-01T17:00:00Z', 'Trail\\Run'),
-          ('mcp_search_test', ${TEST_USER_ID}, 'backslash-other', 'running', 'running',
-            '2026-06-01T18:00:00Z', '2026-06-01T19:00:00Z', 'TrailRun')`,
+          ('activity_range_test', ${TEST_USER_ID}, 'after', 'cycling', 'cycling',
+            '2026-05-19T00:00:00Z', '2026-05-19T01:00:00Z', 'Boundary Ride After')`,
     );
     // Exact-range serving reads canonical display facts from the final analytics
     // projection. Seed those rows directly into the reader fixture so the suite
@@ -364,7 +352,7 @@ describe("ActivityRepository exact-range search", () => {
           FROM fitness.activity a
           JOIN fitness.v_activity_group g
             ON g.id = a.group_id AND g.user_id = a.user_id
-          WHERE a.provider_id = 'mcp_search_test'`,
+          WHERE a.provider_id = 'activity_range_test'`,
     );
     sensorStore = await createClickHouseTestActivitySensorReaderStore(testContext);
     await getClickHouseTestClient(testContext).insert({
@@ -376,13 +364,13 @@ describe("ActivityRepository exact-range search", () => {
         user_id: TEST_USER_ID,
         canonical_type: row.canonical_type,
         provider_type: row.canonical_type,
-        provider_id: "mcp_search_test",
+        provider_id: "activity_range_test",
         started_at: row.started_at,
         ended_at: row.ended_at,
         name: row.name,
         timezone: "UTC",
         local_time_source: "unknown",
-        source_providers: ["mcp_search_test"],
+        source_providers: ["activity_range_test"],
         member_activity_ids: row.member_activity_ids,
         active_member_activity_ids: row.member_activity_ids,
       })),
@@ -393,7 +381,7 @@ describe("ActivityRepository exact-range search", () => {
     await testContext?.cleanup();
   });
 
-  it("applies both inclusive date boundaries before filtering, counting, and limiting", async () => {
+  it("applies inclusive date boundaries and activity type filters", async () => {
     const repository = new ActivityRepository(
       testContext.db,
       TEST_USER_ID,
@@ -409,53 +397,11 @@ describe("ActivityRepository exact-range search", () => {
       "Boundary Ride First",
     ]);
 
-    const result = await repository.search({
-      startDate: "2026-05-10",
-      endDate: "2026-05-18",
-      query: "ride",
-      limit: 1,
-    });
-
-    expect(result.items).toHaveLength(1);
-    expect(result.items[0]?.name).toBe("Evening Ride");
-    expect(result.totalCount).toBe(2);
-
     const walkingItems = await repository.listRange("2026-05-10", "2026-05-18", ["walking"]);
     expect(walkingItems.map((item) => item.name)).toEqual(["Lunch Walk"]);
 
     const allItems = await repository.listRange("2026-05-10", "2026-05-18", []);
     expect(allItems).toHaveLength(3);
-
-    const emptyResult = await repository.search({
-      startDate: "2027-05-10",
-      endDate: "2027-05-18",
-      limit: 1,
-    });
-    expect(emptyResult).toEqual({ items: [], totalCount: 0, nextCursor: null });
-  });
-
-  it.each([
-    ["50%", "50% Effort"],
-    ["Leg_day", "Leg_day Run"],
-    ["Trail\\Run", "Trail\\Run"],
-  ])("matches ILIKE metacharacters literally in %s", async (query, expectedName) => {
-    const repository = new ActivityRepository(
-      testContext.db,
-      TEST_USER_ID,
-      "UTC",
-      undefined,
-      sensorStore,
-    );
-
-    const result = await repository.search({
-      startDate: "2026-06-01",
-      endDate: "2026-06-01",
-      query,
-      limit: 10,
-    });
-
-    expect(result.items.map((item) => item.name)).toEqual([expectedName]);
-    expect(result.totalCount).toBe(1);
   });
 });
 

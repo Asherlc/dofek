@@ -1,22 +1,33 @@
 import { z } from "zod";
-import { cataloguePlainText } from "./area-context.ts";
 import {
   areaNameSchema,
   type CatalogueAreaResult,
   type CatalogueCandidate,
+  type CatalogueCoverage,
+  type CatalogueDetails,
   type CatalogueLocation,
   type CatalogueSearchResult,
   type CatalogueSeed,
+  type CatalogueTarget,
   type ClimbingCatalogueAdapter,
   catalogueCandidateSchema,
+  coverageResult,
 } from "./contracts.ts";
-import { catalogueNameMatch, catalogueSearchNames } from "./matching.ts";
+import { catalogueNameMatch, catalogueSearchNames, referencedId } from "./matching.ts";
+import {
+  ancestry,
+  areaHit,
+  areaLocation,
+  areaSchema,
+  childAreasCoverage,
+  coordinates,
+  mountainProjectSections,
+  origin,
+  position,
+} from "./mountain-project-areas.ts";
+import { InterruptedSearch, interruptSearch } from "./search.ts";
+import { isUsStateName } from "./us-states.ts";
 
-const origin = "https://www.mountainproject.com";
-const coordinates = z.tuple([
-  z.number().finite().min(-180).max(180),
-  z.number().finite().min(-90).max(90),
-]);
 const routeUrl = z.url().refine((value) => {
   const url = new URL(value);
   return (
@@ -52,25 +63,6 @@ const detailSchema = z.object({
   difficulty: z.string().nullish(),
   types: z.array(z.string()),
 });
-const areaSchema = z.object({
-  id: z.number().int().positive(),
-  title: z.string().min(1),
-  breadcrumbs: z.string().optional(),
-  parent: z.object({ id: z.number().int().positive(), name: z.string() }).nullish(),
-  coordinates: coordinates.nullish(),
-  sections: z.array(z.object({ title: z.string().min(1), html: z.string() })),
-  access_notes: z.array(z.object({ title: z.string().min(1), html: z.string() })),
-  route_type_counts: z.record(z.string(), z.number().int().nonnegative()),
-  child_areas_count: z.number().int().nonnegative().optional(),
-});
-const areaHit = z.object({
-  id: z.string().regex(/^areas\.\d+$/),
-  title: z.string().trim().min(1),
-  type: z.literal("Area"),
-  location: coordinates.nullish(),
-  breadcrumbs: z.string().nullish(),
-  url: z.url(),
-});
 const routeChild = z.object({
   type: z.literal("Route"),
   id: z.number().int().positive(),
@@ -89,45 +81,11 @@ const routeList = areaSchema.extend({
         title: z.string().trim().min(1),
         coordinates: coordinates.nullish(),
         breadcrumbs: z.string().nullish(),
+        child_areas_count: z.number().int().nonnegative().optional(),
       }),
     ]),
   ),
 });
-function ancestry(breadcrumbs?: string | null) {
-  return breadcrumbs?.split(" > ").filter(Boolean) ?? [];
-}
-function areaLocation(area: z.infer<typeof areaSchema>): CatalogueLocation {
-  const sections: NonNullable<CatalogueLocation["context"]>["sections"] = [];
-  for (const key of ["sections", "access_notes"] as const) {
-    area[key].forEach((section, index) => {
-      const text = cataloguePlainText(section.html);
-      if (text)
-        sections.push({
-          sourceKey: `${key}.${index}`,
-          label: section.title,
-          text,
-          inheritedFrom: null,
-        });
-    });
-  }
-  return {
-    externalId: String(area.id),
-    name: area.title,
-    scope: "area",
-    coordinates: position(area.coordinates),
-    context: {
-      url: `${origin}/area/${area.id}`,
-      type: null,
-      sections,
-      tags: [],
-      statistics: Object.entries(area.route_type_counts).map(([key, value]) => ({
-        sourceKey: `route_type_counts.${key}`,
-        label: key === "total" ? "Total" : key,
-        value,
-      })),
-    },
-  };
-}
 function tags(types: string[]): CatalogueCandidate["tags"] {
   return types.map((label) => ({
     kind: "climb_type",
@@ -137,9 +95,6 @@ function tags(types: string[]): CatalogueCandidate["tags"] {
     scope: "direct",
     inheritedFrom: null,
   }));
-}
-function position(point: z.infer<typeof coordinates> | null | undefined) {
-  return point ? { longitude: point[0], latitude: point[1] } : null;
 }
 function hitCandidate(hit: z.infer<typeof hitSchema>): CatalogueCandidate {
   return catalogueCandidateSchema.parse({
@@ -153,14 +108,12 @@ function hitCandidate(hit: z.infer<typeof hitSchema>): CatalogueCandidate {
     angle: null,
     tags: tags(hit.tags),
     locations: hit.breadcrumbs
-      ? [
-          {
-            externalId: null,
-            name: hit.breadcrumbs.split(" > ").at(-1),
-            scope: "area",
-            coordinates: position(hit.location),
-          },
-        ]
+      ? ancestry(hit.breadcrumbs).map((name, index, all) => ({
+          externalId: null,
+          name,
+          scope: "area" as const,
+          coordinates: index === all.length - 1 ? position(hit.location) : null,
+        }))
       : [],
   });
 }
@@ -187,6 +140,29 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
     });
   }
 
+  async getDetails({ scope, id }: CatalogueTarget): Promise<CatalogueDetails> {
+    if (!/^[1-9]\d*$/.test(id)) throw new Error("Invalid Mountain Project ID.");
+    const resource = scope === "area" ? "areas" : "routes";
+    const record = areaSchema
+      .pick({ id: true, title: true, sections: true, access_notes: true })
+      .extend({
+        difficulty: z.string().nullish(),
+        thumbnail: z.httpUrl().nullish(),
+        first_ascent: z.string().nullish(),
+        rating: z.number().nullish(),
+      })
+      .parse(await this.#request(`${origin}/api/v2/${resource}/${id}`));
+    if (String(record.id) !== id) throw new Error("Unexpected Mountain Project detail identity.");
+    return {
+      name: record.title,
+      url: `${origin}/${scope === "area" ? "area" : "route"}/${id}`,
+      grade: record.difficulty,
+      sections: mountainProjectSections(record),
+      firstAscent: record.first_ascent,
+      rating: record.rating,
+      photos: record.thumbnail ? [{ url: record.thumbnail }] : [],
+    };
+  }
   async #area(id: string): Promise<z.infer<typeof areaSchema>> {
     const area = areaSchema.safeParse(await this.#request(`${origin}/api/v2/areas/${id}`));
     if (!area.success || String(area.data.id) !== id)
@@ -225,22 +201,34 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
         scope: "area" as const,
         coordinates: position(hit.location),
         ancestors: ancestry(hit.breadcrumbs),
+        ...(isUsStateName(hit.title) && hit.breadcrumbs === ""
+          ? { regionKind: "us-state" as const }
+          : {}),
       };
     });
     return {
       areas,
-      complete:
+      ...coverageResult(
         page.total.relation === "eq" &&
-        areas.length === page.total.value &&
-        new Set(areas.map((area) => area.externalId)).size === areas.length,
+          areas.length === page.total.value &&
+          new Set(areas.map((area) => area.externalId)).size === areas.length
+          ? "confirmed"
+          : "truncated",
+      ),
     };
   }
 
   async getAreaRoutes(
     areaId: string,
-    options?: { includeChildren?: boolean },
+    options?: { includeChildren?: boolean; expectedChildAreasCount?: number },
   ): Promise<CatalogueSearchResult> {
     if (!/^[1-9]\d*$/.test(areaId)) throw new Error("Mountain Project area ID must be numeric.");
+    const expectedChildAreasCount = options?.expectedChildAreasCount;
+    if (
+      expectedChildAreasCount !== undefined &&
+      (!Number.isInteger(expectedChildAreasCount) || expectedChildAreasCount < 0)
+    )
+      throw new Error("Mountain Project expected child area count must be a nonnegative integer.");
     const area = routeList.parse(await this.#request(`${origin}/api/v2/areas/${areaId}`));
     if (String(area.id) !== areaId) throw new Error("Unexpected Mountain Project area identity.");
     const searchArea = areaLocation(area);
@@ -257,68 +245,99 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
       }),
     );
     locations.push(searchArea);
-    const candidates = area.children
-      .filter((child) => child.type === "Route")
-      .slice(0, 200)
-      .map((route) =>
-        catalogueCandidateSchema.parse({
-          providerId: this.providerId,
-          externalId: String(route.id),
-          url: `${origin}/route/${route.id}`,
-          name: route.title,
-          kind: route.route_types.includes("Boulder") ? "boulder" : "route",
-          setting: "outdoor",
-          grade: route.difficulty ?? null,
-          angle: null,
-          tags: tags(route.route_types),
-          locations,
-        }),
-      );
-    const complete =
-      area.is_leaf &&
-      candidates.length === area.children.length &&
-      candidates.length === area.route_type_counts.total &&
-      new Set(candidates.map((route) => route.externalId)).size === candidates.length;
-    const childAreaRows = area.children.filter((child) => child.type === "Area");
-    const childAreaResults = new Map(
-      childAreaRows.map((child) => [
-        String(child.id),
-        {
-          externalId: String(child.id),
-          name: child.title,
-          scope: "area" as const,
-          coordinates: position(child.coordinates),
-          url: `${origin}/area/${child.id}`,
-          ancestors:
-            !parentIsBreadcrumb && names.at(-1) === area.title ? names : [...names, area.title],
-        },
-      ]),
+    const routeRows = area.children.filter((child) => child.type === "Route");
+    const candidates = routeRows.slice(0, 200).map((route) =>
+      catalogueCandidateSchema.parse({
+        providerId: this.providerId,
+        externalId: String(route.id),
+        url: `${origin}/route/${route.id}`,
+        name: route.title,
+        kind: route.route_types.includes("Boulder") ? "boulder" : "route",
+        setting: "outdoor",
+        grade: route.difficulty ?? null,
+        angle: null,
+        tags: tags(route.route_types),
+        locations,
+      }),
     );
+    const repeatedRoutes =
+      new Set(candidates.map((route) => route.externalId)).size !== candidates.length;
+    const countsAgree =
+      candidates.length === area.children.length &&
+      candidates.length === area.route_type_counts.total;
+    // A non-leaf total includes descendants, so it can only contradict the direct route list.
+    const countsConflict = area.is_leaf
+      ? !countsAgree
+      : (area.route_type_counts.total ?? Number.POSITIVE_INFINITY) < routeRows.length;
+    const coverage: CatalogueCoverage =
+      routeRows.length > 200 || repeatedRoutes || countsConflict
+        ? "truncated"
+        : area.is_leaf
+          ? "confirmed"
+          : "unverified";
+    const childAreaRows = area.children.filter((child) => child.type === "Area");
+    const childAreaResults = new Map<string, CatalogueAreaResult["areas"][number]>();
+    for (const child of childAreaRows) {
+      const externalId = String(child.id);
+      const childArea = {
+        externalId,
+        name: child.title,
+        scope: "area" as const,
+        coordinates: position(child.coordinates),
+        url: `${origin}/area/${child.id}`,
+        ancestors:
+          !parentIsBreadcrumb && names.at(-1) === area.title ? names : [...names, area.title],
+        ...(child.child_areas_count !== undefined
+          ? { childAreasCount: child.child_areas_count }
+          : {}),
+      };
+      const existing = childAreaResults.get(externalId);
+      if (!existing) {
+        childAreaResults.set(externalId, childArea);
+        continue;
+      }
+      if (existing.childAreasCount !== childArea.childAreasCount) {
+        const { childAreasCount: _disputedCount, ...withoutCount } = existing;
+        childAreaResults.set(externalId, withoutCount);
+      }
+    }
+    const listedChildAreasCount = area.child_areas_count;
+    const carriedChildAreasCount = options?.includeChildren ? expectedChildAreasCount : undefined;
     const childAreas = options?.includeChildren
       ? {
           areas: [...childAreaResults.values()].slice(0, 200),
-          complete:
-            childAreaRows.length <= 200 &&
-            childAreaResults.size === childAreaRows.length &&
-            (area.child_areas_count !== undefined
-              ? childAreaRows.length === area.child_areas_count
-              : area.is_leaf),
+          ...coverageResult(
+            childAreasCoverage(
+              listedChildAreasCount,
+              carriedChildAreasCount,
+              childAreaRows.length,
+              childAreaResults.size,
+              area.is_leaf,
+            ),
+          ),
         }
       : undefined;
-    return { searchArea, candidates, complete, ...(childAreas ? { childAreas } : {}) };
+    return {
+      searchArea,
+      candidates,
+      ...coverageResult(coverage),
+      ...(childAreas ? { childAreas } : {}),
+    };
   }
 
   async search(seed: CatalogueSeed): Promise<CatalogueSearchResult> {
-    const reference = seed.references?.find(
-      (reference) => reference.providerId === this.providerId,
-    );
-    const source =
-      seed.providerId === this.providerId
-        ? { ...seed, externalId: seed.externalId ?? reference?.externalId ?? null }
-        : reference
-          ? { ...seed, externalId: reference.externalId, sourceUrl: null }
-          : null;
-    if (source) {
+    const reference = referencedId(seed, this.providerId);
+    const own = seed.providerId === this.providerId;
+    const sourceUrl = own ? seed.sourceUrl : null;
+    if (own || reference) {
+      const source = {
+        sourceUrl,
+        externalId:
+          (own ? seed.externalId : null) ??
+          reference ??
+          (sourceUrl ? URL.parse(sourceUrl)?.pathname.split("/")[2] : null) ??
+          null,
+      };
       if (source.externalId !== null && !/^\d+$/.test(source.externalId))
         throw new Error("Mountain Project catalogue source ID must be numeric.");
       if (source.sourceUrl && !routeUrl.safeParse(source.sourceUrl).success)
@@ -360,69 +379,89 @@ export class MountainProjectCatalogueAdapter implements ClimbingCatalogueAdapter
             },
           ],
         });
-        const local = await this.#area(String(route.parent.id));
-        const locations = [areaLocation(local)];
-        if (local.parent && local.parent.id !== local.id)
-          locations.unshift(areaLocation(await this.#area(String(local.parent.id))));
-        const names = ancestry(local.breadcrumbs);
-        const prefix = local.parent ? names.slice(0, -1) : names;
-        candidate.locations = [
-          ...prefix.map(
-            (name): CatalogueLocation => ({
-              externalId: null,
-              name,
-              scope: "area",
-              coordinates: null,
-            }),
-          ),
-          ...locations,
-        ];
-        return { candidates: [candidate], complete: true };
+        const result = {
+          candidates: [candidate],
+          ...(sourceUrl && !seed.externalId ? { resolvedSourceId: candidate.externalId } : {}),
+        };
+        try {
+          const local = await this.#area(String(route.parent.id));
+          const names = ancestry(local.breadcrumbs);
+          candidate.locations = [
+            ...names.map(
+              (name): CatalogueLocation => ({
+                externalId: null,
+                name,
+                scope: "area",
+                coordinates: null,
+              }),
+            ),
+            areaLocation(local),
+          ];
+          if (local.parent && local.parent.id !== local.id) {
+            const parent = areaLocation(await this.#area(String(local.parent.id)));
+            candidate.locations.splice(Math.max(0, names.length - 1), names.length ? 1 : 0, parent);
+          }
+          return { ...result, ...coverageResult("confirmed") };
+        } catch (error) {
+          throw new InterruptedSearch(error, { ...result, ...coverageResult("truncated") });
+        }
       }
     }
     const candidates: CatalogueCandidate[] = [];
-    const seen = new Set<string>();
+    const evidence: CatalogueCandidate[] = [];
+    const seen = new Map<string, Set<string>>();
     const pending = catalogueSearchNames(seed).map((name) => ({
       name,
       from: 0,
       seen: new Set<string>(),
     }));
+    if (!pending.length) return { candidates: [], ...coverageResult("unverified") };
     let partial = false;
-    for (let page = 0; page < 3 && pending.length; page++) {
-      const current = pending.shift();
-      if (!current) break;
-      const parsed = searchSchema.safeParse(
-        await this.#searchPage(current.name, current.from, "Route"),
-      );
-      if (!parsed.success)
-        throw new Error(
-          "Mountain Project catalogue returned an invalid search response; retry later.",
+    try {
+      for (let page = 0; page < 3 && pending.length; page++) {
+        const current = pending.shift();
+        if (!current) break;
+        const parsed = searchSchema.safeParse(
+          await this.#searchPage(current.name, current.from, "Route"),
         );
-      const { hits, total } = parsed.data;
-      let repeated = false;
-      for (const { _source: hit } of hits) {
-        if (current.seen.has(hit.id)) {
-          repeated = true;
-          continue;
-        }
-        current.seen.add(hit.id);
-        if (new URL(hit.url).pathname.split("/")[2] !== hit.id.slice(7))
-          throw new Error("Mountain Project catalogue returned inconsistent route identity.");
-        if (seen.has(hit.id)) continue;
-        seen.add(hit.id);
-        if (
-          [seed.name, ...(seed.aliases ?? [])].some(
-            (name) => catalogueNameMatch(name, { name: hit.title }) !== null,
+        if (!parsed.success)
+          throw new Error(
+            "Mountain Project catalogue returned an invalid search response; retry later.",
+          );
+        const { hits, total } = parsed.data;
+        let repeated = false;
+        for (const { _source: hit } of hits) {
+          if (current.seen.has(hit.id)) repeated = true;
+          current.seen.add(hit.id);
+          if (new URL(hit.url).pathname.split("/")[2] !== hit.id.slice(7))
+            throw new Error("Mountain Project catalogue returned inconsistent route identity.");
+          const observations = seen.get(hit.id) ?? new Set<string>();
+          const key = JSON.stringify(hit);
+          if (observations.has(key)) continue;
+          if (observations.size) repeated = true;
+          observations.add(key);
+          seen.set(hit.id, observations);
+          if (
+            [seed.name, ...(seed.aliases ?? [])].some(
+              (name) => catalogueNameMatch(name, { name: hit.title }) !== null,
+            )
           )
-        )
-          candidates.push(hitCandidate(hit));
+            candidates.push(hitCandidate(hit));
+          else evidence.push(hitCandidate(hit));
+        }
+        current.from += hits.length;
+        if (repeated) partial = true;
+        else if (total.relation === "eq" && current.from >= total.value) continue;
+        else if (!hits.length) partial = true;
+        else pending.push(current);
       }
-      current.from += hits.length;
-      if (repeated) partial = true;
-      else if (total.relation === "eq" && current.from >= total.value) continue;
-      else if (!hits.length) partial = true;
-      else pending.push(current);
+    } catch (error) {
+      interruptSearch(error, candidates, evidence);
     }
-    return { candidates, complete: !partial && pending.length === 0 };
+    return {
+      candidates,
+      ...(evidence.length ? { evidence } : {}),
+      ...coverageResult(!partial && pending.length === 0 ? "confirmed" : "truncated"),
+    };
   }
 }

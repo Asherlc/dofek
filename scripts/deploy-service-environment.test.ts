@@ -590,7 +590,7 @@ describe("renderDeployServiceEnvironmentFiles", () => {
     );
   });
 
-  it("scopes each activity search credential to the service that uses it", () => {
+  it("does not pass retired activity search settings to any service", () => {
     const directory = makeTemporaryDirectory();
     const sourcePath = join(directory, "all.env");
     writeFileSync(
@@ -606,20 +606,19 @@ describe("renderDeployServiceEnvironmentFiles", () => {
     );
 
     const paths = renderDeployServiceEnvironmentFiles(sourcePath, join(directory, "services"));
-    const expected: Record<string, Record<string, string>> = {
-      web: { ACTIVITY_SEARCH_ENABLED: "true", ACTIVITY_SEARCH_READ_URL: "reader-uri" },
-      analyticsWorker: { ACTIVITY_SEARCH_ENABLED: "true", ACTIVITY_SEARCH_WRITE_URL: "writer-uri" },
-      worker: {
-        ACTIVITY_SEARCH_ERASE_URL: "erase-uri",
-        ACTIVITY_SEARCH_RETENTION_TOKEN: "retention-token",
-      },
-    };
     for (const [service, path] of Object.entries(paths)) {
       const environment = parseEnv(readFileSync(path, "utf8"));
       const searchKeys = Object.entries(environment).filter(([key]) =>
         key.startsWith("ACTIVITY_SEARCH_"),
       );
-      expect(Object.fromEntries(searchKeys), service).toEqual(expected[service] ?? {});
+      expect(Object.fromEntries(searchKeys), service).toEqual(
+        service === "worker"
+          ? {
+              ACTIVITY_SEARCH_ERASE_URL: "erase-uri",
+              ACTIVITY_SEARCH_RETENTION_TOKEN: "retention-token",
+            }
+          : {},
+      );
     }
   });
 
@@ -641,6 +640,62 @@ describe("renderDeployServiceEnvironmentFiles", () => {
     ).toThrow(
       "worker deploy environment is missing required keys: ACTIVITY_SEARCH_ERASE_URL, ACTIVITY_SEARCH_RETENTION_TOKEN",
     );
+  });
+
+  it.each(["ACTIVITY_SEARCH_ERASE_URL", "ACTIVITY_SEARCH_RETENTION_TOKEN"] as const)(
+    "requires both worker erasure credentials when %s is configured",
+    (key) => {
+      const directory = makeTemporaryDirectory();
+      const sourcePath = join(directory, "all.env");
+      writeFileSync(sourcePath, dotenv({ ...completeDeployEnvironment(), [key]: "configured" }));
+
+      const missingKey =
+        key === "ACTIVITY_SEARCH_ERASE_URL"
+          ? "ACTIVITY_SEARCH_RETENTION_TOKEN"
+          : "ACTIVITY_SEARCH_ERASE_URL";
+      expect(() =>
+        renderDeployServiceEnvironmentFiles(sourcePath, join(directory, "services")),
+      ).toThrow(`worker deploy environment is missing required keys: ${missingKey}`);
+    },
+  );
+
+  it("passes a complete worker erasure pair when the legacy flag is disabled", () => {
+    const directory = makeTemporaryDirectory();
+    const sourcePath = join(directory, "all.env");
+    writeFileSync(
+      sourcePath,
+      dotenv({
+        ...completeDeployEnvironment(),
+        ACTIVITY_SEARCH_ERASE_URL: "erase-uri",
+        ACTIVITY_SEARCH_RETENTION_TOKEN: "retention-token",
+      }),
+    );
+
+    const paths = renderDeployServiceEnvironmentFiles(sourcePath, join(directory, "services"));
+    const worker = parseEnv(readFileSync(paths.worker, "utf8"));
+    expect(worker).toMatchObject({
+      ACTIVITY_SEARCH_ERASE_URL: "erase-uri",
+      ACTIVITY_SEARCH_RETENTION_TOKEN: "retention-token",
+    });
+    expect(parseEnv(readFileSync(paths.web, "utf8"))).not.toHaveProperty(
+      "ACTIVITY_SEARCH_ERASE_URL",
+    );
+    expect(parseEnv(readFileSync(paths.analyticsWorker, "utf8"))).not.toHaveProperty(
+      "ACTIVITY_SEARCH_RETENTION_TOKEN",
+    );
+  });
+
+  it("rejects invalid legacy activity search flags", () => {
+    const directory = makeTemporaryDirectory();
+    const sourcePath = join(directory, "all.env");
+    writeFileSync(
+      sourcePath,
+      dotenv({ ...completeDeployEnvironment(), ACTIVITY_SEARCH_ENABLED: "enabled" }),
+    );
+
+    expect(() =>
+      renderDeployServiceEnvironmentFiles(sourcePath, join(directory, "services")),
+    ).toThrow("ACTIVITY_SEARCH_ENABLED must be true or false.");
   });
 
   it("passes the Geoapify key only to the Activities web API", () => {

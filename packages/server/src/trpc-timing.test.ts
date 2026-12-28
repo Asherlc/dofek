@@ -22,6 +22,42 @@ describe("TrpcTiming", () => {
     vi.clearAllMocks();
   });
 
+  it.each([
+    ["streamed", "application/jsonl", "first", true],
+    ["buffered", null, "last", false],
+  ] as const)("records mixed Overview %s results", (mode, accept, order, closes) => {
+    vi.spyOn(Date, "now").mockReturnValue(1030);
+    const timing = new TrpcTiming(undefined, { isBatchCall: true, accept });
+    const [providers, overview, sibling] = [
+      {
+        path: "sync.providers",
+        startedAt: 1010,
+        isQuery: true,
+        syncProvidersTiming: { readsMs: 4 },
+      },
+      { path: "dailyMetrics.trends", startedAt: 1015, isQuery: true },
+      { path: "sync.syncStatus", startedAt: 1018, isQuery: true },
+    ] as const;
+    for (const state of [providers, overview, sibling]) timing.procedureStarted(state);
+    const completionOrder =
+      order === "first" ? [providers, sibling] : [overview, sibling, providers];
+    for (const state of completionOrder) timing.recordProcedure(state, true);
+    timing.finish(1000, 130, closes);
+
+    const record = vi.mocked(logger.info).mock.calls[0]?.[1];
+    expect(record).toMatchObject({ transportMode: mode });
+    expect(JSON.parse(String(record?.procedures))).toContainEqual(
+      expect.objectContaining({
+        procedure: "sync.providers",
+        syncProvidersTiming: { readsMs: 4 },
+      }),
+    );
+    if (closes)
+      expect(JSON.parse(String(record?.pendingProcedures))).toEqual([
+        { procedure: "dailyMetrics.trends", offsetMs: 15 },
+      ]);
+  });
+
   it.each(["training", "activity-detail", "hidden", "other"] as const)(
     "serializes PMC chart timing with the accepted screen hint %s",
     async (trainingScreen) => {
@@ -123,6 +159,43 @@ describe("TrpcTiming", () => {
     expect(procedures[0].clickhouseReads).toEqual([{ offsetMs: 3, waitMs: 5, postAdmissionMs: 7 }]);
     expect(procedures[1]).not.toHaveProperty("activityMetricSources");
     expect(JSON.stringify(record)).not.toContain(privateSentinel);
+  });
+
+  it("serializes only numeric dashboardV2 read timing on its own procedure", () => {
+    const timing = new TrpcTiming();
+    const startedAt = Date.now();
+    const suppliedDashboardTiming = {
+      queryOffsetMs: 18,
+      queryMs: 40,
+      clickHouseElapsedMs: 35,
+      bodyAndJsonMs: 6,
+      mapRowsMs: 2,
+      privateInput: "synthetic-private-value",
+    };
+    const states = [
+      { path: "mobileDashboard.dashboardV2", dashboardV2Read: suppliedDashboardTiming },
+      { path: "mobileDashboard.dashboard", dashboardV2Read: { queryOffsetMs: 3 } },
+      { path: "mobileDashboard.dashboardV2", dashboardV2Read: {} },
+    ] satisfies Array<Pick<ProcedureTiming, "path" | "dashboardV2Read">>;
+    states.forEach(({ path, dashboardV2Read }) => {
+      const state: ProcedureTiming = { path, startedAt, isQuery: true, timing, dashboardV2Read };
+      timing.procedureStarted(state);
+      timing.recordProcedure(state, true);
+    });
+    timing.finish(startedAt, 1000);
+
+    const record = vi.mocked(logger.info).mock.calls[0]?.[1];
+    const procedures = JSON.parse(String(record?.procedures));
+    expect(procedures[0].dashboardV2Read).toEqual({
+      queryOffsetMs: 18,
+      queryMs: 40,
+      clickHouseElapsedMs: 35,
+      bodyAndJsonMs: 6,
+      mapRowsMs: 2,
+    });
+    expect(procedures[1]).not.toHaveProperty("dashboardV2Read");
+    expect(procedures[2]).not.toHaveProperty("dashboardV2Read");
+    expect(JSON.stringify(record)).not.toContain("synthetic-private-value");
   });
 
   it("serializes numeric weekListV2 timing for a slow real calendar page", async () => {
@@ -241,6 +314,47 @@ describe("TrpcTiming", () => {
         durationMs: 0,
         outcome: "ok",
         activityRoute: { identityResolutionMs: 23, sensorWindowMs: 41 },
+      },
+    ]);
+  });
+
+  it("serializes active sync queue and progress timings as numeric fields only", () => {
+    let now = 1000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timing = new TrpcTiming();
+    timing.finishContext();
+    const activeSyncs = { queueMs: 12, progressMs: 34, privateValue: "synthetic-secret" };
+    const state: ProcedureTiming = {
+      path: "sync.activeSyncs",
+      startedAt: 1000,
+      isQuery: true,
+      timing,
+      activeSyncs,
+    };
+    const siblingState: ProcedureTiming = {
+      path: "sync.syncStatus",
+      startedAt: 1000,
+      isQuery: true,
+      activeSyncs: { queueMs: 99, progressMs: 99 },
+    };
+    now = 1150;
+    timing.recordProcedure(state, true);
+    timing.recordProcedure(siblingState, true);
+    timing.finish(1000, 150);
+
+    expect(JSON.parse(String(vi.mocked(logger.info).mock.calls[0]?.[1].procedures))).toEqual([
+      {
+        procedure: "sync.activeSyncs",
+        offsetMs: 0,
+        durationMs: 150,
+        outcome: "ok",
+        activeSyncs: { queueMs: 12, progressMs: 34 },
+      },
+      {
+        procedure: "sync.syncStatus",
+        offsetMs: 0,
+        durationMs: 150,
+        outcome: "ok",
       },
     ]);
   });
@@ -638,6 +752,44 @@ describe("TrpcTiming", () => {
         ]),
       },
     ]);
+  });
+
+  it("serializes only climbing volume timing on its matching procedure", () => {
+    const timing = new TrpcTiming();
+    const stages = { repositorySetupMs: 12, weeklyReadMs: 34, extra: "private" };
+    const climbing: ProcedureTiming = {
+      path: "climbing.volumeOverTime",
+      startedAt: 1000,
+      isQuery: true,
+      climbingVolumeOverTime: stages,
+    };
+    const other: ProcedureTiming = {
+      path: "climbing.volumeByGrade",
+      startedAt: 1001,
+      isQuery: true,
+      climbingVolumeOverTime: { repositorySetupMs: 56 },
+    };
+    const noWork: ProcedureTiming = {
+      path: "climbing.volumeOverTime",
+      startedAt: 1002,
+      isQuery: true,
+    };
+    timing.recordProcedure(climbing, true);
+    timing.recordProcedure(other, true);
+    timing.recordProcedure(noWork, true);
+    timing.finish(1000, 200);
+    const record = vi.mocked(logger.info).mock.calls[0]?.[1];
+    const procedures = JSON.parse(String(record?.procedures));
+    expect(procedures[0]).toMatchObject({
+      procedure: "climbing.volumeOverTime",
+      outcome: "ok",
+    });
+    expect(procedures[0].climbingVolumeOverTime).toEqual({
+      repositorySetupMs: 12,
+      weeklyReadMs: 34,
+    });
+    expect(procedures[1]).not.toHaveProperty("climbingVolumeOverTime");
+    expect(procedures[2]).not.toHaveProperty("climbingVolumeOverTime");
   });
 
   it("omits unset syncStatus fields from the serialized summary", () => {

@@ -232,7 +232,11 @@ the first queued device and reserves whole chunks for that device within the
 request limits. A batch can have room left when the next chunk would exceed a
 limit. If the head chunk alone is too large, the store expands it to indexed
 rows so it can upload in parts. Capture order is preserved within each device
-and stream. Indexed rows and split chunks can change how devices interleave.
+and stream. The chunk queue keeps its `(stream, device, id)` index for ordered
+head and per-device erasure scans; a redundant `(stream, id)` index is removed
+because those scans use device-keyed seeks, following SQLite's
+[query planner guidance](https://www.sqlite.org/queryplanner.html). Indexed
+rows and split chunks can change how devices interleave.
 A new reservation tags its source rows and stores a zero-length BLOB in
 `batches.body` in the same transaction. It returns the generated JSON for the
 initial send. On retry, the store validates the references and rebuilds the body
@@ -402,8 +406,9 @@ file I/O: [file-system performance](https://developer.apple.com/documentation/fo
 connection events and a cumulative `overflowCount` for older events removed
 from that bounded history. The [native connection journal](ios/WhoopBleConnectionDiagnostics.swift)
 retains metadata in UserDefaults before JavaScript reporting: stable event IDs,
-native occurrence times, native session and process identity, connection and
-central-manager states, reconnect intent, and Bluetooth error domain/code/description.
+native occurrence times, native session and process identity, `receiver`
+(`iphone` or `apple_watch`), connection and central-manager states, reconnect
+intent, and Bluetooth error domain/code/description.
 It also records restoration and application handshake failures, distinguishing
 those failures from an upstream Bluetooth disconnect. A previously streaming
 reconnect adds one `history_reconnect_summary` event with an optional nested
@@ -419,8 +424,14 @@ samples. A `0x34` frame needs a full stream header to open a window. A
 reconnect window still produces a summary when it observes zero history. An
 unresolved replay leaves retained motion coverage inconclusive. See the
 [protocol runbook](https://github.com/Asherlc/dofek/blob/main/docs/whoop-ble-protocol.md#reconnect-history-telemetry)
-for the flattened Axiom fields and query. The history contains no sensor
-samples, reads do not consume events, and account erasure clears it.
+for the flattened Axiom fields and query. Disconnects also record one
+`capture_kind_summary` with live and historical IMU packet/sample counts plus
+source-time and receipt-time bounds from the verified packet types. Running
+totals and `receiver` appear on `getDataPathStats()` during ordinary streaming.
+Missing bounds are omitted. Account changes and erasure discard the running
+capture-kind totals so a later disconnect cannot restore the previous summary.
+The history contains no sensor samples, reads do not consume events, and
+account erasure clears it.
 The [app diagnostics reporter](../../lib/whoop-ble-diagnostics.ts) sends each
 unseen event through the existing logger when JavaScript takes a snapshot;
 replays after restart retain the same event IDs and mark account provenance
@@ -560,6 +571,15 @@ for that uploader lifetime and a restart resets it.
   includes transactions whose page measurement failed, so it is not a matched
   denominator. Compressed column payload bytes are not WAL bytes, checkpoint
   writes, database growth, or physical device writes.
+- The measured append shape counters separate committed transactions with one
+  inserted chunk of at most 512 compressed bytes, one chunk above 512 bytes,
+  or multiple inserted chunks. Each group reports transaction count, measured
+  WAL pages written, and compressed payload bytes. Transactions with no
+  inserted chunk (including fully erased input) are implicit in the existing
+  append totals and have no shape counter. Failed page measurements contribute
+  to none of these groups. The split describes correlation with SQLite cache
+  writes; it does not identify a device, establish physical writes, or explain
+  the storage warning.
 - `append`, `acknowledge` and `reservation` each carry
   `TransactionCount`, `WalPagesWritten`, `WalPagesSpilled`,
   `MeasurementFailureCount`, `CheckpointFullObservations`,

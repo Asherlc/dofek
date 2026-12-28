@@ -266,6 +266,7 @@ function setupRoutes(
   // ── Request logging + metrics ──
   app.use((req, res, next) => {
     const start = Date.now();
+    const requestStartedAt = performance.now();
     const oidcTimingPath = classifyOidcTimingPath(req.path)?.path;
     const oidcWebPath =
       oidcTimingPath ??
@@ -303,6 +304,7 @@ function setupRoutes(
     res.on("finish", () => {
       const finishedAt = Date.now();
       const durationMs = finishedAt - start;
+      res.locals.finishPasswordLogin?.(requestStartedAt, performance.now());
       const route = fixedPath ?? req.route?.path ?? req.originalUrl.split("?")[0];
       httpRequestDuration.observe(
         { method: req.method, route, status_code: res.statusCode },
@@ -472,8 +474,11 @@ function setupRoutes(
     app,
     createExpressMiddleware({
       router: appRouter,
-      createContext: async ({ req, res }): Promise<Context> => {
-        const trpcTiming = new TrpcTiming(getSingleHeaderValue(req.headers["x-training-screen"]));
+      createContext: async ({ req, res, info }): Promise<Context> => {
+        const trpcTiming = new TrpcTiming(
+          getSingleHeaderValue(req.headers["x-training-screen"]),
+          info,
+        );
         res.locals.trpcTiming = trpcTiming;
         trpcTiming.observeResponse(res);
         try {
@@ -504,16 +509,19 @@ function setupRoutes(
           const timezone = timezoneResult.data;
           const appVersion = getSingleHeaderValue(req.headers["x-app-version"]);
           const assetsVersion = getSingleHeaderValue(req.headers["x-assets-version"]);
-          let accessWindow: Context["accessWindow"];
-          try {
-            accessWindow = session
-              ? await getAccessWindowForUser(db, session.userId, timezone)
-              : undefined;
-          } catch (error) {
-            if (error instanceof BillingProfileNotFoundError) {
-              throw new TRPCError({ code: "NOT_FOUND", message: error.message });
+          let accessWindow: Context["accessWindow"] = undefined;
+          if (session) {
+            const accessWindowStartedAt = Date.now();
+            try {
+              accessWindow = await getAccessWindowForUser(db, session.userId, timezone);
+            } catch (error) {
+              if (error instanceof BillingProfileNotFoundError) {
+                throw new TRPCError({ code: "NOT_FOUND", message: error.message });
+              }
+              throw error;
+            } finally {
+              trpcTiming.accessWindowMs = Date.now() - accessWindowStartedAt;
             }
-            throw error;
           }
           return {
             accountErasureRestoreLedger,
