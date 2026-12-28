@@ -26,7 +26,9 @@ import { captureException } from "dofek/lib/error-reporting";
 import { sanitizeErrorMessage } from "dofek/lib/sanitize-error";
 import { ProviderModel, providerTokenAuthSchema } from "dofek/providers/provider-model";
 import { getAllProviders } from "dofek/providers/registry";
+import { median } from "simple-statistics";
 import { z } from "zod";
+import { startEventLoopTiming } from "../lib/event-loop-timing.ts";
 import { operationStatusOutputSchema, readOperationProgress } from "../lib/operation-progress.ts";
 import { hasCurrentProviderAuthFailure } from "../lib/provider-auth-state.ts";
 import { logger } from "../logger.ts";
@@ -607,17 +609,49 @@ const syncRouterProcedures = {
     // Collect jobs from all per-provider queues + legacy queue
     let jobs: Job<SyncJobData>[];
     const queueStartedAt = performance.now();
+    const stopEventLoopTiming =
+      timing?.path === "sync.activeSyncs" ? startEventLoopTiming() : undefined;
     try {
       const states: Array<"active" | "waiting" | "delayed"> = ["active", "waiting", "delayed"];
       const providerIds = new Set([
         ...getAllConfiguredProviderIds(),
         ...getAllProviders().map((p) => p.id),
       ]);
-      const jobArrays: Job<SyncJobData>[][] = await Promise.all([
-        ...[...providerIds].map((id) => getProviderSyncQueue(id).getJobs(states)),
-        sharedSyncQueue.getJobs(states),
-      ]);
-      jobs = jobArrays.flat();
+      const queues: Array<Queue<SyncJobData>> = [
+        ...[...providerIds].map((id) => getProviderSyncQueue(id)),
+        sharedSyncQueue,
+      ];
+      const pendingJobArrays = queues.map(async (queue) => {
+        const getJobsStartedAt = performance.now();
+        const queueJobs = await queue.getJobs(states);
+        return { jobs: queueJobs, durationMs: performance.now() - getJobsStartedAt };
+      });
+      const dispatchMs = performance.now() - queueStartedAt;
+      const jobArrays = await Promise.all(pendingJobArrays);
+      jobs = jobArrays.flatMap((result) => result.jobs);
+      if (timing?.path === "sync.activeSyncs") {
+        const queueDurations = jobArrays.map((result) => result.durationMs);
+        const medianGetJobsMs = median(queueDurations);
+        const emptyDurations = jobArrays
+          .filter((result) => result.jobs.length === 0)
+          .map((result) => result.durationMs);
+        const nonemptyDurations = jobArrays
+          .filter((result) => result.jobs.length > 0)
+          .map((result) => result.durationMs);
+        timing.activeSyncs = {
+          ...timing.activeSyncs,
+          dispatchMs: Math.round(dispatchMs),
+          queueCount: queues.length,
+          jobCount: jobs.length,
+          medianGetJobsMs: Math.round(medianGetJobsMs),
+          ...(emptyDurations.length > 0 && {
+            maxEmptyGetJobsMs: Math.round(Math.max(...emptyDurations)),
+          }),
+          ...(nonemptyDurations.length > 0 && {
+            maxNonemptyGetJobsMs: Math.round(Math.max(...nonemptyDurations)),
+          }),
+        };
+      }
     } catch (error: unknown) {
       captureException(error, {
         tags: { procedure: "sync.activeSyncs" },
@@ -631,6 +665,11 @@ const syncRouterProcedures = {
       if (timing?.path === "sync.activeSyncs") {
         timing.activeSyncs ??= {};
         timing.activeSyncs.queueMs = Math.round(performance.now() - queueStartedAt);
+        const eventLoopTiming = stopEventLoopTiming?.();
+        if (eventLoopTiming) {
+          timing.activeSyncs.eventLoopActiveMs = Math.round(eventLoopTiming.activeMs);
+          timing.activeSyncs.maxTickLatenessMs = Math.round(eventLoopTiming.maxTickLatenessMs);
+        }
       }
     }
 

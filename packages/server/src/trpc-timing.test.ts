@@ -323,7 +323,19 @@ describe("TrpcTiming", () => {
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const timing = new TrpcTiming();
     timing.finishContext();
-    const activeSyncs = { queueMs: 12, progressMs: 34, privateValue: "synthetic-secret" };
+    const activeSyncs = {
+      queueMs: 12,
+      progressMs: 34,
+      dispatchMs: 3,
+      queueCount: 4,
+      jobCount: 7,
+      medianGetJobsMs: 2,
+      maxEmptyGetJobsMs: 1,
+      maxNonemptyGetJobsMs: 5,
+      eventLoopActiveMs: 8,
+      maxTickLatenessMs: 0,
+      privateValue: "synthetic-secret",
+    };
     const state: ProcedureTiming = {
       path: "sync.activeSyncs",
       startedAt: 1000,
@@ -348,7 +360,18 @@ describe("TrpcTiming", () => {
         offsetMs: 0,
         durationMs: 150,
         outcome: "ok",
-        activeSyncs: { queueMs: 12, progressMs: 34 },
+        activeSyncs: {
+          queueMs: 12,
+          progressMs: 34,
+          dispatchMs: 3,
+          queueCount: 4,
+          jobCount: 7,
+          medianGetJobsMs: 2,
+          maxEmptyGetJobsMs: 1,
+          maxNonemptyGetJobsMs: 5,
+          eventLoopActiveMs: 8,
+          maxTickLatenessMs: 0,
+        },
       },
       {
         procedure: "sync.syncStatus",
