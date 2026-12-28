@@ -1,5 +1,40 @@
 # Production Incident Baseline
 
+## 2026-12-27 (UTC) — Connected provider and processing resolver waits unexplained
+
+**Symptoms and impact:** Sampled `dofek-web` `trpc.slow_request` records showed
+provider misses and overlapping reads. One buffered Overview request reported
+seven overlapping PostgreSQL reads; other samples showed slow provider and
+processing procedures. Adjacent anonymous display events cannot establish user
+impact. No sampled stage breakdown identified a cause.
+
+**Evidence and source:** Axiom samples on 2026-12-27 showed a provider cache
+miss at 18:08:43.413 UTC (146 ms). At 18:08:44.385 UTC, buffered Overview took
+254 ms; `sync.providers` took 239 ms with 6 ms cache lookup, and seven
+overlapping PostgreSQL reads each took 167–203 ms. At 18:09:16.107 UTC, Data
+Sources took 396 ms; `sync.logs` took 349 ms, `providerDetail.logs` took 334 ms,
+and `processing.status` took 349 ms. The deployed server source was verified as
+[`5e5873b58` (`trpc.ts`)](https://github.com/Asherlc/dofek/blob/5e5873b58/packages/server/src/trpc.ts)
+from release job evidence; relevant paths match the instrumentation source at
+`4085fcbfc`. The rollout workflow ran from `4500c907a`. No Sentry mapping was
+used.
+
+**Root cause:** Unresolved. The observed intervals overlap, and no sampled
+breakdown separates pool checkout, connection hold, event-loop activity, and
+other resolver work.
+
+**Change and validation:** Add capped numeric pool checkout and held intervals
+and one event-loop sample on cache misses for the five affected procedures.
+Retain no SQL, row data, identifiers, or errors. This instrumentation does not
+change database semantics or request behavior. Validate synthetic concurrency,
+redaction, failure snapshots, cache-hit skipping, and real PostgreSQL checkout
+and release behavior.
+
+**Limitations and follow-up:** A held interval is the driver connection-use
+round trip, not PostgreSQL execution time. Intervals may overlap; no speedup is
+proven. After rollout, compare pool checkout and held durations with resolver
+and event-loop timing. Do not infer user impact from adjacent anonymous events.
+
 ## 2026-12-27 (UTC) — Recovery body reads queued behind redundant percentage filters
 
 - **Evidence and impact.** The mobile Recovery overview's synthetic empty replay

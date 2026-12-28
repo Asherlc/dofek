@@ -1,13 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
+import type { PoolClient } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { createDatabase, createDatabaseFromEnv, getPostgresBackendPid } from "./index.ts";
+import { activePostgresReadTiming, type PostgresReadTiming } from "./pool-read-timing.ts";
 import { setupTestDatabase, type TestContext } from "./test-helpers.ts";
 import { executeWithSchema } from "./typed-sql.ts";
 
 let ctx: TestContext;
 const developerClientOwnerId = "00000000-0000-4000-8000-000000000096";
+const singleIntegerSchema = z.object({ one: z.number() });
 
 beforeAll(async () => {
   ctx = await setupTestDatabase();
@@ -31,6 +34,60 @@ describe("createDatabase", () => {
     } finally {
       await db.$client.end();
     }
+  });
+
+  it("records checkout and release timings for a real query", async () => {
+    const db = createDatabase(ctx.connectionString);
+    const timing: PostgresReadTiming = { startedAt: performance.now(), postgresReads: [] };
+    try {
+      const rows = await activePostgresReadTiming.run(timing, () =>
+        executeWithSchema(db, singleIntegerSchema, sql`SELECT 1 AS one`),
+      );
+      expect(rows[0]?.one).toBe(1);
+      expect(timing.postgresReads).toHaveLength(1);
+      expect(timing.postgresReads[0]).toMatchObject({
+        dispatchOffsetMs: expect.any(Number),
+        checkoutMs: expect.any(Number),
+        heldMs: expect.any(Number),
+        idleCount: expect.any(Number),
+        waitingCount: expect.any(Number),
+      });
+    } finally {
+      await db.$client.end();
+    }
+  });
+
+  it("measures a queued query after pool clients are held outside timing", async () => {
+    const db = createDatabase(ctx.connectionString);
+    const leases: PoolClient[] = [];
+    const timing: PostgresReadTiming = { startedAt: 0, postgresReads: [] };
+    let pendingQuery: Promise<Array<{ one: number }>> | undefined;
+    let rows: Array<{ one: number }> | undefined;
+    try {
+      for (let index = 0; index < db.$client.options.max; index += 1) {
+        leases.push(await db.$client.connect());
+      }
+      timing.startedAt = performance.now();
+      pendingQuery = activePostgresReadTiming.run(timing, () =>
+        executeWithSchema(db, singleIntegerSchema, sql`SELECT 1 AS one`),
+      );
+      await expect.poll(() => db.$client.waitingCount).toBe(1);
+    } finally {
+      for (const lease of leases) lease.release();
+      try {
+        if (pendingQuery) rows = await pendingQuery;
+      } finally {
+        await db.$client.end();
+      }
+    }
+    expect(rows?.[0]?.one).toBe(1);
+    expect(timing.postgresReads).toHaveLength(1);
+    expect(timing.postgresReads[0]).toMatchObject({
+      checkoutMs: expect.any(Number),
+      heldMs: expect.any(Number),
+      idleCount: 0,
+      waitingCount: 0,
+    });
   });
 
   it("associates a real PostgreSQL backend termination with its backend PID", async () => {

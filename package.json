@@ -35,6 +35,7 @@
     "./account-erasure/work-erasure": "./src/account-erasure/work-erasure.ts",
     "./billing/stripe-client": "./src/billing/stripe-client.ts",
     "./db": "./src/db/index.ts",
+    "./db/pool-read-timing": "./src/db/pool-read-timing.ts",
     "./db/account-erasure": "./src/db/account-erasure.ts",
     "./db/activity-ghost-scalar-sample": "./src/db/activity-ghost-scalar-sample.ts",
     "./db/activity-metric-query": "./src/db/activity-metric-query.ts",

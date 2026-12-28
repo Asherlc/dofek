@@ -7,6 +7,8 @@ import {
   mixedOverviewProviderTransportMode,
   type OverviewProviderRequestInfo,
   type OverviewProviderTransportMode,
+  type PostgresResolverTiming,
+  postgresResolverTimingFields,
   projectOverviewProviderTransportMode,
   providerTimingFields,
   type SyncProvidersCacheTiming,
@@ -134,7 +136,7 @@ export interface CorrelationTiming {
 
 type ActivityMetricSourcesStage = "hardwareMs" | "ancestryMs" | "logSessionsMs";
 
-export interface ProcedureTiming {
+export interface ProcedureTiming extends PostgresResolverTiming {
   path: string;
   startedAt: number;
   isQuery: boolean;
@@ -321,6 +323,7 @@ export class TrpcTiming {
             : undefined,
         syncStatus: state.syncStatus,
         ...(providerTimingFields(state) ?? {}),
+        ...(postgresResolverTimingFields(state) ?? {}),
         activeSyncs:
           state.path === "sync.activeSyncs" && state.activeSyncs
             ? {

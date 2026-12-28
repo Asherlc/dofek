@@ -1,24 +1,36 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { activePostgresReadTiming, type PostgresReadTiming } from "./pool-read-timing.ts";
 import { afterCommit } from "./transaction-effects.ts";
 
 const mockCaptureException = vi.fn();
 const mockLoggerError = vi.fn();
+class MockPool {
+  constructor() {
+    Object.assign(this, mockPoolInstance);
+  }
+
+  connect(...args: unknown[]) {
+    return mockPoolConnect(...args);
+  }
+}
+
 const mockDrizzleReturn = {
   query: {},
   execute: vi.fn(),
   transaction: vi.fn(),
   $client: { end: vi.fn() },
 };
-const mockDrizzle = vi.fn(() => mockDrizzleReturn);
+const mockDrizzle = vi.fn((pool: MockPool) => {
+  return Object.assign(mockDrizzleReturn, { $client: pool });
+});
 const mockPoolInstance = {
   on: vi.fn(),
   totalCount: 0,
   idleCount: 0,
   waitingCount: 0,
 };
-const mockPool = vi.fn(function vitestConstructor() {
-  return mockPoolInstance;
-});
+const mockPoolConnect = vi.fn();
+const mockPool = vi.fn(MockPool);
 const mockRegisterPostgresPoolMetrics = vi.fn();
 
 vi.mock("@sentry/node", () => ({
@@ -136,7 +148,7 @@ describe("db/index", () => {
       const { drizzleSchema } = await import("./drizzle-schema.ts");
       createDatabase("postgres://localhost:5432/test");
 
-      expect(mockDrizzle).toHaveBeenCalledWith(mockPoolInstance, { schema: drizzleSchema });
+      expect(mockDrizzle).toHaveBeenCalledWith(expect.any(MockPool), { schema: drizzleSchema });
     });
 
     it("registers observable pool state metrics", async () => {
@@ -208,6 +220,68 @@ describe("db/index", () => {
       const rows = await db.execute<{ id: number }>("SELECT 1 AS id");
 
       expect(rows).toEqual([{ id: 1 }]);
+    });
+
+    it("preserves promise and callbacks without timing and times callbacks through release", async () => {
+      const { createDatabase } = await import("./index.ts");
+      createDatabase("postgres://localhost:5432/test");
+      const pool = mockDrizzle.mock.calls.at(-1)?.[0];
+      if (!pool) throw new Error("Drizzle did not receive the PostgreSQL pool");
+      expect(pool).toBeInstanceOf(MockPool);
+
+      const promiseResult = Promise.resolve({});
+      mockPoolConnect.mockReturnValueOnce(promiseResult);
+      expect(pool.connect()).toBe(promiseResult);
+
+      const callbackWithoutTiming = vi.fn();
+      pool.connect(callbackWithoutTiming);
+      expect(mockPoolConnect).toHaveBeenLastCalledWith(callbackWithoutTiming);
+
+      const timing: PostgresReadTiming = { startedAt: 100, postgresReads: [] };
+      const error = new Error("synthetic checkout failure");
+      const client = { processID: 321, release: vi.fn() };
+      const release = vi.fn();
+      const timedCallback = vi.fn();
+      const clock = vi.spyOn(performance, "now");
+      clock
+        .mockReturnValueOnce(110)
+        .mockReturnValueOnce(114)
+        .mockReturnValueOnce(120)
+        .mockReturnValueOnce(127)
+        .mockReturnValueOnce(135)
+        .mockReturnValueOnce(150);
+      try {
+        activePostgresReadTiming.run(timing, () => {
+          pool.connect(timedCallback);
+          pool.connect(timedCallback);
+        });
+        const timedConnectCallbacks = mockPoolConnect.mock.calls
+          .slice(-2)
+          .map(([callback]) => callback);
+        const failedCheckout = timedConnectCallbacks[0];
+        const successfulCheckout = timedConnectCallbacks[1];
+        if (typeof failedCheckout !== "function" || typeof successfulCheckout !== "function") {
+          throw new Error("Timed pool connect callbacks were not registered");
+        }
+        failedCheckout(error, undefined, release);
+        successfulCheckout(undefined, client, release);
+
+        const releaseHandler = mockPoolInstance.on.mock.calls.find(
+          ([eventName]) => eventName === "release",
+        )?.[1];
+        expect(releaseHandler).toBeTypeOf("function");
+        releaseHandler?.(undefined, client);
+        expect(timing.postgresReads).toEqual([
+          { dispatchOffsetMs: 10, checkoutMs: 10, idleCount: 0, waitingCount: 0 },
+          { dispatchOffsetMs: 14, checkoutMs: 13, idleCount: 0, waitingCount: 0, heldMs: 8 },
+        ]);
+        releaseHandler?.(undefined, client);
+        expect(timing.postgresReads[1]?.heldMs).toBe(8);
+        expect(timedCallback).toHaveBeenNthCalledWith(1, error, undefined, release);
+        expect(timedCallback).toHaveBeenNthCalledWith(2, undefined, client, release);
+      } finally {
+        clock.mockRestore();
+      }
     });
   });
 
