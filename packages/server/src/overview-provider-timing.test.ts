@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   mixedOverviewProviderTransportMode,
+  postgresResolverTimingFields,
   projectOverviewProviderTransportMode,
   providerTimingFields,
   recordSyncProvidersTiming,
@@ -123,6 +124,50 @@ describe("Overview provider timing", () => {
     expect(
       providerTimingFields({ ...base, providerCache: cache, syncProvidersTiming: stages }),
     ).toEqual({ providerCache: { hit: true, lookupMs: 2 }, syncProvidersTiming: { readsMs: 4 } });
+  });
+
+  it("projects only numeric PostgreSQL and event-loop fields for allowlisted paths", () => {
+    const state = {
+      path: "processing.status",
+      postgresReads: [
+        {
+          dispatchOffsetMs: 3,
+          checkoutMs: 8,
+          heldMs: 21,
+          idleCount: 2,
+          waitingCount: 0,
+          sql: "synthetic-private-sql",
+        },
+      ],
+      eventLoop: {
+        durationMs: 40,
+        activeMs: 2,
+        maxTickLatenessMs: 1,
+        privateValue: "synthetic-private-value",
+      },
+    };
+    expect(postgresResolverTimingFields(state)).toEqual({
+      postgresReads: [
+        {
+          dispatchOffsetMs: 3,
+          checkoutMs: 8,
+          heldMs: 21,
+          idleCount: 2,
+          waitingCount: 0,
+        },
+      ],
+      eventLoop: { durationMs: 40, activeMs: 2, maxTickLatenessMs: 1 },
+    });
+    expect(postgresResolverTimingFields({ ...state, path: "sync.activeSyncs" })).toBeUndefined();
+    for (const path of [
+      "sync.providers",
+      "sync.logs",
+      "providerDetail.logs",
+      "processing.status",
+      "processing.alerts",
+    ]) {
+      expect(postgresResolverTimingFields({ ...state, path })).toBeDefined();
+    }
   });
 
   it("records provider registration timing through the nested sync router on failure", async () => {

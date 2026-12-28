@@ -774,10 +774,23 @@ describe("slow-request timing for overlapping siblings", () => {
     const record = vi
       .mocked(logger.info)
       .mock.calls.find(([event]) => event === "trpc.slow_request")?.[1];
-    expect(JSON.parse(String(record?.procedures))).toMatchObject([
+    const procedures = z
+      .array(z.record(z.string(), z.unknown()))
+      .parse(JSON.parse(String(record?.procedures)));
+    expect(procedures).toMatchObject([
       { providerCache: { hit: true, lookupMs: 7 } },
-      { providerCache: { hit: false, lookupMs: 5 } },
+      {
+        providerCache: { hit: false, lookupMs: 5 },
+        postgresReads: [],
+        eventLoop: {
+          durationMs: expect.any(Number),
+          activeMs: expect.any(Number),
+          maxTickLatenessMs: expect.any(Number),
+        },
+      },
     ]);
+    expect(procedures[0]).not.toHaveProperty("eventLoop");
+    expect(procedures[0]).not.toHaveProperty("postgresReads");
     expect(JSON.stringify(record)).not.toContain("synthetic-private-cache-input");
   });
 
