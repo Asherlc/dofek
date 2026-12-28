@@ -221,8 +221,8 @@ describe("Overview provider timing", () => {
     });
     await expect(timedCaller.sync.providers({ mode: "read" })).resolves.toBe("ok");
 
-    const untimedCaller = createCaller({ ...context, userId: "untimed-user" });
-    await expect(untimedCaller.sync.providers({ mode: "read" })).resolves.toBe("ok");
+    const callerWithoutTiming = createCaller({ ...context, userId: "without-timing-user" });
+    await expect(callerWithoutTiming.sync.providers({ mode: "read" })).resolves.toBe("ok");
 
     const unrelatedCaller = createCaller({
       ...context,

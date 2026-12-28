@@ -222,7 +222,7 @@ describe("db/index", () => {
       expect(rows).toEqual([{ id: 1 }]);
     });
 
-    it("preserves promise and untimed callbacks and times timed callbacks through release", async () => {
+    it("preserves promise and callbacks without timing and times callbacks through release", async () => {
       const { createDatabase } = await import("./index.ts");
       createDatabase("postgres://localhost:5432/test");
       const pool = mockDrizzle.mock.calls.at(-1)?.[0];
@@ -233,9 +233,9 @@ describe("db/index", () => {
       mockPoolConnect.mockReturnValueOnce(promiseResult);
       expect(pool.connect()).toBe(promiseResult);
 
-      const untimedCallback = vi.fn();
-      pool.connect(untimedCallback);
-      expect(mockPoolConnect).toHaveBeenLastCalledWith(untimedCallback);
+      const callbackWithoutTiming = vi.fn();
+      pool.connect(callbackWithoutTiming);
+      expect(mockPoolConnect).toHaveBeenLastCalledWith(callbackWithoutTiming);
 
       const timing: PostgresReadTiming = { startedAt: 100, postgresReads: [] };
       const error = new Error("synthetic checkout failure");
