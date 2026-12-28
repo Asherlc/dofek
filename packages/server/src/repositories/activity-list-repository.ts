@@ -35,24 +35,6 @@ export interface ListInput {
   activityTypes?: string[];
 }
 
-export interface SearchInput {
-  startDate: string;
-  endDate: string;
-  query?: string;
-  limit: number;
-  cursor?: string;
-  compact?: boolean;
-  provider?: string;
-  canonicalType?: string;
-}
-
-export interface ActivitySearchTiming {
-  repositoryAt?: number;
-  prepareAt?: number;
-  validationAt?: number;
-  validatedAt?: number;
-}
-
 export interface CountVisibleInWindowInput {
   days: RangeDays;
   activityTypes?: string[];
@@ -66,19 +48,9 @@ interface CanonicalRangeOptions {
   startDate: string;
   endDate: string;
   activityTypes?: string[];
-  queryPattern?: string | null;
-  limit?: number;
-  cursor?: string;
-  validateCursor?: string;
-  provider?: string;
-  canonicalType?: string;
 }
 
-const canonicalRowSchema = historyActivityListRowSchema.extend({
-  cursor_found: z.coerce.boolean().optional(),
-});
-
-/** One canonical projection supplies every display field for list, search, and range. */
+/** One canonical projection supplies every display field for list and range. */
 const canonicalActivityColumns = `
   toString(activity.activity_id) AS id,
   activity.canonical_type AS canonical_type,
@@ -153,13 +125,6 @@ function chunkedInFilter(
   };
 }
 
-const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** Canonical serving compares lowercase UUID text; accept uppercase input cursors. */
-function normalizeUuidCursor(cursor: string | undefined): string | undefined {
-  return cursor && uuidPattern.test(cursor) ? cursor.toLowerCase() : cursor;
-}
-
 /** Canonical display facts for activity history, bounded by PostgreSQL authorization IDs. */
 export class ActivityListRepository extends BaseRepository {
   readonly #sensorStore?: ActivitySensorReadStore;
@@ -226,55 +191,12 @@ export class ActivityListRepository extends BaseRepository {
     return { items: hydratedRows.map((row) => this.#toListItem(row)), totalCount };
   }
 
-  async search(input: SearchInput, timing?: ActivitySearchTiming) {
-    const escapedQuery = input.query?.replace(/[%_\\]/g, (character) => `\\${character}`);
-    const queryPattern = escapedQuery ? `%${escapedQuery}%` : null;
-    const normalizedCursor = normalizeUuidCursor(input.cursor);
-    const options = {
-      sensorStore: this.#requireSensorStore(),
-      authorized: await this.#authorizedRows(),
-      startDate: input.startDate,
-      endDate: input.endDate,
-      queryPattern,
-      limit: input.limit + 1,
-      cursor: normalizedCursor,
-      provider: input.provider,
-      canonicalType: input.canonicalType,
-    };
-    const rows = await this.#exactRangeRows(options);
-    if (timing) timing.prepareAt = performance.now();
-    const page = rows.slice(0, input.limit);
-    const hydratedRows = input.compact
-      ? page.map((row) => ({ ...row, location: null }))
-      : await this.#hydrateHistoryRows(page);
-    let totalCount = rows[0]?.total_count ?? 0;
-    if (rows.length === 0 && input.cursor) {
-      if (timing) timing.validationAt = performance.now();
-      const [first] = await this.#exactRangeRows({
-        ...options,
-        cursor: undefined,
-        validateCursor: normalizedCursor,
-        limit: 1,
-      });
-      if (timing) timing.validatedAt = performance.now();
-      if (!first?.cursor_found) {
-        throw new Error("The cursor does not match this activity search. Restart paging.");
-      }
-      totalCount = first.total_count;
-    }
-    return {
-      items: hydratedRows.map((row) => this.#toListItem(row)),
-      totalCount,
-      nextCursor: rows.length > input.limit ? (page.at(-1)?.id ?? null) : null,
-    };
-  }
-
   async listRange(
     startDate: string,
     endDate: string,
     activityTypes?: string[],
   ): Promise<ActivityListItem[]> {
-    const rows = await this.#exactRangeRows({
+    const rows = await this.#rangeRows({
       sensorStore: this.#requireSensorStore(),
       authorized: await this.#authorizedRows(),
       startDate,
@@ -340,21 +262,15 @@ export class ActivityListRepository extends BaseRepository {
     };
   }
 
-  async #exactRangeRows({
+  async #rangeRows({
     sensorStore,
     authorized,
     startDate,
     endDate,
     activityTypes,
-    queryPattern,
-    limit,
-    cursor,
-    validateCursor,
-    provider,
-    canonicalType,
   }: CanonicalRangeOptions) {
     const endDateExclusive = dateWindowEndExclusiveString(endDate);
-    if (authorized.ids.length === 0 && !validateCursor) return [];
+    if (authorized.ids.length === 0) return [];
 
     const idFilter = chunkedInFilter(authorized.ids, "activity.activity_id", "activityIds", "UUID");
     const membershipFilter = chunkedInFilter(
@@ -363,57 +279,27 @@ export class ActivityListRepository extends BaseRepository {
       "membershipKeys",
       "String",
     );
-    const normalizedCursor = normalizeUuidCursor(cursor);
-    const normalizedValidateCursor = normalizeUuidCursor(validateCursor);
     const typeFilter = activityTypes?.length
       ? "AND has({activityTypes:Array(String)}, activity.canonical_type)"
       : "";
-    const queryFilter = queryPattern
-      ? `AND (ilike(activity.name, {queryPattern:String})
-             OR ilike(activity.canonical_type, {queryPattern:String}))`
-      : "";
-    const providerFilter = provider ? "AND has(activity.source_providers, {provider:String})" : "";
-    const canonicalTypeFilter = canonicalType
-      ? "AND activity.canonical_type = {canonicalType:String}"
-      : "";
-    // ClickHouse expands CTEs inline, so the outer alias must differ from the inner table alias.
-    const cursorFilter = normalizedCursor
-      ? `WHERE (sort_started_at, id) < (
-           SELECT tuple(sort_started_at, id) FROM filtered_activities
-           WHERE id = {cursor:String} LIMIT 1
-         )`
-      : "";
-    const cursorEvidence = normalizedValidateCursor
-      ? `(SELECT count() > 0 FROM filtered_activities WHERE id = {validateCursor:String}) AS cursor_found,`
-      : "";
-    const limitClause = limit == null ? "" : "LIMIT {limit:UInt32}";
     const options: ActivitySensorQueryOptions | undefined =
       idFilter.useMultipart || membershipFilter.useMultipart
         ? { useMultipartParams: true }
         : undefined;
     return sensorStore.query(
-      canonicalRowSchema,
-      `WITH filtered_activities AS (
-         SELECT
-           ${canonicalActivityColumns}
-         FROM analytics.deduped_activities AS activity FINAL
-         WHERE activity.user_id = {userId:UUID}
-           ${idFilter.filter}
-           ${membershipFilter.filter}
-           AND activity.is_deleted = 0
-           AND activity.started_at >= parseDateTime64BestEffort({startDate:String}, 6, {timezone:String})
-           AND activity.started_at < parseDateTime64BestEffort({endDateExclusive:String}, 6, {timezone:String})
-           ${typeFilter}
-           ${queryFilter}
-           ${providerFilter}
-           ${canonicalTypeFilter}
-           ${clickHouseAccessPredicate(this.accessWindow, "activity.started_at")}
-       )
-       SELECT ${cursorEvidence} *
-       FROM filtered_activities
-       ${cursorFilter}
-       ORDER BY sort_started_at DESC, id DESC
-       ${limitClause}`,
+      historyActivityListRowSchema,
+      `SELECT
+         ${canonicalActivityColumns}
+       FROM analytics.deduped_activities AS activity FINAL
+       WHERE activity.user_id = {userId:UUID}
+         ${idFilter.filter}
+         ${membershipFilter.filter}
+         AND activity.is_deleted = 0
+         AND activity.started_at >= parseDateTime64BestEffort({startDate:String}, 6, {timezone:String})
+         AND activity.started_at < parseDateTime64BestEffort({endDateExclusive:String}, 6, {timezone:String})
+         ${typeFilter}
+         ${clickHouseAccessPredicate(this.accessWindow, "activity.started_at")}
+       ORDER BY sort_started_at DESC, id DESC`,
       {
         userId: this.userId,
         timezone: this.timezone,
@@ -422,12 +308,6 @@ export class ActivityListRepository extends BaseRepository {
         ...idFilter.params,
         ...membershipFilter.params,
         ...(activityTypes?.length ? { activityTypes } : {}),
-        ...(queryPattern ? { queryPattern } : {}),
-        ...(provider ? { provider } : {}),
-        ...(canonicalType ? { canonicalType } : {}),
-        ...(normalizedCursor ? { cursor: normalizedCursor } : {}),
-        ...(normalizedValidateCursor ? { validateCursor: normalizedValidateCursor } : {}),
-        ...(limit == null ? {} : { limit }),
         ...clickHouseAccessParams(this.accessWindow, this.timezone),
       },
       options,

@@ -435,10 +435,20 @@ function cached(policy: CachePolicy) {
         hit = undefined;
       }
     }
+    const cacheLookupMs = performance.now() - cacheLookupStart;
     trpcCacheLookupDuration.observe(
       { procedure: path, hit: hit !== undefined ? "true" : "false" },
-      (performance.now() - cacheLookupStart) / 1000,
+      cacheLookupMs / 1000,
     );
+    if (path === "sync.providers") {
+      const procedure = activeProcedure.getStore();
+      if (procedure?.path === path) {
+        procedure.providerCache = {
+          hit: hit !== undefined,
+          lookupMs: Math.round(cacheLookupMs),
+        };
+      }
+    }
 
     if (hit !== undefined) {
       cacheHitsTotal.inc({ procedure: path });
