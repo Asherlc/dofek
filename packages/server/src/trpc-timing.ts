@@ -12,6 +12,7 @@ import {
   type SyncProvidersCacheTiming,
   type SyncProvidersTiming,
 } from "./overview-provider-timing.ts";
+import type { PoolQueryTiming } from "./repositories/strength-progression-query-timing.ts";
 
 export interface SensorQueryTiming {
   queryOffsetMs?: number;
@@ -109,6 +110,7 @@ export interface ProcedureTiming {
   timing?: TrpcTiming;
   clickhouseReads?: ClickHouseReadTiming[];
   calendarReadMs?: number;
+  calendarRead?: PoolQueryTiming & { rowProcessingMs?: number };
   syncStatus?: SyncStatusTiming;
   providerCache?: SyncProvidersCacheTiming;
   syncProvidersTiming?: SyncProvidersTiming;
@@ -277,6 +279,14 @@ export class TrpcTiming {
         outcome,
         clickhouseReads: state.clickhouseReads,
         calendarReadMs: state.calendarReadMs,
+        calendarRead:
+          state.path === "calendar.calendarData" && state.calendarRead
+            ? {
+                checkoutMs: state.calendarRead.checkoutMs,
+                queryDriverMs: state.calendarRead.queryDriverMs,
+                rowProcessingMs: state.calendarRead.rowProcessingMs,
+              }
+            : undefined,
         syncStatus: state.syncStatus,
         ...(providerTimingFields(state) ?? {}),
         activeSyncs:
