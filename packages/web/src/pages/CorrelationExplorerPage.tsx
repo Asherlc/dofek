@@ -354,15 +354,18 @@ export function CorrelationExplorerPage() {
 
   const grouped = metricsQuery.data ? groupByDomain(metricsQuery.data) : {};
   const data = correlationQuery.data;
+  const comparisonMode = JSON.stringify([metricX, metricY, days, lag]);
   useDisplayWait(
     "correlation-result",
     comparisonEnabled ? correlationQuery : undefined,
     Boolean(data),
+    comparisonMode,
   );
   useDisplayWait(
     "correlation-observations",
     comparisonEnabled && data ? observationsQuery : undefined,
     Boolean(observationsQuery.data),
+    `${comparisonMode}:${observationCursors.length}`,
   );
   const dataPoints = Array.isArray(data?.dataPoints) ? data.dataPoints : [];
 

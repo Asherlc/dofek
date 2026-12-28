@@ -298,6 +298,39 @@ describe("CorrelationScreen", () => {
     });
   });
 
+  it("interrupts cached refresh waits when the selected lag changes", async () => {
+    clockNow = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => clockNow);
+    const { default: CorrelationScreen } = await import("../app/correlation");
+    state.correlationFetching = true;
+    state.observationsFetching = true;
+    render(<CorrelationScreen />);
+
+    clockNow = 150;
+    state.correlationFetching = false;
+    state.observationsFetching = false;
+    fireEvent.click(screen.getByText("+1 calendar day"));
+
+    expect(telemetry.captureDisplayWait.mock.calls).toEqual([
+      [
+        {
+          surface: "correlation-result",
+          state: "refresh",
+          outcome: "interrupted",
+          duration: "0.1-1s",
+        },
+      ],
+      [
+        {
+          surface: "correlation-observations",
+          state: "refresh",
+          outcome: "interrupted",
+          duration: "0.1-1s",
+        },
+      ],
+    ]);
+  });
+
   it("prevents selecting the metric already used on the opposite axis", async () => {
     const { default: CorrelationScreen } = await import("../app/correlation");
     render(<CorrelationScreen />);

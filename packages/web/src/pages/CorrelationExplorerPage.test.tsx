@@ -309,6 +309,39 @@ describe("CorrelationExplorerPage", () => {
     });
   });
 
+  it("interrupts cached refresh waits when the selected lag changes", async () => {
+    clockNow = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => clockNow);
+    const { CorrelationExplorerPage } = await import("./CorrelationExplorerPage.tsx");
+    state.correlationFetching = true;
+    state.observationsFetching = true;
+    render(<CorrelationExplorerPage />);
+
+    clockNow = 150;
+    state.correlationFetching = false;
+    state.observationsFetching = false;
+    fireEvent.click(screen.getByRole("button", { name: "+1 calendar day" }));
+
+    expect(telemetry.captureDisplayWait.mock.calls).toEqual([
+      [
+        {
+          surface: "correlation-result",
+          state: "refresh",
+          outcome: "interrupted",
+          duration: "0.1-1s",
+        },
+      ],
+      [
+        {
+          surface: "correlation-observations",
+          state: "refresh",
+          outcome: "interrupted",
+          duration: "0.1-1s",
+        },
+      ],
+    ]);
+  });
+
   it("prevents selecting the metric already used on the opposite axis", async () => {
     const { CorrelationExplorerPage } = await import("./CorrelationExplorerPage.tsx");
     render(<CorrelationExplorerPage />);

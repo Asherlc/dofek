@@ -532,15 +532,18 @@ export default function CorrelationScreen() {
   );
 
   const data = correlationQuery.data;
+  const comparisonMode = JSON.stringify([metricX, metricY, days, lag]);
   useDisplayWait(
     "correlation-result",
     comparisonEnabled ? correlationQuery : undefined,
     Boolean(data),
+    comparisonMode,
   );
   useDisplayWait(
     "correlation-observations",
     comparisonEnabled && data ? observationsQuery : undefined,
     Boolean(observationsQuery.data),
+    `${comparisonMode}:${observationCursors.length}`,
   );
   const metrics = metricsQuery.data ?? [];
   const xMetric = metrics.find((m) => m.id === metricX);
