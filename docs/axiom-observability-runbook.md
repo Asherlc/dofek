@@ -621,11 +621,18 @@ and exclude `refreshSchedulingMs`, so their sum may differ from `transactionMs`.
 
 ### Correlating timed Sleep and Overview reads
 
-Timed `recovery.sleepAnalytics`, `recovery.sleepConsistency`, and
-`sleep.stagesByDate` entries, and `mobileDashboard.dashboardV2` reads, can
-include `clickhouseReads[].queryId`. It matches ClickHouse's `query_id` for the
-owning read. Coalesced callers share that read and do not create another
-interval. The request-wide timing record retains at most 32 read intervals.
+Timed `sleep.lateWorkouts`, `recovery.sleepAnalytics`,
+`recovery.sleepConsistency`, and `sleep.stagesByDate` entries, and
+`mobileDashboard.dashboardV2` reads, can include `clickhouseReads[].queryId`.
+It matches ClickHouse's `query_id` for the owning read. Coalesced callers
+share that read and do not create another interval. The request-wide timing
+record retains at most 32 read intervals.
+
+For `sleep.lateWorkouts`, timing attribution remains provisional until the
+matched database `query_duration_ms` is compared with the read's
+`postAdmissionMs`. A large gap can be time outside the database, including
+transport or client decoding. Do not infer a speed change from this
+correlation.
 
 Use exact ID equality and the event day of completion in the ClickHouse server
 timezone. Keep the lookup diagnostic only and do not inspect or export raw SQL,

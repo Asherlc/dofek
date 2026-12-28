@@ -81,6 +81,7 @@ describe("LimitedActivitySensorStore", () => {
     "recovery.sleepConsistency",
     "sleep.stagesByDate",
     "mobileDashboard.dashboardV2",
+    "sleep.lateWorkouts",
   ])(
     "correlates coalesced and subsequent reads for %s without exposing inputs or results",
     async (path) => {
