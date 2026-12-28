@@ -6,7 +6,7 @@ import { shouldShowBlockingLoading } from "@dofek/scoring/loading-policy";
 import { useQueryClient } from "@tanstack/react-query";
 import { getQueryKey } from "@trpc/react-query";
 import { useFocusEffect, useIsFocused, useRouter } from "expo-router";
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import {
   AppState,
   RefreshControl,
@@ -23,7 +23,9 @@ import { OverviewEvidence, overviewDays } from "../../components/OverviewEvidenc
 import { ProcessingStatusWidget } from "../../components/ProcessingStatusWidget";
 import { ProviderGuide } from "../../components/ProviderGuide";
 import { getQueryErrorMessage, QueryStatePanel } from "../../components/QueryStatePanel";
+import { OverviewDisplayTiming } from "../../lib/overview-display-timing";
 import { refetchStaleDashboardV2 } from "../../lib/sleep-widget";
+import { captureDisplayWait } from "../../lib/telemetry";
 import { trpc } from "../../lib/trpc";
 import { useUnitConverter } from "../../lib/units";
 import { useDisplayWait } from "../../lib/useDisplayWait";
@@ -40,6 +42,8 @@ export default function OverviewScreen() {
   const providerGuide = useProviderGuide();
   const endDate = useTodayQueryDate();
   const overviewInput = { days: overviewDays, endDate };
+  const dashboardTiming = useMemo(() => new OverviewDisplayTiming(captureDisplayWait), []);
+  const findingsTiming = useMemo(() => new OverviewDisplayTiming(captureDisplayWait), []);
   const overviewOptions = { placeholderData: <Data,>(previous: Data | undefined) => previous };
   const insightsQuery = trpc.insights.compute.useQuery(overviewInput, {
     ...overviewOptions,
@@ -102,7 +106,10 @@ export default function OverviewScreen() {
   // Consolidated dashboard data fetch
   const dashboardQuery = trpc.mobileDashboard.dashboardV2.useQuery(
     { endDate },
-    { placeholderData: (previousData) => previousData },
+    {
+      placeholderData: (previousData) => previousData,
+      trpc: { context: { overviewDisplayWait: dashboardTiming } },
+    },
   );
   const processingStatusQuery = useProcessingStatus({
     datasets: ["activity", "sleep", "recovery", "training", "body"],
@@ -116,14 +123,21 @@ export default function OverviewScreen() {
       refetchOnMount: "always",
       refetchOnWindowFocus: "always",
       enabled: isFocused,
+      trpc: { context: { overviewDisplayWait: findingsTiming } },
       refetchInterval: (query) => nextFindingsRefreshMs(query.state.data?.timezone),
     },
   );
-  useDisplayWait("overview", dashboardQuery, dashboardData != null);
+  useDisplayWait("overview", dashboardQuery, dashboardData != null, undefined, dashboardTiming);
   useDisplayWait("overview-trends", trends, trends.data != null || !trends.isLoading);
   useDisplayWait("overview-insights", insightsQuery, insightsQuery.data != null);
   useDisplayWait("overview-baseline", heartRateQuery, heartRateQuery.data != null);
-  useDisplayWait("overview-findings", findingsQuery, findingsQuery.data != null);
+  useDisplayWait(
+    "overview-findings",
+    findingsQuery,
+    findingsQuery.data != null,
+    undefined,
+    findingsTiming,
+  );
 
   const queryClient = useQueryClient();
   useFocusEffect(

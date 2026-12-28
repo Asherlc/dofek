@@ -14,6 +14,7 @@ import * as Updates from "expo-updates";
 import PostHog from "posthog-react-native";
 import { Platform } from "react-native";
 import { shouldSuppressBackgroundTransientNetworkError } from "./health-kit-errors";
+import type { OverviewDisplayTimingFields } from "./overview-display-timing";
 import { syncLogDiagnostics } from "./sync-log-diagnostics";
 import { getVersionHeaders } from "./version-headers";
 
@@ -407,7 +408,10 @@ function emitLog(
  * are also exported to PostHog. Always also writes to console for local
  * development visibility.
  */
-export function captureDisplayWait(event: DisplayWaitEvent): void {
+export function captureDisplayWait(
+  event: DisplayWaitEvent,
+  timing?: OverviewDisplayTimingFields,
+): void {
   if (!loggerProvider) {
     return;
   }
@@ -420,6 +424,9 @@ export function captureDisplayWait(event: DisplayWaitEvent): void {
       state: event.state,
       outcome: event.outcome,
       duration: event.duration,
+      ...(timing
+        ? { fetch_duration: timing.fetchDuration, post_fetch_duration: timing.postFetchDuration }
+        : {}),
     },
   });
 }
