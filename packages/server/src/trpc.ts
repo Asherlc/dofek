@@ -26,6 +26,7 @@ import type {
   ActivitySensorStore,
   ActivitySensorWindowRequests,
 } from "./repositories/activity-repository.ts";
+import type { CorrelationLoadRequests } from "./repositories/correlation-repository.ts";
 import {
   activeProcedure,
   type ProcedureTiming,
@@ -63,6 +64,8 @@ export interface Context {
   syncStatusTiming?: SyncStatusTiming;
   /** In-flight sensor-window lookups shared by identical reads in this request. */
   sensorWindowRequests?: ActivitySensorWindowRequests;
+  /** In-flight correlation source loads shared only within this authenticated request. */
+  correlationLoads?: CorrelationLoadRequests;
 }
 
 /** Context after auth middleware — userId is guaranteed non-null. */

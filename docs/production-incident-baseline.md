@@ -45823,6 +45823,28 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
 - **Instrumentation.** The existing scoped event now separates pool checkout (`checkoutMs`) from post-checkout Drizzle/driver execution (`queryDriverMs`), both inside `dbMs`. No query, selection, or response behavior changes. See the [Axiom observability runbook](axiom-observability-runbook.md).
 - **Remaining risk and follow-up.** Overlapping requests and trends remain possible contributors; these intervals do not establish a cause. Compare later events with the same event keys and review request traces where retained. Do not infer a speedup from instrumentation.
 
+## 2026-12-27 (UTC) — Correlation comparison source reads duplicated
+
+- **Historical evidence and impact.** A sanitized `trpc.slow_request` sample
+  recorded a 360 ms batch with `correlation.computeV2` at 305 ms and
+  `correlation.observations` at 349 ms. It had no sampled spans, PostgreSQL
+  execution counts, response-cache evidence, or client wait details. The
+  visible wait and its complete breakdown are unknown.
+- **Synthetic reproduction and change.** A paired synthetic cache-miss test
+  reproduced sequential independent preparation and four PostgreSQL
+  executions, then verified concurrent preparation and two executions with
+  request-local source sharing. This does not establish that the historical
+  sample had a cache miss. Each caller retains its own metrics, lag,
+  pagination, and result assembly.
+- **Timing and follow-up.** In later `trpc.slow_request` records,
+  `sharedLoad` marks a caller that joined an in-flight source read. `loadMs` is
+  that caller's elapsed source-load wait. The owner-only `readMs` covers
+  awaited preparation and fanout reads, and `joinMs` covers synchronous join
+  and evidence assembly. `computeMs` is each caller's synchronous comparison
+  calculation or page assembly. These fields have no source values or IDs.
+  Compare them after release. No production speedup is established, and
+  event-loop work or other residual time may remain unmeasured.
+
 ## 2026-12-27 (UTC) — Mobile Overview baseline waited for trends
 
 - **Evidence and impact.** Sanitized Dec 26 Overview timings recorded daily
