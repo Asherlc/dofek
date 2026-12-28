@@ -21,6 +21,20 @@ export interface SensorQueryTiming {
   mapRowsMs?: number;
 }
 
+function projectSensorQueryTiming(
+  timing: SensorQueryTiming | undefined,
+): SensorQueryTiming | undefined {
+  return timing?.queryOffsetMs !== undefined
+    ? {
+        queryOffsetMs: timing.queryOffsetMs,
+        queryMs: timing.queryMs,
+        clickHouseElapsedMs: timing.clickHouseElapsedMs,
+        bodyAndJsonMs: timing.bodyAndJsonMs,
+        mapRowsMs: timing.mapRowsMs,
+      }
+    : undefined;
+}
+
 interface ClickHouseReadTiming {
   offsetMs: number;
   waitMs: number;
@@ -98,6 +112,7 @@ interface DailyMetricsTrendsTiming {
   processingStatusMs?: number;
   sleepDurationMs?: number;
   trendsMs?: number;
+  sleepDurationRead?: SensorQueryTiming;
 }
 
 type ActivityMetricSourcesStage = "hardwareMs" | "ancestryMs" | "logSessionsMs";
@@ -309,15 +324,8 @@ export class TrpcTiming {
               }
             : undefined,
         dashboardV2Read:
-          state.path === "mobileDashboard.dashboardV2" &&
-          state.dashboardV2Read?.queryOffsetMs !== undefined
-            ? {
-                queryOffsetMs: state.dashboardV2Read.queryOffsetMs,
-                queryMs: state.dashboardV2Read.queryMs,
-                clickHouseElapsedMs: state.dashboardV2Read.clickHouseElapsedMs,
-                bodyAndJsonMs: state.dashboardV2Read.bodyAndJsonMs,
-                mapRowsMs: state.dashboardV2Read.mapRowsMs,
-              }
+          state.path === "mobileDashboard.dashboardV2" && state.dashboardV2Read
+            ? projectSensorQueryTiming(state.dashboardV2Read)
             : undefined,
         dailyMetricsTrends:
           state.path === "dailyMetrics.trends" && state.dailyMetricsTrends
@@ -328,6 +336,9 @@ export class TrpcTiming {
                 processingStatusMs: state.dailyMetricsTrends.processingStatusMs,
                 sleepDurationMs: state.dailyMetricsTrends.sleepDurationMs,
                 trendsMs: state.dailyMetricsTrends.trendsMs,
+                sleepDurationRead: projectSensorQueryTiming(
+                  state.dailyMetricsTrends.sleepDurationRead,
+                ),
               }
             : undefined,
       })),

@@ -7,6 +7,7 @@ import { ConcurrencyLimiter, type LimitedOperation } from "../lib/concurrency-li
 import type { RangeDays } from "../lib/date-window.ts";
 import { logger } from "../logger.ts";
 import { activeProcedure } from "../trpc-timing.ts";
+import { activityChartReadTiming } from "./activity-chart-read-timing.ts";
 import type {
   ActivitySensorQueryOptions,
   ActivitySensorStore,
@@ -117,9 +118,13 @@ export class LimitedActivitySensorStore implements ActivitySensorStore {
 
     const { queryId: _callerQueryId, ...delegateOptions } = options;
     const state = activeProcedure.getStore();
+    const durationQueryTiming = state?.dailyMetricsTrends?.sleepDurationRead;
     const queryId =
       state?.timing &&
-      (state.path === "recovery.sleepAnalytics" ||
+      ((state.path === "dailyMetrics.trends" &&
+        durationQueryTiming !== undefined &&
+        durationQueryTiming === activityChartReadTiming.getStore()?.queryTiming) ||
+        state.path === "recovery.sleepAnalytics" ||
         state.path === "recovery.sleepConsistency" ||
         state.path === "sleep.stagesByDate" ||
         state.path === "mobileDashboard.dashboardV2")
