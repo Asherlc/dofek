@@ -12,9 +12,31 @@ import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { z } from "zod";
 
 const workspace = process.cwd();
 const temporaryDirectories: string[] = [];
+const mutationStepSchema = z.object({
+  id: z.string().optional(),
+  name: z.string().optional(),
+  uses: z.string().optional(),
+  run: z.string().optional(),
+  with: z.object({ "fetch-depth": z.number().optional() }).optional(),
+});
+const mutationJobSchema = z.object({ steps: z.array(mutationStepSchema) });
+const mutationJobsSchema = z.object({
+  jobs: z.object({
+    "mutation-shared-prep": mutationJobSchema.optional(),
+    "mutation-prep": mutationJobSchema.optional(),
+  }),
+});
+
+function mutationSteps(path: string) {
+  const jobs = mutationJobsSchema.parse(parse(readFileSync(path, "utf8"))).jobs;
+  const job = jobs["mutation-shared-prep"] ?? jobs["mutation-prep"];
+  if (job === undefined) throw new Error(`Could not find mutation job in ${path}`);
+  return job.steps;
+}
 
 function createGitFixture() {
   const directory = mkdtempSync(join(tmpdir(), "release-mutation-selection-"));
@@ -46,23 +68,13 @@ function createGitFixture() {
 }
 
 function workflowShardStep(path: string): string {
-  const workflow = parse(readFileSync(path, "utf8")) as {
-    jobs: Record<string, { steps?: Array<{ id?: string; run?: string }> }>;
-  };
-  const step =
-    workflow.jobs["mutation-shared-prep"]?.steps?.find(({ id }) => id === "shard") ??
-    workflow.jobs["mutation-prep"]?.steps?.find(({ id }) => id === "shard");
+  const step = mutationSteps(path).find(({ id }) => id === "shard");
   if (!step?.run) throw new Error(`Could not find executable mutation selection step in ${path}`);
   return step.run;
 }
 
 function workflowBasePreparationStep(path: string): string {
-  const workflow = parse(readFileSync(path, "utf8")) as {
-    jobs: Record<string, { steps?: Array<{ name?: string; run?: string }> }>;
-  };
-  const step = workflow.jobs["mutation-shared-prep"]?.steps?.find(
-    ({ name }) => name === "Ensure mutation base is available",
-  );
+  const step = mutationSteps(path).find(({ name }) => name === "Ensure mutation base is available");
   if (!step?.run) throw new Error(`Could not find mutation base preparation step in ${path}`);
   return step.run;
 }
@@ -146,10 +158,7 @@ describe("shared mutation base preparation", () => {
     const selectedSha = source.git("rev-parse", "HEAD");
     const checkoutPath = join(source.directory, "shallow-checkout");
     const workflowPath = resolve(workspace, ".github/workflows/check-shared.yml");
-    const workflow = parse(readFileSync(workflowPath, "utf8")) as {
-      jobs: Record<string, { steps?: Array<{ uses?: string; with?: Record<string, unknown> }> }>;
-    };
-    const depth = workflow.jobs["mutation-shared-prep"]?.steps?.find(({ uses }) =>
+    const depth = mutationSteps(workflowPath).find(({ uses }) =>
       uses?.startsWith("actions/checkout@"),
     )?.with?.["fetch-depth"];
     expect(depth).toBe(2);
