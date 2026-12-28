@@ -8,6 +8,7 @@ import {
   selectedChartDateRangeInput,
   selectedDateRangeInput,
 } from "../lib/date-window.ts";
+import { activityChartReadTiming } from "../repositories/activity-chart-read-timing.ts";
 import type { ActivitySensorStore } from "../repositories/activity-repository.ts";
 import {
   DailyMetricsRecordedRepository,
@@ -34,7 +35,7 @@ import {
 } from "../services/health-status.ts";
 import { getSleepDurationReading } from "../services/sleep-duration-status.ts";
 import { CacheTTL, cachedProtectedQuery, router } from "../trpc.ts";
-import { activeProcedure, type ProcedureTiming } from "../trpc-timing.ts";
+import { activeProcedure, type ProcedureTiming, type SensorQueryTiming } from "../trpc-timing.ts";
 
 export type { HrvBaselineRow } from "../repositories/daily-metrics-repository.ts";
 
@@ -53,7 +54,7 @@ function requireSensorStore(
 
 type DailyMetricsTrendsStage = Exclude<
   keyof NonNullable<ProcedureTiming["dailyMetricsTrends"]>,
-  "dispatchOffsetMs"
+  "dispatchOffsetMs" | "sleepDurationRead"
 >;
 
 export const dailyMetricsRouter = router({
@@ -185,15 +186,20 @@ export const dailyMetricsRouter = router({
           }),
         ),
         includeSleepDuration
-          ? measure("sleepDurationMs", () =>
-              getSleepDurationReading({
-                sensorStore,
-                userId: ctx.userId,
-                timezone: ctx.timezone,
-                accessWindow: ctx.accessWindow,
-                endDate: input.endDate,
-              }),
-            )
+          ? measure("sleepDurationMs", () => {
+              const read = () =>
+                getSleepDurationReading({
+                  sensorStore,
+                  userId: ctx.userId,
+                  timezone: ctx.timezone,
+                  accessWindow: ctx.accessWindow,
+                  endDate: input.endDate,
+                });
+              if (!trendsTiming) return read();
+              const queryTiming: SensorQueryTiming = {};
+              trendsTiming.sleepDurationRead = queryTiming;
+              return activityChartReadTiming.run({ queryTiming }, read);
+            })
           : Promise.resolve(null),
         measure("trendsMs", () => repo.getTrends(range.days, input.endDate, restingHeartRateCte)),
       ]);

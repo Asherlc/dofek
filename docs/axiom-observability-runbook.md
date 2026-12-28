@@ -634,6 +634,19 @@ matched database `query_duration_ms` is compared with the read's
 transport or client decoding. Do not infer a speed change from this
 correlation.
 
+When requested, the optional duration read in `dailyMetrics.trends` also
+includes `clickhouseReads[].queryId`. The matching numeric
+`dailyMetricsTrends.sleepDurationRead`
+phases appear only when the duration query was dispatched. `queryOffsetMs`
+measures from procedure start to dispatch. `queryMs` runs from the client query
+call until response headers arrive and includes driver, server, and transport
+time. `clickHouseElapsedMs` is the server-side snapshot from
+`X-ClickHouse-Summary` and can overlap `queryMs`. `bodyAndJsonMs` measures
+waiting for and decoding the response body, and `mapRowsMs` covers row
+validation. These header and phase semantics match `mobileDashboard.dashboardV2`.
+The [daily metrics trends router](../packages/server/src/routers/daily-metrics.ts)
+scopes this correlation to the owning timed optional duration read.
+
 Use exact ID equality and the event day of completion in the ClickHouse server
 timezone. Keep the lookup diagnostic only and do not inspect or export raw SQL,
 query parameters, or result rows.
