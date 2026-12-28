@@ -42,7 +42,7 @@ and Sentry writes run later on the serial queue outside the lock, so a
 capture that happens before a queued write drains can miss the newest
 boundary. Sentry writes run outside the lock and the scope context
 is published first. The update also retains a bounded context snapshot
-(at most 22 keys) on the shared Sentry scope under `app_hang_timeline`:
+(at most 26 keys) on the shared Sentry scope under `app_hang_timeline`:
 
 - `launch_id`
 - `will_enter_foreground_ms`, `did_become_active_ms`,
@@ -56,6 +56,9 @@ is published first. The update also retains a bounded context snapshot
 - `last_accessibility_notification`, `last_accessibility_notification_ms`
 - `<phase>_start_ms`, `<phase>_end_ms` for each JavaScript phase below
   (latest boundary only; a repeat start clears the stale end)
+- `splash_hide_main_after_end_ms`, `splash_hide_frame_after_end_ms`,
+  `foreground_focus_main_after_end_ms`, and
+  `foreground_focus_frame_after_end_ms` for the latest eligible phase end
 
 ## Startup milestones
 
@@ -112,6 +115,18 @@ kebab-case name; context keys normalize dashes to underscores:
   [`mobile-query-lifecycle.ts`](../../lib/mobile-query-lifecycle.ts),
   bracketed with `try`/`finally` so the end is recorded even if focus
   processing throws.
+
+After `splash-hide` and `foreground-focus` end, native schedules one
+[`DispatchQueue.main.async`](https://developer.apple.com/documentation/dispatch/dispatchqueue/async(execute:))
+receipt and JavaScript schedules one
+[`requestAnimationFrame`](https://reactnative.dev/docs/next/global-requestAnimationFrame)
+receipt. Both carry the same native generation for that phase end. A later
+start or end supersedes callbacks from an earlier interval. These are receipt
+offsets on the launch clock: a main-queue receipt indicates that the queued
+callback ran, while an animation-frame callback indicates that JavaScript
+received a frame callback. Neither proves that a frame was presented or
+identifies the cause of a delay. Missing keys mean no matching callback was
+recorded by the captured snapshot.
 
 Duplicate consecutive routes and empty strings emit nothing. `"/"` is a
 valid root route. Setting one context key at a time via

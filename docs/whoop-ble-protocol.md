@@ -486,6 +486,67 @@ replay leaves retained motion coverage inconclusive. A new native build is
 required to collect the summary. After the first physical reconnect on that
 build, compare the `oldest` and `newest` source times with the outage.
 
+### Receiver and live-versus-historical capture telemetry
+
+Each native connection journal event now includes `receiver` (`iphone` on the
+Dofek iPhone app, `apple_watch` on the standalone Watch diagnostic) and the
+existing native `occurredAt` time. Use `connect_requested` as the attempt,
+`state_transition` into `ready` or `streaming` as success, `handshake_aborted`
+as failure, and `disconnected` as disconnect. These fields identify which
+receiver observed the Bluetooth lifecycle. They do not prove that the other
+device was idle.
+
+Live IMU uses the verified packet types `0x33` and live R21 (`0x2B` record 21).
+Historical IMU uses `0x34` and historical R21 (`0x2F` record 21). The native
+[capture diagnostics](../packages/mobile/modules/whoop-ble/ios/WhoopBleCaptureDiagnostics.swift)
+count packets and decoded samples for each class and record source-time and
+receipt-time bounds. `getDataPathStats()` exposes the running totals so ordinary
+streaming snapshots can show live evidence before a disconnect. On disconnect
+the journal records one `capture_kind_summary` with the same metadata. Existing
+[`history_reconnect_summary`](#reconnect-history-telemetry) events remain the
+reconnect and observed-transfer history record.
+
+The [reporter](../packages/mobile/lib/whoop-ble-diagnostics.ts) flattens
+`receiver` and the capture-kind fields into `native_connection_event` and
+`capture_snapshot`. `capture_snapshot` includes `receiver` (`iphone` on the
+Dofek iPhone app). Summaries contain counts and timestamps only. They omit
+heart rate, IMU values, packet bytes, and new device identifiers. Missing
+source or receipt bounds are omitted rather than stored as null.
+
+The production Apple Watch app still has no WHOOP Bluetooth client. Watch
+evidence requires the [standalone diagnostic](../packages/ble-probe/README.md#apple-watch-handoff-diagnostic)
+and its local OSLog. The diagnostic observes the existing
+`WhoopBleConnectionEvent` notifications and logs `disconnected` or
+`intentionallyDisconnected` with `receiver=apple_watch` and native time.
+Compare iPhone Axiom events with those Watch logs by native time. Missing Watch
+logs can mean the diagnostic was not run, or that local OSLog entries were lost;
+they do not prove the Watch never connected.
+Continuous stored WHOOP samples with only iPhone connection events remain
+consistent with strap buffering and later iPhone replay. Watch takeover during
+an iPhone gap requires a Watch `connect_succeeded` and a positive increase in
+Watch `liveSamples` whose receipt times fall inside that gap. Overlapping
+cumulative receipt bounds alone are not enough, because an earlier session can
+leave a wide bound that still covers a later gap.
+
+```apl
+['dofek-logs']
+| where _time > ago(7d)
+| where ['service.name'] == 'dofek-mobile'
+| extend d = ['attributes.custom']
+| where tostring(d['userId']) == 'ACCOUNT_ID'
+| where tostring(d['event']) == 'native_connection_event'
+| extend eventId = tostring(d['eventId'])
+| summarize arg_max(_time, d) by eventId
+| project occurredAt = todatetime(d['nativeOccurredAt']),
+    receiver = tostring(d['receiver']), nativeEvent = tostring(d['nativeEvent']),
+    livePackets = toint(d['liveImuPacketCount']), liveSamples = toint(d['liveImuSampleCount']),
+    historicalPackets = toint(d['historicalImuPacketCount']),
+    liveReceiptNewest = todatetime(d['liveImuReceiptNewestAt']),
+    historicalSourceOldest = todatetime(d['historicalImuSourceOldestAt']),
+    historicalSourceNewest = todatetime(d['historicalImuSourceNewestAt'])
+| sort by occurredAt desc
+```
+
 ## Authentication / Bonding
 
 The strap requires BLE bonding before accepting any commands:

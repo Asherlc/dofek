@@ -1,10 +1,12 @@
-import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { http } from "msw";
+import { describe, expect, it, vi } from "vitest";
 import type { CatalogueSeed } from "./contracts.ts";
 import { kayaClimb as climb } from "./fixtures/kaya.ts";
+import { server } from "./fixtures/server.ts";
 import { KayaCatalogueAdapter, KayaTicks } from "./kaya.ts";
+import { ClimbingCatalogueSearch } from "./search.ts";
 
+const endpoint = "https://kaya-beta.kayaclimb.com/graphql";
 const seed: CatalogueSeed = {
   providerId: "manual",
   externalId: null,
@@ -34,107 +36,51 @@ describe("KayaTicks configuration", () => {
   });
 });
 
-describe("Kaya catalogue GraphQL service errors", () => {
-  const server = setupServer();
-  beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
-  afterEach(() => server.resetHandlers());
-  afterAll(() => server.close());
-
-  it.each([
-    { codes: ["INTERNAL_SERVER_ERROR"], errorName: "KayaCatalogueUnavailableError" },
-    { codes: ["INTERNAL_SERVER_ERROR", "FORBIDDEN"], errorName: "Error" },
-    { codes: ["GRAPHQL_VALIDATION_FAILED"], errorName: "Error" },
-  ])("classifies HTTP 200 with GraphQL errors $codes", async ({ codes, errorName }) => {
-    server.use(
-      http.post("https://kaya-beta.kayaclimb.com/graphql", () =>
-        HttpResponse.json({
-          data: null,
-          errors: codes.map((code) => ({
-            message: "private provider diagnostic",
-            path: ["webSearchForClimb"],
-            extensions: { code },
-          })),
-        }),
-      ),
-    );
-    await expect(
-      new KayaCatalogueAdapter(fetch, async () => null).search(seed),
-    ).rejects.toMatchObject({
-      name: errorName,
-      message: expect.not.stringContaining("private provider diagnostic"),
-    });
-  });
-
-  it("classifies a native lookup internal error without asking the user to reconnect", async () => {
-    server.use(
-      http.post("https://kaya-beta.kayaclimb.com/graphql", () =>
-        HttpResponse.json({
-          data: null,
-          errors: [{ message: "Try again later", extensions: { code: "INTERNAL_SERVER_ERROR" } }],
-        }),
-      ),
-    );
-    await expect(
-      new KayaCatalogueAdapter(fetch, async () => "token").search(nativeSeed),
-    ).rejects.toMatchObject({
-      name: "KayaCatalogueUnavailableError",
-      message: expect.not.stringContaining("reconnect"),
-    });
-  });
-
-  it("treats a GraphQL error without a message as an invalid response", async () => {
-    server.use(
-      http.post("https://kaya-beta.kayaclimb.com/graphql", () =>
-        HttpResponse.json({
-          data: null,
-          errors: [{ extensions: { code: "INTERNAL_SERVER_ERROR" } }],
-        }),
-      ),
-    );
-    await expect(
-      new KayaCatalogueAdapter(fetch, async () => null).search(seed),
-    ).rejects.toMatchObject({
-      name: "Error",
-      message: expect.stringContaining("invalid or rejected search response"),
-    });
-  });
-
-  const gql = (data: unknown, ...codes: string[]) => ({
-    data,
-    errors: codes.map((code) => ({ message: "private", extensions: { code } })),
-  });
-  const bad = (fields: object) => ({ data: { climb: { ...climb, ...fields } } });
-  const paths5 = ["id", "slug", "name", "climb_type", "grade"].map((k) => `data.climb.${k}`);
-  const lookup = (body: unknown) => {
-    server.use(http.post("https://kaya-beta.kayaclimb.com/graphql", () => Response.json(body)));
-    return new KayaCatalogueAdapter(fetch, async () => "token").search(nativeSeed);
-  };
-  it.each([
-    [
-      gql(null, "UNAUTHENTICATED", "FORBIDDEN", "PRIVATE"),
-      { kind: "graphql", codes: ["FORBIDDEN", "UNAUTHENTICATED", "UNKNOWN"] },
-    ],
-    [
-      gql({ climb: { ...climb, lead: null, is_trad: null } }, "FORBIDDEN"),
-      { kind: "graphql", codes: ["FORBIDDEN"] },
-    ],
-    [{}, { kind: "validation", paths: ["data"] }],
-    [null, { kind: "validation", paths: [] }],
-    [gql(null), { kind: "validation", paths: ["data"] }],
-    [
-      bad({ id: 1, slug: 2, name: 3, climb_type: 4, grade: 5, gym: 6 }),
-      { kind: "validation", paths: paths5 },
-    ],
-  ])("diagnoses native response %#", async (body, diagnostic) => {
-    await expect(lookup(body)).rejects.toMatchObject({
-      name: "KayaNativeResponseError",
-      message: expect.stringContaining("sync or reconnect Kaya"),
-      diagnostic: { operation: "CatalogueClimb", ...diagnostic },
-    });
-  });
-});
-
 describe("KayaCatalogueAdapter", () => {
+  it("retains hits from an earlier name when an alias lookup fails", async () => {
+    const replies = [response([climb]), new Response(null, { status: 503 })];
+    server.use(http.post(endpoint, () => replies.shift()));
+    const adapter = new KayaCatalogueAdapter(fetch, async () => null);
+    await expect(
+      new ClimbingCatalogueSearch([adapter]).search({ ...seed, aliases: ["Alias"] }),
+    ).rejects.toMatchObject({
+      sources: [{ searchCoverage: "truncated", matches: [{ confidence: "possible" }] }],
+    });
+  });
+  it("retains a renamed duplicate as contrary evidence independent of order", async () => {
+    const other = { ...climb, name: "Unrelated", climb_type: { name: "Bouldering" } };
+    for (const rows of [
+      [climb, other],
+      [other, climb],
+    ]) {
+      server.use(http.post(endpoint, () => response(rows)));
+      const adapter = new KayaCatalogueAdapter(fetch, async () => null);
+      const [result] = await new ClimbingCatalogueSearch([adapter]).search({
+        ...seed,
+        references: [{ providerId: "kaya", externalId: climb.id }],
+      });
+      expect(result?.matches.map((match) => match.confidence)).toEqual(["possible"]);
+    }
+  });
+  it("uses a single numeric reference only with authenticated access", async () => {
+    const request = vi.fn(() =>
+      Response.json({ data: { climb: { ...climb, lead: true, is_trad: false } } }),
+    );
+    server.use(http.post(endpoint, request));
+    const input: CatalogueSeed = {
+      ...seed,
+      name: null,
+      references: [{ providerId: "kaya", externalId: climb.id }],
+    };
+    expect((await new KayaCatalogueAdapter(fetch, async () => null).search(input)).coverage).toBe(
+      "unverified",
+    );
+    expect(request).not.toHaveBeenCalled();
+    expect(
+      (await new KayaCatalogueAdapter(fetch, async () => "token").search(input)).candidates[0]
+        ?.externalId,
+    ).toBe(climb.id);
+  });
   it("retains a declared parent when the corresponding higher-level slot is absent", async () => {
     const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(
       response([
@@ -397,7 +343,7 @@ describe("KayaCatalogueAdapter", () => {
         ...seed,
         aliases: ["Up", "Down", "Left start"],
       }),
-    ).toEqual({ candidates: [], complete: false });
+    ).toEqual({ candidates: [], complete: false, coverage: "truncated" });
     expect(fetchFn).toHaveBeenCalledTimes(3);
   });
   it.each([false, true])(
@@ -781,6 +727,7 @@ describe("Kaya authenticated catalogue classification", () => {
       const request = JSON.parse(String(fetchFn.mock.calls[0]?.[1]?.body));
       expect(request.query).toContain('climb(id:"1062267")');
       expect(request.query).toContain("parent_location { id slug name }");
+      expect(request.query).toContain("access_description_routes");
     },
   );
 

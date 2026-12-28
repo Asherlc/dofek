@@ -108,10 +108,34 @@ export const catalogueCandidateSchema = z
     },
     { message: "Catalogue source URL must belong to the recorded provider." },
   );
+export const catalogueCoverageSchema = z.enum(["confirmed", "truncated", "unverified"]);
+/**
+ * `confirmed`: the provider's response proves the list is complete.
+ * `truncated`: rows are known or signalled to be missing, such as a cap or interrupted page.
+ * `unverified`: nothing indicates missing rows, but the provider cannot prove completeness.
+ */
+export type CatalogueCoverage = z.infer<typeof catalogueCoverageSchema>;
+/** Reads coverage, treating results from adapters that only report `complete` conservatively. */
+export function catalogueCoverage(result: {
+  complete: boolean;
+  coverage?: CatalogueCoverage | undefined;
+}): CatalogueCoverage {
+  return result.coverage ?? (result.complete ? "confirmed" : "unverified");
+}
+/** Builds `coverage` with the deprecated `complete` boolean derived from it. */
+export function coverageResult(coverage: CatalogueCoverage) {
+  return { complete: coverage === "confirmed", coverage };
+}
+function coverageAgrees(complete: boolean, coverage: CatalogueCoverage | undefined) {
+  return coverage === undefined || complete === (coverage === "confirmed");
+}
 export const catalogueSourceResultSchema = z
   .strictObject({
     providerId: catalogueProviderSchema,
+    adapterId: z.string().min(1).optional(),
+    /** @deprecated Use `searchCoverage`; true only when it is `confirmed`. */
     searchComplete: z.boolean(),
+    searchCoverage: catalogueCoverageSchema.optional(),
     searchArea: catalogueLocationSchema.optional(),
     matches: z.array(
       z.strictObject({
@@ -127,7 +151,11 @@ export const catalogueSourceResultSchema = z
       message: "Catalogue matches must belong to the recorded source provider.",
       path: ["matches"],
     },
-  );
+  )
+  .refine((source) => coverageAgrees(source.searchComplete, source.searchCoverage), {
+    message: "searchComplete must be true only for confirmed coverage.",
+    path: ["searchCoverage"],
+  });
 export type CatalogueProviderId = z.infer<typeof catalogueProviderSchema>;
 export type CatalogueLocation = z.infer<typeof catalogueLocationSchema>;
 export type CatalogueAreaContext = z.infer<typeof catalogueAreaContextSchema>;
@@ -138,27 +166,82 @@ export type CatalogueSearchResult = z.infer<typeof catalogueSearchResultSchema>;
 export type CatalogueSourceResult = z.infer<typeof catalogueSourceResultSchema>;
 export type CatalogueMatch = CatalogueSourceResult["matches"][number];
 
-export const catalogueAreaResultSchema = z.strictObject({
-  areas: z.array(
-    z.strictObject({
-      externalId: z.string().min(1),
-      name: z.string().trim().min(1),
-      scope: z.literal("area"),
-      coordinates: gpsCoordinatesSchema.nullable(),
-      url: z.url(),
-      ancestors: z.array(z.string().min(1)),
-    }),
-  ),
-  complete: z.boolean(),
-});
+export type ClimbingCatalogueAttribution = {
+  sourceLabel: string;
+  providerId: CatalogueProviderId;
+  externalId: string;
+  url: string;
+};
+
+export type ClimbingCatalogueClimbSource = {
+  adapterId?: string;
+  climb: CatalogueCandidate;
+  attribution: ClimbingCatalogueAttribution;
+  confidence?: CatalogueMatch["confidence"];
+  evidence?: readonly string[];
+};
+
+export type ClimbingCatalogueClimb = {
+  climb: CatalogueCandidate;
+  attribution: ClimbingCatalogueAttribution;
+  sources: readonly ClimbingCatalogueClimbSource[];
+  verifiedIds: Partial<Record<CatalogueProviderId, string>>;
+};
+
+export const catalogueAreaResultSchema = z
+  .strictObject({
+    areas: z.array(
+      z.strictObject({
+        externalId: z.string().min(1),
+        name: z.string().trim().min(1),
+        scope: z.literal("area"),
+        coordinates: gpsCoordinatesSchema.nullable(),
+        url: z.url(),
+        ancestors: z.array(z.string().min(1)),
+        childAreasCount: z.number().int().nonnegative().optional(),
+        regionKind: z.literal("us-state").optional(),
+      }),
+    ),
+    /** @deprecated Use `coverage`; true only when it is `confirmed`. */
+    complete: z.boolean(),
+    coverage: catalogueCoverageSchema.optional(),
+  })
+  .refine((result) => coverageAgrees(result.complete, result.coverage), {
+    message: "complete must be true only for confirmed coverage.",
+    path: ["coverage"],
+  });
 export type CatalogueAreaResult = z.infer<typeof catalogueAreaResultSchema>;
-export const catalogueSearchResultSchema = z.strictObject({
-  candidates: z.array(catalogueCandidateSchema),
-  complete: z.boolean(),
-  searchArea: catalogueLocationSchema.optional(),
-  childAreas: catalogueAreaResultSchema.optional(),
-  childAreasFailed: z.boolean().optional(),
-});
+export type ClimbingCatalogueAreaSource = {
+  area: CatalogueAreaResult["areas"][number];
+  adapterId?: string;
+  attribution: ClimbingCatalogueAttribution;
+};
+
+export type ClimbingCatalogueArea = {
+  area: CatalogueAreaResult["areas"][number];
+  attribution: ClimbingCatalogueAttribution;
+  sources: readonly ClimbingCatalogueAreaSource[];
+  nestedPath?: readonly string[];
+};
+
+export const catalogueSearchResultSchema = z
+  .strictObject({
+    candidates: z.array(catalogueCandidateSchema),
+    /** Native ID verified by reading the supplied source URL. */
+    resolvedSourceId: z.string().min(1).optional(),
+    /** Additional observations, including duplicates and rows excluded by name filtering. */
+    evidence: z.array(catalogueCandidateSchema).optional(),
+    /** @deprecated Use `coverage`; true only when it is `confirmed`. */
+    complete: z.boolean(),
+    coverage: catalogueCoverageSchema.optional(),
+    searchArea: catalogueLocationSchema.optional(),
+    childAreas: catalogueAreaResultSchema.optional(),
+    childAreasFailed: z.boolean().optional(),
+  })
+  .refine((result) => coverageAgrees(result.complete, result.coverage), {
+    message: "complete must be true only for confirmed coverage.",
+    path: ["coverage"],
+  });
 export function validateAreaResult(providerId: CatalogueProviderId, result: CatalogueAreaResult) {
   const parsed = catalogueAreaResultSchema.parse(result);
   for (const area of parsed.areas) {
@@ -166,13 +249,51 @@ export function validateAreaResult(providerId: CatalogueProviderId, result: Cata
     if (url.origin !== origins[providerId] || url.username || url.password)
       throw new Error("Unexpected provider in catalogue area URL.");
   }
-  return parsed;
+  return { ...parsed, coverage: catalogueCoverage(parsed) };
 }
 export const areaNameSchema = z.string().trim().min(1);
 export const nearbySchema = gpsCoordinatesSchema.extend({
   radiusMeters: z.number().positive().max(50000),
 });
+export type CatalogueTarget = { scope: "area" | "climb"; id: string; url?: string };
+export type CataloguePhoto = {
+  url: string;
+  id?: string;
+  credit?: string | null;
+  targets?: { id: string; type: string }[];
+};
+export type CatalogueDetails = {
+  name: string;
+  url: string;
+  grade?: string | null;
+  sections?: (CatalogueAreaContext["sections"][number] & {
+    publisherId?: string | null;
+    copyrightId?: string | null;
+    credit?: string | null;
+  })[];
+  photos?: CataloguePhoto[];
+  photoCount?: number | null;
+  topos?: { id: string; width: number; height: number }[];
+  firstAscent?: string | null;
+  rating?: number | null;
+};
+export type CataloguePost = {
+  postId: string;
+  sourceUrl?: string | null;
+  text?: string | null;
+  caption?: string | null;
+  photoUrl?: string | null;
+  videoUrl?: string | null;
+};
 export interface ClimbingCatalogueAdapter {
+  getDetailsBatch?(targets: readonly CatalogueTarget[]): Promise<(CatalogueDetails | Error)[]>;
+  getDetails?(target: CatalogueTarget): Promise<CatalogueDetails>;
+  getPhotos?(target: CatalogueTarget, first: number): Promise<CataloguePhoto[]>;
+  getPosts?(target: CatalogueTarget, first: number): Promise<CataloguePost[]>;
+  getMediaLinks?(
+    target: CatalogueTarget,
+    first: number,
+  ): Promise<{ id: string; url: string; thumbnailUrl?: string | null }[]>;
   searchNearby?(
     latitude: number,
     longitude: number,
@@ -181,11 +302,18 @@ export interface ClimbingCatalogueAdapter {
   searchAreas?(name: string): Promise<CatalogueAreaResult>;
   getAreaRoutes?(
     areaId: string,
-    options?: { includeChildren?: boolean },
+    options?: { includeChildren?: boolean; expectedChildAreasCount?: number },
   ): Promise<CatalogueSearchResult>;
   readonly providerId: CatalogueProviderId;
+  readonly adapterId?: string;
   search(
     seed: CatalogueSeed,
     recordedLocations?: CatalogueSeed["locations"],
   ): Promise<CatalogueSearchResult>;
+}
+
+export function catalogueAdapterId(
+  adapter: Pick<ClimbingCatalogueAdapter, "adapterId" | "providerId">,
+): string {
+  return adapter.adapterId ?? adapter.providerId;
 }

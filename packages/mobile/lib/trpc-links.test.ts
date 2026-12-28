@@ -129,6 +129,61 @@ describe("createMobileTrpcLinks", () => {
     expect(fetchImpl.mock.calls.map(([, init]) => init?.method)).toEqual(["POST", "POST"]);
   });
 
+  it("lets climbing strengths and a sibling finish while volume is pending", async () => {
+    const volumeStarted = Promise.withResolvers<void>();
+    const volumeResponse = Promise.withResolvers<void>();
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input));
+      const paths = url.pathname.split("/").at(-1)?.split(",") ?? [];
+      if (paths.includes("climbing.volumeOverTime")) {
+        volumeStarted.resolve();
+        await volumeResponse.promise;
+      }
+      const results = paths.map((path) => ({
+        result: { data: path },
+      }));
+      return Response.json(url.searchParams.has("batch") ? results : results[0]);
+    });
+    const client = createTRPCUntypedClient<AppRouter>({
+      links: createMobileTrpcLinks({
+        url: "https://dofek.test/api/trpc",
+        fetch: fetchImpl,
+        methodOverride: "POST",
+      }),
+    });
+    const volumeInput = { days: 30 };
+    const volume = client.query("climbing.volumeOverTime", volumeInput);
+    const strengths = client.query("climbing.strengths", {
+      days: 30,
+      endDate: "2026-12-26",
+      responseVersion: 2,
+      includeAreaMetadata: false,
+    });
+    const sibling = client.query("climbing.locationMap", { days: 30 });
+
+    try {
+      await volumeStarted.promise;
+      const volumeRequest = new Request(...fetchImpl.mock.calls[0]);
+      expect(new URL(volumeRequest.url).pathname).toBe("/api/trpc/climbing.volumeOverTime");
+      expect(new URL(volumeRequest.url).searchParams.has("batch")).toBe(false);
+      expect(volumeRequest.method).toBe("POST");
+      await expect(volumeRequest.json()).resolves.toEqual(volumeInput);
+      await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
+      const requests = fetchImpl.mock.calls.map(([input, init]) => new Request(input, init));
+      const batchedPaths = requests
+        .filter((request) => new URL(request.url).searchParams.has("batch"))
+        .map((request) => new URL(request.url).pathname);
+      expect(batchedPaths).toEqual(["/api/trpc/climbing.strengths,climbing.locationMap"]);
+
+      await expect(strengths).resolves.toBe("climbing.strengths");
+      await expect(sibling).resolves.toBe("climbing.locationMap");
+    } finally {
+      volumeResponse.resolve();
+      await Promise.allSettled([volume, strengths, sibling]);
+    }
+    await expect(volume).resolves.toBe("climbing.volumeOverTime");
+  });
+
   it("keeps dashboard and timeline requests independent and batches other requests by operation type", async () => {
     const fetchImpl = vi.fn<typeof fetch>(async (input) => {
       const url = new URL(String(input));
@@ -248,6 +303,8 @@ describe("createMobileTrpcLinks", () => {
   it("delivers Overview metrics and status while insights.compute is pending", async () => {
     const computeStarted = Promise.withResolvers<void>();
     const releaseCompute = Promise.withResolvers<void>();
+    const trendsStarted = Promise.withResolvers<void>();
+    const releaseTrends = Promise.withResolvers<void>();
     const fetchImpl = vi.fn<typeof fetch>(async (input) => {
       const url = new URL(String(input));
       const paths = url.pathname.split("/").at(-1)?.split(",") ?? [];
@@ -258,6 +315,10 @@ describe("createMobileTrpcLinks", () => {
           { error: { code: -32603, message: "Synthetic server failure" } },
           { status: 500 },
         );
+      }
+      if (paths.includes("dailyMetrics.trends")) {
+        trendsStarted.resolve();
+        await releaseTrends.promise;
       }
       const results = paths.map((path) => ({ result: { data: path } }));
       return Response.json(url.searchParams.has("batch") ? results : results[0]);
@@ -281,26 +342,45 @@ describe("createMobileTrpcLinks", () => {
 
     try {
       await computeStarted.promise;
-      await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
+      await trendsStarted.promise;
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
       const requests = fetchImpl.mock.calls.map(([input, init]) => new Request(input, init));
-      expect(requests.map((request) => new URL(request.url).pathname)).toEqual([
+      const paths = requests.map((request) => new URL(request.url).pathname);
+      expect(paths.sort()).toEqual([
+        "/api/trpc/dailyMetrics.hrvBaseline",
+        "/api/trpc/dailyMetrics.trends,processing.status",
         "/api/trpc/insights.compute",
-        "/api/trpc/dailyMetrics.trends,dailyMetrics.hrvBaseline,processing.status",
       ]);
       expect(requests.every((request) => request.method === "POST")).toBe(true);
       expect(requests.every((request) => request.headers.get("x-test") === "synthetic")).toBe(true);
-      expect(new URL(requests[0].url).searchParams.has("batch")).toBe(false);
-      expect(new URL(requests[1].url).searchParams.get("batch")).toBe("1");
+      const baselineRequest = requests.find(
+        (request) => new URL(request.url).pathname === "/api/trpc/dailyMetrics.hrvBaseline",
+      );
+      const computeRequest = requests.find(
+        (request) => new URL(request.url).pathname === "/api/trpc/insights.compute",
+      );
+      const trendsStatusRequest = requests.find((request) =>
+        new URL(request.url).pathname.endsWith("dailyMetrics.trends,processing.status"),
+      );
+      if (!baselineRequest || !computeRequest || !trendsStatusRequest) {
+        throw new Error("Expected Overview requests were not dispatched");
+      }
+      expect(new URL(computeRequest.url).searchParams.has("batch")).toBe(false);
+      expect(new URL(baselineRequest.url).searchParams.has("batch")).toBe(false);
+      expect(new URL(trendsStatusRequest.url).searchParams.get("batch")).toBe("1");
+      await expect(baselineRequest.json()).resolves.toEqual(overviewInput);
 
-      await expect(Promise.all([trends, baseline, status])).resolves.toEqual([
+      await expect(baseline).resolves.toEqual("dailyMetrics.hrvBaseline");
+      releaseTrends.resolve();
+      await expect(Promise.all([trends, status])).resolves.toEqual([
         "dailyMetrics.trends",
-        "dailyMetrics.hrvBaseline",
         "processing.status",
       ]);
       releaseCompute.resolve();
       await expect(compute).rejects.toThrow("Synthetic server failure");
     } finally {
       releaseCompute.resolve();
+      releaseTrends.resolve();
       await Promise.allSettled([compute, trends, baseline, status]);
     }
   });
@@ -384,9 +464,13 @@ describe("createMobileTrpcLinks", () => {
   });
 
   it("delivers sleep chart reads while the late-workouts batch is held", async () => {
-    const releaseGate = Promise.withResolvers<void>();
+    const releaseConsistency = Promise.withResolvers<void>();
+    const releaseLateWorkouts = Promise.withResolvers<void>();
     const chartsDelivered = vi.fn();
-    const batchPaths = vi.fn();
+    const statusDelivered = vi.fn();
+    const consistencyDelivered = vi.fn();
+    const lateWorkoutsDelivered = vi.fn();
+    const requestPaths = vi.fn();
     const analyticsPath = "recovery.sleepAnalytics";
     const stagesPath = "sleep.stagesByDate";
     const consistencyPath = "recovery.sleepConsistency";
@@ -395,12 +479,12 @@ describe("createMobileTrpcLinks", () => {
     const fetchImpl = vi.fn<typeof fetch>(async (input) => {
       const url = new URL(String(input));
       const paths = url.pathname.split("/").at(-1)?.split(",") ?? [];
-      if (paths.includes("sync.providerStats")) {
-        await releaseGate.promise;
+      requestPaths(paths);
+      if (paths.includes(consistencyPath)) {
+        await releaseConsistency.promise;
       }
-      if (paths.includes(latePath)) {
-        batchPaths(paths);
-        await releaseGate.promise;
+      if (paths.includes(latePath) || paths.includes("sync.providerStats")) {
+        await releaseLateWorkouts.promise;
       }
       const results = paths.map((path) => ({ result: { data: path } }));
       return Response.json(url.searchParams.has("batch") ? results : results[0]);
@@ -419,15 +503,24 @@ describe("createMobileTrpcLinks", () => {
     const stages = client.query(stagesPath, { date: endDate });
     const consistency = client.query(consistencyPath, { days });
     const status = client.query(statusPath);
+    void status.then(statusDelivered);
+    void consistency.then(consistencyDelivered);
     const providerStats = client.query("sync.providerStats");
     const lateWorkouts = client.query(latePath, { days, endDate });
+    void lateWorkouts.then(lateWorkoutsDelivered);
     void Promise.all([analytics, stageWithoutInput, stages]).then(chartsDelivered);
 
     try {
       await vi.waitFor(() => {
+        expect(statusDelivered).toHaveBeenCalledWith(statusPath);
         expect(chartsDelivered).toHaveBeenCalledWith([analyticsPath, stagesPath, stagesPath]);
-        expect(batchPaths).toHaveBeenCalledWith([consistencyPath, statusPath, latePath]);
+        expect(requestPaths).toHaveBeenCalledWith([consistencyPath]);
+        expect(requestPaths).toHaveBeenCalledWith([latePath]);
       });
+      expect(lateWorkoutsDelivered).not.toHaveBeenCalled();
+      releaseConsistency.resolve();
+      await vi.waitFor(() => expect(consistencyDelivered).toHaveBeenCalledWith(consistencyPath));
+      expect(lateWorkoutsDelivered).not.toHaveBeenCalled();
 
       const requests = fetchImpl.mock.calls.map(([input, init]) => new Request(input, init));
       const stageRequests = requests.filter(
@@ -440,7 +533,8 @@ describe("createMobileTrpcLinks", () => {
       const stageBodies = await Promise.all(stageRequests.map((request) => request.json()));
       expect(stageBodies).toEqual(expect.arrayContaining([{}, { "0": { date: endDate } }]));
     } finally {
-      releaseGate.resolve();
+      releaseConsistency.resolve();
+      releaseLateWorkouts.resolve();
       await Promise.allSettled([
         analytics,
         stageWithoutInput,

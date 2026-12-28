@@ -1,10 +1,15 @@
+import { http } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import { ClimbingCatalogue } from "./catalogue.ts";
 import type { CatalogueCandidate, ClimbingCatalogueAdapter } from "./contracts.ts";
+import { server } from "./fixtures/server.ts";
+import { adapter as makeAdapter, area as makeArea } from "./fixtures/test-helpers.ts";
+import { MountainProjectCatalogueAdapter } from "./mountain-project.ts";
 import { MountainProjectTicks } from "./ticks.ts";
 
 const openBetaId = "00000000-0000-4000-8000-000000000021";
 const mountainProjectId = "11";
+const searchUrl = "https://www.mountainproject.com/api/v2/search";
 const hosts = {
   openbeta: "https://openbeta.io",
   "mountain-project": "https://www.mountainproject.com",
@@ -48,6 +53,135 @@ function required<T>(value: T | undefined): T {
 }
 
 describe("catalogue tick reference safety", () => {
+  it.each([
+    ["The Yodel King", false],
+    ["Old Route", false],
+    ["Old Route", true],
+  ] as const)(
+    "blocks a real Mountain Project boulder hit with title %s (reversed=%s) through a conflicting reference",
+    async (title, reverse) => {
+      const primary = candidate(
+        "openbeta",
+        openBetaId,
+        [{ providerId: "mountain-project", externalId: mountainProjectId }],
+        { name: "The Yodel King" },
+      );
+      const post = vi.fn(async () => "saved");
+      server.use(
+        http.post(searchUrl, () =>
+          Response.json({
+            total: { relation: "eq", value: 1 },
+            hits: [
+              {
+                _source: {
+                  id: `routes.${mountainProjectId}`,
+                  type: "Route",
+                  title,
+                  url: `${hosts["mountain-project"]}/route/${mountainProjectId}`,
+                  breadcrumbs: "California > Goat Rock",
+                  location: [-122.1079, 37.2282],
+                  tags: ["Boulder"],
+                  difficulty: { string: "V4" },
+                },
+              },
+            ],
+          }),
+        ),
+      );
+      const mountainProject = new MountainProjectCatalogueAdapter();
+      const openBeta = source("openbeta", [primary]);
+      const catalogue = new ClimbingCatalogue({
+        adapters: reverse ? [mountainProject, openBeta] : [openBeta, mountainProject],
+        logbooks: [{ providerId: "mountain-project", routeUrl: () => null, post }],
+      });
+      const result = await catalogue.searchClimbs("The Yodel King");
+      const selected = required(result.climbs.find((item) => item.climb.providerId === "openbeta"));
+      expect(selected.verifiedIds["mountain-project"]).toBeUndefined();
+      await catalogue.postTick(selected, tick);
+      expect(post).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { kind: "boulder" as const },
+    { setting: "indoor" as const },
+    { name: "Different Route" },
+    {
+      locations: [
+        { name: "Other Wall", externalId: "43", scope: "area" as const, coordinates: null },
+      ],
+    },
+    { references: [{ providerId: "kaya" as const, externalId: "13" }] },
+  ])("does not forward an absent target from a disputed source %j", async (change) => {
+    const primary = candidate("openbeta", openBetaId, [
+      { providerId: "mountain-project", externalId: mountainProjectId },
+    ]);
+    const post = vi.fn(async () => "saved");
+    const catalogue = new ClimbingCatalogue({
+      adapters: [source("openbeta", [primary, { ...primary, ...change }])],
+      logbooks: [{ providerId: "mountain-project", routeUrl: () => null, post }],
+    });
+    const result = await catalogue.searchClimbs("Test Route");
+    const selected = required(result.climbs[0]);
+    expect(selected.verifiedIds).toEqual({ openbeta: openBetaId });
+    await catalogue.postTick(selected, tick);
+    expect(post).not.toHaveBeenCalled();
+  });
+  it("withholds unchecked destination IDs when the destination lookup failed", async () => {
+    server.use(http.post(searchUrl, () => new Response(null, { status: 503 })));
+    const primary = candidate("openbeta", openBetaId, [
+      { providerId: "mountain-project", externalId: mountainProjectId },
+    ]);
+    const post = vi.fn(async () => "saved");
+    const catalogue = new ClimbingCatalogue({
+      adapters: [source("openbeta", [primary]), new MountainProjectCatalogueAdapter()],
+      logbooks: [{ providerId: "mountain-project", routeUrl: () => null, post }],
+    });
+    const result = await catalogue.searchClimbs(primary.name ?? "Route");
+    await catalogue.postTick(required(result.climbs[0]), tick);
+    expect(post).not.toHaveBeenCalled();
+  });
+  it("posts once when the real Mountain Project adapter does not return the referenced ID", async () => {
+    const primary = candidate(
+      "openbeta",
+      openBetaId,
+      [{ providerId: "mountain-project", externalId: mountainProjectId }],
+      { name: "The Yodel King" },
+    );
+    const post = vi.fn(async () => "saved");
+    server.use(
+      http.post(searchUrl, () =>
+        Response.json({
+          total: { relation: "eq", value: 1 },
+          hits: [
+            {
+              _source: {
+                id: "routes.99",
+                type: "Route",
+                title: "The Yodel King",
+                url: `${hosts["mountain-project"]}/route/99`,
+                breadcrumbs: "California > Goat Rock",
+                location: [-122.1079, 37.2282],
+                tags: ["Sport"],
+                difficulty: { string: "5.9" },
+              },
+            },
+          ],
+        }),
+      ),
+    );
+    const mountainProject = new MountainProjectCatalogueAdapter();
+    const catalogue = new ClimbingCatalogue({
+      adapters: [source("openbeta", [primary]), mountainProject],
+      logbooks: [{ providerId: "mountain-project", routeUrl: () => null, post }],
+    });
+    const result = await catalogue.searchClimbs("The Yodel King");
+    const selected = required(result.climbs.find((item) => item.climb.providerId === "openbeta"));
+    expect(selected.verifiedIds["mountain-project"]).toBe(mountainProjectId);
+    await catalogue.postTick(selected, tick);
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["openbeta", "mountain-project"] as const)(
     "blocks an absent explicit target when reverse evidence conflicts (%s adapter first)",
     async (firstProvider) => {
@@ -214,5 +348,150 @@ describe("catalogue tick reference safety", () => {
       name: primary.name,
       ...tick,
     });
+  });
+});
+
+describe("catalogue state-root grouping", () => {
+  it("groups unlocated state roots in named search but retains an unmarked local", async () => {
+    const kayaState = {
+      ...makeArea("kaya", "6503", "California", ["United States"]),
+      regionKind: "us-state" as const,
+    };
+    const mountainProjectState = {
+      ...makeArea("mountain-project", "105708959", "California"),
+      regionKind: "us-state" as const,
+    };
+    const unmarkedLocal = makeArea("openbeta", openBetaId, "California");
+    const result = await new ClimbingCatalogue({
+      adapters: [
+        makeAdapter("kaya", { searchAreas: async () => ({ areas: [kayaState], complete: true }) }),
+        makeAdapter("mountain-project", {
+          searchAreas: async () => ({ areas: [mountainProjectState], complete: true }),
+        }),
+        makeAdapter("openbeta", {
+          searchAreas: async () => ({ areas: [unmarkedLocal], complete: true }),
+        }),
+      ],
+    }).searchAreas("California");
+
+    expect(result.areas).toHaveLength(2);
+    expect(
+      result.areas
+        .find((entry) => entry.sources.length === 2)
+        ?.sources.map((source) => source.attribution.providerId),
+    ).toEqual(["kaya", "mountain-project"]);
+    expect(
+      result.areas.find((entry) => entry.attribution.providerId === "openbeta")?.area.name,
+    ).toBe("California");
+  });
+
+  it("groups evidenced state roots across distant pins, keeping local and Welsh names separate", async () => {
+    const stateArea = {
+      ...makeArea("kaya", "6503", "California", ["United States"], {
+        latitude: 36.7,
+        longitude: -119.4,
+      }),
+      regionKind: "us-state" as const,
+    };
+    const otherStateArea = {
+      ...makeArea("mountain-project", "105708959", "California", [], {
+        latitude: 38.5,
+        longitude: -121.5,
+      }),
+      regionKind: "us-state" as const,
+    };
+    const welshArea = makeArea("openbeta", "california-wales", "California", ["Wales"], {
+      latitude: 52.1,
+      longitude: -3.8,
+    });
+    const unverifiedLocal = makeArea("eight-a", "100", "California", ["United States"], {
+      latitude: 38.5,
+      longitude: -121.5,
+    });
+    const result = await new ClimbingCatalogue({
+      adapters: [
+        makeAdapter("kaya", { searchAreas: async () => ({ areas: [stateArea], complete: true }) }),
+        makeAdapter("mountain-project", {
+          searchAreas: async () => ({ areas: [otherStateArea], complete: true }),
+        }),
+        makeAdapter("openbeta", {
+          searchAreas: async () => ({ areas: [welshArea], complete: true }),
+        }),
+        makeAdapter("eight-a", {
+          searchAreas: async () => ({ areas: [unverifiedLocal], complete: true }),
+        }),
+      ],
+    }).searchAreas("California");
+    expect(result.areas).toHaveLength(3);
+    expect(result.areas.find((entry) => entry.area.regionKind)?.sources).toHaveLength(2);
+  });
+
+  it("does not apply state-root grouping to nearby discovery", async () => {
+    const kayaState = {
+      ...makeArea("kaya", "6503", "California", ["United States"], {
+        latitude: 36.7,
+        longitude: -119.4,
+      }),
+      regionKind: "us-state" as const,
+    };
+    const mountainProjectState = {
+      ...makeArea("mountain-project", "105708959", "California", ["United States"], {
+        latitude: 38.5,
+        longitude: -121.5,
+      }),
+      regionKind: "us-state" as const,
+    };
+    const result = await new ClimbingCatalogue({
+      adapters: [
+        makeAdapter("kaya", { searchNearby: async () => ({ areas: [kayaState], complete: true }) }),
+        makeAdapter("mountain-project", {
+          searchNearby: async () => ({ areas: [mountainProjectState], complete: true }),
+        }),
+      ],
+    }).searchNearby(37, -120, 50_000);
+    expect(result.areas).toHaveLength(2);
+  });
+
+  it("blocks cross-provider state grouping when duplicate KAYA IDs conflict", async () => {
+    const kayaSouth = {
+      ...makeArea("kaya", "6503", "California", ["United States"], {
+        latitude: 36.7,
+        longitude: -119.4,
+      }),
+      regionKind: "us-state" as const,
+    };
+    const kayaNorth = {
+      ...makeArea("kaya", "6503", "California", ["United States"], {
+        latitude: 38.5,
+        longitude: -121.5,
+      }),
+      regionKind: "us-state" as const,
+    };
+    const mountainProjectState = {
+      ...makeArea("mountain-project", "105708959", "California", ["United States"], {
+        latitude: 38.5,
+        longitude: -121.5,
+      }),
+      regionKind: "us-state" as const,
+    };
+    const result = await new ClimbingCatalogue({
+      adapters: [
+        makeAdapter("kaya", {
+          adapterId: "kaya-one",
+          searchAreas: async () => ({ areas: [kayaSouth], complete: true }),
+        }),
+        makeAdapter("kaya", {
+          adapterId: "kaya-two",
+          searchAreas: async () => ({ areas: [kayaNorth], complete: true }),
+        }),
+        makeAdapter("mountain-project", {
+          searchAreas: async () => ({ areas: [mountainProjectState], complete: true }),
+        }),
+      ],
+    }).searchAreas("California");
+    expect(result.areas).toHaveLength(2);
+    expect(
+      result.areas.find((entry) => entry.attribution.providerId === "mountain-project")?.sources,
+    ).toHaveLength(1);
   });
 });

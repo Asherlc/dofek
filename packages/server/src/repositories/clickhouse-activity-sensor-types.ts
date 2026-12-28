@@ -9,6 +9,7 @@ export interface ClickHouseQueryClient {
     format: "JSONEachRow";
     query_params: Record<string, unknown>;
     abort_signal?: AbortSignal;
+    query_id?: string;
   }): Promise<ClickHouseJsonResult<TRow>>;
 }
 

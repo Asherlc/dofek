@@ -120,12 +120,11 @@ BullMQ jobs are designed to be idempotent because delivery can be retried:
 
 When an OpenSearch index is configured, both active-store erasure passes
 delete the account's documents under the separate `activity-search-index`
-publication owner. The worker checks for remaining search hits, scrubs the
-indexing checkpoint if it identifies the erased account, expunges deletes, and
-checks primary shard statistics for remaining deleted documents. The publisher
-uses the existing account write fence during its indexing requests. Once the
-search publication owner exists, missing search erasure credentials stop the
-erasure worker at startup and before the live-store or retention proof.
+owner. The worker checks for remaining search hits, scrubs the retained
+checkpoint if it identifies the erased account, expunges deletes, and checks
+primary shard statistics for remaining deleted documents. Once the search
+owner exists, missing search erasure credentials stop the erasure worker at
+startup and before the live-store or retention proof.
 [OpenSearch force merge](https://docs.opensearch.org/latest/api-reference/index-apis/force-merge/).
 
 The shard's peer-recovery lease can retain soft-deleted documents after the
@@ -134,15 +133,15 @@ expunge those documents. The normal erasure retry runs the same checks again
 after OpenSearch advances the lease.
 [OpenSearch retention leases](https://docs.opensearch.org/latest/install-and-configure/configuring-opensearch/index-settings/).
 
-A mutation without a complete response leaves the search publication owner
-blocked. Preserve the owner record and its request ID in
+A mutation without a complete response leaves the search owner blocked.
+Preserve the owner record and its request ID in
 `fitness.analytics_query_owner`. Use that value as `X-Opaque-Id` to correlate
 the request with Aiven's task and service evidence. Obtain evidence that the
 executor and the admitted request have both terminated before releasing the
 owner. An empty task list alone leaves open the possibility that Aiven has yet
 to accept a request. Ask Aiven support for help if the service evidence cannot
-establish the outcome. Once the owner is recovered, rerun the normal publication
-and erasure processes. A service power cycle can restore an earlier backup and
+establish the outcome. Once the owner is recovered, rerun the erasure process.
+A service power cycle can restore an earlier backup and
 requires the account-erasure restore procedure.
 [OpenSearch task correlation](https://docs.opensearch.org/latest/api-reference/tasks/tasks/)
 and [Aiven OpenSearch power cycle](https://aiven.io/docs/products/opensearch/howto/power-cycle-service).

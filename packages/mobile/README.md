@@ -45,6 +45,10 @@ see the [removal scope](../../docs/superpowers/specs/2026-11-03-remove-daily-sco
 
 The [Sleep route](app/sleep.tsx) lets users browse stages by sleep date independently
 of the trend range and starts on the latest date returned by the server.
+The mobile route records visible waits over 100 ms while the app and screen are
+foregrounded. Events use the fixed `sleep-trend` and `sleep-stages` labels and
+contain only surface, state, outcome, and duration. Date and range values are not
+recorded. Cached usable data is treated as a refresh.
 Below Recent Nights, **Late workouts & sleep** follows the trend range. Tap
 **View nights** to compare recorded workout finish and sleep onset with usual onset
 and inspect load availability and source records. The card labels the effective
@@ -149,10 +153,7 @@ The Activities calendar groups workouts by day. Completed opens to the last
 four weeks, including today. Choose **This week** for the current Monday–Sunday
 week. Upcoming shows imported workout plans for the next 90 days, including
 today. Expand **Training time** for recorded period comparisons and the daily
-training-time calendar. Choose **Location** to search
-recorded gym or crag names, or use
-**Look up a place** and select a result to find nearby GPS activities. Search
-uses the current sport filter and pages through accessible history.
+training-time calendar.
 The [activity detail](<app/activity/[id].tsx>) opens on key stats and
 the activity's route, exercises, or climbs when available. Performance shows
 one metric at a time with the recording source and exact chart data. Scrubbing

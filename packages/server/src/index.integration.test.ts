@@ -171,7 +171,7 @@ describe("tRPC API", () => {
     });
   });
 
-  it("redacts location search input from HTTP access logs for GET clients", async () => {
+  it("fails closed and redacts obsolete activity location search input from GET logs", async () => {
     const log = vi.spyOn(logger, "info");
     try {
       const input = encodeURIComponent(
@@ -180,10 +180,8 @@ describe("tRPC API", () => {
       const result = await fetch(`${baseUrl}/api/trpc/activityLocation.search?input=${input}`, {
         headers: { Cookie: sessionCookie },
       });
-      expect(result.status).toBe(200);
-      await expect(result.json()).resolves.toMatchObject({
-        result: { data: { activities: [], next: null } },
-      });
+      expect(result.status).toBe(404);
+      await result.text();
       const accessLogs = log.mock.calls
         .flat()
         .filter(

@@ -257,7 +257,7 @@ export async function loadInsightsFindings(
             fullBaselineAccess,
             wantsSleep,
             wantsRecovery,
-            restingHeartRateCte: wantsRecovery ? await healthStatusRhrCte() : undefined,
+            restingHeartRateCte: wantsRecovery ? healthStatusRhrCte() : undefined,
           },
           timings,
         ),
@@ -414,6 +414,8 @@ interface HealthStatusTimings {
   healthStatusInputMs?: number;
   healthStatusBaselineMs?: number;
   healthStatusTrendsMs?: number;
+  healthStatusTrendsSourceMs?: number;
+  healthStatusTrendsQueryMs?: number;
   healthStatusProcessingMs?: number;
 }
 
@@ -422,7 +424,7 @@ interface HealthStatusFindingsInput extends LoadInsightsFindingsInput {
   fullBaselineAccess: boolean;
   wantsSleep: boolean;
   wantsRecovery: boolean;
-  restingHeartRateCte: ReturnType<typeof restingHeartRateValuesCte> | undefined;
+  restingHeartRateCte: Promise<ReturnType<typeof restingHeartRateValuesCte>> | undefined;
 }
 
 async function loadHealthStatusFindings(
@@ -453,7 +455,10 @@ async function loadHealthStatusFindings(
           input.sensorStore,
           input.accessWindow,
         )
-          .getTrends(90, input.endDate, input.restingHeartRateCte)
+          .getTrends(90, input.endDate, input.restingHeartRateCte, (sourceMs, queryMs) => {
+            timings.healthStatusTrendsSourceMs = sourceMs;
+            timings.healthStatusTrendsQueryMs = queryMs;
+          })
           .then((result) => {
             timings.healthStatusTrendsMs = Math.round(performance.now() - trendsStart);
             return result;
