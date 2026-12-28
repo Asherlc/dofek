@@ -9,7 +9,6 @@ import {
   RequestError,
 } from "./GhostSessions.stories";
 
-vi.mock("expo-router", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock("@react-native-community/slider", () => ({ default: () => null }));
 vi.mock("./RouteMap", () => ({ RouteMap: () => null }));
 

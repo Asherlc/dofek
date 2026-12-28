@@ -34,6 +34,7 @@ const mocks = vi.hoisted(() => ({
   fetchBodyWeightRows: vi.fn(),
   fetchBodyCompRows: vi.fn(),
   getStrengthProgression: vi.fn(),
+  processingDelayMs: 0,
   weightBodyRows: emptyBodyRows(),
   bodyCompRows: emptyBodyCompRows(),
 }));
@@ -78,6 +79,14 @@ vi.mock("../repositories/recovery-baseline-repository.ts", async (importOriginal
     await importOriginal<typeof import("../repositories/recovery-baseline-repository.ts")>();
   return {
     ...original,
+    latestRecoveryBaselineMetrics: (
+      ...args: Parameters<typeof original.latestRecoveryBaselineMetrics>
+    ) => {
+      if (mocks.processingDelayMs > 0 && vi.isFakeTimers()) {
+        vi.advanceTimersByTime(mocks.processingDelayMs);
+      }
+      return original.latestRecoveryBaselineMetrics(...args);
+    },
     RecoveryBaselineRepository: class {
       listRange = mocks.listRange;
     },
@@ -113,6 +122,7 @@ vi.mock("./body-status.ts", () => ({ lookupGoalWeightKg: mocks.lookupGoalWeightK
 import { baselineRelativeMetricSchema } from "../contracts/baseline-relative-metrics.ts";
 import { logger } from "../logger.ts";
 import { loadInsightsFindings } from "./insights-findings.ts";
+import { baseTrends } from "./test-helpers.ts";
 
 const now = new Date("2026-11-29T08:00:00.000Z");
 const endDate = "2026-11-29";
@@ -162,33 +172,6 @@ function baseInput(overrides: Record<string, unknown> = {}) {
     accessWindow: fullAccess,
     now,
     ...overrides,
-  };
-}
-
-function baseTrends() {
-  return {
-    avg_hrv: 60,
-    avg_resting_hr: 54,
-    avg_spo2: 98,
-    avg_steps: 8000,
-    avg_skin_temp: 36.5,
-    stddev_hrv: 10,
-    stddev_resting_hr: 2,
-    stddev_spo2: 0.5,
-    stddev_steps: 1000,
-    stddev_skin_temp: 0.3,
-    latest_hrv: 62,
-    latest_resting_hr: 53,
-    latest_spo2: 98,
-    latest_steps: 20000,
-    latest_skin_temp: 36.6,
-    sample_count_hrv: 20,
-    sample_count_resting_hr: 20,
-    sample_count_spo2: 20,
-    sample_count_steps: 20,
-    sample_count_skin_temp: 20,
-    latest_date: endDate,
-    latest_steps_date: endDate,
   };
 }
 
@@ -242,7 +225,7 @@ beforeEach(() => {
   mocks.lookupGoalWeightKg.mockResolvedValue(null);
   mocks.getIncrease.mockResolvedValue({ status: "insufficient_data" });
   mocks.getAttemptIncrease.mockResolvedValue({ status: "insufficient_data" });
-  mocks.getTrends.mockResolvedValue(baseTrends());
+  mocks.getTrends.mockResolvedValue(baseTrends(endDate));
   mocks.listRange.mockResolvedValue([]);
   // The weight-keyed reader excludes body-fat rows whose weight is null.
   mocks.fetchBodyWeightRows.mockImplementation(
@@ -259,6 +242,7 @@ beforeEach(() => {
   mocks.weightBodyRows = emptyBodyRows();
   mocks.bodyCompRows = emptyBodyCompRows();
   mocks.getStrengthProgression.mockResolvedValue([]);
+  mocks.processingDelayMs = 0;
 });
 
 describe("loadInsightsFindings", () => {
@@ -287,7 +271,7 @@ describe("loadInsightsFindings", () => {
   });
 
   it("normalizes the resting-heart-rate anomaly metric and id", async () => {
-    mocks.getTrends.mockResolvedValue({ ...baseTrends(), latest_steps: 8000 });
+    mocks.getTrends.mockResolvedValue({ ...baseTrends(endDate), latest_steps: 8000 });
     mocks.checkAnomalies.mockResolvedValue({
       anomalies: [anomaly("Resting Heart Rate")],
       checkedMetrics: ["resting_hr"],
@@ -323,7 +307,8 @@ describe("loadInsightsFindings", () => {
       },
     );
     expect(mocks.fetchRhrRows).toHaveBeenCalledTimes(1);
-    expect(mocks.getTrends).toHaveBeenCalledWith(90, endDate, dummyCte);
+    const callback = expect.any(Function);
+    expect(mocks.getTrends).toHaveBeenCalledWith(90, endDate, expect.any(Promise), callback);
   });
 
   it("bounds anomaly RHR to 35 dates while Health Status keeps the 90-day fallback", async () => {
@@ -781,7 +766,7 @@ describe("loadInsightsFindings", () => {
   });
 
   it("returns an empty feed when nothing qualifies", async () => {
-    mocks.getTrends.mockResolvedValue({ ...baseTrends(), latest_steps: 8000 });
+    mocks.getTrends.mockResolvedValue({ ...baseTrends(endDate), latest_steps: 8000 });
     const result = await loadInsightsFindings(baseInput());
 
     expect(result).toEqual({
@@ -861,42 +846,86 @@ describe("loadInsightsFindings", () => {
       });
     }
 
-    it("logs one timing record per successful evaluation with all branches", async () => {
-      mocks.fetchRhrRows.mockImplementation(() => delayed([], 100));
-      mocks.getTrends.mockImplementation(() =>
-        delayed({ ...baseTrends(), latest_steps: 8000 }, 20),
-      );
-      mocks.getStrengthProgression.mockImplementation(() => delayed([], 150));
-      mocks.loadSleepChangeFindings.mockImplementation(() => delayed([], 40));
+    it("starts baseline and trends while the shared input is pending", async () => {
+      const { promise: rowsPromise, resolve: resolveRows } = Promise.withResolvers<unknown[]>();
+      mocks.fetchRhrRows.mockReturnValueOnce(rowsPromise);
 
-      vi.advanceTimersByTime(1000);
-      const pendingResult = loadInsightsFindings(baseInput());
-      await vi.runAllTimersAsync();
-      const result = await pendingResult;
+      const pendingResult = loadInsightsFindings(baseInput({ category: "recovery" }));
+      await Promise.resolve();
 
-      expect(result.findings).toEqual([]);
-      expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
-        [
-          "insights.findings.timing",
-          {
-            sharedInputMs: 100,
-            sleepChangeMs: 40,
-            climbingMs: 0,
-            anomalyMs: 100,
-            healthStatusMs: 120,
-            bodyMs: 0,
-            strengthMs: 150,
-          },
-        ],
-      ]);
+      expect(mocks.listRange).toHaveBeenCalledTimes(1);
+      expect(mocks.getTrends).toHaveBeenCalledTimes(1);
+      expect(mocks.getTrends.mock.calls[0]?.[2]).toBeInstanceOf(Promise);
+
+      resolveRows([]);
+      await pendingResult;
+      await expect(mocks.getTrends.mock.calls[0]?.[2]).resolves.toBe(dummyCte);
     });
 
-    it("omits branches not requested in filtered case", async () => {
+    it.each([
+      { sharedMs: 100, baselineMs: 11, trendsMs: 20 },
+      { sharedMs: 10, baselineMs: 40, trendsMs: 20 },
+      { sharedMs: 10, baselineMs: 11, trendsMs: 20 },
+    ])(
+      "logs parallel health-status reads ($sharedMs, $baselineMs, $trendsMs)",
+      async ({ sharedMs, baselineMs, trendsMs }) => {
+        mocks.processingDelayMs = 7;
+        mocks.listRange.mockImplementationOnce(() => delayed([], baselineMs));
+        mocks.fetchRhrRows.mockImplementation(() => delayed([], sharedMs));
+        mocks.getTrends.mockImplementation(
+          async (_days, _date, restingHeartRateInput, onTiming) => {
+            await Promise.all([restingHeartRateInput, delayed(undefined, trendsMs)]);
+            await delayed(undefined, 13);
+            onTiming?.(trendsMs, 13);
+            return { ...baseTrends(endDate), latest_steps: 8000 };
+          },
+        );
+        mocks.getStrengthProgression.mockImplementation(() => delayed([], 150));
+        mocks.loadSleepChangeFindings.mockImplementation(() => delayed([], 40));
+
+        vi.advanceTimersByTime(1000);
+        const pendingResult = loadInsightsFindings(baseInput());
+        await vi.runAllTimersAsync();
+        const result = await pendingResult;
+
+        expect(result.findings).toEqual([]);
+        expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
+          [
+            "insights.findings.timing",
+            {
+              sharedInputMs: sharedMs,
+              sleepChangeMs: 40,
+              climbingMs: 0,
+              climbingVolumeMs: 0,
+              climbingAttemptsMs: 0,
+              anomalyMs: sharedMs,
+              healthStatusMs: Math.max(baselineMs, Math.max(sharedMs, trendsMs) + 13) + 7,
+              healthStatusInputMs: sharedMs,
+              healthStatusBaselineMs: baselineMs,
+              healthStatusTrendsMs: Math.max(sharedMs, trendsMs) + 13,
+              healthStatusTrendsSourceMs: trendsMs,
+              healthStatusTrendsQueryMs: 13,
+              healthStatusProcessingMs: 7,
+              bodyMs: 0,
+              strengthMs: 150,
+            },
+          ],
+        ]);
+      },
+    );
+
+    it.each([
+      { volumeMs: 30, attemptsMs: 70 },
+      { volumeMs: 70, attemptsMs: 30 },
+    ])("times parallel reads ($volumeMs, $attemptsMs)", async ({ volumeMs, attemptsMs }) => {
       mocks.getIncrease.mockImplementation(() =>
         delayed(
           { status: "increase", recentMinutes: 240, baselineMinutes: 150, increasePercent: 60 },
-          50,
+          volumeMs,
         ),
+      );
+      mocks.getAttemptIncrease.mockImplementation(() =>
+        delayed({ status: "below_threshold" }, attemptsMs),
       );
 
       vi.advanceTimersByTime(1000);
@@ -906,8 +935,54 @@ describe("loadInsightsFindings", () => {
 
       expect(result.findings.map((finding) => finding.id)).toEqual(["climbing_volume"]);
       expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
-        ["insights.findings.timing", { climbingMs: 50 }],
+        [
+          "insights.findings.timing",
+          {
+            climbingMs: Math.max(volumeMs, attemptsMs),
+            climbingVolumeMs: volumeMs,
+            climbingAttemptsMs: attemptsMs,
+          },
+        ],
       ]);
+    });
+
+    it("records nonzero health-status processing and omits skipped phases", async () => {
+      mocks.processingDelayMs = 7;
+      mocks.listRange.mockImplementationOnce(() =>
+        delayed([baselineRow("2026-11-27", [baselineMetric("sleep_efficiency", 72, 85, 4)])], 11),
+      );
+
+      vi.advanceTimersByTime(1000);
+      const pendingResult = loadInsightsFindings(baseInput({ category: "sleep" }));
+      await vi.runAllTimersAsync();
+      const result = await pendingResult;
+
+      expect(result.findings.map((finding) => finding.id)).toEqual([
+        "baseline_deviation:sleep_efficiency",
+      ]);
+      expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
+        [
+          "insights.findings.timing",
+          {
+            sleepChangeMs: 0,
+            anomalyMs: 0,
+            healthStatusMs: 18,
+            healthStatusBaselineMs: 11,
+            healthStatusProcessingMs: 7,
+          },
+        ],
+      ]);
+    });
+
+    it("does not log health-status phase timings when a phase fails", async () => {
+      mocks.getTrends.mockRejectedValueOnce(new Error("trends unavailable"));
+
+      const pendingResult = loadInsightsFindings(baseInput({ category: "recovery" }));
+      const rejection = expect(pendingResult).rejects.toThrow("trends unavailable");
+      await vi.runAllTimersAsync();
+      await rejection;
+
+      expect(vi.mocked(logger.info).mock.calls).toStrictEqual([]);
     });
 
     it("does not log timing on failure", async () => {

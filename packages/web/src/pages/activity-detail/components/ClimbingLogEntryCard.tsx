@@ -3,6 +3,7 @@ import {
   formatClimbingRecordedResult,
   formatClimbingResultOutcome,
 } from "@dofek/format/climbing-log";
+import { formatDurationSeconds } from "@dofek/format/format";
 import { operationalStatusColors } from "@dofek/scoring/colors";
 import { climbingLogEntryAreaPath, climbingLogEntryName } from "@dofek/training/climbing-log";
 import type { ClimbingMapLocation, ClimbingMapMarker } from "@dofek/training/climbing-map";
@@ -17,6 +18,7 @@ const badgeClassName = "inline-flex rounded-full px-2 py-0.5 text-xs font-medium
 const outcomeBadgeColors = {
   Attempted: operationalStatusColors.warning,
   Completed: operationalStatusColors.info,
+  Sent: operationalStatusColors.success,
 };
 
 export interface ClimbingLogAttachmentState {
@@ -48,16 +50,22 @@ export function ClimbingLogEntryCard({
   onAttach?: (entryId: string) => void;
 }) {
   const name = climbingLogEntryName(entry);
-  const attemptStyles = climbingAttemptStyleLabels(entry.attempts);
+  const split = entry.splitDetails;
+  const attemptStyles = climbingAttemptStyleLabels(entry.attempts)
+    .map((labels) =>
+      split?.falls != null ? labels.filter((label) => label !== "Fell/Hung") : labels,
+    )
+    .filter((labels) => labels.length > 0);
   const climbResultLabels = entry.attempts
     .filter((attempt) => attempt.scope === "climb")
     .flatMap((attempt) => attempt.rockResultLabels);
-  const outcome =
-    entry.recordedClimbAttemptCount === 0
+  const outcome = split
+    ? split.outcome
+    : entry.recordedClimbAttemptCount === 0
       ? null
       : formatClimbingResultOutcome(entry.recordedClimbOutcome, climbResultLabels, entry.freeSend);
   const recordedResult =
-    entry.recordedClimbAttemptCount === 0
+    split || entry.recordedClimbAttemptCount === 0
       ? null
       : formatClimbingRecordedResult(
           null,
@@ -154,7 +162,7 @@ export function ClimbingLogEntryCard({
             })}
           </div>
         ))}
-        {(outcome || recordedResult) && (
+        {(outcome || recordedResult || split?.activeSeconds != null || split?.falls != null) && (
           <div className="flex flex-wrap items-center gap-2">
             {outcome && (
               <span
@@ -168,6 +176,16 @@ export function ClimbingLogEntryCard({
               </span>
             )}
             {recordedResult && <span>{recordedResult}</span>}
+            {split?.activeSeconds != null && (
+              <span>
+                {formatDurationSeconds(split.activeSeconds, { precision: "second" })} active
+              </span>
+            )}
+            {split?.falls != null && (
+              <span>
+                {split.falls} {split.falls === 1 ? "fall" : "falls"}
+              </span>
+            )}
           </div>
         )}
         {entry.pitchResults.map((result) => {
@@ -205,6 +223,7 @@ export function ClimbingLogEntryCard({
         })}
         {entry.attempts.map(
           (attempt) =>
+            !split &&
             attempt.rockResultLabels.length > 0 && (
               <div key={attempt.id} className="flex flex-wrap gap-1">
                 {attempt.rockResultLabels

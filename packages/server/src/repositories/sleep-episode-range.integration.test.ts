@@ -1,10 +1,16 @@
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { TEST_USER_ID } from "../../../../src/db/schema/core.ts";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
-import { createClickHouseTestSleepEpisodeStore } from "../routers/clickhouse-integration-test-helpers.ts";
+import {
+  createClickHouseTestSleepEpisodeStore,
+  getClickHouseTestClient,
+} from "../routers/clickhouse-integration-test-helpers.ts";
+import { activeProcedure, type ProcedureTiming, TrpcTiming } from "../trpc-timing.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
 import { listCanonicalSleepNights } from "./clickhouse-sleep-repository.ts";
+import { LimitedActivitySensorStore } from "./limited-activity-sensor-store.ts";
 import { listSleepEpisodes } from "./sleep-episode-analysis.ts";
 import { SleepRepository } from "./sleep-repository.ts";
 
@@ -14,6 +20,10 @@ const accessBefore = "00000000-0000-4000-8000-000000008103";
 const accessInside = "00000000-0000-4000-8000-000000008104";
 const sameEndPrimary = "00000000-0000-4000-8000-000000008105";
 const sameEndAlternate = "00000000-0000-4000-8000-000000008106";
+const devicePatternWinner = "00000000-0000-4000-8000-000000008107";
+const devicePatternFallback = "00000000-0000-4000-8000-000000008108";
+const providerFallbackWinner = "00000000-0000-4000-8000-000000008109";
+const providerFallbackAlternate = "00000000-0000-4000-8000-000000008110";
 
 const today = "2026-04-18";
 
@@ -55,6 +65,23 @@ describe("canonical sleep episode range and access stability", () => {
     await context.db.execute(sql`
       INSERT INTO fitness.sleep_stage (session_id, stage, started_at, ended_at)
       VALUES (${boundaryEarly}, 'deep'::fitness.sleep_stage_name, '2026-04-14T06:00:00Z', '2026-04-14T06:30:00Z')
+    `);
+    await context.db.execute(sql`
+      INSERT INTO fitness.device_priority (provider_id, source_name_pattern, sleep_priority)
+      VALUES
+        ('apple_health', '%SyntheticDevice%', 4),
+        ('apple_health', '%SyntheticDeviceLong%', 0)
+      ON CONFLICT (provider_id, source_name_pattern)
+      DO UPDATE SET sleep_priority = excluded.sleep_priority
+    `);
+    await context.db.execute(sql`
+      INSERT INTO fitness.sleep_session (
+        id, provider_id, user_id, source_name, started_at, ended_at, duration_minutes, sleep_type
+      ) VALUES
+        (${devicePatternWinner}, 'apple_health', ${TEST_USER_ID}, 'SyntheticDeviceLong', '2026-04-20T22:00:00Z', '2026-04-21T06:00:00Z', 480, 'sleep'),
+        (${devicePatternFallback}, 'whoop', ${TEST_USER_ID}, 'UnmatchedFallbackDevice', '2026-04-20T22:10:00Z', '2026-04-21T06:00:00Z', 470, 'sleep'),
+        (${providerFallbackWinner}, 'whoop', ${TEST_USER_ID}, 'UnmatchedProviderFallback', '2026-04-22T22:00:00Z', '2026-04-23T06:00:00Z', 480, 'sleep'),
+        (${providerFallbackAlternate}, 'apple_health', ${TEST_USER_ID}, 'UnmatchedProviderFallback', '2026-04-22T22:10:00Z', '2026-04-23T06:00:00Z', 470, 'sleep')
     `);
     sensorStore = await createClickHouseTestSleepEpisodeStore(context);
   }, 120_000);
@@ -128,6 +155,120 @@ describe("canonical sleep episode range and access stability", () => {
       night?.overlapping_sessions.find((session) => session.session_id === sameEndAlternate),
     ).toMatchObject({ provider_id: "apple_health", duration_minutes: 330 });
   });
+
+  it("preserves sleep priority and provenance while correlating chart/control reads", async () => {
+    const client = getClickHouseTestClient(context);
+    const measuredStore = new LimitedActivitySensorStore(sensorStore);
+    const chartState: ProcedureTiming = {
+      path: "recovery.sleepAnalytics",
+      timing: new TrpcTiming(),
+      startedAt: Date.now(),
+      isQuery: true,
+    };
+    const controlState: ProcedureTiming = {
+      path: "sleep.stagesByDate",
+      timing: new TrpcTiming(),
+      startedAt: Date.now(),
+      isQuery: true,
+    };
+    const [episodes, controlRows] = await Promise.all([
+      activeProcedure.run(chartState, () =>
+        listSleepEpisodes(measuredStore, {
+          userId: TEST_USER_ID,
+          startDate: "2026-04-20",
+          endDate: "2026-04-23",
+          profileTimezone: "UTC",
+          dateBasis: "chart",
+        }),
+      ),
+      activeProcedure.run(controlState, () =>
+        measuredStore.query(z.object({ value: z.number() }), "SELECT 1 AS value"),
+      ),
+    ]);
+    expect(controlRows).toEqual([{ value: 1 }]);
+    expect(episodes.map((episode) => episode.timing.selected_session_id)).toEqual([
+      devicePatternWinner,
+      providerFallbackWinner,
+    ]);
+    expect(episodes[0]?.timing.source_session_ids).toEqual([
+      devicePatternWinner,
+      devicePatternFallback,
+    ]);
+    expect(episodes[1]?.timing.source_session_ids).toEqual([
+      providerFallbackWinner,
+      providerFallbackAlternate,
+    ]);
+
+    const chartQueryId = chartState.clickhouseReads?.[0]?.queryId;
+    const controlQueryId = controlState.clickhouseReads?.[0]?.queryId;
+    if (!chartQueryId) throw new Error("Timed chart read did not include its query ID");
+    if (!controlQueryId) throw new Error("Timed control read did not include its query ID");
+    expect(controlQueryId).not.toBe(chartQueryId);
+    await client.command({ query: "SYSTEM FLUSH LOGS" });
+    const queryLogSchema = z.object({
+      query_id: z.string(),
+      temporary_table_count: z.coerce.number().int().nonnegative(),
+    });
+    const queryLogs = await sensorStore.query(
+      queryLogSchema,
+      `SELECT query_id,
+        arrayCount(table -> startsWith(table, '_temporary'), tables) AS temporary_table_count
+      FROM system.query_log
+      WHERE query_id IN ({chartId:String}, {controlId:String}) AND type = 'QueryFinish'`,
+      { chartId: chartQueryId, controlId: controlQueryId },
+    );
+    expect(queryLogs).toHaveLength(2);
+    const chartLog = queryLogs.find((row) => row.query_id === chartQueryId);
+    const controlLog = queryLogs.find((row) => row.query_id === controlQueryId);
+    expect(chartLog?.temporary_table_count).toBeGreaterThan(0);
+    expect(chartLog?.temporary_table_count).toBeLessThanOrEqual(2);
+    expect(controlLog?.temporary_table_count).toBe(0);
+  });
+
+  it.each(["chart", "wake"] as const)(
+    "keeps access-scoped %s queries within the episode join budget and provider scope",
+    async (dateBasis) => {
+      let joinCount = 0;
+      const measuredStore: Pick<ActivitySensorStore, "query"> = {
+        async query(schema, query, params, options) {
+          const plan = await sensorStore.query(
+            z.object({ explain: z.string() }),
+            `EXPLAIN PLAN ${query}`,
+            params,
+            options,
+          );
+          joinCount = plan.filter((row) => row.explain.includes("Join (JOIN ")).length;
+          return sensorStore.query(schema, query, params, options);
+        },
+      };
+
+      const episodes = await listSleepEpisodes(measuredStore, {
+        userId: TEST_USER_ID,
+        startDate: "2026-04-10",
+        endDate: "2026-04-16",
+        profileTimezone: "UTC",
+        dateBasis,
+        access: { startDate: "2026-04-10", endDate: "2026-04-16", timezone: "UTC" },
+        providers: [dateBasis === "chart" ? "apple_health" : "whoop"],
+      });
+      const winnerId = dateBasis === "chart" ? boundaryEarly : boundaryLate;
+      const alternateId = dateBasis === "chart" ? boundaryLate : boundaryEarly;
+      const night = episodes.find((episode) => episode.timing.selected_session_id === winnerId);
+      expect(night?.timing.selected_session_id).toBe(winnerId);
+      if (dateBasis === "chart") {
+        expect(night?.timing.sleep_onset).toMatchObject({
+          source_session_id: boundaryEarly,
+          method: "first_asleep_stage",
+        });
+      } else {
+        expect(night?.timing.sleep_onset).toBeNull();
+      }
+      expect(night?.timing.source_session_ids).toContain(alternateId);
+
+      expect(joinCount).toBeGreaterThan(0);
+      expect(joinCount).toBeLessThanOrEqual(5);
+    },
+  );
 });
 
 /** Isolated account so the long transitive chain cannot change the fixtures above. */

@@ -72,9 +72,24 @@ export class ClimbingStrengthsRepository extends BaseRepository {
     filters: ClimbingFilters = {},
     endDate?: string,
   ): Promise<ClimbingStrengthsObservation[]> {
+    const resolvedEndDate = endDate ?? formatDateYmdInTimeZone(new Date(), this.timezone);
+    const range = {
+      startDate: days === null ? undefined : dateWindowStartString(resolvedEndDate, days - 1),
+      endDate: resolvedEndDate,
+    };
     const rows = await this.query(
       rowSchema,
-      sql`WITH ${canonicalClimbingLogCtes(days === null ? { endDate: endDate ?? formatDateYmdInTimeZone(new Date(), this.timezone) } : endDate === undefined ? days : { startDate: dateWindowStartString(endDate, days - 1), endDate }, filters, this.#preference, this.userId, this.timezone, (date) => this.dateAccessPredicate(date))} SELECT id, canonical_activity_id, session_date, provider_id, source_name, raw,
+      sql`WITH ${canonicalClimbingLogCtes(
+        range,
+        filters,
+        this.#preference,
+        this.userId,
+        this.timezone,
+        (date) => this.dateAccessPredicate(date),
+        sql`fitness.activity_groups_in_window(
+          ${this.userId}::uuid, ${range.startDate ?? "-infinity"}::date, ${range.endDate}::date + 1
+        )`,
+      )} SELECT id, canonical_activity_id, session_date, provider_id, source_name, raw,
         climb_id, climb_name, title, area_path, climb_kind, attempt_scope, pitch_id, pitch_number,
         grade, grade_system, setting, wall_angle, to_jsonb(hold_types) AS hold_types,
         attempt_observations FROM dated_logs ORDER BY session_date DESC,id`,

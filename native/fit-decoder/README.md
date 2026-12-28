@@ -15,7 +15,7 @@ backpressure without waiting after the final `end` message.
 The project builds against Garmin's official
 [FIT C++ SDK](https://github.com/garmin/fit-cpp-sdk). Manifest-mode
 [vcpkg](https://learn.microsoft.com/vcpkg/concepts/manifest-mode) installs the dependency from the
-repository-owned `garmin-fit-sdk` overlay port. That port pins release `21.205.0` to its exact
+repository-owned `garmin-fit-sdk` overlay port. That port pins release `21.223.0` to its exact
 upstream Git commit, builds it as a static library, and exposes a standard CMake package target.
 Garmin's SDK remains subject to its own
 [FIT SDK license](https://github.com/garmin/fit-cpp-sdk/blob/main/LICENSE.txt).
@@ -46,8 +46,11 @@ The executable accepts one FIT file path. It emits a `metadata` message, zero or
 as `device_index` and `serial_number` and numeric enum values. FIT describes file creation and
 device observations separately; see Garmin's [activity file documentation](https://developer.garmin.com/fit/articles/file-types/activity.html).
 
-A FIT activity with a Workout message can emit `workout-structure` batches. Each entry has
-its `messageType` (`workout`, `workout_step`, `lap`, or `zones_target`) and `raw` fields.
+A FIT activity with Workout messages emits workout structure, including raw laps, steps, workouts,
+zone targets and splits. Split messages also stream from activity files without a Workout, without
+enabling lap streaming for those files. Each entry has its `messageType` (`workout`, `workout_step`,
+`lap`, `zones_target`, or `split`) and `raw` fields. FIT `start_time` and `end_time` fields are
+formatted as ISO timestamps.
 These retain Garmin's main field names and units. For a time-based step, `duration_value`
 uses milliseconds. A lap's `total_elapsed_time` uses seconds. The workout-step index on a
 lap links the recorded lap to its prescribed step. See Garmin's
@@ -67,6 +70,9 @@ The second pass preserves the relative order of streamed messages, flushing the 
 its type changes. `end.messageCount` counts all entries in those batches. The caller must write
 `continue` followed by a newline to standard input after metadata and each batch. Any unrecovered malformed file, oversized individual
 message, missing acknowledgement, or write failure terminates the process with a nonzero exit status.
+The process returns 2 for incorrect arguments, 3 for malformed or over-limit FIT input and 1 for
+operational failures such as an unreadable or missing file. Recoverable single-segment activity errors still
+return 0 with the recovery warning in metadata.
 The [decoder source](src/fit-decoder.cpp), [protocol test](tests/VerifyProtocol.cmake),
 [recovery test](tests/VerifyRecovery.cmake), [hardware protocol test](tests/VerifyHardware.cmake), and
 [integer-fidelity test](tests/FieldJsonTest.cpp) are the authoritative contract and validation

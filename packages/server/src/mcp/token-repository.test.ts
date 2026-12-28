@@ -1,3 +1,5 @@
+import { SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createMcpToken,
@@ -363,6 +365,27 @@ describe("MCP token repository", () => {
     expect(JSON.stringify(mockExecute.mock.calls[0]?.[0])).toContain(
       "expires_at IS NULL OR expires_at > NOW()",
     );
+    const query = mockExecute.mock.calls[0]?.[0];
+    if (!(query instanceof SQL)) throw new Error("Expected a token update query");
+    expect(new PgDialect().sqlToQuery(query).params).toEqual([
+      "health:read",
+      "activity:read",
+      "token-id",
+      "user-id",
+      true,
+    ]);
+  });
+
+  it("requires existing upload permission before a token scope update can retain it", async () => {
+    mockExecute.mockResolvedValueOnce([]);
+    await expect(
+      updateMcpTokenScopes(createMockDb(), "user-id", "token-id", ["activity:write"]),
+    ).resolves.toBeNull();
+    const query = mockExecute.mock.calls[0]?.[0];
+    if (!(query instanceof SQL)) throw new Error("Expected a token update query");
+    const compiled = new PgDialect().sqlToQuery(query);
+    expect(compiled.params).toEqual(["activity:write", "token-id", "user-id", false]);
+    expect(compiled.sql).toContain("AND ($4 OR 'activity:write' = ANY(scopes))");
   });
 
   it("updates the grant and invalidates access tokens without revoking refresh credentials", async () => {

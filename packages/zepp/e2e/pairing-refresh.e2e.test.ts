@@ -16,6 +16,7 @@ interface WatchCallPayload {
 interface SideRuntime {
   call(payload: WatchCallPayload): void;
   onInit(): void;
+  onSettingsChange(event: { key: string; newValue: unknown }): void;
   onRequest(
     request: { method: string; params?: Record<string, unknown> },
     respond: (error: unknown, result: unknown) => void,
@@ -111,9 +112,19 @@ afterAll(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe("Zepp pairing refresh", () => {
+  it("starts pairing once when the ZML settings callback receives its command", () => {
+    const side = Object.assign({}, requireSideConfiguration());
+    const startPairing = vi.spyOn(side, "startPairing").mockResolvedValue(null);
+
+    side.onSettingsChange({ key: STORAGE_KEYS.CMD_START_PAIRING, newValue: "1" });
+
+    expect(startPairing).toHaveBeenCalledTimes(1);
+  });
+
   it("rejects cleartext server URLs before sending a request", async () => {
     const values = new Map([[STORAGE_KEYS.DOFEK_SERVER_URL, "http://dofek.example"]]);
     vi.stubGlobal("settings", {

@@ -37,9 +37,14 @@ export default class IntegrationDiagnosticsReporter implements Reporter {
           projections.some((projection) => projection.truncated),
       };
     }
+    let controllerCpuUs: number | undefined;
+    if (event === "module.queued" || event === "module.end" || event === "module.failed") {
+      const usage = process.cpuUsage();
+      controllerCpuUs = usage.user + usage.system;
+    }
     fs.writeSync(
       1,
-      `${JSON.stringify({ event, timestamp: new Date().toISOString(), elapsedMs: Math.max(0, performance.now() - started), project: "integration", operationId, file, taskId: entity.id, ...(entity.location ? { line: entity.location.line, column: entity.location.column } : {}), ...(hook ? { hook } : {}), ...(error ? { error } : {}) })}\n`,
+      `${JSON.stringify({ event, timestamp: new Date().toISOString(), elapsedMs: Math.max(0, performance.now() - started), project: "integration", operationId, file, taskId: entity.id, controllerCpuUs, ...(entity.location ? { line: entity.location.line, column: entity.location.column } : {}), ...(hook ? { hook } : {}), ...(error ? { error } : {}) })}\n`,
     );
   }
   onTestModuleQueued(entity: TestModule) {

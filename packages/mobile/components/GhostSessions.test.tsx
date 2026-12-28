@@ -26,8 +26,10 @@ const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   map: vi.fn(),
   nextPage: vi.fn(),
+  useDisplayWait: vi.fn(),
 }));
 
+vi.mock("../lib/useDisplayWait", () => ({ useDisplayWait: mocks.useDisplayWait }));
 vi.mock("../lib/trpc", () => {
   const utils = { ghostSessions: { get: { cancel: mocks.cancel } } };
   return {
@@ -137,6 +139,19 @@ const panel = () => <GhostSessions activityId={ghostActivityId} />;
 afterEach(() => vi.useRealTimers());
 
 describe("GhostSessions", () => {
+  it("tracks first load and cached processing data with the Get observer", () => {
+    detail = undefined;
+    mocks.useDisplayWait.mockClear();
+    const view = render(panel());
+    const pendingQuery = mocks.get.mock.results.at(-1)?.value;
+    expect(mocks.useDisplayWait).toHaveBeenCalledWith("activity-ghost", pendingQuery, false);
+
+    detail = { ...ghostReady, availability: "processing", sections: [] };
+    view.rerender(panel());
+    const cachedQuery = mocks.get.mock.results.at(-1)?.value;
+    expect(mocks.useDisplayWait).toHaveBeenCalledWith("activity-ghost", cachedQuery, true);
+  });
+
   it("opens the server suggestion directly and keeps optional metrics honest", () => {
     detail = {
       ...ghostReady,

@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
   insights: vi.fn(),
   findings: vi.fn(),
   processing: vi.fn(),
+  useDisplayWait: vi.fn(),
 }));
 
 const queryDate = vi.hoisted(() => ({ value: "2026-03-31" }));
@@ -51,6 +52,9 @@ vi.mock("../hooks/useTimeRangePreference.ts", () => ({
 vi.mock("../hooks/useTodayQueryDate.ts", () => ({ useTodayQueryDate: () => queryDate.value }));
 vi.mock("../hooks/useProcessingStatus.ts", () => ({
   useProcessingStatus: () => mocks.processing(),
+}));
+vi.mock("../hooks/useDisplayWait.ts", () => ({
+  useDisplayWait: mocks.useDisplayWait,
 }));
 vi.mock("../components/DofekChart.tsx", () => ({
   ChartRangeProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
@@ -155,6 +159,16 @@ describe("SleepPage", () => {
     mocks.findings.mockReturnValue(queryResult(undefined));
     queryDate.value = "2026-03-31";
     mocks.processing.mockReturnValue(queryResult(undefined));
+  });
+
+  it("passes a loading processing status to the visible wait tracker", async () => {
+    const status = { ...queryResult(undefined), isLoading: true };
+    mocks.processing.mockReturnValue(status);
+    mocks.useDisplayWait.mockClear();
+    const { SleepPage } = await import("./SleepPage.tsx");
+    render(<SleepPage />);
+
+    expect(mocks.useDisplayWait).toHaveBeenCalledWith("sleep-processing", status, false);
   });
 
   it("shows late workouts inside Sleep Insights without global correlations", async () => {

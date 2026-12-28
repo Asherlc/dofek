@@ -11,6 +11,11 @@ var captureError: NSError {
     ])
 }
 
+var bodyRemovalError: NSError {
+    NSError(domain: "WhoopBleBridgeTests", code: 1,
+        userInfo: [NSLocalizedDescriptionKey: "Injected bodies removal failure"])
+}
+
 func makeModule() throws -> (TestAppContext, WhoopBleModule) {
     let context = TestAppContext()
     context.registerNativeModules(provider: WhoopBridgeModulesProvider())
@@ -72,24 +77,6 @@ final class BridgeProbeModule: Module {
             return true
         }
     }
-}
-
-func makeBodyRemovalFailure() throws -> (directory: URL, backup: URL) {
-    let directory = try FileManager.default.url(
-        for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
-    ).appendingPathComponent("WhoopBleUploads/bodies")
-    let backup = directory.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
-    try FileManager.default.moveItem(at: directory, to: backup)
-    try Data().write(to: directory)
-    return (directory, backup)
-}
-
-func restoreBodyDirectory(_ directory: URL, backup: URL) throws {
-    guard FileManager.default.fileExists(atPath: backup.path) else { return }
-    if FileManager.default.fileExists(atPath: directory.path) {
-        try FileManager.default.removeItem(at: directory)
-    }
-    try FileManager.default.moveItem(at: backup, to: directory)
 }
 
 final class SQLiteCutoffFailureFixture {

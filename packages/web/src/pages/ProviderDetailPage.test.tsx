@@ -167,6 +167,7 @@ const mockDataHealth: {
 
 const mockSyncMutation = { mutateAsync: vi.fn(), isPending: false };
 const mockCaptureException = vi.fn();
+const mockUseDisplayWait = vi.fn();
 const mockDisconnectMutation = { mutateAsync: vi.fn(), isPending: false };
 const mockDeleteAllDataMutation = { mutateAsync: vi.fn(), isPending: false };
 const mockSettingsGetQuery = vi.fn().mockReturnValue({ data: null, isLoading: false });
@@ -249,9 +250,11 @@ vi.mock("../lib/poll-sync-job.ts", () => ({
 vi.mock("../lib/telemetry.ts", () => ({
   captureException: (...args: unknown[]) => mockCaptureException(...args),
 }));
+vi.mock("../hooks/useDisplayWait.ts", () => ({ useDisplayWait: mockUseDisplayWait }));
 
 beforeEach(() => {
   vi.useFakeTimers();
+  mockUseDisplayWait.mockClear();
   mockUseParams.mockReturnValue({ id: "strong-csv" });
   mockProviders.data = [];
   mockProviders.error = null;
@@ -285,6 +288,25 @@ afterEach(() => {
 });
 
 describe("ProviderDetailPage import-only providers", () => {
+  it("measures provider stats and processing only after provider resolution", async () => {
+    const { ProviderDetailPage } = await import("./ProviderDetailPage");
+    render(<ProviderDetailPage />);
+
+    expect(mockUseDisplayWait).toHaveBeenCalledWith("provider-stats", mockStats, true);
+    expect(mockUseDisplayWait).toHaveBeenCalledWith("provider-processing", mockDataHealth, false);
+  });
+
+  it("does not measure provider stats or processing before providers load", async () => {
+    mockProviders.data = undefined;
+    mockProviders.isLoading = true;
+
+    const { ProviderDetailPage } = await import("./ProviderDetailPage");
+    render(<ProviderDetailPage />);
+
+    expect(mockUseDisplayWait).toHaveBeenCalledWith("provider-stats", undefined, false);
+    expect(mockUseDisplayWait).toHaveBeenCalledWith("provider-processing", undefined, false);
+  });
+
   afterEach(() => {
     mockProviders.data = [];
   });

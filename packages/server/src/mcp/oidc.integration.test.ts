@@ -192,7 +192,11 @@ describe("MCP oidc-provider authorization server", () => {
           body = await response.json();
           expect(timingSpy).toHaveBeenCalledWith(
             "mcp.oidc.timing",
-            expect.objectContaining({ oidc_route: "token", oidc_outcome: "grant_success" }),
+            expect.objectContaining({
+              oidc_route: "token",
+              oidc_outcome: "grant_success",
+              oidc_grant_type: "authorization_code",
+            }),
           );
         } finally {
           timingSpy.mockRestore();
@@ -254,7 +258,21 @@ describe("MCP oidc-provider authorization server", () => {
               resource,
             }),
           });
-        const refreshed = await refresh();
+        const refreshTiming = vi.spyOn(logger, "info");
+        let refreshed: Response;
+        try {
+          refreshed = await refresh();
+          expect(refreshTiming).toHaveBeenCalledWith(
+            "mcp.oidc.timing",
+            expect.objectContaining({
+              oidc_route: "token",
+              oidc_outcome: "grant_success",
+              oidc_grant_type: "refresh_token",
+            }),
+          );
+        } finally {
+          refreshTiming.mockRestore();
+        }
         const refreshedBody = await refreshed.json();
         expect(refreshed.status, JSON.stringify(refreshedBody)).toBe(200);
         const rotated = z

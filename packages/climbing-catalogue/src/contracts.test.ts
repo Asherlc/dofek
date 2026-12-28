@@ -45,6 +45,59 @@ const areaContext = {
 };
 
 describe("catalogue contracts", () => {
+  it("validates the resolved native ID and preserves additional observations", () => {
+    const result = {
+      candidates: [candidate],
+      complete: true,
+      resolvedSourceId: candidate.externalId,
+      evidence: [{ ...candidate, name: "Old name" }],
+    };
+    expect(contracts.catalogueSearchResultSchema.parse(result)).toEqual(result);
+    expect(
+      contracts.catalogueSearchResultSchema.safeParse({ ...result, resolvedSourceId: "" }).success,
+    ).toBe(false);
+  });
+  it("validates public search results with valid direct child areas", () => {
+    const childResult = {
+      candidates: [candidate],
+      complete: true,
+      childAreas: {
+        areas: [
+          {
+            externalId: "child",
+            name: "Northeast Face",
+            scope: "area",
+            coordinates: { latitude: 37.89, longitude: -122.26 },
+            url: "https://openbeta.io/area/child",
+            ancestors: ["Cragmont"],
+          },
+        ],
+        complete: false,
+      },
+    };
+    expect(contracts.catalogueSearchResultSchema.parse(childResult)).toEqual(childResult);
+    expect(
+      contracts.catalogueSearchResultSchema.safeParse({
+        ...childResult,
+        childAreas: {
+          areas: [{ ...childResult.childAreas.areas[0], scope: "climb" }],
+          complete: true,
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      contracts.catalogueAreaResultSchema.parse({
+        areas: [{ ...childResult.childAreas.areas[0], childAreasCount: 0 }],
+        complete: true,
+      }).areas[0]?.childAreasCount,
+    ).toBe(0);
+    expect(
+      contracts.catalogueAreaResultSchema.safeParse({
+        areas: [{ ...childResult.childAreas.areas[0], childAreasCount: -1 }],
+        complete: true,
+      }).success,
+    ).toBe(false);
+  });
   it("preserves the complete public area context, including nullable and numeric counts", () => {
     expect(contracts.catalogueAreaContextSchema.parse(areaContext)).toEqual(areaContext);
     for (const count of [null, 0, 12]) {
@@ -255,6 +308,19 @@ describe("catalogue contracts", () => {
     expect(contracts.catalogueCandidateSchema.safeParse({ ...candidate, url }).success).toBe(false);
   });
 
+  it("accepts adapter IDs longer than one character and rejects empty adapter IDs", () => {
+    const result = {
+      providerId: "thecrag" as const,
+      adapterId: "thecrag-web",
+      searchComplete: true,
+      matches: [],
+    };
+    expect(contracts.catalogueSourceResultSchema.parse(result)).toEqual(result);
+    expect(
+      contracts.catalogueSourceResultSchema.safeParse({ ...result, adapterId: "" }).success,
+    ).toBe(false);
+  });
+
   it("preserves attributed evidence and incomplete local search coverage", () => {
     const result = {
       providerId: "openbeta",
@@ -268,5 +334,93 @@ describe("catalogue contracts", () => {
       matches: [{ confidence: "possible", candidate, evidence: ["Discovery is incomplete."] }],
     };
     expect(contracts.catalogueSourceResultSchema.parse(result)).toEqual(result);
+  });
+});
+
+describe("discovery contracts", () => {
+  const area = {
+    externalId: "north-face",
+    name: "North Face",
+    scope: "area" as const,
+    coordinates: null,
+    url: "https://openbeta.io/area/north-face",
+    ancestors: ["USA", "Yosemite"],
+  };
+  it("normalizes names and preserves attributed area results even when incomplete", () => {
+    expect(contracts.areaNameSchema.parse("  North Face  ")).toBe(area.name);
+    expect(
+      contracts.validateAreaResult("openbeta", {
+        areas: [{ ...area, name: "  North Face  " }],
+        complete: false,
+      }),
+    ).toEqual({ areas: [area], complete: false, coverage: "unverified" });
+  });
+  it("derives coverage from legacy results and rejects contradictory coverage", () => {
+    expect(contracts.catalogueCoverage({ complete: true })).toBe("confirmed");
+    expect(contracts.catalogueCoverage({ complete: false })).toBe("unverified");
+    expect(contracts.coverageResult("confirmed").complete).toBe(true);
+    expect(contracts.coverageResult("truncated").complete).toBe(false);
+    for (const [complete, coverage] of [
+      [true, "truncated"],
+      [true, "unverified"],
+      [false, "confirmed"],
+    ] as const) {
+      const flags = { complete, coverage };
+      expect(contracts.catalogueAreaResultSchema.safeParse({ areas: [], ...flags }).success).toBe(
+        false,
+      );
+      expect(
+        contracts.catalogueSearchResultSchema.safeParse({ candidates: [], ...flags }).success,
+      ).toBe(false);
+      expect(
+        contracts.catalogueSourceResultSchema.safeParse({
+          providerId: "kaya",
+          matches: [],
+          searchComplete: complete,
+          searchCoverage: coverage,
+        }).success,
+      ).toBe(false);
+    }
+  });
+  it.each([
+    "https://example.org/area/north-face",
+    "https://user@openbeta.io/area/north-face",
+    "https://:pass@openbeta.io/area/north-face",
+  ])("rejects an untrusted URL anywhere in an area page: %s", (url) => {
+    expect(() =>
+      contracts.validateAreaResult("openbeta", { areas: [area, { ...area, url }], complete: true }),
+    ).toThrow(/provider in catalogue area URL/);
+  });
+  it.each([{ externalId: "" }, { name: "   " }, { ancestors: [""] }, { scope: "climb" }])(
+    "requires usable area identity and ancestry: %j",
+    (invalid) => {
+      expect(
+        contracts.catalogueAreaResultSchema.safeParse({
+          areas: [{ ...area, ...invalid }],
+          complete: true,
+        }).success,
+      ).toBe(false);
+    },
+  );
+  it("accepts positive metre radii through 50 km inclusive", () => {
+    const centre = { latitude: 0, longitude: -180 };
+    for (const radiusMeters of [1, 50000]) {
+      const input = { ...centre, radiusMeters };
+      expect(contracts.nearbySchema.parse(input)).toEqual(input);
+    }
+    for (const radiusMeters of [0, 50001])
+      expect(contracts.nearbySchema.safeParse({ ...centre, radiusMeters }).success).toBe(false);
+  });
+  it("retains numbered pitch grades with trimmed values and rejects unusable observations", () => {
+    const pitch = { pitchNumber: 3, grades: { yds: " 5.10a " } };
+    const schema = contracts.catalogueCandidateSchema;
+    expect(schema.parse({ ...candidate, pitches: [pitch] }).pitches).toEqual([
+      { pitchNumber: 3, grades: { yds: "5.10a" } },
+    ]);
+    for (const invalid of [{ pitchNumber: 0 }, { pitchNumber: 1.5 }, { grades: { yds: "  " } }]) {
+      expect(schema.safeParse({ ...candidate, pitches: [{ ...pitch, ...invalid }] }).success).toBe(
+        false,
+      );
+    }
   });
 });

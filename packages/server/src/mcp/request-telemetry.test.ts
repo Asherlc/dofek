@@ -1,10 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { McpServer } from "@modelcontextprotocol/server";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   mcpClientCorrelationId,
   mcpRequestTelemetry,
   mcpRuntimeTelemetry,
   mcpToolsListResponseTelemetry,
+  mcpToolTiming,
   mcpTransportErrorCategory,
+  startMcpToolTiming,
 } from "./request-telemetry.ts";
 
 describe("mcpRequestTelemetry", () => {
@@ -108,6 +111,61 @@ describe("mcpRequestTelemetry", () => {
         undefined,
       ),
     ).toMatchObject({ protocol_version: "2025-03-26" });
+  });
+});
+
+describe("mcpToolTiming", () => {
+  beforeEach(() => {
+    vi.spyOn(performance, "now").mockReturnValue(0);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("basic timing calculation", () => {
+    const server = new McpServer({ name: "timing-test", version: "1" });
+    const timing = startMcpToolTiming(server);
+    timing.endedAt = 60;
+    expect(mcpToolTiming(server, 0, 65)).toEqual({
+      pre_tool_ms: 0,
+      tool_ms: 60,
+      post_tool_ms: 5,
+    });
+  });
+
+  it("all timings zero", () => {
+    const server = new McpServer({ name: "timing-test", version: "1" });
+    const timing = startMcpToolTiming(server);
+    timing.endedAt = 0;
+    expect(mcpToolTiming(server, 0, 0)).toEqual({
+      pre_tool_ms: 0,
+      tool_ms: 0,
+      post_tool_ms: 0,
+    });
+  });
+
+  it("keeps completed climbing read durations private and omits unfinished phases", () => {
+    const server = new McpServer({ name: "timing-test", version: "1" });
+    const timing = startMcpToolTiming(server);
+    timing.climbing_list_ms = 0;
+    timing.climbing_logs_ms = 17;
+    timing.endedAt = 30;
+
+    expect(mcpToolTiming(server, 0, 30)).toStrictEqual({
+      pre_tool_ms: 0,
+      tool_ms: 30,
+      post_tool_ms: 0,
+      climbing_list_ms: 0,
+      climbing_logs_ms: 17,
+    });
+
+    const separateServer = new McpServer({ name: "timing-test", version: "1" });
+    const separateTiming = startMcpToolTiming(separateServer);
+    separateTiming.endedAt = 10;
+    const separateRequest = mcpToolTiming(separateServer, 0, 10);
+    expect(separateRequest).toStrictEqual({ pre_tool_ms: 0, tool_ms: 10, post_tool_ms: 0 });
+    expect(JSON.stringify(separateRequest)).not.toContain("climbing_");
   });
 });
 

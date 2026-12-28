@@ -6,25 +6,12 @@ import type {
   CatalogueSeed,
 } from "./contracts.ts";
 import {
-  catalogueAreasAreNearby,
   catalogueLocalArea,
   catalogueNameMatch,
   catalogueSearchNames,
   matchCatalogueCandidates,
   normalizeCatalogueName,
 } from "./matching.ts";
-
-it("applies the shared 100 metre great-circle policy at high latitude and rejects unknown points", () => {
-  const point = (longitude: number): CatalogueLocation => ({
-    externalId: null,
-    name: "Area",
-    scope: "area",
-    coordinates: { latitude: 60, longitude },
-  });
-  expect(catalogueAreasAreNearby(point(0), point(0.00179))).toBe(true);
-  expect(catalogueAreasAreNearby(point(0), point(0.00181))).toBe(false);
-  expect(catalogueAreasAreNearby(point(0), { ...point(0), coordinates: null })).toBe(false);
-});
 
 const area = (name = "Goat Rock", latitude = 37.2304): CatalogueLocation => ({
   externalId: null,
@@ -62,6 +49,48 @@ function matches(
 }
 
 describe("catalogue name discovery", () => {
+  it.each(["Unknown", "Project", "Route 1", "V4", "Unnamed", "Unnamed".replace("nn", "n")])(
+    "requires stronger proof for %s",
+    (name) => {
+      expect(matches([{ ...candidate, name }], { ...seed, name })[0]?.confidence).toBe("possible");
+    },
+  );
+  it.each(["Route 12", "V12", "5.10", "5.10a", "V10+", "V10-"])(
+    "explains why %s cannot establish identity",
+    (name) => {
+      const [match] = matches([{ ...candidate, name }], { ...seed, name });
+      expect(match?.confidence).toBe("possible");
+      expect(match?.evidence).toContain("Generic names require an explicit provider reference.");
+    },
+  );
+  it.each(["Route Canal", "Beyond V12", "V10 Traverse"])(
+    "retains distinctive words around %s",
+    (name) => {
+      const [match] = matches([{ ...candidate, name }], { ...seed, name });
+      expect(match?.confidence).toBe("corroborated");
+      expect(match?.evidence).not.toContain(
+        "Generic names require an explicit provider reference.",
+      );
+    },
+  );
+  it("does not let a generic alias confer confidence", () => {
+    expect(
+      matches([{ ...candidate, aliases: ["Unnamed"] }], { ...seed, name: "Unnamed" })[0]
+        ?.confidence,
+    ).toBe("possible");
+  });
+  it("ranks exact and alias ahead of suggestions without promoting ambiguous matches", () => {
+    const rows = [
+      { ...candidate, externalId: "1", name: "Swiss Cheese Left" },
+      { ...candidate, externalId: "2", name: "Cheddar", aliases: ["Swiss Cheese"] },
+      candidate,
+    ];
+    expect(matches(rows).map((row) => [row.candidate.name, row.confidence])).toEqual([
+      ["Swiss Cheese", "possible"],
+      ["Cheddar", "possible"],
+      ["Swiss Cheese Left", "possible"],
+    ]);
+  });
   it("keeps unnamed climbs out of name discovery while retaining native ID matches", () => {
     const unnamed = { ...seed, name: null };
     expect(catalogueSearchNames(unnamed)).toEqual([]);
@@ -103,6 +132,9 @@ describe("catalogue name discovery", () => {
   });
   it.each([
     [" Great Roof, The ", "the great roof"],
+    ["V10+ Traverse", "v10 plus traverse"],
+    ["V10- Traverse", "v10 minus traverse"],
+    ["V10-", "v10 minus"],
     ["Great\nRoof, The", "the great roof"],
     ["Great\r\nRoof, The", "the great roof"],
     ["Café’s!", "cafés"],
@@ -121,6 +153,15 @@ describe("catalogue name discovery", () => {
     ["Swiss Cheese", { name: "Swish Cheese" }, "approximate"],
     ["Corner", { name: "Corner route" }, "approximate"],
     ["Corner", { name: "Gouda Arete" }, null],
+    ["Up", { name: "Going Up North" }, "approximate"],
+    ["Go", { name: "Far", aliases: ["Go West"] }, "approximate"],
+    ["V10+", { name: "V10+ Traverse" }, null],
+    ["Nose", { name: "The Nose" }, "approximate"],
+    ["A", { name: "Slab" }, null],
+    ["Up", { name: "Upper" }, null],
+    ["Cafe", { name: "Café" }, "approximate"],
+    ["The Nose", { name: "Nose" }, "approximate"],
+    ["V4+", { name: "V4-" }, null],
     ["Corner Left", { name: "Corner Right" }, null],
   ] as const)("classifies %s against %j as %s", (name, found, expected) => {
     expect(
@@ -148,7 +189,7 @@ describe("evidence-based catalogue matching", () => {
       linked,
       { ...other, externalId: "other-2" },
       native,
-      { ...linked, externalId: "linked-2" },
+      { ...linked, providerId: "kaya", externalId: "linked-2" },
     ]);
     expect(result.map((match) => [match.candidate.externalId, match.confidence])).toEqual([
       ["105734732", "source"],
@@ -600,6 +641,83 @@ describe("evidence-based catalogue matching", () => {
       matches([{ ...candidate, locations: [{ ...area(), scope: "climb" }, unlocatedArea] }])[0]
         ?.confidence,
     ).toBe("possible");
+  });
+  it("prefers an exact duplicate over a suggestion in either order", () => {
+    const suggestion = { ...candidate, name: "Swiss Cheese Left" };
+    for (const rows of [
+      [candidate, suggestion],
+      [suggestion, candidate],
+    ]) {
+      expect(matches(rows)).toMatchObject([
+        { confidence: "possible", candidate: { name: candidate.name } },
+      ]);
+    }
+  });
+  it("treats reordered references and repeated identical rows as one identity", () => {
+    const references = [
+      { providerId: "kaya" as const, externalId: "12" },
+      { providerId: "thecrag" as const, externalId: "21" },
+    ];
+    const first = { ...candidate, references };
+    const second = { ...candidate, references: [...references].reverse() };
+    expect(matches([first, second])).toMatchObject([{ confidence: "corroborated" }]);
+    expect(matches([first, { ...second, references: references.slice(1) }])).toMatchObject([
+      { confidence: "possible" },
+    ]);
+  });
+  it("ranks compatible possible hits ahead of equally named conflicting hits", () => {
+    const far = { ...candidate, externalId: "far", locations: [area("Other Wall", 39)] };
+    for (const rows of [
+      [far, candidate],
+      [candidate, far],
+    ]) {
+      expect(
+        matches(rows, seed, { complete: false }).map((row) => row.candidate.externalId),
+      ).toEqual([candidate.externalId, "far"]);
+    }
+  });
+  it("keeps conflicting duplicate rows order-independent without inferring confidence", () => {
+    const local = { ...candidate, locations: [area("Goat Rock", 37.2306)] };
+    const far = { ...candidate, locations: [area("Goat Rock", 39)] };
+    for (const rows of [
+      [local, far],
+      [far, local],
+      [local, local, far],
+      [far, local, local],
+    ]) {
+      const result = matches(rows);
+      expect(result.map((match) => match.confidence)).toEqual(["possible"]);
+      for (const match of result)
+        expect(match.evidence).toContain(
+          "Conflicting duplicate observations for this provider ID.",
+        );
+    }
+  });
+  it("withholds reference promotion when multiple IDs in one provider claim the same reference", () => {
+    const first = {
+      ...candidate,
+      providerId: "mountain-project" as const,
+      externalId: "51",
+      url: "https://www.mountainproject.com/route/51",
+      references: [{ providerId: "kaya" as const, externalId: "123" }],
+    };
+    const second = {
+      ...first,
+      externalId: "52",
+      url: "https://www.mountainproject.com/route/52",
+    };
+    for (const rows of [
+      [first, second],
+      [second, first],
+    ]) {
+      expect(
+        matches(rows, {
+          ...seed,
+          providerId: "kaya",
+          externalId: "123",
+        }).map((match) => match.confidence),
+      ).toEqual(["possible", "possible"]);
+    }
   });
 });
 

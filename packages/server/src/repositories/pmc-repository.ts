@@ -7,6 +7,7 @@ import { loadPersonalizedParams } from "dofek/personalization/storage";
 import { z } from "zod";
 import { BaseRepository } from "../lib/base-repository.ts";
 import { ChartRange } from "../lib/chart-range.ts";
+import { activeProcedure, type PmcChartTiming } from "../trpc-timing.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
 import { activityRepositoryFor } from "./activity-repository.ts";
 import { CyclingThresholdRepository } from "./cycling-threshold-repository.ts";
@@ -18,6 +19,20 @@ import {
 } from "./pmc-training-load-calculator.ts";
 
 const CYCLING_TYPES: string[] = [...CYCLING_ACTIVITY_TYPES];
+
+async function measure<T>(
+  timing: PmcChartTiming | undefined,
+  field: keyof PmcChartTiming,
+  operation: () => Promise<T>,
+): Promise<T> {
+  if (!timing) return operation();
+  const startedAt = performance.now();
+  try {
+    return await operation();
+  } finally {
+    timing[field] = performance.now() - startedAt;
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Zod schemas for raw DB rows
@@ -106,11 +121,19 @@ export class PmcRepository extends BaseRepository {
   }
 
   async getChart(range: ChartRange): Promise<PmcRepositoryChartResult> {
+    const state = activeProcedure.getStore();
+    let timing: PmcChartTiming | undefined;
+    if (state?.path === "pmc.chart" && state.timing) {
+      state.pmcChart ??= {};
+      timing = state.pmcChart;
+    }
     // Fetch enough history for EWMA convergence, regardless of display range.
-    const parameters = await loadPmcChartParameters(this.db, this.userId, range, this.accessWindow);
+    const parameters = await measure(timing, "parametersMs", () =>
+      loadPmcChartParameters(this.db, this.userId, range, this.accessWindow),
+    );
     const { queryRange } = parameters;
 
-    if ((await this.#loadRawActivityCount(queryRange)) === 0) {
+    if ((await measure(timing, "countMs", () => this.#loadRawActivityCount(queryRange))) === 0) {
       return {
         data: [],
         unavailableReason: null,
@@ -120,9 +143,10 @@ export class PmcRepository extends BaseRepository {
     }
 
     const activityRangeFilter = queryRange.clickHouseTimestampAfter("asum.started_at", "queryDays");
-    const activityRows = await this.#sensorStore.query(
-      combinedActivityRowSchema,
-      `SELECT
+    const activityRows = await measure(timing, "activitiesMs", () =>
+      this.#sensorStore.query(
+        combinedActivityRowSchema,
+        `SELECT
         toString(asum.activity_id) AS id,
         toString(toDate(toTimeZone(asum.started_at, {timezone:String}))) AS date
       FROM analytics.activity_summary asum
@@ -130,29 +154,34 @@ export class PmcRepository extends BaseRepository {
         ${activityRangeFilter}
         AND has({activityTypes:Array(String)}, asum.canonical_type)
         AND asum.ended_at IS NOT NULL`,
-      {
-        userId: this.userId,
-        timezone: this.timezone,
-        ...queryRange.clickHouseParams("queryDays"),
-        activityTypes: CYCLING_TYPES,
-      },
+        {
+          userId: this.userId,
+          timezone: this.timezone,
+          ...queryRange.clickHouseParams("queryDays"),
+          activityTypes: CYCLING_TYPES,
+        },
+      ),
     );
 
-    const visibleActivityRows = await activityRepositoryFor(
-      this.db,
-      this.userId,
-      this.timezone,
-      this.accessWindow,
-    ).filterToVisibleActivities(activityRows);
+    const visibleActivityRows = await measure(timing, "visibilityMs", () =>
+      activityRepositoryFor(
+        this.db,
+        this.userId,
+        this.timezone,
+        this.accessWindow,
+      ).filterToVisibleActivities(activityRows),
+    );
 
     // Canonical per-activity stress retains the threshold applicable to each ride.
-    const activityPowerById = await new CyclingThresholdRepository(
-      this.db,
-      this.#sensorStore,
-      this.userId,
-      this.timezone,
-      this.accessWindow,
-    ).getForActivities(activityRows.map((row) => row.id));
+    const activityPowerById = await measure(timing, "powerMs", () =>
+      new CyclingThresholdRepository(
+        this.db,
+        this.#sensorStore,
+        this.userId,
+        this.timezone,
+        this.accessWindow,
+      ).getForActivities(activityRows.map((row) => row.id)),
+    );
     const normalizedPowerRows = [...activityPowerById.entries()].map(([activityId, metrics]) => ({
       activity_id: activityId,
       power_tss: metrics.power_tss,
@@ -160,23 +189,27 @@ export class PmcRepository extends BaseRepository {
       ftp: metrics.ftp,
     }));
 
-    const currentThreshold = await new CyclingThresholdRepository(
-      this.db,
-      this.#sensorStore,
-      this.userId,
-      this.timezone,
-      this.accessWindow,
-    ).getCurrent();
+    const currentThreshold = await measure(timing, "currentThresholdMs", () =>
+      new CyclingThresholdRepository(
+        this.db,
+        this.#sensorStore,
+        this.userId,
+        this.timezone,
+        this.accessWindow,
+      ).getCurrent(),
+    );
 
-    return buildPmcChartFromRows({
-      db: this.db,
-      userId: this.userId,
-      range,
-      currentFtp: currentThreshold.value,
-      activityRows: visibleActivityRows,
-      normalizedPowerRows,
-      parameters,
-    });
+    return measure(timing, "buildMs", () =>
+      buildPmcChartFromRows({
+        db: this.db,
+        userId: this.userId,
+        range,
+        currentFtp: currentThreshold.value,
+        activityRows: visibleActivityRows,
+        normalizedPowerRows,
+        parameters,
+      }),
+    );
   }
 
   async #loadRawActivityCount(range: ChartRange): Promise<number> {

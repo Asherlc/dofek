@@ -56,11 +56,13 @@ export async function verifyMcpAccessToken(
   if (isPersonalAccessToken(token)) {
     const validated = await validateMcpToken(options.db, token);
     if (!validated) return null;
+    const scopes = validated.scopes.filter((scope) => scope !== "activity:write");
+    if (validated.scopes.includes("activity:write") && scopes.length === 0) return null;
     return {
       kind: "personal_token",
       userId: validated.userId,
       tokenId: validated.tokenId,
-      scopes: validated.scopes,
+      scopes,
       expiresAt: validated.expiresAt,
     };
   }

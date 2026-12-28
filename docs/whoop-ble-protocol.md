@@ -486,6 +486,67 @@ replay leaves retained motion coverage inconclusive. A new native build is
 required to collect the summary. After the first physical reconnect on that
 build, compare the `oldest` and `newest` source times with the outage.
 
+### Receiver and live-versus-historical capture telemetry
+
+Each native connection journal event now includes `receiver` (`iphone` on the
+Dofek iPhone app, `apple_watch` on the standalone Watch diagnostic) and the
+existing native `occurredAt` time. Use `connect_requested` as the attempt,
+`state_transition` into `ready` or `streaming` as success, `handshake_aborted`
+as failure, and `disconnected` as disconnect. These fields identify which
+receiver observed the Bluetooth lifecycle. They do not prove that the other
+device was idle.
+
+Live IMU uses the verified packet types `0x33` and live R21 (`0x2B` record 21).
+Historical IMU uses `0x34` and historical R21 (`0x2F` record 21). The native
+[capture diagnostics](../packages/mobile/modules/whoop-ble/ios/WhoopBleCaptureDiagnostics.swift)
+count packets and decoded samples for each class and record source-time and
+receipt-time bounds. `getDataPathStats()` exposes the running totals so ordinary
+streaming snapshots can show live evidence before a disconnect. On disconnect
+the journal records one `capture_kind_summary` with the same metadata. Existing
+[`history_reconnect_summary`](#reconnect-history-telemetry) events remain the
+reconnect and observed-transfer history record.
+
+The [reporter](../packages/mobile/lib/whoop-ble-diagnostics.ts) flattens
+`receiver` and the capture-kind fields into `native_connection_event` and
+`capture_snapshot`. `capture_snapshot` includes `receiver` (`iphone` on the
+Dofek iPhone app). Summaries contain counts and timestamps only. They omit
+heart rate, IMU values, packet bytes, and new device identifiers. Missing
+source or receipt bounds are omitted rather than stored as null.
+
+The production Apple Watch app still has no WHOOP Bluetooth client. Watch
+evidence requires the [standalone diagnostic](../packages/ble-probe/README.md#apple-watch-handoff-diagnostic)
+and its local OSLog. The diagnostic observes the existing
+`WhoopBleConnectionEvent` notifications and logs `disconnected` or
+`intentionallyDisconnected` with `receiver=apple_watch` and native time.
+Compare iPhone Axiom events with those Watch logs by native time. Missing Watch
+logs can mean the diagnostic was not run, or that local OSLog entries were lost;
+they do not prove the Watch never connected.
+Continuous stored WHOOP samples with only iPhone connection events remain
+consistent with strap buffering and later iPhone replay. Watch takeover during
+an iPhone gap requires a Watch `connect_succeeded` and a positive increase in
+Watch `liveSamples` whose receipt times fall inside that gap. Overlapping
+cumulative receipt bounds alone are not enough, because an earlier session can
+leave a wide bound that still covers a later gap.
+
+```apl
+['dofek-logs']
+| where _time > ago(7d)
+| where ['service.name'] == 'dofek-mobile'
+| extend d = ['attributes.custom']
+| where tostring(d['userId']) == 'ACCOUNT_ID'
+| where tostring(d['event']) == 'native_connection_event'
+| extend eventId = tostring(d['eventId'])
+| summarize arg_max(_time, d) by eventId
+| project occurredAt = todatetime(d['nativeOccurredAt']),
+    receiver = tostring(d['receiver']), nativeEvent = tostring(d['nativeEvent']),
+    livePackets = toint(d['liveImuPacketCount']), liveSamples = toint(d['liveImuSampleCount']),
+    historicalPackets = toint(d['historicalImuPacketCount']),
+    liveReceiptNewest = todatetime(d['liveImuReceiptNewestAt']),
+    historicalSourceOldest = todatetime(d['historicalImuSourceOldestAt']),
+    historicalSourceNewest = todatetime(d['historicalImuSourceNewestAt'])
+| sort by occurredAt desc
+```
+
 ## Authentication / Bonding
 
 The strap requires BLE bonding before accepting any commands:
@@ -840,6 +901,19 @@ milliseconds. `domainLookupStartedAtMs`/`domainLookupEndedAtMs`,
 for that same final transaction. These follow Apple's
 [transaction metrics](https://developer.apple.com/documentation/foundation/urlsessiontasktransactionmetrics).
 
+`networkPathStatusAtSubmission` records the latest status already observed by
+the native path monitor when a new live task is submitted. It is separate from
+`networkPathStatus`, which remains the current status in the last path change
+observed during the task's measured lifetime. A missing submission status means
+the monitor had not supplied one. Older builds omit this field. Neither field
+proves the task was waiting for connectivity or that its destination was
+reachable. Apple's
+[waitsForConnectivity](https://developer.apple.com/documentation/foundation/urlsessionconfiguration/waitsforconnectivity)
+controls whether a session waits for connectivity. The
+[`urlSession(_:taskIsWaitingForConnectivity:)` delegate callback](https://developer.apple.com/documentation/foundation/urlsessiontaskdelegate/urlsession(_:taskiswaitingforconnectivity:))
+requires that opt-in. This ephemeral session does not enable connectivity
+waiting by default, and this transport does not implement the callback.
+
 Header totals are only available for attempts with final transaction metrics on
 new builds. They include header bytes even when the body is absent or the
 count is `0`. A phase timestamp is omitted when the final transaction did not
@@ -865,6 +939,22 @@ In Sentry, filter timed-out attempts with the numeric tag syntax
 origin response times, Ray ID, and publication events before attributing a
 stall to DNS, connection establishment, TLS, or the server. The client phases
 alone cannot make that attribution.
+
+For `NSURLErrorDomain` / `NSURLErrorSecureConnectionFailed`, inspect the
+bounded `secureConnectionPhase` and `secureConnectionErrorCategory` labels.
+The phase is the last milestone reported by the final URLSession transaction.
+`missing_transaction` means transaction metrics were unavailable, while
+`no_phase` means metrics existed without any observed milestone. The
+`closed_without_notify` category means the immediate CFNetwork error carried
+the SSL stream domain and `errSSLClosedNoNotify` code. Other categories remain
+coarse labels and do not identify the cause. In the attempt log, filter the
+native error with `tags[transportErrorCode,number]:-1200`. Compare the matching
+attempt with origin timing and recovery/retirement evidence. The native report
+removes the original user info for this error before reporting it.
+
+Apple documents [URLSession task metrics](https://developer.apple.com/documentation/foundation/urlsessiontaskmetrics)
+and [transaction metrics](https://developer.apple.com/documentation/foundation/urlsessiontasktransactionmetrics).
+See Apple's [secure connection failed error](https://developer.apple.com/documentation/foundation/urlerror/secureconnectionfailed).
 
 When Cloudflare request logs are available, use the Ray ID recorded at the
 origin to look up the edge and origin response statuses. The origin can only

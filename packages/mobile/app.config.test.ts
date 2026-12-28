@@ -215,4 +215,35 @@ describe("mobile app config", () => {
     expect(podVersion).toBe(nativeVersion);
     expect(watchVersion).toBe(nativeVersion);
   });
+
+  it("selects a checksum-pinned HTTP source for ReachabilitySwift", async () => {
+    const buildProperties = appJson.expo.plugins.find(
+      (plugin) => Array.isArray(plugin) && plugin[0] === "expo-build-properties",
+    );
+    if (!Array.isArray(buildProperties) || !isRecord(buildProperties[1])) {
+      throw new Error("Expected Expo build properties");
+    }
+    const ios = buildProperties[1].ios;
+    if (!isRecord(ios) || !Array.isArray(ios.extraPods)) {
+      throw new Error("Expected iOS extra pods");
+    }
+    expect(
+      ios.extraPods.find((pod) => isRecord(pod) && pod.name === "ReachabilitySwift"),
+    ).toStrictEqual({
+      name: "ReachabilitySwift",
+      podspec: "../plugins/ReachabilitySwift.podspec",
+    });
+
+    const podspec = await readFile(
+      path.resolve("packages/mobile/plugins/ReachabilitySwift.podspec"),
+      "utf8",
+    );
+    expect(podspec).toContain(
+      ':http => "https://github.com/ashleymills/Reachability.swift/archive/21d1dc412cfecbe6e34f1f4c4eb88d3f912654a6.tar.gz"',
+    );
+    expect(podspec).toContain(
+      ':sha256 => "aa1d300465a5327fefb871f34589159710f68c1d1c3496c34fd8d57536daefcb"',
+    );
+    expect(podspec).not.toContain(":git =>");
+  });
 });

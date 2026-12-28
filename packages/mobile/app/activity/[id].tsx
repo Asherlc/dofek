@@ -76,8 +76,6 @@ const activitySections = [
 ] as const;
 type ActivitySection = (typeof activitySections)[number]["id"];
 
-// ── Stats Grid ──
-
 type StatItem =
   | ActivityMetric
   | { label: string; value: string; qualifier?: string; attribution?: string };
@@ -141,8 +139,6 @@ function StatsGrid({ stats }: { stats: StatItem[] }) {
     </View>
   );
 }
-
-// ── Strength Exercise Breakdown ──
 
 interface StrengthExercise {
   activityId: string;
@@ -246,8 +242,6 @@ const climbingStyles = StyleSheet.create({
   container: { backgroundColor: colors.surface, borderRadius: 16, padding: 16, gap: 12 },
 });
 
-// ── Main Screen ──
-
 export default function ActivityDetailRoute() {
   const { id } = useLocalSearchParams<{ id: string }>();
   return <ActivityDetailScreen key={id} id={id} />;
@@ -309,10 +303,12 @@ function ActivityDetailScreen({ id }: { id: string }) {
     detail.data != null && isActivityDetailType(detail.data.activityType, "climbing");
   const hasRecordedPower =
     detail.data != null && (detail.data.avgPower != null || detail.data.maxPower != null);
+  const showPerformance = section === "performance";
   const metrics = useActivityMetrics(id, {
     isCycling,
     isClimbing: isClimbingActivity,
     hasRecordedPower,
+    showPerformance,
   });
   const {
     metricSources,
@@ -376,6 +372,11 @@ function ActivityDetailScreen({ id }: { id: string }) {
     headerVisible && section === "performance" ? stream : undefined,
     !initialChartPending && stream.data != null,
   );
+  useDisplayWait(
+    "activity-performance-context",
+    headerVisible && section === "performance" ? heartRateContext : undefined,
+    !metrics.waitingForContextOnly,
+  );
 
   if (detail.isLoading) {
     return (
@@ -426,12 +427,10 @@ function ActivityDetailScreen({ id }: { id: string }) {
       available || sourceControls.some((control) => control.key === metricId),
   );
   const showOverview = section === "overview";
-  const showPerformance = section === "performance";
   const showDetails = section === "details";
   const activeMetric =
     availableMetrics.find((metric) => metric.id === requestedMetric)?.id ?? availableMetrics[0]?.id;
-  // Remember the first metric only once its chart inputs are ready, so a late
-  // HR-zones result cannot replace a metric already being displayed.
+  // Wait for chart inputs so late zone data cannot replace the chosen metric.
   if (showPerformance && !initialChartPending && requestedMetric == null && activeMetric != null) {
     setRequestedMetric(activeMetric);
   }

@@ -1,14 +1,23 @@
 import { performance } from "node:perf_hooks";
+import { Client, Pool, type PoolClient } from "pg";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const otelMocks = vi.hoisted(() => ({
   getActiveSpan: vi.fn(),
 }));
 
+const loggerMocks = vi.hoisted(() => ({
+  info: vi.fn<(message: string, fields?: Record<string, number>) => void>(),
+}));
+
 vi.mock("@opentelemetry/api", () => ({
   trace: {
     getActiveSpan: otelMocks.getActiveSpan,
   },
+}));
+
+vi.mock("../logger.ts", () => ({
+  logger: { info: loggerMocks.info, warn: vi.fn(), error: vi.fn() },
 }));
 
 import { createSession, deleteSession, lookupSession, validateSession } from "./session.ts";
@@ -46,6 +55,20 @@ const MATCHED_ROW_KEYS = [
   "session.db.statement_elapsed_ms",
   "session.db.before_statement_ms",
 ];
+
+function createPoolClient(pool: Pool): PoolClient {
+  let client: PoolClient;
+  const release = vi.fn((error?: Error | boolean) => pool.emit("release", error, client));
+  client = Object.assign(new Client(), { release });
+  vi.spyOn(client, "query").mockImplementation(async () => ({
+    command: "SELECT",
+    fields: [],
+    oid: 0,
+    rowCount: 1,
+    rows: [validRow()],
+  }));
+  return client;
+}
 
 function attrs(span: FakeSpan, keys: string[]) {
   const attributes = new Map(span.setAttribute.mock.calls);
@@ -167,6 +190,7 @@ describe("session", () => {
 
         const attributes = attrs(span, MATCHED_ROW_KEYS);
         expect(attributes.get("session.lookup.duration_ms")).toBe(200);
+        expect(loggerMocks.info).not.toHaveBeenCalled();
         expect(attributes.get("session.event_loop.max_tick_lateness_ms")).toBe(expectedLateness);
         expect(vi.getTimerCount()).toBe(0);
       },
@@ -274,9 +298,231 @@ describe("session", () => {
       expect(mockExecute).toHaveBeenCalledTimes(1);
       attrs(span, MATCHED_ROW_KEYS);
     });
+
+    it("logs slow_lookup with timing breakdown when traces are missing", async () => {
+      vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValue(100);
+      mockExecute.mockResolvedValue([validRow()]);
+
+      await validateSession(mockDb, "synthetic");
+
+      expect(loggerMocks.info).toHaveBeenCalledWith("session.slow_lookup", {
+        durationMs: 100,
+        eventLoopActiveMs: expect.any(Number),
+        beforeStatementMs: 12.5,
+        statementElapsedMs: 3.25,
+      });
+    });
+
+    it("stays quiet just below 100 ms", async () => {
+      vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValue(99);
+      await validateSession(mockDb, "synthetic");
+      expect(loggerMocks.info).not.toHaveBeenCalled();
+    });
+
+    it("logs only runtime measurements when a slow query fails", async () => {
+      vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValue(189);
+      const failure = new Error("connection failed");
+      mockExecute.mockRejectedValue(failure);
+      await expect(validateSession(mockDb, "synthetic")).rejects.toBe(failure);
+      expect(loggerMocks.info.mock.calls).toEqual([
+        ["session.slow_lookup", { durationMs: 189, eventLoopActiveMs: expect.any(Number) }],
+      ]);
+    });
+
+    it("keeps the initial pool counts and numeric timings for a slow expired lookup", async () => {
+      vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValue(323);
+      vi.spyOn(performance, "eventLoopUtilization").mockImplementation((previous) =>
+        previous
+          ? { active: 27.5, idle: 295.5, utilization: 27.5 / 323 }
+          : { active: 10, idle: 90, utilization: 0.1 },
+      );
+      otelMocks.getActiveSpan.mockReturnValue(createSpan(false));
+      const pool = new Pool();
+      const client = createPoolClient(pool);
+      vi.spyOn(client, "query").mockImplementation(async () => ({
+        command: "SELECT",
+        fields: [],
+        oid: 0,
+        rowCount: 1,
+        rows: [{ ...validRow("synthetic", -2, 270), not_expired: false }],
+      }));
+      const waitingCount = vi.spyOn(pool, "waitingCount", "get").mockReturnValue(4);
+      vi.spyOn(pool, "connect").mockImplementation(async () => {
+        waitingCount.mockReturnValue(0);
+        pool.emit("acquire", client);
+        return client;
+      });
+
+      await expect(lookupSession({ ...mockDb, $client: pool }, "synthetic")).resolves.toEqual({
+        kind: "rejected",
+        reason: "expired",
+      });
+      expect(loggerMocks.info.mock.calls).toEqual([
+        [
+          "session.slow_lookup",
+          {
+            durationMs: 323,
+            eventLoopActiveMs: 27.5,
+            poolIdleAtStart: 0,
+            poolWaitingAtStart: 4,
+            checkoutMs: 0,
+            handoffSchedulingMs: 0,
+            freshConnection: 0,
+            beforeStatementMs: 0,
+            statementElapsedMs: 270,
+          },
+        ],
+      ]);
+    });
   });
 
   describe("lookupSession", () => {
+    it("logs isolated checkout, handoff, query, and fresh-connection timings", async () => {
+      let now = 0;
+      vi.spyOn(performance, "now").mockImplementation(() => now);
+      const pool = new Pool();
+      const client = createPoolClient(pool);
+      vi.spyOn(client, "query").mockImplementation(async () => {
+        now = 120;
+        return { command: "SELECT", fields: [], oid: 0, rowCount: 1, rows: [validRow()] };
+      });
+      vi.spyOn(pool, "connect").mockImplementation(async () => {
+        now = 20;
+        pool.emit("connect", client);
+        pool.emit("acquire", client);
+        now = 27;
+        return client;
+      });
+      const db = { ...mockDb, $client: pool };
+
+      await lookupSession(db, "synthetic");
+
+      expect(loggerMocks.info).toHaveBeenCalledWith("session.slow_lookup", {
+        durationMs: 120,
+        eventLoopActiveMs: expect.any(Number),
+        poolIdleAtStart: 0,
+        poolWaitingAtStart: 0,
+        beforeStatementMs: 12.5,
+        statementElapsedMs: 3.25,
+        checkoutMs: 27,
+        handoffSchedulingMs: 7,
+        freshConnection: 1,
+      });
+      expect(client.release).toHaveBeenCalledTimes(1);
+    });
+
+    it("logs exact checkout timing when a slow query fails", async () => {
+      let now = 0;
+      vi.spyOn(performance, "now").mockImplementation(() => now);
+      const pool = new Pool();
+      const client = createPoolClient(pool);
+      const failure = new Error("synthetic socket failure");
+      vi.spyOn(client, "query").mockImplementation(async () => {
+        now = 150;
+        client.emit("error", failure);
+        throw failure;
+      });
+      vi.spyOn(pool, "connect").mockImplementation(async () => {
+        now = 20;
+        pool.emit("connect", client);
+        pool.emit("acquire", client);
+        now = 27;
+        return client;
+      });
+
+      await expect(lookupSession({ ...mockDb, $client: pool }, "synthetic")).rejects.toMatchObject({
+        cause: failure,
+      });
+      expect(client.release).toHaveBeenCalledTimes(1);
+      expect(client.release).toHaveBeenCalledWith(failure);
+      expect(client.listenerCount("error")).toBe(0);
+
+      expect(loggerMocks.info).toHaveBeenCalledWith("session.slow_lookup", {
+        durationMs: 150,
+        eventLoopActiveMs: expect.any(Number),
+        poolIdleAtStart: 0,
+        poolWaitingAtStart: 0,
+        checkoutMs: 27,
+        handoffSchedulingMs: 7,
+        freshConnection: 1,
+      });
+    });
+
+    it("logs slow pool checkout rejection with exact timing and initial pool counts", async () => {
+      let now = 0;
+      vi.spyOn(performance, "now").mockImplementation(() => now);
+      const pool = new Pool();
+      const failure = new Error("synthetic checkout failure");
+      vi.spyOn(pool, "connect").mockImplementation(async () => {
+        now = 141;
+        throw failure;
+      });
+
+      await expect(lookupSession({ ...mockDb, $client: pool }, "synthetic")).rejects.toBe(failure);
+
+      expect(loggerMocks.info).toHaveBeenCalledExactlyOnceWith("session.slow_lookup", {
+        durationMs: 141,
+        checkoutMs: 141,
+        eventLoopActiveMs: expect.any(Number),
+        poolIdleAtStart: 0,
+        poolWaitingAtStart: 0,
+      });
+    });
+
+    it("keeps fresh connection state isolated across concurrent acquisitions and clears it on reuse", async () => {
+      let now = 0;
+      vi.spyOn(performance, "now").mockImplementation(() => now);
+      const pool = new Pool();
+      const firstClient = createPoolClient(pool);
+      const secondClient = createPoolClient(pool);
+      const pending = [firstClient, secondClient];
+      vi.spyOn(pool, "connect").mockImplementation(async () => {
+        const client = pending.shift();
+        if (!client) throw new Error("No synthetic client available");
+        if (client === firstClient) pool.emit("connect", client);
+        now += 100;
+        pool.emit("acquire", client);
+        now += 5;
+        return client;
+      });
+      const [first, second] = await Promise.all([
+        lookupSession({ ...mockDb, $client: pool }, "first-synthetic"),
+        lookupSession({ ...mockDb, $client: pool }, "second-synthetic"),
+      ]);
+      expect(first.kind).toBe("valid");
+      expect(second.kind).toBe("valid");
+      expect(firstClient.release).toHaveBeenCalledTimes(1);
+      expect(secondClient.release).toHaveBeenCalledTimes(1);
+
+      vi.spyOn(pool, "connect").mockImplementation(async () => {
+        now += 100;
+        pool.emit("acquire", firstClient);
+        now += 3;
+        return firstClient;
+      });
+      await lookupSession({ ...mockDb, $client: pool }, "reused-synthetic");
+      expect(firstClient.release).toHaveBeenCalledTimes(2);
+      expect(loggerMocks.info.mock.calls.map(([, fields]) => fields)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            checkoutMs: 210,
+            handoffSchedulingMs: 110,
+            freshConnection: 1,
+          }),
+          expect.objectContaining({
+            checkoutMs: 105,
+            handoffSchedulingMs: 5,
+            freshConnection: 0,
+          }),
+          expect.objectContaining({
+            checkoutMs: 103,
+            handoffSchedulingMs: 3,
+            freshConnection: 0,
+          }),
+        ]),
+      );
+    });
+
     it("returns a valid lookup for a non-expired row with one query", async () => {
       const span = createSpan();
       otelMocks.getActiveSpan.mockReturnValue(span);

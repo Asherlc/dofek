@@ -1,6 +1,6 @@
 {
   "name": "garmin-fit-sdk",
-  "version": "21.205.0",
+  "version": "21.223.0",
   "description": "Garmin Flexible and Interoperable Data Transfer SDK for C++",
   "homepage": "https://github.com/garmin/fit-cpp-sdk",
   "license": null,

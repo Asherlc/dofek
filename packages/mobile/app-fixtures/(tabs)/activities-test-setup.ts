@@ -13,9 +13,6 @@ import {
 const queryFixtureClient = new QueryClient();
 export const routerPush = vi.fn();
 export const mockImagesQuery = vi.fn();
-export const titleSearchQuery = vi.fn();
-export const placeLookupQuery = vi.fn();
-export const locationSearchQuery = vi.fn();
 export const activityMocks: {
   mockQuery: MockWeekListQuery;
   liveQueryClient: QueryClient | undefined;
@@ -140,18 +137,11 @@ export function mockActivityImages(images: unknown[]): void {
 vi.mock("expo-router", () => ({
   useRouter: () => ({ push: routerPush }),
   useIsFocused: () => true,
-  Link: ({ href, children }: { href: string; children: ReactNode }) =>
-    createElement("a", { href }, children),
 }));
 
 vi.mock("../../lib/trpc", () => ({
   trpc: {
-    activityLocation: {
-      places: { useQuery: placeLookupQuery },
-      search: { useInfiniteQuery: locationSearchQuery },
-    },
     calendar: {
-      searchActivities: { useInfiniteQuery: titleSearchQuery },
       weekListV2: {
         useQuery: (
           input: {
@@ -316,7 +306,6 @@ vi.mock("../../lib/trpc", () => ({
       dismiss: { useMutation: () => ({ mutate: vi.fn(), isPending: false, error: null }) },
     },
     useUtils: () => ({
-      activityLocation: { search: { invalidate: vi.fn() } },
       trainingProgression: {
         strength: { reset: activityMocks.resetTrainingProgressionStrength },
         cycling: { reset: activityMocks.resetTrainingProgressionCycling },
@@ -329,7 +318,6 @@ vi.mock("../../lib/trpc", () => ({
         },
         activityOverview: { invalidate: activityMocks.invalidateActivityOverview },
         upcomingWorkouts: { invalidate: activityMocks.invalidateUpcoming },
-        searchActivities: { invalidate: vi.fn() },
         calendarData: {
           invalidate: () => {
             activityMocks.invalidateCalendarData();
@@ -396,12 +384,6 @@ beforeEach(() => {
     refetch: vi.fn(),
   });
   activityMocks.mockQuery = { data: [], isLoading: false, isError: false, error: null };
-  titleSearchQuery.mockReset();
-  titleSearchQuery.mockReturnValue({ data: undefined, isPending: false });
-  placeLookupQuery.mockReset();
-  placeLookupQuery.mockReturnValue({});
-  locationSearchQuery.mockReset();
-  locationSearchQuery.mockReturnValue({});
   activityMocks.mockCalendarQuery = { data: [], isLoading: false, isError: false, error: null };
   activityMocks.mockOverviewQuery = emptyActivityOverviewQuery();
   activityMocks.mockUpcomingQuery = {

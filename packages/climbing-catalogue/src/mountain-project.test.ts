@@ -1,7 +1,12 @@
+import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import type { CatalogueSeed } from "./contracts.ts";
+import { response, route } from "./fixtures/mountain-project.ts";
+import { server } from "./fixtures/server.ts";
 import { MountainProjectCatalogueAdapter } from "./mountain-project.ts";
+import { ClimbingCatalogueSearch } from "./search.ts";
 
+const searchUrl = "https://www.mountainproject.com/api/v2/search";
 const seed: CatalogueSeed = {
   providerId: "manual",
   externalId: null,
@@ -11,21 +16,6 @@ const seed: CatalogueSeed = {
   setting: "outdoor",
   locations: [],
 };
-const route = {
-  id: "routes.105734660",
-  type: "Route",
-  title: "Cragmont Crack",
-  url: "https://www.mountainproject.com/route/105734660/cragmont-crack",
-  breadcrumbs: "California > Northeast Face",
-  difficulty: { string: "5.6" },
-  location: [-122.26333, 37.89205],
-  tags: ["Trad", "TR"],
-};
-const response = (rows: unknown[], total = rows.length) =>
-  Response.json({
-    total: { value: total, relation: "eq" },
-    hits: rows.map((row) => ({ _source: row })),
-  });
 function adapter(fetchFn: typeof fetch) {
   return new MountainProjectCatalogueAdapter(async (input, init) => {
     const match = /\/areas\/(\d+)/.exec(String(input));
@@ -42,6 +32,110 @@ function adapter(fetchFn: typeof fetch) {
   });
 }
 describe("MountainProjectCatalogueAdapter", () => {
+  it("retains a validated page and reports an interrupted next page", async () => {
+    server.use(
+      http.post(searchUrl, ({ request }) =>
+        new URL(request.url).searchParams.get("from") === "0"
+          ? response([route], 2)
+          : new Response(null, { status: 503 }),
+      ),
+    );
+    await expect(
+      new ClimbingCatalogueSearch([new MountainProjectCatalogueAdapter()]).search(seed),
+    ).rejects.toMatchObject({
+      sources: [
+        {
+          searchCoverage: "truncated",
+          matches: [{ candidate: { name: route.title }, confidence: "possible" }],
+        },
+      ],
+      failures: [{ providerId: "mountain-project" }],
+    });
+  });
+  it.each([5, 6])("keeps a URL-only source if area %i fails", async (failed) => {
+    server.use(
+      http.get("https://www.mountainproject.com/api/v2/routes/105734660", () =>
+        HttpResponse.json({
+          id: 105734660,
+          title: route.title,
+          url: route.url,
+          types: ["Trad"],
+          parent: { id: 5, name: "Face" },
+        }),
+      ),
+      http.get("https://www.mountainproject.com/api/v2/areas/:id", ({ params }) => {
+        if (String(params.id) === String(failed)) return new HttpResponse(null, { status: 503 });
+        return HttpResponse.json({
+          id: 5,
+          title: "Face",
+          parent: { id: 6, name: "Park" },
+          breadcrumbs: "California > Park",
+          sections: [],
+          access_notes: [],
+          route_type_counts: {},
+        });
+      }),
+    );
+    await expect(
+      new ClimbingCatalogueSearch([new MountainProjectCatalogueAdapter()]).search({
+        ...seed,
+        providerId: "mountain-project",
+        sourceUrl: route.url,
+        name: null,
+      }),
+    ).rejects.toMatchObject({
+      sources: [
+        {
+          searchCoverage: "truncated",
+          matches: [
+            {
+              confidence: "source",
+              candidate: {
+                externalId: "105734660",
+                locations:
+                  failed === 5
+                    ? [{ name: "Face", externalId: "5" }]
+                    : [{ name: "California" }, { name: "Park" }, { name: "Face", externalId: "5" }],
+              },
+            },
+          ],
+        },
+      ],
+      failures: [{ providerId: "mountain-project" }],
+    });
+  });
+  it("resolves a native URL before matching without a recorded ID or name", async () => {
+    server.use(
+      http.get("https://www.mountainproject.com/api/v2/routes/105734660", () =>
+        HttpResponse.json({
+          id: 105734660,
+          title: route.title,
+          url: route.url,
+          types: ["Trad"],
+          parent: { id: 42, name: "Wall" },
+        }),
+      ),
+      http.get("https://www.mountainproject.com/api/v2/areas/42", () =>
+        HttpResponse.json({
+          id: 42,
+          title: "Wall",
+          parent: null,
+          sections: [],
+          access_notes: [],
+          route_type_counts: {},
+        }),
+      ),
+    );
+    const results = await new ClimbingCatalogueSearch([
+      new MountainProjectCatalogueAdapter(),
+    ]).search({
+      ...seed,
+      providerId: "mountain-project",
+      sourceUrl: route.url,
+      name: null,
+    });
+    expect(results[0]?.matches[0]?.confidence).toBe("source");
+  });
   it("does not claim complete coverage when a fourth name remains after three empty queries", async () => {
     const fetchFn = vi
       .fn<typeof fetch>()
@@ -57,7 +151,7 @@ describe("MountainProjectCatalogueAdapter", () => {
         ...seed,
         aliases: ["Up", "Down", "Left start"],
       }),
-    ).toEqual({ candidates: [], complete: false });
+    ).toEqual({ candidates: [], complete: false, coverage: "truncated" });
     expect(fetchFn).toHaveBeenCalledTimes(3);
   });
   it.each([false, true])(
@@ -205,6 +299,7 @@ describe("MountainProjectCatalogueAdapter", () => {
             { kind: "climb_type", label: "TR" },
           ],
           locations: [
+            { name: "California", scope: "area", coordinates: null },
             {
               name: "Northeast Face",
               scope: "area",
@@ -249,6 +344,53 @@ describe("MountainProjectCatalogueAdapter", () => {
     );
     expect((await adapter(unique).search(seed)).complete).toBe(false);
     expect(unique).toHaveBeenCalledTimes(3);
+  });
+  it("retains a conflicting repeated ID hit instead of keeping only the first row", async () => {
+    const boulder = { ...route, tags: ["Boulder"], title: "Sunshine Left" };
+    const exact = { ...route, title: "Sunshine" };
+    for (const rows of [
+      [boulder, exact],
+      [exact, boulder],
+    ]) {
+      server.use(http.post(searchUrl, () => response(rows)));
+      const result = await new MountainProjectCatalogueAdapter().search({
+        ...seed,
+        name: "Sunshine",
+      });
+      expect(result.coverage).toBe("truncated");
+      expect(
+        result.candidates
+          .sort((left, right) => (left.name ?? "").localeCompare(right.name ?? ""))
+          .map((candidate) => [candidate.name, candidate.kind]),
+      ).toEqual([
+        ["Sunshine", "route"],
+        ["Sunshine Left", "boulder"],
+      ]);
+    }
+  });
+  it("retains conflicting ID rows discovered on separate alias pages", async () => {
+    const first = { ...route, title: "Cragmont Crack" };
+    const second = { ...route, title: "Up", tags: ["Boulder"] };
+    server.use(
+      http.post(searchUrl, ({ request }) =>
+        response(new URL(request.url).searchParams.get("q") === "Up" ? [second] : [first]),
+      ),
+    );
+    const result = await new MountainProjectCatalogueAdapter().search({ ...seed, aliases: ["Up"] });
+    expect(result.coverage).toBe("truncated");
+    expect(result.candidates.map((candidate) => [candidate.name, candidate.kind])).toEqual([
+      ["Cragmont Crack", "route"],
+      ["Up", "boulder"],
+    ]);
+  });
+  it("keeps name-filtered raw hits as evidence for later verification", async () => {
+    server.use(http.post(searchUrl, () => response([{ ...route, title: "Old Route" }])));
+    const result = await new MountainProjectCatalogueAdapter().search(seed);
+    expect(result.candidates).toEqual([]);
+    expect(result.coverage).toBe("confirmed");
+    expect(result.evidence?.map((candidate) => [candidate.externalId, candidate.name])).toEqual([
+      ["105734660", "Old Route"],
+    ]);
   });
   it("reads original-source route details without searching and scopes parent coordinates", async () => {
     const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(
@@ -372,7 +514,7 @@ describe("MountainProjectCatalogueAdapter", () => {
         ...seed,
         name: "Crack & Corner",
       }),
-    ).toEqual({ candidates: [], complete: true });
+    ).toEqual({ candidates: [], complete: true, coverage: "confirmed" });
   });
   it("normalizes Unicode compatibility, surrounding whitespace, case, and repeated whitespace", async () => {
     const fetchFn = vi
@@ -410,7 +552,11 @@ describe("MountainProjectCatalogueAdapter", () => {
       expect((await adapter(fetchFn).search(seed)).candidates[0]).toMatchObject({
         kind: "boulder",
         grade: null,
-        locations: [{ name: "Wall", coordinates: null }],
+        locations: [
+          { name: "Country", scope: "area", coordinates: null },
+          { name: "Region", scope: "area", coordinates: null },
+          { name: "Wall", scope: "area", coordinates: null },
+        ],
       });
     },
   );
@@ -636,6 +782,7 @@ describe("MountainProjectCatalogueAdapter", () => {
     expect(await adapter(fetchFn).search(seed)).toEqual({
       candidates: [],
       complete: false,
+      coverage: "truncated",
     });
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });

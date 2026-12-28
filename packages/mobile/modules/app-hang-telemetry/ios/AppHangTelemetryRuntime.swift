@@ -30,6 +30,19 @@ enum AppHangTelemetryRuntime {
         qos: .utility
     )
     private static let receiptLock = NSLock()
+    private static var phaseGeneration = 0
+    private static let launchMainQueueCallback: Void = {
+        DispatchQueue.main.async {
+            recordStartupMilestone(.firstMainQueueAfterLaunch)
+        }
+    }()
+    private static let becomeActiveMainQueueCallback: Void = {
+        DispatchQueue.main.async {
+            recordStartupMilestone(.firstMainQueueAfterBecomeActive)
+        }
+    }()
+    private static let firstWindowReceipt: Void = recordStartupMilestone(.firstWindowBecameVisible)
+    private static let firstContentReceipt: Void = recordStartupMilestone(.firstContentDidAppear)
     private static let accessibilityObservers: [NSObjectProtocol] = {
         let voiceOverObserver = NotificationCenter.default.addObserver(
             forName: UIAccessibility.voiceOverStatusDidChangeNotification,
@@ -47,16 +60,37 @@ enum AppHangTelemetryRuntime {
         }
         return [voiceOverObserver, switchControlObserver]
     }()
+    // Observe public notifications from subscriber start. Closures ignore
+    // the notification object and userInfo so no window, view, or payload
+    // value is read.
+    private static let startupObservers: [NSObjectProtocol] = {
+        let windowObserver = NotificationCenter.default.addObserver(
+            forName: UIWindow.didBecomeVisibleNotification,
+            object: nil,
+            queue: nil
+        ) { _ in _ = firstWindowReceipt }
+        let contentObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name("RCTContentDidAppearNotification"),
+            object: nil,
+            queue: nil
+        ) { _ in _ = firstContentReceipt }
+        return [windowObserver, contentObserver]
+    }()
 
     static func start() {
         // Anchor elapsed time during launch, before observers can deliver events.
         _ = timeline
         _ = accessibilityObservers
+        _ = startupObservers
+        _ = launchMainQueueCallback
     }
 
     static func recordLifecycle(_ event: AppHangLifecycleEvent) {
         enqueue { receipt in
             timeline.recordLifecycle(event, at: receipt)
+        }
+        if event == .didBecomeActive {
+            _ = becomeActiveMainQueueCallback
         }
     }
 
@@ -66,9 +100,40 @@ enum AppHangTelemetryRuntime {
         }
     }
 
-    static func recordPhase(_ phase: AppHangJavaScriptPhase, started: Bool) {
+    static func recordPhase(_ phase: AppHangJavaScriptPhase, started: Bool) -> Int? {
+        receiptLock.lock()
+        phaseGeneration += 1
+        let generation = phaseGeneration
+        let receipt = clock.now
+        queue.async {
+            let update = timeline.recordPhase(
+                phase,
+                started: started,
+                generation: started ? nil : generation,
+                at: receipt
+            )
+            write(update)
+        }
+        receiptLock.unlock()
+
+        guard !started, phase.recordsPostEndReceipts else { return nil }
+        DispatchQueue.main.async {
+            recordPostPhaseReceipt(phase, source: .mainQueue, generation: generation)
+        }
+        return generation
+    }
+
+    static func recordPostPhaseAnimationFrame(_ phase: AppHangJavaScriptPhase, generation: Int) {
+        recordPostPhaseReceipt(phase, source: .animationFrame, generation: generation)
+    }
+
+    private static func recordPostPhaseReceipt(
+        _ phase: AppHangJavaScriptPhase,
+        source: AppHangPostPhaseReceipt,
+        generation: Int
+    ) {
         enqueue { receipt in
-            timeline.recordPhase(phase, started: started, at: receipt)
+            timeline.recordPostPhaseReceipt(phase, source: source, generation: generation, at: receipt)
         }
     }
 
@@ -77,6 +142,12 @@ enum AppHangTelemetryRuntime {
     ) {
         enqueue { receipt in
             timeline.recordAccessibilityNotification(notification, at: receipt)
+        }
+    }
+
+    private static func recordStartupMilestone(_ milestone: AppHangStartupMilestone) {
+        enqueue { receipt in
+            timeline.recordStartupMilestone(milestone, at: receipt)
         }
     }
 

@@ -33,7 +33,7 @@ enum WhoopUploadRequest {
         let reportCompressionError: (Error) -> Void
     }
 
-    static func prepare(_ submission: Submission) throws -> (request: URLRequest, file: URL) {
+    static func prepare(_ submission: Submission) throws -> (request: URLRequest, file: URL, uploadBytes: Int) {
         guard let url = URL(string: submission.serverURL + "/api/trpc/" + submission.route) else {
             throw WhoopUploadError(message: "Invalid WHOOP upload URL")
         }
@@ -42,11 +42,11 @@ enum WhoopUploadRequest {
         for (name, value) in submission.headers { request.setValue(value, forHTTPHeaderField: name) }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer " + submission.token, forHTTPHeaderField: "Authorization")
-        let (file, isGzip) = try WhoopUploadBody.write(
+        let (file, isGzip, uploadBytes) = try WhoopUploadBody.write(
             submission.body, to: submission.directory.appendingPathComponent(submission.identity),
             gzipSupported: submission.gzipSupported, writeIntervalBegin: submission.writeIntervalBegin,
             reportCompressionError: submission.reportCompressionError)
         if isGzip { request.setValue("gzip", forHTTPHeaderField: "Content-Encoding") }
-        return (request, file)
+        return (request, file, uploadBytes)
     }
 }

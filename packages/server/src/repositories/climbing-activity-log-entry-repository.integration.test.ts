@@ -14,6 +14,7 @@ import { setupTestDatabase, type TestContext } from "../../../../src/db/test-hel
 import { ensureProvider } from "../../../../src/db/tokens.ts";
 import { countActivityOriginCalls } from "./activity-origin-call-test-helpers.ts";
 import { ClimbingActivityLogEntryRepository } from "./climbing-activity-log-entry-repository.ts";
+import { seedClimbingActivity } from "./climbing-integration-test-helpers.ts";
 import { ProviderDetailRepository } from "./provider-detail-repository.ts";
 
 describe("ClimbingActivityLogEntryRepository PostgreSQL projection", () => {
@@ -44,6 +45,20 @@ describe("ClimbingActivityLogEntryRepository PostgreSQL projection", () => {
     const [entry] = await repo().getLogEntries(result.logEntryIds);
     if (!entry) throw new Error("Expected projected log");
     return entry.toDetail();
+  }
+  function captureRepositoryQueries() {
+    const statements: SQL[] = [];
+    const captured = new ClimbingActivityLogEntryRepository(
+      {
+        execute: (query) => {
+          if (typeof query !== "string") statements.push(query.getSQL());
+          return context.db.execute(query);
+        },
+      },
+      userId,
+      "UTC",
+    );
+    return { captured, statements };
   }
   it("projects distinct source sessions in a visible group and follows late history, attachments and absence", async () => {
     await ensureProvider(context.db, "whoop", "WHOOP", undefined, userId);
@@ -167,6 +182,226 @@ describe("ClimbingActivityLogEntryRepository PostgreSQL projection", () => {
       { externalId: "pitch-one", number: 1, publishedGrades: [{ value: "5.8", system: "yds" }] },
     ],
   } as const;
+  it("returns batched details equal to individual reads with fewer statements and scoped access", async () => {
+    const outings = await Promise.all(
+      ["batch-first", "batch-empty", "batch-third", "batch-fourth"].map((externalId) =>
+        seedClimbingActivity(context.db, "openbeta", externalId, new Date("2026-10-02T12:00:00Z")),
+      ),
+    );
+    const [firstOuting, emptyOuting, thirdOuting, fourthOuting] = outings;
+    if (
+      !firstOuting?.groupId ||
+      !emptyOuting?.groupId ||
+      !thirdOuting?.groupId ||
+      !fourthOuting?.groupId
+    )
+      throw new Error("Expected four canonical activity groups");
+    const groups = [
+      firstOuting.groupId,
+      emptyOuting.groupId,
+      thirdOuting.groupId,
+      fourthOuting.groupId,
+    ];
+    const firstLog = await write({
+      externalId: "batch-first-log",
+      activityId: firstOuting.id,
+      climbedOn: "2026-10-02",
+      climb: route,
+      attempts: [{ scope: "climb", ropeMethod: "lead" }],
+    });
+    const thirdLog = await write({
+      externalId: "batch-third-log",
+      activityId: thirdOuting.id,
+      climbedOn: "2026-10-02",
+      climb: { ...route, externalId: "batch-third-route" },
+      attempts: [],
+    });
+    const fourthLog = await write({
+      externalId: "batch-fourth-log",
+      activityId: fourthOuting.id,
+      climbedOn: "2026-10-02",
+      climb: { ...route, externalId: "batch-fourth-route" },
+      attempts: [],
+    });
+
+    const { captured, statements } = captureRepositoryQueries();
+    const individual = new Map(
+      await Promise.all(
+        groups.map(
+          async (groupId) =>
+            [
+              groupId,
+              (await captured.getActivityLogEntries(groupId)).map((entry) => entry.toDetail()),
+            ] as const,
+        ),
+      ),
+    );
+    const individualReads = statements.length;
+    expect(individualReads).toBe(4);
+    statements.length = 0;
+    const batched = await captured.getActivityLogEntriesByActivityIds(groups);
+    expect(statements.length).toBe(2);
+    expect(
+      new Map([...batched].map(([id, entries]) => [id, entries.map((entry) => entry.toDetail())])),
+    ).toEqual(individual);
+    const [firstGroup, emptyGroup, thirdGroup, fourthGroup] = groups;
+    if (!firstGroup || !emptyGroup || !thirdGroup || !fourthGroup)
+      throw new Error("Expected four canonical activity groups");
+    expect(batched.get(emptyGroup)).toEqual([]);
+    expect(batched.get(firstGroup)?.map((entry) => entry.toDetail().id)).toEqual([firstLog.id]);
+    expect(batched.get(thirdGroup)?.map((entry) => entry.toDetail().id)).toEqual([thirdLog.id]);
+    expect(batched.get(fourthGroup)?.map((entry) => entry.toDetail().id)).toEqual([fourthLog.id]);
+
+    const limited = new ClimbingActivityLogEntryRepository(context.db, userId, "UTC", {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2026-10-02",
+      endDateExclusive: "2026-10-03",
+    });
+    const limitedBatch = await limited.getActivityLogEntriesByActivityIds(groups);
+    expect(limitedBatch).toEqual(batched);
+    const outsideWindow = new ClimbingActivityLogEntryRepository(context.db, userId, "UTC", {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2026-10-03",
+      endDateExclusive: "2026-10-04",
+    });
+    expect(await outsideWindow.getActivityLogEntriesByActivityIds(groups)).toEqual(new Map());
+    const otherOwner = new ClimbingActivityLogEntryRepository(context.db, randomUUID(), "UTC");
+    expect(await otherOwner.getActivityLogEntriesByActivityIds(groups)).toEqual(new Map());
+  });
+  it("keeps peer location resolution scoped to each requested activity group", async () => {
+    const activities = await Promise.all(
+      ["peer-target-a", "peer-source-a", "peer-target-b", "peer-source-b"].map((externalId) =>
+        seedClimbingActivity(context.db, "openbeta", externalId, new Date("2026-10-02T12:00:00Z")),
+      ),
+    );
+    const [targetA, sourceA, targetB, sourceB] = activities;
+    if (!targetA?.groupId || !sourceA?.groupId || !targetB?.groupId || !sourceB)
+      throw new Error("Expected peer activity groups");
+    const firstLocation = await write({
+      externalId: "peer-target-a-log",
+      activityId: targetA.id,
+      climb: { ...route, setting: "indoor" },
+      raw: { session_id: "peer-session-a" },
+      attempts: [],
+    });
+    const firstPeer = await write({
+      externalId: "peer-source-a-log",
+      activityId: sourceA.id,
+      climb: { ...route, setting: "indoor", externalId: "peer-route-a" },
+      areas: [
+        {
+          externalId: "peer-area-a",
+          name: "Peer Area A",
+          coordinates: { latitude: 11, longitude: 21 },
+        },
+      ],
+      raw: { session_id: "peer-session-a" },
+      attempts: [],
+    });
+    const secondLocation = await write({
+      externalId: "peer-target-b-log",
+      activityId: targetB.id,
+      climb: { ...route, setting: "indoor", externalId: "peer-route-b" },
+      raw: { session_id: "peer-session-b" },
+      attempts: [],
+    });
+    const secondPeer = await write({
+      externalId: "peer-source-b-log",
+      activityId: sourceB.id,
+      climb: { ...route, setting: "indoor", externalId: "peer-route-b-source" },
+      areas: [
+        {
+          externalId: "peer-area-b",
+          name: "Peer Area B",
+          coordinates: { latitude: 31, longitude: 41 },
+        },
+      ],
+      raw: { session_id: "peer-session-b" },
+      attempts: [],
+    });
+    const groupIds = [targetA.groupId, sourceA.groupId, targetB.groupId];
+    const { captured, statements } = captureRepositoryQueries();
+    const individual = new Map(
+      await Promise.all(
+        groupIds.map(
+          async (groupId) =>
+            [
+              groupId,
+              (await captured.getActivityLogEntries(groupId)).map((entry) => entry.toDetail()),
+            ] as const,
+        ),
+      ),
+    );
+    statements.length = 0;
+    const batched = await captured.getActivityLogEntriesByActivityIds(groupIds);
+    expect(statements.length).toBe(3);
+    expect(
+      new Map([...batched].map(([id, entries]) => [id, entries.map((entry) => entry.toDetail())])),
+    ).toEqual(individual);
+    expect(batched.get(targetA.groupId)?.[0]?.toDetail().mapLocation).toEqual(
+      firstPeer.mapLocation,
+    );
+    expect(batched.get(targetB.groupId)?.[0]?.toDetail().mapLocation).toEqual(
+      secondPeer.mapLocation,
+    );
+    expect(batched.get(targetA.groupId)?.[0]?.toDetail().mapLocation).not.toEqual(
+      secondLocation.mapLocation,
+    );
+    expect(batched.get(targetB.groupId)?.[0]?.toDetail().mapLocation).not.toEqual(
+      firstLocation.mapLocation,
+    );
+  });
+  it("bounds attached entry membership work", async () => {
+    const outing = await seedClimbingActivity(
+      context.db,
+      "openbeta",
+      "membership-work-target",
+      new Date("2026-10-02T10:00:00Z"),
+    );
+    const entry = await write({
+      externalId: "membership-work-attached-entry",
+      activityId: outing.id,
+      climbedOn: "2026-10-02",
+      climb: route,
+      attempts: [],
+    });
+    await context.db.execute(sql`
+      INSERT INTO fitness.activity (
+        provider_id, user_id, external_id, canonical_type, provider_type, started_at
+      )
+      SELECT
+        'openbeta', ${userId}, 'membership-work-unrelated-' || generated.activity_number::text,
+        'climbing', 'climbing', NOW() - INTERVAL '1 day'
+      FROM generate_series(1, 256) AS generated(activity_number)
+    `);
+
+    const { captured, statements } = captureRepositoryQueries();
+    const entries = await captured.getActivityLogEntries(outing.groupId);
+    expect(entries.map((row) => row.toDetail().id)).toEqual([entry.id]);
+    const statement = statements[0];
+    if (!statement) throw new Error("Expected attached entries SQL");
+    const [planRow] = await executeWithSchema(
+      context.db,
+      z.object({ "QUERY PLAN": z.array(z.object({ Plan: z.json() })).length(1) }),
+      sql`EXPLAIN (ANALYZE, FORMAT JSON) ${statement}`,
+    );
+    const plan = planRow?.["QUERY PLAN"][0]?.Plan;
+    if (!plan) throw new Error("Expected an analyzed entries query plan");
+    const rowsRemovedByJoinFilter: number[] = [];
+    const nodes = [plan];
+    for (const node of nodes) {
+      if (typeof node !== "object" || node === null || Array.isArray(node)) continue;
+      const rowsRemoved = node["Rows Removed by Join Filter"];
+      if (typeof rowsRemoved === "number") rowsRemovedByJoinFilter.push(rowsRemoved);
+      if (Array.isArray(node.Plans)) nodes.push(...node.Plans);
+    }
+    // Ten times the unrelated group count leaves headroom below the old quadratic 32k work.
+    expect(Math.max(0, ...rowsRemovedByJoinFilter)).toBeLessThan(2560);
+  });
   it("serves a log-specific gym ahead of shared climb geometry without changing the shared climb facts", async () => {
     const source = {
       ...route,
@@ -786,17 +1021,7 @@ describe("ClimbingActivityLogEntryRepository PostgreSQL projection", () => {
       },
       attempts: [{ scope: "climb", ropeMethod: "lead", sourceResult: "Send" }],
     });
-    const statements: SQL[] = [];
-    const captured = new ClimbingActivityLogEntryRepository(
-      {
-        execute: (query) => {
-          if (typeof query !== "string") statements.push(query.getSQL());
-          return context.db.execute(query);
-        },
-      },
-      userId,
-      "UTC",
-    );
+    const { captured, statements } = captureRepositoryQueries();
     const locations = await captured.getActivityMapLocations([first.groupId]);
     expect(locations.get(first.groupId)).toEqual(
       expect.arrayContaining([firstLog.mapLocation, secondLog.mapLocation]),
@@ -1229,6 +1454,7 @@ describe("ClimbingActivityLogEntryRepository PostgreSQL projection", () => {
         endDateExclusive: "2026-10-04",
       },
     );
+    expect(await outside.getActivityLogEntries(outing.groupId)).toEqual([]);
     expect(await outside.getActivityMapLocations([outing.groupId])).toEqual(new Map());
     let movedOutsideWindow = false;
     const concurrentUpdate = new ClimbingActivityLogEntryRepository(

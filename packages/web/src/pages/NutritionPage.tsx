@@ -21,6 +21,7 @@ import { ChartLoadingSkeleton } from "../components/LoadingSkeleton.tsx";
 import { MacroBar } from "../components/MacroBar.tsx";
 import { NutritionIntakeContext } from "../components/NutritionIntakeContext.tsx";
 import { QueryStatePanel } from "../components/QueryStatePanel.tsx";
+import { useDisplayWait } from "../hooks/useDisplayWait.ts";
 import { trpc } from "../lib/trpc.ts";
 
 const MEAL_ORDER = ["breakfast", "lunch", "dinner", "snack", "other"] as const;
@@ -70,9 +71,10 @@ export function NutritionPage() {
   );
   const selectedDateFood =
     foodQuery.data === undefined ? undefined : selectedDateFoodV2Schema.parse(foodQuery.data);
+  useDisplayWait("nutrition", foodQuery, selectedDateFood != null);
   const entries = selectedDateFood?.entries ?? [];
   const isFoodBlockingLoading = shouldShowBlockingLoading({
-    data: entries,
+    data: selectedDateFood,
     isFetching: foodQuery.isFetching,
     isLoading: foodQuery.isLoading,
   });

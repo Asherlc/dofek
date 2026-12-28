@@ -8,7 +8,6 @@ import {
 } from "@dofek/nutrition/selected-date-summary";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import { logger } from "../logger.ts";
 import { FoodRepository, foodEntryRowSchema } from "../repositories/food-repository.ts";
 import {
   type CalorieGoalContext,
@@ -21,6 +20,7 @@ import {
   protectedProcedure,
   router,
 } from "../trpc.ts";
+import { activeProcedure } from "../trpc-timing.ts";
 
 const mealValues = ["breakfast", "lunch", "dinner", "snack", "other"] as const;
 
@@ -41,14 +41,28 @@ async function loadFoodByDate(
 ) {
   const repo = new FoodRepository(db, userId, timezone, accessWindow);
   const settingsRepo = new SettingsRepository(db, userId);
-  const calorieGoal = await settingsRepo.getCalorieGoalContext();
+  const state = activeProcedure.getStore();
+  const measure = async <T>(
+    key: "settingsMs" | "entriesMs" | "nutritionMs",
+    operation: () => Promise<T>,
+  ): Promise<T> => {
+    const startedAt = Date.now();
+    try {
+      return await operation();
+    } finally {
+      if (state?.timing) {
+        state.foodByDate = {
+          ...state.foodByDate,
+          [key]: Date.now() - startedAt,
+        };
+      }
+    }
+  };
+  const calorieGoal = await measure("settingsMs", () => settingsRepo.getCalorieGoalContext());
   const [entries, nutrition] = await Promise.all([
-    repo.byDate(date),
-    repo.nutritionByDate(date, calorieGoal.target),
+    measure("entriesMs", () => repo.byDate(date)),
+    measure("nutritionMs", () => repo.nutritionByDate(date, calorieGoal.target)),
   ]);
-  if (entries.length === 0 && nutrition.resolution.sourceProviders.length === 0) {
-    logger.info(`[food] byDate returned 0 rows for userId=${userId} date=${date}`);
-  }
   return {
     entries: entries.map((entry) => entry.toDetail()),
     ...nutrition,

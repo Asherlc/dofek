@@ -287,6 +287,7 @@ function SyncHistory({
     limit: pageSize,
     offset: page * pageSize,
   });
+  useDisplayWait("provider-history", logs, logs.data != null);
 
   const rows = logs.data ?? [];
 
@@ -580,6 +581,7 @@ function ProviderDetailContent({
   const trpcUtils = trpc.useUtils();
 
   const stats = trpc.sync.providerStats.useQuery();
+  useDisplayWait("provider-stats", stats, stats.data != null);
   const processingStatus = useProcessingStatus({ providerId });
   const appleHealthLogs = trpc.providerDetail.logs.useQuery(
     {

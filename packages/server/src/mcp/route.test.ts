@@ -1,7 +1,6 @@
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { healthExplorerSnapshotSchema } from "@dofek/mcp-contracts/health-explorer";
-import { captureException } from "dofek/lib/error-reporting";
 import { PgDialect } from "drizzle-orm/pg-core";
 import express from "express";
 import type { Options as RateLimitOptions } from "express-rate-limit";
@@ -22,7 +21,6 @@ import {
   cyclingPowerCurveOutputSchema,
   healthTrendsOutputSchema,
   providersOutputSchema,
-  searchActivitiesOutputSchema,
 } from "./tool-output.ts";
 import { createDofekMcpServer } from "./tools.ts";
 
@@ -35,12 +33,12 @@ const toolTestMocks = vi.hoisted(() => {
   const mocks = {
     activityList: vi.fn(),
     activityListRange: vi.fn(),
-    activitySearch: vi.fn(),
     activityFindById: vi.fn(),
     activityGetStream: vi.fn(),
     activityTimeseriesList: vi.fn(),
     bodyListReconciledRange: vi.fn(),
     climbingActivityLogEntries: vi.fn(),
+    climbingActivityLogEntriesByActivityIds: vi.fn(),
     attachedRockClimbingObservations: vi.fn(),
     climbingProgressionListRange: vi.fn(),
     cyclingPerformanceListRange: vi.fn(),
@@ -76,7 +74,6 @@ const toolTestMocks = vi.hoisted(() => {
         getStream: mocks.activityGetStream,
         list: mocks.activityList,
         listRange: mocks.activityListRange,
-        search: mocks.activitySearch,
       };
     }),
     dailyMetricsRepository: vi.fn(function vitestConstructor() {
@@ -84,7 +81,6 @@ const toolTestMocks = vi.hoisted(() => {
     }),
   };
 });
-
 vi.mock("./access-token-verifier.ts", async (importOriginal) => {
   const original = await importOriginal<typeof import("./access-token-verifier.ts")>();
   return {
@@ -107,6 +103,7 @@ vi.mock("../repositories/climbing-repository.ts", () => ({
   ClimbingRepository: vi.fn(function vitestConstructor() {
     return {
       getActivityLogEntries: toolTestMocks.climbingActivityLogEntries,
+      getActivityLogEntriesByActivityIds: toolTestMocks.climbingActivityLogEntriesByActivityIds,
       getAttachedRockObservations: toolTestMocks.attachedRockClimbingObservations,
     };
   }),
@@ -430,33 +427,6 @@ function createToolCallRequest(name: string, toolArguments: Record<string, unkno
   };
 }
 
-function makeActivitySearchItem(overrides: Record<string, unknown> = {}) {
-  return {
-    avg_hr: null,
-    avg_power: null,
-    canonical_type: "cycling",
-    distance_meters: null,
-    distance_state: { reason: "Distance not recorded", status: "missing" },
-    elevation_gain_m: null,
-    elevation_state: { reason: "Elevation gain not recorded", status: "missing" },
-    end_utc_offset_minutes: 0,
-    ended_at: null,
-    id: "00000000-0000-4000-8000-000000000010",
-    local_time_source: "provider_timezone",
-    modality: null,
-    max_hr: null,
-    name: "Morning Ride",
-    provider_id: "apple_health",
-    provider_type: "cycling",
-    raw_type: "cycling",
-    source_providers: ["apple_health"],
-    start_utc_offset_minutes: 0,
-    started_at: "2026-05-18T10:00:00.000Z",
-    timezone: "UTC",
-    ...overrides,
-  };
-}
-
 function makeActivityMapPreview() {
   return {
     height: 576,
@@ -556,7 +526,6 @@ describe("createMcpRouter", () => {
     vi.mocked(verifyMcpAccessToken).mockResolvedValue(null);
     toolTestMocks.activityList.mockResolvedValue({ items: [], totalCount: 0 });
     toolTestMocks.activityListRange.mockResolvedValue([]);
-    toolTestMocks.activitySearch.mockResolvedValue({ items: [], totalCount: 0 });
     toolTestMocks.activityFindById.mockResolvedValue(null);
     toolTestMocks.activityTimeseriesList.mockResolvedValue({
       activity: {
@@ -581,6 +550,7 @@ describe("createMcpRouter", () => {
     });
     toolTestMocks.bodyListReconciledRange.mockResolvedValue([]);
     toolTestMocks.climbingActivityLogEntries.mockResolvedValue([]);
+    toolTestMocks.climbingActivityLogEntriesByActivityIds.mockResolvedValue(new Map());
     toolTestMocks.attachedRockClimbingObservations.mockResolvedValue([]);
     toolTestMocks.dailyMetricsList.mockResolvedValue([]);
     toolTestMocks.dailyMetricsListRange.mockResolvedValue([]);
@@ -975,7 +945,6 @@ describe("createMcpRouter", () => {
         "get_climbing_catalogue_context",
         "get_climbing_progression",
         "get_strength_progression",
-        "search_activities",
         "get_activity_summary",
         "get_finger_loading",
         "compare_performances",
@@ -1081,9 +1050,6 @@ describe("createMcpRouter", () => {
       "interactive Dofek Analytics Explorer",
     );
     expect(findListedTool(tools, "get_sleep_summary").description).toContain("Summarize sleep");
-    expect(findListedTool(tools, "search_activities").description).toContain(
-      "optional date range (defaulting to the last 30 days)",
-    );
     expect(findListedTool(tools, "list_providers").description).toContain(
       "configured Dofek providers",
     );
@@ -1094,16 +1060,6 @@ describe("createMcpRouter", () => {
         timezone: { type: "string" },
       },
       required: ["date"],
-      type: "object",
-    });
-    expect(findListedTool(tools, "search_activities").inputSchema).toMatchObject({
-      properties: {
-        from: { format: "date", type: "string" },
-        limit: { maximum: 25, minimum: 1, type: "integer" },
-        include: { type: "array" },
-        query: { maxLength: 200, type: "string" },
-        to: { format: "date", type: "string" },
-      },
       type: "object",
     });
     expect(findListedTool(tools, "get_health_trends").inputSchema).toMatchObject({
@@ -1334,7 +1290,6 @@ describe("createMcpRouter", () => {
       "get_running_race_forecast",
       "get_cycling_training_metrics",
       "get_sleep_summary",
-      "search_activities",
       "get_activity_details",
       "get_activity_streams",
       "get_activity_timeseries",
@@ -1433,10 +1388,6 @@ describe("createMcpRouter", () => {
       {
         name: "get_sleep_summary",
         path: ["result", "[]", "local_time_context", "source"],
-      },
-      {
-        name: "search_activities",
-        path: ["result", "items", "[]", "location", "mapPreview", "routePath"],
       },
       {
         name: "get_activity_summary",
@@ -1767,7 +1718,9 @@ describe("createMcpRouter", () => {
       climbingAttemptFixture(log.id),
       climbingAttemptFixture(log.id),
     ];
-    toolTestMocks.climbingActivityLogEntries.mockResolvedValue([{ toDetail: () => log }]);
+    toolTestMocks.climbingActivityLogEntriesByActivityIds.mockResolvedValue(
+      new Map([["activity-1", [{ toDetail: () => log }]]]),
+    );
     toolTestMocks.attachedRockClimbingObservations.mockResolvedValue([
       attachedRockClimbingObservationFixture(),
     ]);
@@ -1813,6 +1766,14 @@ describe("createMcpRouter", () => {
       "climbing",
       "hiking",
     ]);
+    expect(routeLoggerMocks.info).toHaveBeenCalledWith(
+      "mcp.request",
+      expect.objectContaining({
+        climbing_list_ms: expect.any(Number),
+        climbing_logs_ms: expect.any(Number),
+        climbing_observations_ms: expect.any(Number),
+      }),
+    );
   });
 
   it("counts an occurrence while preserving unknown execution facts", async () => {
@@ -1830,7 +1791,9 @@ describe("createMcpRouter", () => {
     const log = climbingSessionDetail();
     log.sourceName = null;
     log.attempts = [climbingAttemptFixture(log.id)];
-    toolTestMocks.climbingActivityLogEntries.mockResolvedValue([{ toDetail: () => log }]);
+    toolTestMocks.climbingActivityLogEntriesByActivityIds.mockResolvedValue(
+      new Map([["activity-unknown", [{ toDetail: () => log }]]]),
+    );
     toolTestMocks.attachedRockClimbingObservations.mockResolvedValue([
       attachedRockClimbingObservationFixture({
         activityId: "activity-unknown",
@@ -1912,8 +1875,8 @@ describe("createMcpRouter", () => {
       );
       return log;
     });
-    toolTestMocks.climbingActivityLogEntries.mockResolvedValue(
-      logs.map((log) => ({ toDetail: () => log })),
+    toolTestMocks.climbingActivityLogEntriesByActivityIds.mockResolvedValue(
+      new Map([["activity-2", logs.map((log) => ({ toDetail: () => log }))]]),
     );
     toolTestMocks.attachedRockClimbingObservations.mockResolvedValue(
       definitions.map((definition, index) =>
@@ -2032,222 +1995,6 @@ describe("createMcpRouter", () => {
           volume_load_kg: 100,
         }),
       ],
-    });
-  });
-
-  it("searches activities and applies the query filter", async () => {
-    authorizeMcpToken();
-    toolTestMocks.activitySearch.mockResolvedValue({
-      items: [makeActivitySearchItem()],
-      totalCount: 1,
-    });
-
-    const response = await request(createTestApp(), {
-      authorization: "Bearer good-token",
-      body: createToolCallRequest("search_activities", {
-        from: "2026-05-10",
-        limit: 5,
-        query: "cycling",
-        to: "2026-05-18",
-      }),
-    });
-
-    expect(parseToolCallText(response.text)).toMatchObject({
-      items: [{ canonical_type: "cycling", name: "Morning Ride" }],
-      totalCount: 1,
-    });
-    expect(toolTestMocks.activityRepository).toHaveBeenCalledWith(
-      expect.anything(),
-      "user-id",
-      "UTC",
-      { kind: "full", paid: true, reason: "paid_grant" },
-      undefined,
-    );
-    expect(toolTestMocks.activitySearch).toHaveBeenCalledWith({
-      endDate: "2026-05-18",
-      limit: 5,
-      query: "cycling",
-      startDate: "2026-05-10",
-    });
-  });
-
-  it("returns compact canonical activity evidence and forwards its page and filters", async () => {
-    authorizeMcpToken();
-    const cursor = "00000000-0000-4000-8000-000000000011";
-    const item = makeActivitySearchItem({ source_providers: ["apple_health", "garmin"] });
-    toolTestMocks.activitySearch.mockResolvedValue({
-      items: [item],
-      nextCursor: item.id,
-      totalCount: 26,
-    });
-
-    const response = await request(createTestApp(), {
-      authorization: "Bearer good-token",
-      body: createToolCallRequest("search_activities", {
-        from: "2026-05-10",
-        to: "2026-05-18",
-        detail: "compact",
-        canonical_type: "cycling",
-        cursor,
-        provider: "garmin",
-      }),
-    });
-
-    expect(parseToolCallText(response.text)).toEqual({
-      items: [
-        {
-          id: item.id,
-          canonical_type: "cycling",
-          started_at: item.started_at,
-          ended_at: null,
-          source_providers: ["apple_health", "garmin"],
-        },
-      ],
-      next_cursor: item.id,
-      totalCount: 26,
-    });
-    expect(toolTestMocks.activitySearch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        canonicalType: "cycling",
-        compact: true,
-        cursor,
-        provider: "garmin",
-      }),
-    );
-  });
-
-  it("reports search activity failures with safe tool context", async () => {
-    authorizeMcpToken();
-    const error = new Error("database search failed");
-    toolTestMocks.activitySearch.mockRejectedValue(error);
-
-    await request(createTestApp(), {
-      authorization: "Bearer good-token",
-      body: createToolCallRequest("search_activities", {
-        from: "2026-05-10",
-        query: "private activity text",
-        to: "2026-05-18",
-      }),
-    });
-
-    expect(captureException).toHaveBeenCalledWith(error, {
-      extra: {
-        endDate: "2026-05-18",
-        hasQuery: true,
-        limit: 10,
-        startDate: "2026-05-10",
-      },
-      tags: { mcp_tool: "search_activities" },
-    });
-    expect(captureException).not.toHaveBeenCalledWith(
-      error,
-      expect.objectContaining({ extra: expect.objectContaining({ query: expect.anything() }) }),
-    );
-  });
-
-  it("omits map previews from activity search unless requested", async () => {
-    authorizeMcpToken();
-    toolTestMocks.activitySearch.mockResolvedValue({
-      items: [
-        {
-          ...makeActivitySearchItem(),
-          location: {
-            kind: "recorded_gps",
-            centroidLat: 37.8,
-            centroidLng: -122.4,
-            mapPreview: makeActivityMapPreview(),
-          },
-        },
-      ],
-      totalCount: 1,
-    });
-
-    const response = await request(createTestApp(), {
-      authorization: "Bearer good-token",
-      body: createToolCallRequest("search_activities", { to: "2026-05-18" }),
-    });
-
-    expect(parseToolCallText(response.text)).toMatchObject({
-      items: [{ location: { centroidLat: 37.8, centroidLng: -122.4 }, name: "Morning Ride" }],
-      totalCount: 1,
-    });
-  });
-
-  it.each([{ include: undefined }, { include: ["mapPreview"] }])(
-    "returns pending map status from activity search with include $include",
-    async ({ include }) => {
-      authorizeMcpToken();
-      toolTestMocks.activitySearch.mockResolvedValue({
-        items: [makeActivitySearchItem({ location: { kind: "processing" } })],
-        totalCount: 1,
-      });
-      const response = await request(createTestApp(), {
-        authorization: "Bearer good-token",
-        body: createToolCallRequest("search_activities", {
-          to: "2026-05-18",
-          ...(include ? { include } : {}),
-        }),
-      });
-      expect(parseToolCallText(response.text)).toMatchObject({
-        items: [{ location: { kind: "processing" } }],
-      });
-      const structuredContent = toolCallResponseSchema.parse(parseJsonRpcEvent(response.text))
-        .result.structuredContent;
-      expect(
-        searchActivitiesOutputSchema.parse(structuredContent).result.items[0]?.location,
-      ).toEqual({ kind: "processing" });
-    },
-  );
-
-  it("returns a complete map preview when activity search requests it", async () => {
-    authorizeMcpToken();
-    toolTestMocks.activitySearch.mockResolvedValue({
-      items: [
-        {
-          ...makeActivitySearchItem(),
-          location: {
-            kind: "recorded_gps",
-            centroidLat: 37.8,
-            centroidLng: -122.4,
-            mapPreview: makeActivityMapPreview(),
-          },
-        },
-      ],
-      totalCount: 1,
-    });
-
-    const response = await request(createTestApp(), {
-      authorization: "Bearer good-token",
-      body: createToolCallRequest("search_activities", {
-        include: ["mapPreview"],
-        to: "2026-05-18",
-      }),
-    });
-    const structuredContent = toolCallResponseSchema.parse(parseJsonRpcEvent(response.text)).result
-      .structuredContent;
-
-    expect(searchActivitiesOutputSchema.parse(structuredContent)).toMatchObject({
-      result: {
-        items: [
-          {
-            location: {
-              centroidLat: 37.8,
-              centroidLng: -122.4,
-              mapPreview: {
-                height: 576,
-                routePath: [
-                  { x: 120.5, y: 300.25 },
-                  { x: 640.75, y: 180.5 },
-                ],
-                center: [-122.34375, 37.74900069],
-                zoom: 12,
-                width: 1024,
-              },
-            },
-          },
-        ],
-        totalCount: 1,
-      },
     });
   });
 
@@ -4094,57 +3841,6 @@ describe("createMcpRouter", () => {
     expect(parseToolCallText(response.text)).toEqual([
       expect.objectContaining({ body_fat_pct: null, lean_mass_kg: null, weight_kg: 80 }),
     ]);
-  });
-
-  it("returns unfiltered activities when no search query is provided", async () => {
-    authorizeMcpToken();
-    toolTestMocks.activitySearch.mockResolvedValue({
-      items: [
-        makeActivitySearchItem(),
-        makeActivitySearchItem({
-          canonical_type: "swim",
-          id: "00000000-0000-4000-8000-000000000011",
-          name: "Pool",
-        }),
-      ],
-      totalCount: 2,
-    });
-
-    const response = await request(createTestApp(), {
-      authorization: "Bearer good-token",
-      body: createToolCallRequest("search_activities", {
-        to: "2026-05-18",
-      }),
-    });
-
-    expect(parseToolCallText(response.text)).toMatchObject({
-      items: [
-        { canonical_type: "cycling", name: "Morning Ride" },
-        { canonical_type: "swim", name: "Pool" },
-      ],
-      totalCount: 2,
-    });
-  });
-
-  it("matches activity searches against activity names", async () => {
-    authorizeMcpToken();
-    toolTestMocks.activitySearch.mockResolvedValue({
-      items: [makeActivitySearchItem()],
-      totalCount: 2,
-    });
-
-    const response = await request(createTestApp(), {
-      authorization: "Bearer good-token",
-      body: createToolCallRequest("search_activities", {
-        query: "ride",
-        to: "2026-05-18",
-      }),
-    });
-
-    expect(parseToolCallText(response.text)).toMatchObject({
-      items: [{ canonical_type: "cycling", name: "Morning Ride" }],
-      totalCount: 2,
-    });
   });
 
   it.each(["recorded_gps", "processing"] as const)(

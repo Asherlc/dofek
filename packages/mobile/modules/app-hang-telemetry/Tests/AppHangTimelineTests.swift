@@ -180,6 +180,68 @@ final class AppHangTimelineTests: XCTestCase {
         XCTAssertNil(update.context["service_bootstrap_start_ms"])
     }
 
+    func testPostPhaseReceiptsAllowBothOrdersAndRejectStaleGenerationAtTiedTime() {
+        let start = ContinuousClock().now
+        let timeline = AppHangTimeline(baseline: start)
+        _ = timeline.recordPhase(.foregroundFocus, started: true, at: start + .seconds(5))
+        let firstEnd = timeline.recordPhase(
+            .foregroundFocus,
+            started: false,
+            generation: 2,
+            at: start + .seconds(5) + .milliseconds(14)
+        )
+        let firstMain = timeline.recordPostPhaseReceipt(
+            .foregroundFocus,
+            source: .mainQueue,
+            generation: 2,
+            at: start + .seconds(5) + .milliseconds(15)
+        )
+        let firstFrame = timeline.recordPostPhaseReceipt(
+            .foregroundFocus,
+            source: .animationFrame,
+            generation: 2,
+            at: start + .seconds(5) + .milliseconds(16)
+        )
+        _ = timeline.recordPhase(.foregroundFocus, started: true, at: start + .seconds(7))
+        let secondEnd = timeline.recordPhase(
+            .foregroundFocus,
+            started: false,
+            generation: 4,
+            at: start + .seconds(7) + .milliseconds(14)
+        )
+        XCTAssertNil(
+            timeline.recordPostPhaseReceipt(
+                .foregroundFocus,
+                source: .mainQueue,
+                generation: 2,
+                at: start + .seconds(7) + .milliseconds(14)
+            )
+        )
+        let secondFrame = timeline.recordPostPhaseReceipt(
+            .foregroundFocus,
+            source: .animationFrame,
+            generation: 4,
+            at: start + .seconds(7) + .milliseconds(19)
+        )
+        let secondMain = timeline.recordPostPhaseReceipt(
+            .foregroundFocus,
+            source: .mainQueue,
+            generation: 4,
+            at: start + .seconds(7) + .milliseconds(20)
+        )
+
+        XCTAssertNil(firstEnd.context["foreground_focus_main_after_end_ms"])
+        XCTAssertEqual(secondEnd.context["foreground_focus_end_ms"] as? Int, 7_014)
+        XCTAssertEqual(firstMain?.context["foreground_focus_main_after_end_ms"] as? Int, 5_015)
+        XCTAssertEqual(firstFrame?.context["foreground_focus_frame_after_end_ms"] as? Int, 5_016)
+        XCTAssertEqual(secondFrame?.context["foreground_focus_frame_after_end_ms"] as? Int, 7_019)
+        XCTAssertEqual(secondMain?.context["foreground_focus_main_after_end_ms"] as? Int, 7_020)
+        XCTAssertLessThanOrEqual(secondMain?.context.count ?? 100, 26)
+        XCTAssertNil(secondMain?.context["generation"])
+        XCTAssertNil(secondMain?.breadcrumbData["generation"])
+        XCTAssertNil(secondFrame?.breadcrumbData["generation"])
+    }
+
     func testSecondTimelineDoesNotMutateFirstLaunchSnapshot() {
         let start = ContinuousClock().now
         let first = AppHangTimeline(baseline: start)
@@ -207,9 +269,18 @@ final class AppHangTimelineTests: XCTestCase {
         let phases: [AppHangJavaScriptPhase] = [
             .javascript, .authentication, .splashHide, .serviceBootstrap, .foregroundFocus,
         ]
+        let milestones: [AppHangStartupMilestone] = [
+            .firstMainQueueAfterLaunch, .firstMainQueueAfterBecomeActive,
+            .firstWindowBecameVisible, .firstContentDidAppear,
+        ]
         var update = timeline.recordLifecycle(.willEnterForeground, at: start)
+        _ = timeline.recordLifecycle(.didBecomeActive, at: start)
+        _ = timeline.recordLifecycle(.didEnterBackground, at: start)
         _ = timeline.recordRoute("activity/[id]", at: start)
         update = timeline.recordAccessibilityNotification(.voiceOverStatusChanged, at: start)
+        for milestone in milestones {
+            _ = timeline.recordStartupMilestone(milestone, at: start)
+        }
 
         for index in 0..<50 {
             let receipt = start + .seconds(index)
@@ -217,11 +288,30 @@ final class AppHangTimelineTests: XCTestCase {
                 _ = timeline.recordPhase(phase, started: true, at: receipt)
                 update = timeline.recordPhase(phase, started: false, at: receipt)
             }
+            for (phase, generation) in [
+                (AppHangJavaScriptPhase.splashHide, index * 2 + 1),
+                (.foregroundFocus, index * 2 + 2),
+            ] {
+                _ = timeline.recordPhase(phase, started: true, at: receipt)
+                update = timeline.recordPhase(
+                    phase,
+                    started: false,
+                    generation: generation,
+                    at: receipt
+                )
+                for source in AppHangPostPhaseReceipt.allCases {
+                    update = timeline.recordPostPhaseReceipt(
+                        phase, source: source, generation: generation, at: receipt
+                    ) ?? update
+                }
+            }
         }
 
         let allowedKeys: Set<String> = [
             "launch_id",
             "will_enter_foreground_ms", "did_become_active_ms", "did_enter_background_ms",
+            "first_main_queue_after_launch_ms", "first_main_queue_after_become_active_ms",
+            "first_window_became_visible_ms", "first_content_did_appear_ms",
             "current_route", "route_changed_ms",
             "last_accessibility_notification", "last_accessibility_notification_ms",
             "javascript_start_ms", "javascript_end_ms",
@@ -229,13 +319,13 @@ final class AppHangTimelineTests: XCTestCase {
             "splash_hide_start_ms", "splash_hide_end_ms",
             "service_bootstrap_start_ms", "service_bootstrap_end_ms",
             "foreground_focus_start_ms", "foreground_focus_end_ms",
+            "splash_hide_main_after_end_ms", "splash_hide_frame_after_end_ms",
+            "foreground_focus_main_after_end_ms", "foreground_focus_frame_after_end_ms",
         ]
-        XCTAssertLessThanOrEqual(update.context.count, allowedKeys.count)
-        XCTAssertTrue(Set(update.context.keys).isSubset(of: allowedKeys))
-        for key in ["outcome", "state", "status", "result"] {
-            XCTAssertNil(update.context[key])
-            XCTAssertNil(update.breadcrumbData[key])
-        }
+        XCTAssertEqual(Set(update.context.keys), allowedKeys)
+        let forbiddenKeys: Set<String> = ["outcome", "state", "status", "result"]
+        XCTAssertTrue(forbiddenKeys.isDisjoint(with: Set(update.context.keys)))
+        XCTAssertTrue(forbiddenKeys.isDisjoint(with: Set(update.breadcrumbData.keys)))
     }
 
     func testReceiptBeforeBaselineIsClampedToZero() {
@@ -249,5 +339,45 @@ final class AppHangTimelineTests: XCTestCase {
 
         XCTAssertEqual(update.breadcrumbData["elapsed_ms"] as? Int, 0)
         XCTAssertEqual(update.context["last_accessibility_notification_ms"] as? Int, 0)
+    }
+
+    func testStartupMilestonesAreFirstOnlyLaunchScopedAndKeepExactContext() throws {
+        let start = ContinuousClock().now
+        let timeline = AppHangTimeline(baseline: start)
+        let cases: [(AppHangStartupMilestone, String, Int)] = [
+            (.firstMainQueueAfterLaunch, "first_main_queue_after_launch_ms", 40),
+            (.firstMainQueueAfterBecomeActive, "first_main_queue_after_become_active_ms", 80),
+            (.firstWindowBecameVisible, "first_window_became_visible_ms", 90),
+            (.firstContentDidAppear, "first_content_did_appear_ms", 110),
+        ]
+        _ = timeline.recordLifecycle(.willEnterForeground, at: start)
+        _ = timeline.recordLifecycle(.didBecomeActive, at: start)
+        _ = timeline.recordLifecycle(.didEnterBackground, at: start)
+        _ = timeline.recordRoute("activity/[id]", at: start)
+
+        for (milestone, key, elapsed) in cases {
+            let update = try XCTUnwrap(
+                timeline.recordStartupMilestone(milestone, at: start + .milliseconds(elapsed))
+            )
+            XCTAssertEqual(update.breadcrumbData["event"] as? String, milestone.rawValue)
+            XCTAssertEqual(update.breadcrumbData["elapsed_ms"] as? Int, elapsed)
+            XCTAssertEqual(update.breadcrumbData["launch_id"] as? String, timeline.launchId)
+            XCTAssertEqual(Set(update.breadcrumbData.keys), ["launch_id", "event", "elapsed_ms"])
+            XCTAssertEqual(update.context[key] as? Int, elapsed)
+            XCTAssertNil(timeline.recordStartupMilestone(milestone, at: start + .seconds(9)))
+        }
+
+        let later = timeline.recordLifecycle(.didBecomeActive, at: start + .seconds(10))
+        XCTAssertEqual(later.context["did_become_active_ms"] as? Int, 10_000)
+        for (_, key, elapsed) in cases {
+            XCTAssertEqual(later.context[key] as? Int, elapsed)
+        }
+        let nextLaunch = AppHangTimeline(baseline: start)
+        let resetContext = nextLaunch.recordLifecycle(.didFinishLaunching, at: start).context
+        XCTAssertEqual(Set(resetContext.keys), ["launch_id"])
+        XCTAssertEqual(resetContext["launch_id"] as? String, nextLaunch.launchId)
+        for (_, key, _) in cases {
+            XCTAssertNil(resetContext[key])
+        }
     }
 }

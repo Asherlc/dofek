@@ -17,6 +17,7 @@ const ACCOUNT_ERASURE_FENCE_ERROR_NAMES = new Set([
 ]);
 let initialized = false;
 type SentrySpan = Parameters<NonNullable<Sentry.NodeOptions["beforeSendSpan"]>>[0];
+type SentryBreadcrumb = Parameters<NonNullable<Sentry.NodeOptions["beforeBreadcrumb"]>>[0];
 
 function isProductionDeployment(environment: string | undefined): boolean {
   return environment === "prod" || environment === "production";
@@ -49,6 +50,23 @@ function redactSentrySpan(span: SentrySpan): SentrySpan {
   redactTelemetryAttributes(span.attributes);
   span.name = redactTelemetryUrl(span.name);
   return span;
+}
+
+function isTheCragJsonBreadcrumb(breadcrumb: SentryBreadcrumb): boolean {
+  if (breadcrumb.category !== "http" || typeof breadcrumb.data?.url !== "string") return false;
+  try {
+    const url = new URL(breadcrumb.data.url);
+    return (
+      url.origin === "https://www.thecrag.com" &&
+      !url.username &&
+      !url.password &&
+      (url.pathname === "/api/lookup/node" ||
+        /^\/api\/facet\/nodes\/.+/.test(url.pathname) ||
+        /^\/api\/node\/id\/[^/]+$/.test(url.pathname))
+    );
+  } catch {
+    return false;
+  }
 }
 
 function redactSentryEvent<T extends Sentry.Event>(event: T): T {
@@ -85,6 +103,7 @@ export function initProductionSentry(
   initProductionPostHog("dofek-worker");
 
   Sentry.init({
+    beforeBreadcrumb: (breadcrumb) => (isTheCragJsonBreadcrumb(breadcrumb) ? null : breadcrumb),
     beforeSend: (event, { originalException }) =>
       isExpectedAccountErasureFence(originalException) ||
       isMetricsOnlyUpstreamHttpFailure(originalException)

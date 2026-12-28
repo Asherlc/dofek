@@ -1,9 +1,14 @@
-import { sql } from "drizzle-orm";
+import { type SQL, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { TEST_USER_ID } from "../../../../src/db/schema/core.ts";
-import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
+import {
+  createTestBarrier,
+  setupTestDatabase,
+  type TestContext,
+} from "../../../../src/db/test-helpers.ts";
 import { nutritionRowSchema } from "../insights/schemas.ts";
+import { logger } from "../logger.ts";
 import { InsightsRepository } from "./insights-repository.ts";
 
 const OTHER_USER_ID = "00000000-0000-4000-8000-000000002060";
@@ -21,6 +26,7 @@ const MAX_PROCESSED_SCAN_ROWS = 12_000;
 
 interface ExplainNode {
   "Node Type": string;
+  "Relation Name"?: string;
   "Actual Rows": number;
   "Actual Loops": number;
   "Rows Removed by Filter"?: number;
@@ -30,6 +36,7 @@ interface ExplainNode {
 const explainNodeSchema: z.ZodType<ExplainNode> = z.lazy(() =>
   z.object({
     "Node Type": z.string(),
+    "Relation Name": z.string().optional(),
     "Actual Rows": z.number(),
     "Actual Loops": z.number(),
     "Rows Removed by Filter": z.number().optional(),
@@ -37,24 +44,26 @@ const explainNodeSchema: z.ZodType<ExplainNode> = z.lazy(() =>
   }),
 );
 
-async function explainNutritionDaily(db: TestContext["db"], userId: string): Promise<ExplainNode> {
+async function explain(db: TestContext["db"], query: SQL): Promise<ExplainNode> {
   const [result] = z
     .array(z.object({ "QUERY PLAN": z.array(z.object({ Plan: explainNodeSchema })) }))
-    .parse(
-      await db.execute(
-        sql`EXPLAIN (ANALYZE, FORMAT JSON)
-          SELECT date, calories, protein_g, carbs_g, fat_g, fiber_g, water_ml
-          FROM fitness.v_nutrition_daily
-          WHERE user_id = ${userId}
-            AND resolution_status = 'available'
-            AND date > ${endDate}::date - ${days}::int
-            AND date <= ${endDate}::date
-          ORDER BY date ASC`,
-      ),
-    );
+    .parse(await db.execute(sql`EXPLAIN (ANALYZE, FORMAT JSON) ${query}`));
   const plan = result?.["QUERY PLAN"][0]?.Plan;
   if (!plan) throw new Error("PostgreSQL did not return an execution plan");
   return plan;
+}
+
+async function explainNutritionDaily(db: TestContext["db"], userId: string): Promise<ExplainNode> {
+  return explain(
+    db,
+    sql`SELECT date, calories, protein_g, carbs_g, fat_g, fiber_g, water_ml
+      FROM fitness.v_nutrition_daily
+      WHERE user_id = ${userId}
+        AND resolution_status = 'available'
+        AND date > ${endDate}::date - ${days}::int
+        AND date <= ${endDate}::date
+      ORDER BY date ASC`,
+  );
 }
 
 describe("InsightsRepository nutrition read", () => {
@@ -205,6 +214,112 @@ describe("InsightsRepository nutrition read", () => {
       },
     ]);
   });
+
+  it("prunes effective nutrient scans when projecting explicit nutrition grain", async () => {
+    const plan = await explain(
+      context.db,
+      sql`
+        SELECT effective_grain
+        FROM fitness.v_nutrition_entry_classification
+        WHERE user_id = ${TEST_USER_ID} AND confirmed
+      `,
+    );
+    expect(plan["Actual Rows"]).toBeGreaterThan(0);
+
+    let nutrientScanLoops = 0;
+    const visit = (node: ExplainNode): void => {
+      if (node["Relation Name"] === "food_entry_nutrient") {
+        nutrientScanLoops += node["Actual Loops"];
+      }
+      for (const child of node.Plans ?? []) visit(child);
+    };
+    visit(plan);
+    expect(nutrientScanLoops).toBe(0);
+  });
+
+  it("reports a matched wait category for a nutrition read blocked on a real table lock", async () => {
+    const acquired = createTestBarrier();
+    const release = createTestBarrier();
+    const holder = context.db.transaction(async (transaction) => {
+      await transaction.execute(sql`LOCK TABLE fitness.food_entry IN ACCESS EXCLUSIVE MODE`);
+      acquired.resolve();
+      await release.promise;
+    });
+    await acquired.promise;
+    const info = vi.spyOn(logger, "info");
+    const execute = vi.spyOn(context.db, "execute");
+    const pending = repository.computeInsights(days, endDate);
+    try {
+      await expect.poll(() => execute.mock.results.length).toBeGreaterThanOrEqual(3);
+      const snapshot = await execute.mock.results[2]?.value;
+      expect(snapshot).toEqual(
+        expect.arrayContaining([expect.objectContaining({ wait_event_type: "Lock" })]),
+      );
+      release.resolve();
+      await pending;
+      expect(info).toHaveBeenCalledWith(
+        "insights.nutrition_read",
+        expect.objectContaining({ postgresWaitCategory: "lock" }),
+      );
+    } finally {
+      release.resolve();
+      await holder;
+      execute.mockRestore();
+      info.mockRestore();
+    }
+  });
+
+  it("preserves exact nutrient counts for explicit-grain entries", async () => {
+    const explicitCounts = z.array(z.object({ nutrient_count: z.number() })).parse(
+      await context.db.execute(sql`
+        SELECT nutrient_count
+        FROM fitness.v_nutrition_entry_classification
+        WHERE user_id = ${TEST_USER_ID} AND provider_id = 'insights-itemized'
+        ORDER BY date
+      `),
+    );
+    expect(explicitCounts.map(({ nutrient_count }) => nutrient_count)).toEqual([2, 2, 2]);
+  });
+
+  it.each([
+    { label: "populated", endDate, days },
+    { label: "empty", endDate: "2026-02-17", days },
+  ])(
+    "logs real PostgreSQL database timing for $label nutrition reads",
+    async ({ endDate: readEndDate, days: readDays }) => {
+      const info = vi.spyOn(logger, "info");
+      const execute = vi.spyOn(context.db, "execute");
+      try {
+        await repository.computeInsights(readDays, readEndDate);
+
+        const rows = (await Promise.all(execute.mock.results.map(({ value }) => value))).flat();
+        const timingRows = rows.filter(
+          (row): row is { database_elapsed_ms: number } => "database_elapsed_ms" in row,
+        );
+        expect(timingRows.length).toBeGreaterThan(0);
+        const rawDatabaseDurationMs = Math.max(
+          0,
+          ...timingRows.map(({ database_elapsed_ms }) => database_elapsed_ms),
+        );
+        expect(info).toHaveBeenCalledWith("insights.nutrition_read", {
+          event: "insights.nutrition_read",
+          outcome: "success",
+          durationMs: expect.any(Number),
+          databaseDurationMs: Math.round(rawDatabaseDurationMs),
+          ...(rawDatabaseDurationMs >= 750
+            ? {
+                postgresWaitCategory: expect.stringMatching(
+                  /^(lock|io|lwlock|other_wait|no_reported_wait|unmatched|unavailable)$/,
+                ),
+              }
+            : {}),
+        });
+      } finally {
+        execute.mockRestore();
+        info.mockRestore();
+      }
+    },
+  );
 
   it("does not repeatedly process unrelated accounts' rows for a bounded nutrition read", async () => {
     const plan = await explainNutritionDaily(context.db, TEST_USER_ID);

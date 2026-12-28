@@ -1,3 +1,4 @@
+import type { DisplayWaitQuery } from "@dofek/telemetry/display-wait";
 import { climbingBestOnsightFixture } from "@dofek/training/fixtures/climbing-best-onsight";
 import type { AppRouterOutputs } from "dofek-server/router";
 import { createElement } from "react";
@@ -13,7 +14,16 @@ export const mockStrengthsState: {
   isFetching: boolean;
   isError: boolean;
   error: Error | null;
-} = { data: undefined, isLoading: false, isFetching: false, isError: false, error: null };
+} & DisplayWaitQuery = {
+  data: undefined,
+  isLoading: false,
+  isFetching: false,
+  status: "success",
+  fetchStatus: "idle",
+  isPlaceholderData: false,
+  isError: false,
+  error: null,
+};
 export const mockCaptureException = vi.fn();
 export const mockRouterPush = vi.fn();
 export const mockTrainingInvalidate = vi.fn();
@@ -220,6 +230,9 @@ function resetMockTrainingState() {
     data: structuredClone(climbingStrengthsFixture),
     isLoading: false,
     isFetching: false,
+    status: "success",
+    fetchStatus: "idle",
+    isPlaceholderData: false,
     isError: false,
     error: null,
   });

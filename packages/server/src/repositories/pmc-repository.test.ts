@@ -2,6 +2,7 @@ import { CYCLING_ACTIVITY_TYPES } from "@dofek/training/training";
 import { loadPersonalizedParams } from "dofek/personalization/storage";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChartRange } from "../lib/chart-range.ts";
+import { activeProcedure, type ProcedureTiming, TrpcTiming } from "../trpc-timing.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
 import { CyclingThresholdRepository } from "./cycling-threshold-repository.ts";
 import { loadPmcChartParameters, PmcRepository } from "./pmc-repository.ts";
@@ -185,6 +186,101 @@ describe("PmcRepository", () => {
   }
 
   describe("getChart", () => {
+    it("records numeric stage timings when no raw activities exist", async () => {
+      const { repo } = makeRepoHarness([], [], "UTC", 0);
+      const state: ProcedureTiming = {
+        path: "pmc.chart",
+        startedAt: Date.now(),
+        isQuery: true,
+        timing: new TrpcTiming(),
+      };
+
+      await activeProcedure.run(state, () => repo.getChart(ChartRange.fromDays(180)));
+
+      expect(state.pmcChart).toMatchObject({
+        parametersMs: expect.any(Number),
+        countMs: expect.any(Number),
+      });
+      expect(Object.keys(state.pmcChart ?? {}).sort()).toEqual(["countMs", "parametersMs"]);
+    });
+
+    it("records each chart stage, including both activity-power reads and build time", async () => {
+      const { repo, getForActivities } = makeRepoHarness(
+        [makeActivityRow()],
+        [{ activity_id: "activity-1", power_tss: 80, normalized_power: 220, ftp: 250 }],
+      );
+      getForActivities.mockImplementationOnce(async () => {
+        vi.advanceTimersByTime(4019);
+        return new Map();
+      });
+      const state: ProcedureTiming = {
+        path: "pmc.chart",
+        startedAt: Date.now(),
+        isQuery: true,
+        timing: new TrpcTiming(),
+      };
+
+      await activeProcedure.run(state, () => repo.getChart(ChartRange.fromDays(90)));
+
+      expect(state.pmcChart).toEqual({
+        parametersMs: expect.any(Number),
+        countMs: expect.any(Number),
+        activitiesMs: expect.any(Number),
+        visibilityMs: expect.any(Number),
+        powerMs: 4019,
+        currentThresholdMs: expect.any(Number),
+        buildMs: expect.any(Number),
+      });
+    });
+
+    it("keeps chart timing private to the active procedure", async () => {
+      const { repo } = makeRepoHarness([], [], "UTC", 0);
+      const hiddenState: ProcedureTiming = {
+        path: "pmc.chart",
+        startedAt: Date.now(),
+        isQuery: true,
+        timing: new TrpcTiming(),
+      };
+      const siblingState: ProcedureTiming = {
+        path: "training.weeklyVolume",
+        startedAt: Date.now(),
+        isQuery: true,
+        timing: new TrpcTiming(),
+      };
+
+      const siblingRepo = makeRepoHarness([], [], "UTC", 0).repo;
+      await Promise.all([
+        activeProcedure.run(hiddenState, () => repo.getChart(ChartRange.fromDays(30))),
+        activeProcedure.run(siblingState, () => siblingRepo.getChart(ChartRange.fromDays(30))),
+      ]);
+
+      expect(hiddenState.pmcChart).toMatchObject({
+        parametersMs: expect.any(Number),
+        countMs: expect.any(Number),
+      });
+      expect(siblingState.pmcChart).toBeUndefined();
+    });
+
+    it("retains completed chart stage timings when a later stage fails", async () => {
+      const { repo, execute } = makeRepoHarness([], [], "UTC", 1);
+      execute.mockReset().mockRejectedValueOnce(new Error("synthetic PMC failure"));
+      const state: ProcedureTiming = {
+        path: "pmc.chart",
+        startedAt: Date.now(),
+        isQuery: true,
+        timing: new TrpcTiming(),
+      };
+
+      await expect(
+        activeProcedure.run(state, () => repo.getChart(ChartRange.fromDays(180))),
+      ).rejects.toThrow("synthetic PMC failure");
+
+      expect(state.pmcChart).toMatchObject({
+        parametersMs: expect.any(Number),
+      });
+      expect(state.pmcChart?.countMs).toEqual(expect.any(Number));
+    });
+
     it("returns empty data with threshold metadata when no raw activities exist", async () => {
       const { repo } = makeRepoHarness([], [], "UTC", 0);
 

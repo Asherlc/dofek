@@ -1478,6 +1478,27 @@
       "when": 1797036369588,
       "tag": "0210_nutrition_nutrient_identity",
       "breakpoints": true
+    },
+    {
+      "idx": 211,
+      "version": "7",
+      "when": 1797523200000,
+      "tag": "0211_activity_group_window",
+      "breakpoints": true
+    },
+    {
+      "idx": 212,
+      "version": "7",
+      "when": 1797964800000,
+      "tag": "0212_prune_nutrition_classification_nutrient_count",
+      "breakpoints": true
+    },
+    {
+      "idx": 213,
+      "version": "7",
+      "when": 1797964800001,
+      "tag": "0213_reconcile_account_erasure_write_fences",
+      "breakpoints": true
     }
   ]
 }

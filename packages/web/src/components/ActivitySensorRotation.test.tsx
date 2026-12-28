@@ -17,7 +17,13 @@ import {
 } from "./ActivitySensorRotation.fixtures.ts";
 import { ActivitySensorRotation, type RotationChartBridge } from "./ActivitySensorRotation.tsx";
 
-const queries = vi.hoisted(() => ({ devices: vi.fn(), replay: vi.fn(), timeline: vi.fn() }));
+const queries = vi.hoisted(() => ({
+  devices: vi.fn(),
+  replay: vi.fn(),
+  timeline: vi.fn(),
+  useDisplayWait: vi.fn(),
+}));
+vi.mock("../hooks/useDisplayWait.ts", () => ({ useDisplayWait: queries.useDisplayWait }));
 vi.mock("../lib/trpc.ts", () => ({
   trpc: {
     activitySensorRotation: {
@@ -64,6 +70,16 @@ describe("ActivitySensorRotation", () => {
     expect(screen.getByRole("button", { name: "Load rotation" })).toBeTruthy();
     expect(screen.queryByLabelText("Rotation timeline")).toBeNull();
     expect(queries.replay).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["pending", { data: undefined, isLoading: true, isFetching: true }, false],
+    ["cached", { data: devices, isLoading: false, isFetching: true }, true],
+  ] as const)("tracks the %s inventory wait", (_label, query, usable) => {
+    queries.devices.mockReturnValue(query);
+    render(<ActivitySensorRotation activityId={activityId} />);
+
+    expect(queries.useDisplayWait).toHaveBeenCalledWith("activity-rotation", query, usable);
   });
 
   it("cancels a pending timeline load and can load every continuous page on the next click", async () => {

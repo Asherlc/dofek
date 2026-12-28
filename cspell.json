@@ -53,6 +53,7 @@
     "nonoverlapping",
     "hyperparameters",
     "Splink",
+    "Subplan",
     "Pretrained",
     "predeclared",
     "Manzi",
@@ -149,6 +150,7 @@
     "dofek",
     "dstu",
     "datname",
+    "usename",
     "Dokploy",
     "Podfile",
     "pulseox",
@@ -368,10 +370,12 @@
     "contype",
     "convalidated",
     "locktype",
+    "lwlock",
     "objid",
     "objsubid",
     "orgid",
     "proname",
+    "pronamespace",
     "reattribute",
     "reattribution",
     "reauthentication",
@@ -379,10 +383,16 @@
     "relkind",
     "resnapshot",
     "savepoints",
+    "tgargs",
+    "tgattr",
+    "tgenabled",
     "tgfoid",
     "tgisinternal",
     "tgname",
+    "tgnargs",
+    "tgqual",
     "tgrelid",
+    "tgtype",
     "unreviewed",
     "xadd",
     "xdel",
@@ -679,6 +689,7 @@
     "latlngs",
     "meastype",
     "measuregrps",
+    "getconf",
     "getmeas",
     "keyout",
     "wbsapi",
@@ -874,6 +885,9 @@
     "mesg",
     "openbeta",
     "thecrag",
+    "totalascents",
+    "cids",
+    "heirachy",
     "BLDV",
     "recordset",
     "uiaa",
@@ -888,15 +902,58 @@
   "overrides": [
     {
       "filename": "packages/climbing-catalogue/src/vertical-life.test.ts",
-      "words": ["lentejuelas", "Speyside", "Zlaggables"]
+      "words": ["lentejuelas", "Speyside", "Zlaggables", "cruxy", "rebolted"]
+    },
+    {
+      "filename": "packages/climbing-catalogue/src/vertical-life-areas.test.ts",
+      "words": ["Speyside", "Zlaggables"]
     },
     {
       "filename": "packages/climbing-catalogue/src/vertical-life.ts",
+      "words": ["Zlaggables", "cruxy", "rebolted"]
+    },
+    {
+      "filename": "packages/climbing-catalogue/src/vertical-life-areas.ts",
       "words": ["Zlaggables"]
+    },
+    {
+      "filename": [
+        "packages/climbing-catalogue/src/ticks.ts",
+        "packages/climbing-catalogue/src/ticks.test.ts"
+      ],
+      "words": ["leadstyle"]
     },
     {
       "filename": "packages/climbing-catalogue/src/kaya.test.ts",
       "words": ["trailhead", "movementcolumbia"]
+    },
+    {
+      "filename": [
+        "packages/climbing-catalogue/src/fixtures/california-region.ts",
+        "packages/climbing-catalogue/src/regions.test.ts",
+        "packages/climbing-catalogue/src/region-resolution.test.ts"
+      ],
+      "words": [
+        "AFPA",
+        "Aiguilles",
+        "Alcantera",
+        "Baja",
+        "Bozeman",
+        "Buena",
+        "Dani",
+        "Eastside",
+        "Eppulator",
+        "Eryri",
+        "Felton",
+        "Grapefield",
+        "Llanberis",
+        "Norte",
+        "Pequeño",
+        "Planpraz",
+        "Scafe",
+        "Woodson",
+        "yose"
+      ]
     },
     {
       "filename": ["packages/server/src/services/climbing-catalogue-traits.ts", "packages/server/src/services/climbing-catalogue-traits.test.ts"],

@@ -478,6 +478,17 @@ export class ClimbingRepository extends BaseRepository {
       this.#gradePreference,
     ).getActivityLogEntries(activityId);
   }
+  getActivityLogEntriesByActivityIds(
+    activityIds: readonly string[],
+  ): Promise<Map<string, ClimbingActivityLogEntry[]>> {
+    return new ClimbingActivityLogEntryRepository(
+      this.db,
+      this.userId,
+      this.timezone,
+      this.accessWindow,
+      this.#gradePreference,
+    ).getActivityLogEntriesByActivityIds(activityIds);
+  }
   async getAttachedRockObservations(
     startDate: string,
     endDate: string,

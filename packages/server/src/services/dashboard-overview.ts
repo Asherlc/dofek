@@ -49,17 +49,6 @@ export function isRecent(dateString: string, anchorDateString: string): boolean 
   return diffDays >= 0 && diffDays <= 1;
 }
 
-function isWithinLookbackDays(
-  dateString: string,
-  anchorDateString: string,
-  lookbackDays: number,
-): boolean {
-  const date = new Date(`${dateString}T12:00:00Z`);
-  const anchor = new Date(`${anchorDateString}T12:00:00Z`);
-  const diffDays = Math.round((anchor.getTime() - date.getTime()) / (1000 * 60 * 60 * 24));
-  return diffDays >= 0 && diffDays <= lookbackDays;
-}
-
 function accessWindowDateClause(accessWindow: DashboardAccessWindow, dateColumn: string): string {
   return accessWindow.kind === "limited"
     ? `AND ${dateColumn} >= toDate({accessStartDate:String})
@@ -85,7 +74,7 @@ export async function loadDashboardOverview({
 }: LoadDashboardOverviewInput): Promise<DashboardOverviewResult> {
   const dashboardDays = 90;
   const dateParams = accessWindowDateParams(accessWindow);
-  const unsortedDashboardSleepRows = await sensorStore.query(
+  const dashboardSleepRows = await sensorStore.query(
     sleepSummaryRowSchema,
     `SELECT
             toString(date) AS date,
@@ -101,59 +90,38 @@ export async function loadDashboardOverview({
             AND sleep.date > toDate({endDate:String}) - {days:UInt32}
             AND sleep.date <= toDate({endDate:String})
             ${accessWindowDateClause(accessWindow, "sleep.date")}
-          ORDER BY sleep.date ASC`,
+          ORDER BY sleep.date ASC
+          -- FINAL leaves one row per user/date, so the newest two dates suffice even when duration is null.
+          LIMIT -2`,
     { userId, endDate, days: dashboardDays, ...dateParams },
     { priority: "dashboard" },
   );
-  const dashboardSleepRows = [...unsortedDashboardSleepRows].sort((firstNight, secondNight) =>
-    firstNight.date.localeCompare(secondNight.date),
+  const newestFirstSleepRows = [...dashboardSleepRows].reverse();
+  const lastNightRow = newestFirstSleepRows.find(
+    (row) => isRecent(row.date, endDate) && row.duration_minutes != null,
   );
-
-  const sleepRows = [...dashboardSleepRows]
-    .filter((sleepNight) => isWithinLookbackDays(sleepNight.date, endDate, 14))
-    .reverse()
-    .flatMap((row) => {
-      if (row.duration_minutes == null) return [];
-      return [
-        {
-          date: row.date,
-          duration_minutes: row.duration_minutes,
-          deep_pct:
-            row.staging_available && row.duration_minutes > 0
-              ? ((row.deep_minutes ?? 0) / row.duration_minutes) * 100
-              : null,
-          rem_pct:
-            row.staging_available && row.duration_minutes > 0
-              ? ((row.rem_minutes ?? 0) / row.duration_minutes) * 100
-              : null,
-          light_pct:
-            row.staging_available && row.duration_minutes > 0
-              ? ((row.light_minutes ?? 0) / row.duration_minutes) * 100
-              : null,
-          awake_pct:
-            row.staging_available && row.duration_minutes > 0
-              ? ((row.awake_minutes ?? 0) / row.duration_minutes) * 100
-              : null,
-          staging_available: row.staging_available,
-        },
-      ];
-    });
-
-  const lastNightRow = sleepRows.find((row) => isRecent(row.date, endDate));
+  const durationMinutes = lastNightRow?.duration_minutes;
+  function stagePercent(minutes: number | null) {
+    return lastNightRow?.staging_available && durationMinutes != null && durationMinutes > 0
+      ? ((minutes ?? 0) / durationMinutes) * 100
+      : null;
+  }
+  const lastNight =
+    lastNightRow && durationMinutes != null
+      ? {
+          date: lastNightRow.date,
+          durationMinutes,
+          deepPct: stagePercent(lastNightRow.deep_minutes),
+          remPct: stagePercent(lastNightRow.rem_minutes),
+          lightPct: stagePercent(lastNightRow.light_minutes),
+          awakePct: stagePercent(lastNightRow.awake_minutes),
+          stagingAvailable: lastNightRow.staging_available,
+        }
+      : null;
   return {
     summaryDateContext: { effectiveDate: endDate, timezone },
     sleep: {
-      lastNight: lastNightRow
-        ? {
-            date: lastNightRow.date,
-            durationMinutes: lastNightRow.duration_minutes,
-            deepPct: lastNightRow.deep_pct,
-            remPct: lastNightRow.rem_pct,
-            lightPct: lastNightRow.light_pct,
-            awakePct: lastNightRow.awake_pct,
-            stagingAvailable: lastNightRow.staging_available,
-          }
-        : null,
+      lastNight,
     },
     anomalies: null,
     latestDate: dashboardSleepRows.at(-1)?.date ?? null,

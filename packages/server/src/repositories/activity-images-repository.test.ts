@@ -65,7 +65,8 @@ describe("owned activity image access", () => {
   });
   it("shows one photo for PNG and JPEG provider copies while retaining both sources", async () => {
     let now = 0;
-    vi.spyOn(performance, "now").mockImplementation(() => now);
+    // Each clock read adds one modeled tick outside the measured reads.
+    vi.spyOn(performance, "now").mockImplementation(() => now++);
     const original = await sharp({
       create: { width: 64, height: 64, channels: 3, background: "#446688" },
     })
@@ -137,7 +138,13 @@ describe("owned activity image access", () => {
     expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
       [
         "activity.images.timing",
-        { memberLookupMs: 11, imageRecordsMs: 23, comparisonMs: 7, signingMs: 37 },
+        {
+          memberLookupMs: 12,
+          imageRecordsMs: 24,
+          comparisonMs: 12,
+          originalReadMs: 9,
+          signingMs: 38,
+        },
       ],
     ]);
   });
@@ -296,7 +303,13 @@ it("emits a single timing event for a successful empty activity image result", a
   expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
     [
       "activity.images.timing",
-      { memberLookupMs: 11, imageRecordsMs: 23, comparisonMs: 0, signingMs: 0 },
+      {
+        memberLookupMs: 11,
+        imageRecordsMs: 23,
+        comparisonMs: 0,
+        originalReadMs: 0,
+        signingMs: 0,
+      },
     ],
   ]);
 });
