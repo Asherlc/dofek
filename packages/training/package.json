@@ -1,6 +1,6 @@
 {
   "name": "@dofek/training",
-  "version": "0.2.17",
+  "version": "0.2.18",
   "description": "Training-science calculations for power, load, performance, and workout planning",
   "type": "module",
   "license": "MIT",
