@@ -24,6 +24,7 @@ import { AccessibleChart } from "../components/AccessibleChart";
 import { DaySelector } from "../components/DaySelector";
 import { getQueryErrorMessage, QueryStatePanel } from "../components/QueryStatePanel";
 import { trpc } from "../lib/trpc";
+import { useDisplayWait } from "../lib/useDisplayWait";
 import { useRefresh } from "../lib/useRefresh";
 import { useTimeRangePreference } from "../lib/useTimeRangePreference";
 import { colors } from "../theme";
@@ -513,9 +514,10 @@ export default function CorrelationScreen() {
   const isWide = width >= 600;
 
   const metricsQuery = trpc.correlation.metrics.useQuery({});
+  const comparisonEnabled = metricX !== metricY;
   const correlationQuery = trpc.correlation.computeV2.useQuery(
     { metricX, metricY, days, lag },
-    { enabled: metricX !== metricY },
+    { enabled: comparisonEnabled },
   );
   const observationsQuery = trpc.correlation.observations.useQuery(
     {
@@ -526,10 +528,23 @@ export default function CorrelationScreen() {
       pageSize: 25,
       ...(observationCursor === undefined ? {} : { cursor: observationCursor }),
     },
-    { enabled: metricX !== metricY },
+    { enabled: comparisonEnabled },
   );
 
   const data = correlationQuery.data;
+  const comparisonMode = JSON.stringify([metricX, metricY, days, lag]);
+  useDisplayWait(
+    "correlation-result",
+    comparisonEnabled ? correlationQuery : undefined,
+    Boolean(data),
+    comparisonMode,
+  );
+  useDisplayWait(
+    "correlation-observations",
+    comparisonEnabled && data ? observationsQuery : undefined,
+    Boolean(observationsQuery.data),
+    `${comparisonMode}:${observationCursors.length}`,
+  );
   const metrics = metricsQuery.data ?? [];
   const xMetric = metrics.find((m) => m.id === metricX);
   const yMetric = metrics.find((m) => m.id === metricY);

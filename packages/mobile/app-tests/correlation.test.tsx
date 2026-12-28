@@ -1,16 +1,19 @@
 /** @vitest-environment jsdom */
 
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted<{
   correlationData: Record<string, unknown> | undefined;
   correlationError: Error | null;
-  observationData: Record<string, unknown>;
+  observationData: Record<string, unknown> | undefined;
   observationPages: Record<string, Record<string, unknown>>;
   observationInputs: Array<Record<string, unknown>>;
   observationError: Error | null;
+  correlationFetching: boolean;
+  observationsFetching: boolean;
+  screenFocused: boolean;
   routerPush: CallableVitestMock;
   metricsData:
     | Array<{
@@ -29,8 +32,20 @@ const state = vi.hoisted<{
   observationPages: {},
   observationInputs: [],
   observationError: null,
+  correlationFetching: false,
+  observationsFetching: false,
+  screenFocused: true,
   routerPush: vi.fn(),
   metricsData: undefined,
+}));
+
+let clockNow = 0;
+
+const telemetry = vi.hoisted(() => ({ captureDisplayWait: vi.fn() }));
+
+vi.mock("../lib/telemetry", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/telemetry")>()),
+  captureDisplayWait: telemetry.captureDisplayWait,
 }));
 
 vi.mock("@dofek/format/format", () => ({
@@ -95,17 +110,24 @@ vi.mock("../lib/trpc", () => ({
           error: state.correlationError,
           isError: state.correlationError !== null,
           isLoading: false,
+          status: state.correlationError ? "error" : state.correlationData ? "success" : "pending",
+          fetchStatus: state.correlationFetching ? "fetching" : "idle",
+          isPlaceholderData: false,
         }),
       },
       observations: {
         useQuery: (input: Record<string, unknown>) => {
           state.observationInputs.push(input);
           const cursor = typeof input.cursor === "string" ? input.cursor : "first";
+          const data = state.observationPages[cursor] ?? state.observationData;
           return {
-            data: state.observationPages[cursor] ?? state.observationData,
+            data,
             isLoading: false,
             isError: state.observationError !== null,
             error: state.observationError,
+            status: state.observationError ? "error" : data ? "success" : "pending",
+            fetchStatus: state.observationsFetching ? "fetching" : "idle",
+            isPlaceholderData: false,
           };
         },
       },
@@ -115,6 +137,7 @@ vi.mock("../lib/trpc", () => ({
 
 vi.mock("expo-router", () => ({
   useRouter: () => ({ push: state.routerPush }),
+  useIsFocused: () => state.screenFocused,
 }));
 
 vi.mock("../lib/useRefresh", () => ({
@@ -127,6 +150,11 @@ vi.mock("../theme", () => ({
 
 describe("CorrelationScreen", () => {
   beforeEach(() => {
+    clockNow = 0;
+    state.correlationFetching = false;
+    state.observationsFetching = false;
+    state.screenFocused = true;
+    telemetry.captureDisplayWait.mockClear();
     state.correlationError = null;
     state.metricsData = [
       {
@@ -181,6 +209,126 @@ describe("CorrelationScreen", () => {
     state.observationInputs = [];
     state.observationError = null;
     state.routerPush.mockReset();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    state.screenFocused = true;
+  });
+
+  it("records anonymous result and visible observation waits after each becomes usable", async () => {
+    clockNow = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => clockNow);
+    const cachedResult = state.correlationData;
+    state.correlationData = undefined;
+    state.observationData = undefined;
+    const { default: CorrelationScreen } = await import("../app/correlation");
+    state.correlationFetching = true;
+    state.observationsFetching = true;
+    const view = render(<CorrelationScreen />);
+
+    clockNow = 1200;
+    state.correlationData = cachedResult;
+    state.correlationFetching = false;
+    view.rerender(<CorrelationScreen />);
+    expect(telemetry.captureDisplayWait).toHaveBeenCalledTimes(1);
+
+    clockNow = 1350;
+    state.observationData = { items: [], totalCount: 0, nextCursor: null };
+    state.observationsFetching = false;
+    view.rerender(<CorrelationScreen />);
+
+    expect(telemetry.captureDisplayWait.mock.calls).toEqual([
+      [{ surface: "correlation-result", state: "waiting", outcome: "ready", duration: "1-2s" }],
+      [
+        {
+          surface: "correlation-observations",
+          state: "waiting",
+          outcome: "ready",
+          duration: "0.1-1s",
+        },
+      ],
+    ]);
+  });
+
+  it("records a refresh with cached usable data and an interrupted inactive wait", async () => {
+    vi.spyOn(performance, "now").mockImplementation(() => clockNow);
+    const { default: CorrelationScreen } = await import("../app/correlation");
+    state.correlationFetching = true;
+    state.observationsFetching = true;
+    const view = render(<CorrelationScreen />);
+    clockNow = 150;
+    state.correlationFetching = false;
+    state.observationsFetching = false;
+    view.rerender(<CorrelationScreen />);
+    expect(telemetry.captureDisplayWait.mock.calls).toEqual([
+      [{ surface: "correlation-result", state: "refresh", outcome: "ready", duration: "0.1-1s" }],
+      [
+        {
+          surface: "correlation-observations",
+          state: "refresh",
+          outcome: "ready",
+          duration: "0.1-1s",
+        },
+      ],
+    ]);
+
+    telemetry.captureDisplayWait.mockClear();
+    state.correlationFetching = true;
+    view.rerender(<CorrelationScreen />);
+    clockNow = 300;
+    act(() => {
+      state.screenFocused = false;
+      view.rerender(<CorrelationScreen />);
+    });
+    expect(telemetry.captureDisplayWait).toHaveBeenCalledWith({
+      surface: "correlation-result",
+      state: "refresh",
+      outcome: "interrupted",
+      duration: "0.1-1s",
+    });
+    clockNow = 450;
+    state.correlationFetching = false;
+    view.rerender(<CorrelationScreen />);
+    expect(telemetry.captureDisplayWait).toHaveBeenCalledWith({
+      surface: "correlation-result",
+      state: "inactive",
+      outcome: "ready",
+      duration: "0.1-1s",
+    });
+  });
+
+  it("interrupts cached refresh waits when the selected lag changes", async () => {
+    clockNow = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => clockNow);
+    const { default: CorrelationScreen } = await import("../app/correlation");
+    state.correlationFetching = true;
+    state.observationsFetching = true;
+    render(<CorrelationScreen />);
+
+    clockNow = 150;
+    state.correlationFetching = false;
+    state.observationsFetching = false;
+    fireEvent.click(screen.getByText("+1 calendar day"));
+
+    expect(telemetry.captureDisplayWait.mock.calls).toEqual([
+      [
+        {
+          surface: "correlation-result",
+          state: "refresh",
+          outcome: "interrupted",
+          duration: "0.1-1s",
+        },
+      ],
+      [
+        {
+          surface: "correlation-observations",
+          state: "refresh",
+          outcome: "interrupted",
+          duration: "0.1-1s",
+        },
+      ],
+    ]);
   });
 
   it("prevents selecting the metric already used on the opposite axis", async () => {
@@ -513,6 +661,19 @@ describe("CorrelationScreen", () => {
   });
 
   it("traverses cursor pages with accessible next and previous controls", async () => {
+    clockNow = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => clockNow);
+    const pageTwo = {
+      totalCount: 2,
+      nextCursor: null,
+      items: [
+        {
+          x: { metricId: "protein", date: "2025-04-01", value: 120, contributors: [] },
+          y: { metricId: "hrv", date: "2025-04-01", value: 55, contributors: [] },
+        },
+      ],
+    };
+    state.observationData = undefined;
     state.observationPages = {
       first: {
         totalCount: 2,
@@ -534,34 +695,29 @@ describe("CorrelationScreen", () => {
           },
         ],
       },
-      "2025-04-02": {
-        totalCount: 2,
-        nextCursor: null,
-        items: [
-          {
-            x: {
-              metricId: "protein",
-              date: "2025-04-01",
-              value: 120,
-              contributors: [],
-            },
-            y: {
-              metricId: "hrv",
-              date: "2025-04-01",
-              value: 55,
-              contributors: [],
-            },
-          },
-        ],
-      },
     };
 
     const { default: CorrelationScreen } = await import("../app/correlation");
-    render(<CorrelationScreen />);
+    const view = render(<CorrelationScreen />);
 
+    state.observationsFetching = true;
     fireEvent.click(screen.getByRole("button", { name: "Next observation page" }));
-    expect(screen.getByText("2025-04-01")).toBeTruthy();
     expect(state.observationInputs.some((input) => input.cursor === "2025-04-02")).toBe(true);
+    clockNow = 150;
+    state.observationPages["2025-04-02"] = pageTwo;
+    state.observationsFetching = false;
+    view.rerender(<CorrelationScreen />);
+    expect(screen.getByText("2025-04-01")).toBeTruthy();
+    expect(telemetry.captureDisplayWait.mock.calls).toEqual([
+      [
+        {
+          surface: "correlation-observations",
+          state: "waiting",
+          outcome: "ready",
+          duration: "0.1-1s",
+        },
+      ],
+    ]);
 
     fireEvent.click(screen.getByRole("button", { name: "Previous observation page" }));
     expect(screen.getByText("2025-04-03")).toBeTruthy();

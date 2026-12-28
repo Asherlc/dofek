@@ -271,6 +271,8 @@ const shortWaitSurfaces = [
   "training-weekly-volume",
   "nutrition",
   "climbing-strengths",
+  "correlation-result",
+  "correlation-observations",
 ] as const;
 
 describe("createDisplayWait short wait thresholds", () => {
