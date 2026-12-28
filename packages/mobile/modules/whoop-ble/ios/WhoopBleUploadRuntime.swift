@@ -209,7 +209,6 @@ private enum WhoopQueueWriteMetrics {
             mxSignpost(.end, log: logHandle, name: name, signpostID: id)
         }
     }
-
 }
 
 private final class WhoopQueueWriteDailySubscriber: NSObject, MXMetricManagerSubscriber {
@@ -218,11 +217,10 @@ private final class WhoopQueueWriteDailySubscriber: NSObject, MXMetricManagerSub
         for payload in payloads {
             let periodStart = formatter.string(from: payload.timeStampBegin)
             let periodEnd = formatter.string(from: payload.timeStampEnd)
-            let periodAttributes: [String: SentryAttribute] = [
+            var sharedAttributes: [String: SentryAttribute] = [
                 "period_start": .init(string: periodStart),
                 "period_end": .init(string: periodEnd)
             ]
-            var sharedAttributes = periodAttributes
             if !payload.includesMultipleApplicationVersions,
                let reportBuild = payload.metaData?.applicationBuildVersion, !reportBuild.isEmpty {
                 sharedAttributes["report_build"] = .init(string: reportBuild)
