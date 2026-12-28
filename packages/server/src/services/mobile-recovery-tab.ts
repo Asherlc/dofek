@@ -49,7 +49,7 @@ interface MobileRecoveryTabContext {
   timezone: string;
   accessWindow: AccessWindow;
   sensorStore: ActivitySensorStore;
-  processingStatus?: BaselineProcessingStatus;
+  loadProcessingStatus: () => Promise<BaselineProcessingStatus>;
 }
 
 function findRecoveryMetric(row: DailyRecoveryBaseline, metric: BaselineRelativeMetric["metric"]) {
@@ -183,6 +183,7 @@ export async function loadMobileRecoveryTab(
     weightPrediction,
     bodyFatPrediction,
     decisionContext,
+    processingStatus,
   ] = await Promise.all([
     ctx.accessWindow.kind === "limited" ? null : loadPersonalizedParams(ctx.db, ctx.userId),
     recoveryRepo.listRange(recoveryStartDate, endDate, {
@@ -205,6 +206,7 @@ export async function loadMobileRecoveryTab(
       captureException(error);
       return null;
     }),
+    ctx.loadProcessingStatus(),
   ]);
 
   const effective = getEffectiveParams(storedParams);
@@ -220,8 +222,6 @@ export async function loadMobileRecoveryTab(
   );
   const evidenceWindowDays = Math.max(days, HEALTH_METRIC_EVIDENCE_WINDOW_DAYS);
   const baselineRelative = latestRecoveryBaselineMetrics(recoveryRowsInWindow);
-  const processingStatus = ctx.processingStatus ?? null;
-
   const metricObservations = (metric: "hrv" | "spo2" | "steps" | "skin_temperature") =>
     metricEvidenceRows.map((row) => ({
       date: row.date,

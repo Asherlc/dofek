@@ -42,43 +42,6 @@ vi.mock("./activity-route-preview.ts", async (importOriginal) => ({
 describe("ActivityListRepository", () => {
   const dialect = new PgDialect();
 
-  function withUnknownLocalTimeContext(rows: Record<string, unknown>[]) {
-    return rows.map((row) =>
-      "canonical_type" in row || "activity_type" in row
-        ? {
-            provider_type:
-              typeof row.provider_type === "string"
-                ? row.provider_type
-                : typeof row.canonical_type === "string"
-                  ? row.canonical_type
-                  : row.activity_type,
-            raw_type:
-              typeof row.raw_type === "string"
-                ? row.raw_type
-                : typeof row.provider_type === "string"
-                  ? row.provider_type
-                  : typeof row.canonical_type === "string"
-                    ? row.canonical_type
-                    : row.activity_type,
-            timezone: null,
-            primary_activity_id: null,
-            primary_canonical_type: null,
-            primary_provider_id: null,
-            primary_source_name: null,
-            origin_candidate_member_ids: [],
-            fit_recovery_error: false,
-            start_utc_offset_minutes: null,
-            end_utc_offset_minutes: null,
-            local_time_source: "unknown",
-            perceived_exertion: null,
-            displayed_date:
-              typeof row.displayed_date === "string" ? row.displayed_date : "2026-01-01",
-            ...row,
-          }
-        : row,
-    );
-  }
-
   function makeRepository(
     rows: Record<string, unknown>[] = [],
     overrides: {
@@ -244,7 +207,7 @@ describe("ActivityListRepository", () => {
       });
     });
 
-    it.each(["list", "search", "listRange"] as const)(
+    it.each(["list", "listRange"] as const)(
       "passes %s rows through summary enrichment",
       async (reader) => {
         const { repo, sensorStore } = makeRepository([
@@ -286,9 +249,7 @@ describe("ActivityListRepository", () => {
         const item =
           reader === "list"
             ? (await repo.list({ days: 30, endDate: "2024-02-01", limit: 20, offset: 0 })).items[0]
-            : reader === "search"
-              ? (await repo.search({ startDate: "2024-01-01", endDate: "2024-02-01" })).items[0]
-              : (await repo.listRange("2024-01-01", "2024-02-01"))[0];
+            : (await repo.listRange("2024-01-01", "2024-02-01"))[0];
 
         expect(sensorStore.getActivitySummaries).toHaveBeenCalledExactlyOnceWith(
           ["stable-group-id"],
@@ -460,105 +421,16 @@ describe("ActivityListRepository", () => {
     });
   });
 
-  describe("search and listRange", () => {
-    it.each([true, false])(
-      "marks preparation on both result paths (compact %s)",
-      async (compact) => {
-        const { repo, sensorStore } = makeRepository(searchRows(1, [15]));
-        const timing: import("./activity-list-repository.ts").ActivitySearchTiming = {};
-        if (!compact) {
-          sensorStore.getActivitySummaries.mockImplementationOnce(() => {
-            expect(timing.prepareAt).toEqual(expect.any(Number));
-            return Promise.resolve([]);
-          });
-        }
-        await repo.search(
-          { startDate: "2024-01-01", endDate: "2024-01-31", limit: 1, compact },
-          timing,
-        );
-        expect(timing).toEqual({ prepareAt: expect.any(Number) });
-        if (compact) {
-          expect(sensorStore.getActivitySummaries).not.toHaveBeenCalled();
-        } else {
-          expect(sensorStore.getActivitySummaries).toHaveBeenCalledOnce();
-        }
-      },
-    );
-    it("marks both boundaries of the extra lookup", async () => {
-      const { repo } = makeRepository([], { queryResults: [[], []] });
-      const timing: import("./activity-list-repository.ts").ActivitySearchTiming = {};
-      await expect(
-        repo.search(
-          {
-            startDate: "2024-01-01",
-            endDate: "2024-01-31",
-            limit: 1,
-            cursor: "00000000-0000-4000-8000-000000000099",
-          },
-          timing,
-        ),
-      ).rejects.toThrow("The cursor does not match");
-      expect(timing).toEqual({
-        prepareAt: expect.any(Number),
-        validationAt: expect.any(Number),
-        validatedAt: expect.any(Number),
-      });
-    });
-    it("search returns the public distance state for a missing measurement", async () => {
-      const { repo, sensorStore } = makeRepository([
-        {
-          id: "search-activity",
-          canonical_type: "running",
-          started_at: "2024-01-15T10:00:00.000Z",
-          ended_at: "2024-01-15T11:00:00.000Z",
-          name: "Morning Run",
-          provider_id: "garmin",
-          source_providers: ["garmin"],
-          avg_hr: null,
-          max_hr: null,
-          avg_power: null,
-          distance_meters: null,
-          total_count: 1,
-        },
-      ]);
+  describe("listRange", () => {
+    it("returns empty when authorization finds no activity rows", async () => {
+      const { repo, execute, sensorStore } = makeRepository([]);
+      execute.mockResolvedValueOnce([]);
 
-      const result = await repo.search({
-        startDate: "2024-01-01",
-        endDate: "2024-01-31",
-        query: "Morning",
-        limit: 20,
-      });
+      await expect(repo.listRange("2024-01-01", "2024-01-31")).resolves.toEqual([]);
 
-      expect(result).toEqual({
-        totalCount: 1,
-        nextCursor: null,
-        items: [
-          expect.objectContaining({
-            id: "search-activity",
-            distance_meters: null,
-            distance_state: {
-              status: "missing",
-              reason: "Distance not recorded",
-            },
-          }),
-        ],
-      });
-      expect(result.items[0]).not.toHaveProperty("total_count");
-      const canonicalParams = sensorStore.query.mock.calls[0]?.[2] ?? {};
-      expect(canonicalParams.queryPattern).toBe("%Morning%");
-      expect(canonicalParams.limit).toBe(21);
-    });
-
-    it("escapes wildcard characters in search text", async () => {
-      const { repo, sensorStore } = makeRepository([]);
-      await repo.search({
-        startDate: "2024-01-01",
-        endDate: "2024-01-31",
-        query: "%_\\",
-        limit: 20,
-      });
-      const canonicalParams = sensorStore.query.mock.calls[0]?.[2] ?? {};
-      expect(canonicalParams.queryPattern).toBe("%\\%\\_\\\\%");
+      expect(execute).toHaveBeenCalledOnce();
+      expect(sensorStore.query).not.toHaveBeenCalled();
+      expect(sensorStore.getActivitySummaries).not.toHaveBeenCalled();
     });
 
     it("listRange preserves a recorded zero and emits an available distance state", async () => {
@@ -605,111 +477,8 @@ describe("ActivityListRepository", () => {
       expect(canonicalQuery).not.toContain("has({activityTypes:Array(String)}");
     });
 
-    it("returns compact search results without hydrating summaries", async () => {
-      const { repo, sensorStore } = makeRepository(searchRows(2, [15, 14]));
-      const result = await repo.search({
-        startDate: "2024-01-01",
-        endDate: "2024-01-31",
-        limit: 1,
-        compact: true,
-      });
-
-      expect(result.items).toEqual([
-        expect.objectContaining({
-          id: "activity-1",
-          location: null,
-          distance_state: { status: "missing", reason: "Distance not recorded" },
-        }),
-      ]);
-      expect(result.nextCursor).toBe("activity-1");
-      expect(result.totalCount).toBe(2);
-      expect(sensorStore.getActivitySummaries).not.toHaveBeenCalled();
-      expect(sensorStore.query).toHaveBeenCalledTimes(1);
-    });
-
-    it("returns a null cursor when a search page exactly matches the limit", async () => {
-      const { repo, sensorStore } = makeRepository(searchRows(2, [15, 14]));
-      const result = await repo.search({
-        startDate: "2024-01-01",
-        endDate: "2024-01-31",
-        limit: 2,
-        compact: true,
-      });
-
-      expect(result.items.map((item) => item.id)).toEqual(["activity-1", "activity-2"]);
-      expect(result.nextCursor).toBeNull();
-      expect(result.totalCount).toBe(2);
-      expect(sensorStore.query).toHaveBeenCalledTimes(1);
-    });
-
-    it("returns the original total for an exhausted page with a valid cursor", async () => {
-      const fallback = withUnknownLocalTimeContext(
-        searchRows(7, [15]).map((row) => ({ ...row, cursor_found: true })),
-      );
-      const { repo, execute, sensorStore } = makeRepository([], {
-        queryResults: [[], fallback],
-      });
-      const cursor = "00000000-0000-0000-0000-000000000099";
-      const result = await repo.search({
-        startDate: "2024-01-01",
-        endDate: "2024-01-31",
-        limit: 20,
-        compact: true,
-        cursor,
-        canonicalType: "running",
-      });
-
-      expect(result).toEqual({ items: [], totalCount: 7, nextCursor: null });
-      expect(execute).toHaveBeenCalledTimes(1);
-      expect(sensorStore.query).toHaveBeenCalledTimes(2);
-      const firstParams = sensorStore.query.mock.calls[0]?.[2] ?? {};
-      const fallbackParams = sensorStore.query.mock.calls[1]?.[2] ?? {};
-      expect(firstParams.cursor).toBe(cursor);
-      expect(firstParams.canonicalType).toBe("running");
-      expect(firstParams.limit).toBe(21);
-      expect(fallbackParams.validateCursor).toBe(cursor);
-      expect(fallbackParams.limit).toBe(1);
-    });
-
-    it.each([
-      { fallback: [] },
-      {
-        fallback: withUnknownLocalTimeContext(
-          searchRows(2, [15]).map((row) => ({ ...row, cursor_found: false })),
-        ),
-      },
-    ])("reports a cursor that is no longer in the filtered range", async ({ fallback }) => {
-      const { repo, execute } = makeRepository([], { queryResults: [[], fallback] });
-
-      await expect(
-        repo.search({
-          startDate: "2024-01-01",
-          endDate: "2024-01-31",
-          limit: 2,
-          compact: true,
-          cursor: "00000000-0000-4000-8000-000000000099",
-        }),
-      ).rejects.toThrow("The cursor does not match this activity search");
-      expect(execute).toHaveBeenCalledTimes(1);
-    });
-
-    it("normalizes uppercase UUID cursors before comparing them", async () => {
-      const { repo, sensorStore } = makeRepository(searchRows(2, [15, 14]));
-
-      await repo.search({
-        startDate: "2024-01-01",
-        endDate: "2024-01-31",
-        limit: 20,
-        compact: true,
-        cursor: "00000000-0000-4000-8000-0000000000AB",
-      });
-
-      const canonicalParams = sensorStore.query.mock.calls[0]?.[2] ?? {};
-      expect(canonicalParams.cursor).toBe("00000000-0000-4000-8000-0000000000ab");
-    });
-
     it("batches hydration for unbounded listRange reads", async () => {
-      const rows = searchRows(
+      const rows = activityRows(
         1001,
         Array.from({ length: 1001 }, (_, index) => index + 1),
       );
@@ -826,7 +595,7 @@ describe("ActivityListRepository", () => {
   });
 });
 
-function searchRows(totalCount: number, days: number[]) {
+function activityRows(totalCount: number, days: number[]) {
   return days.map((day, index) => ({
     id: `activity-${index + 1}`,
     canonical_type: "running",

@@ -78,12 +78,6 @@ const activityMcpRowSchema = z.object({
   modality: z.string().nullable().optional(),
 });
 type ActivityMcpRow = z.infer<typeof activityMcpRowSchema>;
-function dateDaysBefore(date: string, days: number): string {
-  const value = new Date(`${date}T00:00:00Z`);
-  value.setUTCDate(value.getUTCDate() - days);
-  return value.toISOString().slice(0, 10);
-}
-
 function average(values: Array<number | null | undefined>): number | null {
   return aggregateNumbers(values)?.avg ?? null;
 }
@@ -399,98 +393,6 @@ export function createDofekMcpServer(
           };
         }),
       );
-    },
-  );
-  registerAuthorizedTool(
-    server,
-    ["activity:read"],
-    "search_activities",
-    {
-      title: "Search Activities",
-      description:
-        "Page through authenticated user activities in an optional date range (defaulting to the last 30 days), with text, provider and type filters.",
-      annotations: { readOnlyHint: true, openWorldHint: false, destructiveHint: false },
-      inputSchema: z.object({
-        from: dateSchema.optional(),
-        to: dateSchema.optional(),
-        timezone: analysisTimezoneSchema.optional(),
-        query: z.string().max(200).optional(),
-        include: z.array(z.literal("mapPreview")).optional(),
-        limit: z.number().int().min(1).max(25).optional(),
-        cursor: z.string().uuid().optional(),
-        detail: z.literal("compact").optional(),
-        provider: z.string().min(1).max(200).optional(),
-        canonical_type: z.enum(CANONICAL_ACTIVITY_TYPES).optional(),
-      }),
-      outputSchema: mcpOutputSchemas.searchActivities,
-    },
-    async (
-      { from, to, timezone, query, include, limit, cursor, detail, provider, canonical_type },
-      _context,
-      timing,
-    ) => {
-      timing.search = {};
-      requireMcpScope(context.scopes, "activity:read");
-      const analysisZone = timezone ?? context.timezone;
-      const endDate = to ?? localDateString(new Date(), analysisZone);
-      const startDate = from ?? dateDaysBefore(endDate, 29);
-      assertDateRange(startDate, endDate);
-      const repository = new ActivityRepository(
-        context.db,
-        context.userId,
-        analysisZone,
-        await accessWindowInTimezone(context, analysisZone),
-        context.sensorStore,
-      );
-      const resultLimit = limit ?? 10;
-      const compact = detail === "compact";
-      timing.search.repositoryAt = performance.now();
-      const result = await repository.search(
-        {
-          startDate,
-          endDate,
-          query,
-          limit: resultLimit,
-          ...(cursor && { cursor }),
-          ...(compact && { compact }),
-          ...(provider && { provider }),
-          ...(canonical_type && { canonicalType: canonical_type }),
-        },
-        timing.search,
-      );
-      const nextCursor = result.nextCursor ?? null;
-      if (compact) {
-        return jsonToolResult({
-          items: result.items.map((item) => ({
-            id: item.id,
-            canonical_type: item.canonical_type,
-            started_at: item.started_at,
-            ended_at: item.ended_at,
-            source_providers: item.source_providers,
-          })),
-          totalCount: result.totalCount,
-          next_cursor: nextCursor,
-        });
-      }
-      if (include?.includes("mapPreview")) {
-        return jsonToolResult({
-          items: result.items,
-          totalCount: result.totalCount,
-          next_cursor: nextCursor,
-        });
-      }
-      return jsonToolResult({
-        totalCount: result.totalCount,
-        next_cursor: nextCursor,
-        items: result.items.map((item) => {
-          const location = item.location;
-          if (typeof location !== "object" || location === null || !("mapPreview" in location)) {
-            return item;
-          }
-          const { mapPreview: _mapPreview, ...locationWithoutPreview } = location;
-          return { ...item, location: locationWithoutPreview };
-        }),
-      });
     },
   );
   registerAuthorizedTool(

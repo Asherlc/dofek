@@ -1,6 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
+import { HttpResponse, http } from "msw";
+import { setupServer } from "msw/node";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ClimbingCatalogue } from "./catalogue.ts";
 import type { CatalogueSeed } from "./contracts.ts";
+import { ClimbingCatalogueSearch } from "./search.ts";
 import { TheCragApiCatalogueAdapter, TheCragCatalogueAdapter } from "./thecrag.ts";
 
 const seed: CatalogueSeed = {
@@ -27,6 +30,104 @@ const detail = {
 };
 
 describe("TheCragCatalogueAdapter", () => {
+  it("resolves the canonical native route URL and rejects conflicting IDs", async () => {
+    const request = vi.fn(() => Response.json(detail));
+    server.use(http.get(`${api}/node/id/42`, request));
+    const adapter = new TheCragCatalogueAdapter({ request: fetch, environment: "production" });
+    const input = {
+      ...seed,
+      providerId: "thecrag",
+      sourceUrl: "https://www.thecrag.com/route/42",
+      name: null,
+    };
+    const [result] = await new ClimbingCatalogueSearch([adapter]).search(input);
+    expect(result?.matches[0]?.confidence).toBe("source");
+    await expect(adapter.search({ ...input, externalId: "43" })).rejects.toThrow();
+    expect(request).toHaveBeenCalledOnce();
+  });
+  it.each(["route/42/extra", "world/route/42", "area/42", "route/abc"])(
+    "rejects a noncanonical native path %s before fetching",
+    async (path) => {
+      const request = vi.fn(() => Response.json(detail));
+      server.use(http.get(`${api}/*`, request));
+      const adapter = new TheCragCatalogueAdapter({ request: fetch, environment: "production" });
+      await expect(
+        adapter.search({
+          ...seed,
+          providerId: "thecrag",
+          externalId: "42",
+          sourceUrl: `https://www.thecrag.com/${path}`,
+        }),
+      ).rejects.toThrow(/invalid or disagrees/);
+      expect(request).not.toHaveBeenCalled();
+    },
+  );
+  it("resolves only a missing native ID from the provider's own URL", async () => {
+    server.use(http.get(`${api}/node/id/42`, () => Response.json(detail)));
+    const adapter = new TheCragCatalogueAdapter({ request: fetch, environment: "production" });
+    const sourceUrl = "https://www.thecrag.com/route/42/";
+    const native = await adapter.search({
+      ...seed,
+      providerId: "thecrag",
+      externalId: "42",
+      sourceUrl,
+    });
+    expect(native.candidates[0]?.externalId).toBe("42");
+    expect(native).not.toHaveProperty("resolvedSourceId");
+    const foreign = await adapter.search({ ...seed, sourceUrl, name: null });
+    expect(foreign.candidates).toEqual([]);
+    expect(foreign).not.toHaveProperty("resolvedSourceId");
+  });
+  it("retains only relevant hits when the next alias lookup fails", async () => {
+    server.use(
+      http.get(`${api}/lookup/node`, ({ request }) =>
+        new URL(request.url).searchParams.get("search") === seed.name
+          ? Response.json({
+              data: [
+                { id: 99, name: "Unrelated", type: "route" },
+                { id: 42, name: seed.name, type: "route" },
+              ],
+            })
+          : new Response(null, { status: 503 }),
+      ),
+      http.get(`${api}/node/id/42`, () => Response.json(detail)),
+      http.get(`${api}/node/id/99`, () =>
+        Response.json({ data: { ...detail.data, id: 99, name: "Unrelated" } }),
+      ),
+    );
+    const adapter = new TheCragCatalogueAdapter({ request: fetch, environment: "production" });
+    await expect(adapter.search({ ...seed, aliases: ["Old name"] })).rejects.toMatchObject({
+      partial: { coverage: "truncated", complete: false, candidates: [{ externalId: "42" }] },
+    });
+  });
+  it("prioritizes an exact hit before spending the five detail reads", async () => {
+    const request = vi.fn((url: URL) => {
+      if (url.pathname === "/api/lookup/node")
+        return Response.json({
+          data: [1, 2, 3, 4, 5, 42].map((id) => ({
+            id,
+            type: "route",
+            name: id === 42 ? "Test Route" : "Test Route Left",
+          })),
+        });
+      const id = url.pathname.split("/").at(-1);
+      return Response.json({ data: { ...detail.data, id } });
+    });
+    server.use(http.get(`${api}/*`, ({ request: incoming }) => request(new URL(incoming.url))));
+    const result = await new TheCragCatalogueAdapter({
+      request: fetch,
+      environment: "production",
+    }).search(seed);
+    expect(result.candidates[0]?.externalId).toBe("42");
+    expect(request).toHaveBeenCalledTimes(6);
+  });
+  it("keeps theCrag provider identity while exposing distinct adapter IDs", () => {
+    const request = vi.fn<typeof fetch>();
+    const web = new TheCragCatalogueAdapter({ request, environment: "production" });
+    const api = new TheCragApiCatalogueAdapter({ request, environment: "production" });
+    expect(web).toMatchObject({ adapterId: "thecrag-web", providerId: "thecrag" });
+    expect(api).toMatchObject({ adapterId: "thecrag-api", providerId: "thecrag" });
+  });
   it("exposes bounded browser area prefix search and nearby lookup", async () => {
     const request = vi
       .fn<typeof fetch>()
@@ -36,10 +137,12 @@ describe("TheCragCatalogueAdapter", () => {
     await expect(adapter.searchAreas("Test")).resolves.toMatchObject({
       areas: [],
       complete: false,
+      coverage: "unverified",
     });
     await expect(adapter.searchNearby(37, -122, 1000)).resolves.toMatchObject({
       areas: [],
       complete: false,
+      coverage: "unverified",
     });
   });
   it("returns only direct child routes after confirming the area ID", async () => {
@@ -157,7 +260,6 @@ describe("TheCragCatalogueAdapter", () => {
       complete: false,
       climbs: [{ climb: { externalId: "99" } }],
       issues: [
-        { providerId: "thecrag", status: "incomplete" },
         {
           providerId: "thecrag",
           status: "failed",
@@ -207,7 +309,6 @@ describe("TheCragCatalogueAdapter", () => {
       climbs: [{ climb: { externalId: "99" } }],
       childAreas: [],
       issues: [
-        { providerId: "thecrag", status: "incomplete" },
         {
           providerId: "thecrag",
           status: "failed",
@@ -301,6 +402,7 @@ describe("TheCragCatalogueAdapter", () => {
       environment: "production",
     }).searchNearby(37, -122, 1000);
     expect(result.areas).toHaveLength(25);
+    expect(result.coverage).toBe("truncated");
     expect(new Set(result.areas.map((item) => item.externalId)).size).toBe(25);
     expect(result.areas[0]?.ancestors).toEqual([]);
   });
@@ -312,7 +414,11 @@ describe("TheCragCatalogueAdapter", () => {
       expect.stringContaining("/api/facet/areas/at/7546063/prefix-search/Area/?page=1&perPage=25"),
       expect.anything(),
     );
-    await adapter.searchAreas("..");
+    expect(await adapter.searchAreas("..")).toEqual({
+      areas: [],
+      complete: false,
+      coverage: "unverified",
+    });
     expect(request).toHaveBeenCalledOnce();
   });
   it("caps area prefix results at 25 and deduplicates IDs", async () => {
@@ -501,6 +607,7 @@ describe("TheCragCatalogueAdapter", () => {
     const adapter = new TheCragCatalogueAdapter({ request, environment: "production" });
     const result = await adapter.search({ ...seed, aliases: ["Second Alias", "Third Alias"] });
     expect(result.candidates).toHaveLength(5);
+    expect(result.coverage).toBe("truncated");
     expect(request).toHaveBeenCalledTimes(6);
     expect(
       request.mock.calls.filter(([input]) => String(input).includes("/api/lookup/node")),
@@ -546,7 +653,7 @@ describe("TheCragCatalogueAdapter", () => {
     const adapter = new TheCragApiCatalogueAdapter({ request, environment: "production" });
     const result = await adapter.search({ ...seed, name });
     expect(request).not.toHaveBeenCalled();
-    expect(result).toEqual({ candidates: [], complete: false });
+    expect(result).toEqual({ candidates: [], complete: false, coverage: "unverified" });
   });
 
   it("uses native IDs directly in API mode and sanitizes request failures", async () => {
@@ -566,5 +673,119 @@ describe("TheCragCatalogueAdapter", () => {
       "https://www.thecrag.com/api/node/id/42?show=ancestors",
     );
     expect(request.mock.calls[0]?.[1]).toMatchObject({ credentials: "omit", redirect: "error" });
+  });
+});
+
+const api = "https://www.thecrag.com/api";
+const server = setupServer();
+beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
+afterEach(() => server.resetHandlers());
+afterAll(() => server.close());
+
+const coverageSeed: CatalogueSeed = {
+  providerId: "openbeta",
+  externalId: null,
+  sourceUrl: null,
+  name: "One",
+  kind: null,
+  setting: null,
+  locations: [],
+};
+
+function coverageAdapter() {
+  return new TheCragCatalogueAdapter({ request: fetch, environment: "production" });
+}
+
+describe("theCrag coverage", () => {
+  it.each([
+    { label: "200 unique rows", count: 200, repeated: 0, coverage: "unverified" },
+    { label: "201 unique rows", count: 201, repeated: 0, coverage: "truncated" },
+    { label: "a repeated row", count: 2, repeated: 1, coverage: "truncated" },
+  ])("reports $label as $coverage", async ({ count, repeated, coverage }) => {
+    const unique = Array.from({ length: count }, (_, index) => ({
+      id: String(index + 100),
+      name: `Row ${index}`,
+      parentID: "42",
+    }));
+    const rows = [...unique, ...unique.slice(0, repeated)];
+    server.use(
+      http.get(`${api}/node/id/42`, () =>
+        HttpResponse.json({ data: { id: "42", type: "area", name: "Test Area", ancestors: [] } }),
+      ),
+      http.get(`${api}/node/id/42/children/route`, () =>
+        HttpResponse.json({ data: rows.map((row) => ({ ...row, type: "route" })) }),
+      ),
+      http.get(`${api}/node/id/42/children/area`, () =>
+        HttpResponse.json({
+          query: { id: "42" },
+          data: rows.map((row) => ({ ...row, type: "area" })),
+        }),
+      ),
+    );
+    const result = await coverageAdapter().getAreaRoutes("42", { includeChildren: true });
+    expect(result.candidates).toHaveLength(Math.min(count, 200));
+    expect(result.childAreas?.areas).toHaveLength(Math.min(count, 200));
+    expect(result).toMatchObject({ complete: false, coverage, childAreas: { coverage } });
+  });
+
+  it("reports a full lookup page as truncated for areas and routes", async () => {
+    server.use(
+      http.get(`${api}/lookup/node`, () =>
+        HttpResponse.json({
+          data: Array.from({ length: 25 }, (_, index) => ({
+            id: index + 1,
+            name: `Area ${index}`,
+            type: "area",
+          })),
+        }),
+      ),
+    );
+    expect((await coverageAdapter().searchAreas("Area")).coverage).toBe("truncated");
+    expect(await coverageAdapter().search(coverageSeed)).toMatchObject({
+      candidates: [],
+      coverage: "truncated",
+    });
+  });
+
+  it("reports repeated lookup and map rows as truncated", async () => {
+    let hits = ["1", "2"];
+    server.use(
+      http.get(`${api}/lookup/node`, () =>
+        HttpResponse.json({
+          data: hits.map((id) => ({ id, name: "Area", type: "area" })),
+        }),
+      ),
+      http.get(`${api}/map/bbox/heirachy`, () =>
+        HttpResponse.json({
+          data: { visible: hits.map((id) => ({ id, name: "Area", center: [-122, 37] })) },
+        }),
+      ),
+    );
+    const coverages = async () => [
+      (await coverageAdapter().searchAreas("Area")).coverage,
+      (await coverageAdapter().searchNearby(37, -122, 500)).coverage,
+      (await coverageAdapter().search(coverageSeed)).coverage,
+    ];
+    expect(await coverages()).toEqual(["unverified", "unverified", "unverified"]);
+    hits = ["1", "1"];
+    expect(await coverages()).toEqual(["truncated", "truncated", "truncated"]);
+  });
+
+  it("reports names beyond the three-lookup budget as truncated", async () => {
+    const searched: (string | null)[] = [];
+    server.use(
+      http.get(`${api}/lookup/node`, ({ request }) => {
+        searched.push(new URL(request.url).searchParams.get("search"));
+        return HttpResponse.json({ data: [] });
+      }),
+    );
+    const within = await coverageAdapter().search({ ...coverageSeed, aliases: ["Two", "Three"] });
+    expect(within.coverage).toBe("unverified");
+    const beyond = await coverageAdapter().search({
+      ...coverageSeed,
+      aliases: ["Two", "Three", "Four"],
+    });
+    expect(beyond.coverage).toBe("truncated");
+    expect(searched).toHaveLength(6);
   });
 });

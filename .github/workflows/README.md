@@ -15,6 +15,9 @@ These are labels, not folders or hidden workflows.
   after a successful main-push CI run, and the single
   manual production release entry point. Dispatch from `main`; select `web`
   (the default), `web-stack`, `ios`, `ota`, `infra`, or coordinated `all`.
+  App targets publish through the stack workflow only. Terraform remains an
+  explicit `infra` operation, with changed-root evidence checked before a
+  server publication intent is recorded.
   For [registry access recovery](../../deploy/README.md#refresh-registry-access)
   only, select `refresh-registry` and leave both optional inputs blank.
   An optional `image_tag` selects the immutable image's source before manual

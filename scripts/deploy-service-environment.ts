@@ -189,7 +189,6 @@ const CDC_ENVIRONMENT_KEYS = [
 interface DeployServiceEnvironmentPolicy {
   allowedKeys: readonly string[];
   requiredKeys: readonly string[];
-  activitySearchKeys?: readonly string[];
   metricStreamRoute?: {
     topicKey:
       | "METRIC_STREAM_LEGACY_TOPIC"
@@ -210,6 +209,10 @@ const COMMON_APPLICATION_REQUIRED_KEYS = [
   "STRIPE_PRICE_ID",
   "STRIPE_SECRET_KEY",
   "STRIPE_WEBHOOK_SECRET",
+] as const;
+const ACTIVITY_SEARCH_ERASURE_KEYS = [
+  "ACTIVITY_SEARCH_ERASE_URL",
+  "ACTIVITY_SEARCH_RETENTION_TOKEN",
 ] as const;
 
 const WEB_ENVIRONMENT_POLICY = {
@@ -248,7 +251,6 @@ const DEPLOY_SERVICE_ENVIRONMENT_POLICIES: Record<
       "SENTRY_DSN_unencrypted",
     ],
     requiredKeys: ["CLICKHOUSE_PASSWORD"],
-    activitySearchKeys: ["ACTIVITY_SEARCH_ENABLED", "ACTIVITY_SEARCH_WRITE_URL"],
   },
   cdcHealth: {
     allowedKeys: [...CDC_ENVIRONMENT_KEYS, "SENTRY_DSN", "SENTRY_DSN_unencrypted"],
@@ -282,7 +284,6 @@ const DEPLOY_SERVICE_ENVIRONMENT_POLICIES: Record<
       "GEOAPIFY_API_KEY",
       "GHOST_MAP_LABELS_REGION",
     ],
-    activitySearchKeys: ["ACTIVITY_SEARCH_ENABLED", "ACTIVITY_SEARCH_READ_URL"],
   },
   webPreMigration: {
     ...WEB_ENVIRONMENT_POLICY,
@@ -290,8 +291,8 @@ const DEPLOY_SERVICE_ENVIRONMENT_POLICIES: Record<
     metricStreamRoute: { topicKey: "METRIC_STREAM_LEGACY_TOPIC" },
   },
   worker: {
-    activitySearchKeys: ["ACTIVITY_SEARCH_ERASE_URL", "ACTIVITY_SEARCH_RETENTION_TOKEN"],
     allowedKeys: [
+      ...ACTIVITY_SEARCH_ERASURE_KEYS,
       "KAFKA_CLUSTER_ID",
       ...KAFKA_TIERED_STORAGE_KEYS,
       "METRIC_STREAM_LEGACY_TOPIC",
@@ -474,13 +475,13 @@ export function renderDeployServiceEnvironmentFiles(
   );
 
   for (const serviceName of DEPLOY_SERVICE_NAMES) {
-    const { requiredKeys, activitySearchKeys = [] } =
-      DEPLOY_SERVICE_ENVIRONMENT_POLICIES[serviceName];
+    const { requiredKeys } = DEPLOY_SERVICE_ENVIRONMENT_POLICIES[serviceName];
     const requireSearchKeys =
-      searchEnabled === "true" || (serviceName === "worker" && searchErasureConfigured);
-    const missingKeys = [...requiredKeys, ...(requireSearchKeys ? activitySearchKeys : [])].filter(
-      (key) => !environment[key]?.trim(),
-    );
+      serviceName === "worker" && (searchEnabled === "true" || searchErasureConfigured);
+    const missingKeys = [
+      ...requiredKeys,
+      ...(requireSearchKeys ? ACTIVITY_SEARCH_ERASURE_KEYS : []),
+    ].filter((key) => !environment[key]?.trim());
     if (missingKeys.length > 0) {
       throw new Error(
         `${serviceName} deploy environment is missing required keys: ${missingKeys.join(", ")}`,
@@ -500,12 +501,9 @@ export function renderDeployServiceEnvironmentFiles(
   const paths = resolvePaths(outputDirectory);
 
   for (const serviceName of DEPLOY_SERVICE_NAMES) {
-    const {
-      allowedKeys,
-      activitySearchKeys = [],
-      metricStreamRoute: route,
-    } = DEPLOY_SERVICE_ENVIRONMENT_POLICIES[serviceName];
-    const keys = [...allowedKeys, ...activitySearchKeys];
+    const { allowedKeys, metricStreamRoute: route } =
+      DEPLOY_SERVICE_ENVIRONMENT_POLICIES[serviceName];
+    const keys = [...allowedKeys];
     if (serviceName === "worker" && ghostMapLabelsEnabled) keys.push("GEOAPIFY_API_KEY");
     const lines = keys.flatMap((key) => {
       if (key === "KAFKA_CLUSTER_ID") {

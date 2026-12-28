@@ -55,6 +55,26 @@ describe("useDisplayWait", () => {
     vi.restoreAllMocks();
   });
 
+  it("interrupts a selected-night wait when the date mode changes", () => {
+    const wait = renderWait({
+      surface: "sleep-stages",
+      query: { status: "pending", fetchStatus: "fetching", isPlaceholderData: false },
+      usable: false,
+      mode: "2026-07-20",
+    });
+    now = 1500;
+    wait.update({ mode: "2026-07-19" });
+    now = 1650;
+    wait.update({
+      query: { status: "success", fetchStatus: "idle", isPlaceholderData: false },
+    });
+    expect(mockCaptureDisplayWait.mock.calls).toEqual([
+      [{ surface: "sleep-stages", state: "waiting", outcome: "interrupted", duration: "1-2s" }],
+      [{ surface: "sleep-stages", state: "waiting", outcome: "ready", duration: "0.1-1s" }],
+    ]);
+    wait.unmount();
+  });
+
   it.each([
     {
       label: "failure",

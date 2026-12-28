@@ -54,6 +54,8 @@ const VISIBLE_WAIT_SURFACES = [
   "activities-processing",
   "overview-processing",
   "sleep-processing",
+  "sleep-trend",
+  "sleep-stages",
   "processing-alerts",
 ] as const;
 

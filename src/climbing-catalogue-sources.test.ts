@@ -1,4 +1,4 @@
-import { ClimbingCatalogueSearch } from "@dofek/climbing-catalogue";
+import { ClimbingCatalogueSearch, InterruptedSearch } from "@dofek/climbing-catalogue";
 import { TheCragCatalogueAdapter, TheCragCatalogueError } from "@dofek/climbing-catalogue/thecrag";
 import type { CatalogueSeed } from "@dofek/training/climbing-catalogue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -158,8 +158,7 @@ describe("catalogue source composition", () => {
     const adapters = createClimbingCatalogueAdapters("owner", Object.create(null));
     const theCrag = adapters.find(({ providerId }) => providerId === "thecrag");
     expect(theCrag).toBeDefined();
-    const result = await theCrag?.search(seed);
-    expect(result).toEqual({ candidates: [], complete: false });
+    await expect(theCrag?.search(seed)).rejects.toThrow("theCrag catalogue lookup failed.");
     expect(mocks.metricAdd).toHaveBeenCalledWith(1, {
       provider: "thecrag",
       mode: "browser",
@@ -172,17 +171,45 @@ describe("catalogue source composition", () => {
     };
     if (!theCrag) throw new Error("Expected theCrag adapter");
     const { userId: _userId, logEntryId: _logEntryId, ...searchSeed } = seed;
-    const combined = await new ClimbingCatalogueSearch([successful, theCrag]).search(searchSeed);
-    expect(combined.map(({ providerId, searchComplete }) => [providerId, searchComplete])).toEqual([
-      ["openbeta", true],
-      ["thecrag", false],
-    ]);
+    await expect(
+      new ClimbingCatalogueSearch([successful, theCrag]).search(searchSeed),
+    ).rejects.toMatchObject({
+      sources: [{ providerId: "openbeta", searchComplete: true }],
+      failures: [
+        {
+          providerId: "thecrag",
+          error: expect.objectContaining({ message: "theCrag catalogue lookup failed." }),
+        },
+      ],
+    });
     expect(
       adapters
         .filter(({ providerId }) => providerId !== "thecrag")
         .map(({ providerId }) => providerId),
     ).toEqual(["kaya", "mountain-project", "openbeta", "eight-a"]);
     vi.unstubAllEnvs();
+  });
+  it("keeps a partial theCrag response and reports a sanitized cause", async () => {
+    vi.stubEnv("THECRAG_CATALOGUE", "browser");
+    const search = vi.spyOn(TheCragCatalogueAdapter.prototype, "search").mockRejectedValue(
+      new InterruptedSearch(new TheCragCatalogueError("http", 503), {
+        candidates: [],
+        complete: false,
+        coverage: "truncated",
+      }),
+    );
+    const adapter = createClimbingCatalogueAdapters("owner", Object.create(null)).find(
+      (row) => row.providerId === "thecrag",
+    );
+    await expect(adapter?.search(seed)).rejects.toMatchObject({
+      partial: { coverage: "truncated" },
+      cause: expect.objectContaining({ message: "theCrag catalogue lookup failed." }),
+    });
+    expect(mocks.metricAdd).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({ reason: "http", status: 503 }),
+    );
+    search.mockRestore();
   });
   it("records a sanitized status for rate-limit transport failures and captures unexpected failures", async () => {
     vi.stubEnv(
@@ -199,7 +226,7 @@ describe("catalogue source composition", () => {
     const adapter = createClimbingCatalogueAdapters("owner", Object.create(null)).find(
       ({ providerId }) => providerId === "thecrag",
     );
-    await adapter?.search(seed);
+    await expect(adapter?.search(seed)).rejects.toThrow("theCrag catalogue lookup failed.");
     expect(mocks.metricAdd).toHaveBeenCalledWith(1, {
       provider: "thecrag",
       mode: "api",
@@ -212,7 +239,7 @@ describe("catalogue source composition", () => {
     const unexpected = createClimbingCatalogueAdapters("owner", Object.create(null)).find(
       ({ providerId }) => providerId === "thecrag",
     );
-    await unexpected?.search(seed);
+    await expect(unexpected?.search(seed)).rejects.toThrow("theCrag catalogue lookup failed.");
     expect(mocks.metricAdd).toHaveBeenLastCalledWith(1, {
       provider: "thecrag",
       mode: "api",
@@ -233,7 +260,7 @@ describe("catalogue source composition", () => {
     const adapter = createClimbingCatalogueAdapters("owner", Object.create(null)).find(
       ({ providerId }) => providerId === "thecrag",
     );
-    await adapter?.search(seed);
+    await expect(adapter?.search(seed)).rejects.toThrow("theCrag catalogue lookup failed.");
     expect(mocks.metricAdd).toHaveBeenCalledWith(1, {
       provider: "thecrag",
       mode: "browser",
@@ -258,7 +285,7 @@ describe("catalogue source composition", () => {
     const adapter = createClimbingCatalogueAdapters("owner", Object.create(null)).find(
       ({ providerId }) => providerId === "thecrag",
     );
-    await adapter?.search(seed);
+    await expect(adapter?.search(seed)).rejects.toThrow("theCrag catalogue lookup failed.");
     expect(mocks.metricAdd).toHaveBeenCalledTimes(1);
     expect(mocks.metricAdd).toHaveBeenCalledWith(1, {
       provider: "thecrag",

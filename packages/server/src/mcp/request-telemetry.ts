@@ -2,7 +2,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { type McpServer, SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import type { ActivitySearchTiming } from "../repositories/activity-list-repository.ts";
 
 const protocolVersions = new Set(SUPPORTED_PROTOCOL_VERSIONS);
 const maxClientCorrelationIds = 1_024;
@@ -44,7 +43,6 @@ const mcpToolNames = new Set([
   "list_providers",
   "render_health_explorer",
   "restore_food_entry",
-  "search_activities",
   "search_food_entries",
   "start_provider_sync",
   "update_food_entry",
@@ -106,7 +104,6 @@ export interface McpToolsListResponseTelemetry {
 export interface McpToolCallbackTiming {
   startedAt: number;
   endedAt?: number;
-  search?: ActivitySearchTiming;
   climbing_list_ms?: number;
   climbing_logs_ms?: number;
   climbing_observations_ms?: number;
@@ -146,7 +143,6 @@ export function mcpToolTiming(
     pre_tool_ms: Math.round(timing.startedAt - requestStartedAt),
     tool_ms: Math.round(end - timing.startedAt),
     ...(timing.endedAt !== undefined ? { post_tool_ms: Math.round(endedAt - timing.endedAt) } : {}),
-    ...searchTiming(timing, end),
     ...timing.details,
     ...climbingSessionTiming(timing),
   };
@@ -159,26 +155,6 @@ function climbingSessionTiming(timing: McpToolCallbackTiming) {
     ...(timing.climbing_observations_ms === undefined
       ? {}
       : { climbing_observations_ms: timing.climbing_observations_ms }),
-  };
-}
-
-function searchTiming(timing: McpToolCallbackTiming, end: number) {
-  const search = timing.search;
-  if (!search) return {};
-  const validation =
-    search.validationAt === undefined ? 0 : (search.validatedAt ?? end) - search.validationAt;
-  return {
-    search_access_ms: Math.round((search.repositoryAt ?? end) - timing.startedAt),
-    ...(search.repositoryAt !== undefined
-      ? {
-          search_repository_ms: Math.round(
-            (search.prepareAt ?? end) - search.repositoryAt + validation,
-          ),
-        }
-      : {}),
-    ...(search.prepareAt !== undefined
-      ? { search_prepare_ms: Math.round(end - search.prepareAt - validation) }
-      : {}),
   };
 }
 

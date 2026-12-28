@@ -371,10 +371,12 @@ describe("loadMobileTrainingTabV2", () => {
     strainRelease.resolve();
     await fourthAdmitted.promise;
 
+    const hangboardingCallsAtFourthAdmission = hangboardingSpy.mock.calls.length;
     expect(peak).toBe(4);
 
     currentTimeMs = 1110;
     release.resolve();
+    expect(hangboardingCallsAtFourthAdmission).toBe(1);
     await resultPromise;
 
     expect(peak).toBeLessThanOrEqual(4);
@@ -391,10 +393,10 @@ describe("loadMobileTrainingTabV2", () => {
           durationMs: 100,
         },
         { phase: "cycling_analytics", offsetMs: 10, waitMs: 0, durationMs: 100 },
-        { phase: "volume_by_grade", offsetMs: 10, waitMs: 0, durationMs: 100 },
+        { phase: "hangboarding_summary", offsetMs: 10, waitMs: 0, durationMs: 100 },
         { phase: "grade_progression", offsetMs: 10, waitMs: 0, durationMs: 100 },
+        { phase: "volume_by_grade", offsetMs: 110, waitMs: 100, durationMs: 0 },
         { phase: "session_summaries", offsetMs: 110, waitMs: 100, durationMs: 0 },
-        { phase: "hangboarding_summary", offsetMs: 110, waitMs: 100, durationMs: 0 },
         { phase: "progressive_overload", offsetMs: 110, waitMs: 100, durationMs: 0 },
       ]),
     });
