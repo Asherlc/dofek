@@ -475,10 +475,14 @@
   `correlation-observations` through the [mobile screen](../packages/mobile/app/correlation.tsx),
   [web page](../packages/web/src/pages/CorrelationExplorerPage.tsx), and
   [shared tracker](../packages/telemetry/src/display-wait.ts). Events over
-  100 ms contain only fixed surface, state, outcome, and duration fields.
-  Observation timing starts only after a result is visible. `waiting` means
-  no usable result is displayed. `refresh` means cached usable data is visible.
-  `inactive` means the app or screen is unfocused.
+  100 ms are measured by fixed surface, state, outcome, and duration fields.
+  These fields describe the measurement, not transport metadata. `waiting`
+  means that part of the screen has no usable data. Rows may still be pending
+  after the result is visible. `refresh` means usable data for that part remains
+  visible. `inactive` means the app or screen is unfocused. Web adds standard
+  event metadata with a fixed aggregate identity through
+  [PostHog capture](../packages/web/src/lib/posthog.ts). It contains no selected
+  metrics, lag, or personal identifiers.
 - **Follow-up.** After release, compare aggregate `client_display_wait` counts
   in mobile Axiom and web PostHog with server timing aggregates. Keep the
   comparison aggregate-only. Do not join events or infer request-level cause.
