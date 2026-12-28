@@ -18,6 +18,7 @@ import { type RefObject, useCallback, useEffect, useRef, useState } from "react"
 import { AccessibilityInfo, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import Svg, { Polygon } from "react-native-svg";
 import { trpc } from "../../lib/trpc";
+import { useDisplayWait } from "../../lib/useDisplayWait";
 import { colors, radius, spacing } from "../../theme";
 import { Card } from "../Card";
 import { QueryStatePanel } from "../QueryStatePanel";
@@ -397,6 +398,7 @@ export function ActivitySensorRotation({
     },
   );
   const inventory = query.data;
+  useDisplayWait("activity-rotation", query, inventory != null);
   const slots = inventory ? motionDevicesFor(inventory) : [];
   const selected = slots.find((item) => item.deviceKey === selectedKey) ?? slots[0];
   const resolvedKey = selected?.deviceKey;

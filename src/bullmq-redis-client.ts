@@ -33,6 +33,7 @@ declare module "bullmq" {
     type(key: string): Promise<string>;
     del(...keys: string[]): Promise<number>;
     get(key: string): Promise<string | null>;
+    mget(...keys: string[]): Promise<Array<string | null>>;
     smembers(key: string): Promise<string[]>;
     info(section: "persistence"): Promise<string>;
     bgsave(schedule: "SCHEDULE"): Promise<string>;

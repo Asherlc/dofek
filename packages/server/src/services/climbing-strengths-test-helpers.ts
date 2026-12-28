@@ -27,6 +27,193 @@ export const observation = (
   },
   ...patch,
 });
+
+export function climbingStrengthsPendingContext() {
+  const seed = {
+    userId: "user-1",
+    logEntryId: "log",
+    providerId: "openbeta",
+    externalId: "route",
+    sourceUrl: null,
+    name: "Problem",
+    kind: "boulder",
+    setting: "indoor",
+    locations: [],
+  };
+  const context = {
+    status: "ready",
+    fetchedAt: null,
+    expiresAt: null,
+    error: null,
+    sources: [
+      {
+        providerId: "openbeta",
+        searchComplete: true,
+        matches: [
+          {
+            confidence: "source",
+            candidate: {
+              providerId: "openbeta",
+              externalId: "route",
+              url: "https://openbeta.io/climb/route",
+              name: "Problem",
+              kind: "boulder",
+              setting: "indoor",
+              grade: null,
+              angle: null,
+              tags: [],
+              locations: [
+                {
+                  scope: "area",
+                  externalId: "area",
+                  name: "Wall",
+                  coordinates: null,
+                  context: {
+                    url: "https://openbeta.io/area/area",
+                    type: null,
+                    sections: [],
+                    tags: [
+                      {
+                        kind: "hold",
+                        sourceKey: "crimp",
+                        label: "Crimps",
+                        category: null,
+                        scope: "direct",
+                        inheritedFrom: null,
+                        count: null,
+                      },
+                    ],
+                    statistics: [],
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  };
+  return { seed, context };
+}
+
+export function climbingStrengthsPanelFixture(activityId: string) {
+  const example = {
+    logEntryId: "send-log",
+    activityId,
+    name: "Corner",
+    grade: "V4",
+    date: "2025-02-05",
+    providerId: "kaya",
+    sourceName: "KAYA",
+    sourceUrl: null,
+    outcome: "sent" as const,
+  };
+  const sent: ClimbingStrengthsObservation = {
+    identity: "corner",
+    contextKey: "boulder-free-v",
+    laneKey: "boulder-free",
+    gradeSystem: "v_scale",
+    contextLabel: "Bouldering · V scale",
+    setting: "indoor",
+    grade: "V4",
+    gradeSortValue: 4,
+    wallAngle: null,
+    holdTypes: ["crimp"],
+    tags: [
+      {
+        providerId: "kaya",
+        sourceKey: "technical",
+        label: "Technical",
+        categoryKey: "6",
+        categoryLabel: "Style",
+      },
+    ],
+    outcome: "sent",
+    example,
+  };
+  const observations = [
+    sent,
+    {
+      ...sent,
+      outcome: "not_sent" as const,
+      example: { ...example, logEntryId: "earlier-failure", outcome: "not_sent" as const },
+    },
+    {
+      ...sent,
+      identity: "project",
+      outcome: "not_sent" as const,
+      example: {
+        ...example,
+        logEntryId: "project-log",
+        name: "Project",
+        outcome: "not_sent" as const,
+      },
+    },
+    {
+      ...sent,
+      identity: "unknown",
+      outcome: null,
+      example: { ...example, logEntryId: "unknown-log" },
+    },
+  ];
+  const input = {
+    days: 30,
+    endDate: "2025-02-05",
+    climbKind: "boulder" as const,
+    setting: "indoor" as const,
+  };
+  return { example, observations, input };
+}
+
+export const climbingStrengthsAnchorObservation = (
+  endDate: string,
+): ClimbingStrengthsObservation => ({
+  identity: "climb",
+  contextKey: "boulder",
+  laneKey: "boulder",
+  gradeSystem: "v_scale",
+  contextLabel: "Bouldering",
+  setting: "indoor",
+  grade: "V4",
+  gradeSortValue: 4,
+  wallAngle: null,
+  holdTypes: ["crimp"],
+  outcome: "not_sent",
+  example: {
+    logEntryId: "log",
+    activityId: null,
+    name: "Problem",
+    grade: "V4",
+    date: endDate,
+    providerId: "kaya",
+    sourceName: "KAYA",
+    sourceUrl: null,
+    outcome: "not_sent",
+  },
+});
+
+export const climbingStrengthsAnchorProgress = (endDate: string) => [
+  {
+    startDate: endDate,
+    endDate,
+    rows: [
+      {
+        key: "crimp",
+        cells: [
+          {
+            grade: "V4",
+            sends: 0,
+            climbs: 1,
+            unknownOutcomes: 0,
+            successRate: 0,
+            sampleStatus: "limited" as const,
+          },
+        ],
+      },
+    ],
+  },
+];
+
 const window = { startDate: "2026-08-15", endDate: "2026-10-20" };
 export const analyze = (observations: ClimbingStrengthsObservation[]) =>
   buildClimbingStrengths(observations, window);

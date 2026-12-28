@@ -22,6 +22,8 @@ import {
   type RangeDays,
   rangeDaysParams,
 } from "../lib/date-window.ts";
+import { activeProcedure } from "../trpc-timing.ts";
+import { activityChartReadTiming, readClickHouseElapsedMs } from "./activity-chart-read-timing.ts";
 import {
   activityMetricParams,
   activitySkinTemperatureSamplesSql,
@@ -180,15 +182,35 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
     params: Record<string, unknown> = {},
     options: ActivitySensorQueryOptions = {},
   ): Promise<z.infer<TSchema>[]> {
+    const context = activityChartReadTiming.getStore();
+    const timing = context?.zoneReadKind ? context : context?.queryTiming;
+    const startedAt = timing ? performance.now() : 0;
+    if (context?.queryTiming) {
+      const procedureStartedAt = activeProcedure.getStore()?.startedAt;
+      if (procedureStartedAt !== undefined) {
+        context.queryTiming.queryOffsetMs = Date.now() - procedureStartedAt;
+      }
+    }
     const result = await this.#client.query<Record<string, unknown>>({
       query,
       format: "JSONEachRow",
       query_params: params,
+      ...(options.queryId ? { query_id: options.queryId } : {}),
       ...(options.abortSignal ? { abort_signal: options.abortSignal } : {}),
       ...(options.useMultipartParams ? { use_multipart_params: true } : {}),
     });
+    if (timing) {
+      timing.queryMs = performance.now() - startedAt;
+      const elapsed = readClickHouseElapsedMs(result.response_headers?.["x-clickhouse-summary"]);
+      if (elapsed !== undefined) timing.clickHouseElapsedMs = elapsed;
+    }
+    const bodyStartedAt = timing ? performance.now() : 0;
     const rows = await result.json();
-    return rows.map((row) => schema.parse(row));
+    if (timing) timing.bodyAndJsonMs = performance.now() - bodyStartedAt;
+    const mapStartedAt = timing ? performance.now() : 0;
+    const mapped = rows.map((row) => schema.parse(row));
+    if (timing) timing.mapRowsMs = performance.now() - mapStartedAt;
+    return mapped;
   }
 
   async getActivitySummaries(
@@ -464,6 +486,12 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
       selected.some((metric) => metric.key === key)
         ? "CAST(NULL, 'Nullable(Float64)')"
         : `point.${index}`;
+    const skinTemperatureSamples = selected.some((metric) => metric.channel === "skin_temperature")
+      ? `UNION ALL
+            SELECT id, recorded_at, channel, provider_id, device_id, scalar,
+              provider_priority, measurement_kind
+            FROM (${activitySkinTemperatureSamplesSql})`
+      : "";
     const selectedSamples = `SELECT recorded_at,
           anyIf(toNullable(scalar), channel = 'heart_rate') AS heart_rate,
           anyIf(toNullable(scalar), channel = 'power') AS power,
@@ -482,11 +510,7 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
               provider_priority, measurement_kind
             FROM (${activityMetricSamplesSql})
             WHERE channel IN {selectedChannels:Array(String)} AND channel != 'skin_temperature'
-            UNION ALL
-            SELECT id, recorded_at, channel, provider_id, device_id, scalar,
-              provider_priority, measurement_kind
-            FROM (${activitySkinTemperatureSamplesSql})
-            WHERE has({selectedChannels:Array(String)}, 'skin_temperature')
+            ${skinTemperatureSamples}
           ) AS candidates
           WHERE channel IN {selectedChannels:Array(String)}
             AND ${activityMetricSourceIdSql} = arrayElement(
@@ -495,6 +519,8 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
           GROUP BY recorded_at, channel
         ) AS source_samples
         GROUP BY recorded_at`;
+    const timing = activityChartReadTiming.getStore();
+    const queryStartedAt = performance.now();
     const result = await this.#client.query<Record<string, unknown>>({
       query: `
         WITH expanded_points AS (
@@ -660,8 +686,16 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
         selectedSources: selected.map((metric) => metric.provider),
       }),
     });
+    if (timing) {
+      timing.queryMs = performance.now() - queryStartedAt;
+      const elapsedMs = readClickHouseElapsedMs(result.response_headers?.["x-clickhouse-summary"]);
+      if (elapsedMs !== undefined) timing.clickHouseElapsedMs = elapsedMs;
+    }
+    const bodyStartedAt = performance.now();
     const rows = await result.json();
-    return rows.map((row) => {
+    if (timing) timing.bodyAndJsonMs = performance.now() - bodyStartedAt;
+    const mapStartedAt = performance.now();
+    const mappedRows = rows.map((row) => {
       const parsedRow = streamPointRowSchema.parse(row);
       return {
         ...parsedRow,
@@ -671,12 +705,15 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
           : null,
       };
     });
+    if (timing) timing.mapRowsMs = performance.now() - mapStartedAt;
+    return mappedRows;
   }
 
   async getHeartRateZoneSeconds(window: ActivitySensorWindow): Promise<HeartRateZoneSecondRow[]> {
     if (window.providerType === "climbing_log") return [];
-    const result = await this.#client.query<Record<string, unknown>>({
-      query: `
+    return this.query(
+      heartRateZoneSecondRowSchema,
+      `
         SELECT
           zone_tuple.1 AS zone,
           sum(zone_tuple.2) AS seconds
@@ -688,11 +725,8 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
         GROUP BY zone_tuple.1
         ORDER BY zone_tuple.1
       `,
-      format: "JSONEachRow",
-      query_params: queryParams(window, {}),
-    });
-    const rows = await result.json();
-    return rows.map((row) => heartRateZoneSecondRowSchema.parse(row));
+      queryParams(window, {}),
+    );
   }
 
   async getPowerZoneSeconds(

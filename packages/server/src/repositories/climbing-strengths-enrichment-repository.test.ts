@@ -90,6 +90,38 @@ describe("ClimbingStrengthsEnrichmentRepository", () => {
     expect(mocks.state).toHaveBeenCalledExactlyOnceWith("user-a", "log-a");
     expect(mocks.enqueue).not.toHaveBeenCalled();
   });
+  it("checks distinct representatives concurrently in bounded groups and preserves repeats", async () => {
+    const seeds = Array.from({ length: 40 }, (_, index) => ({
+      ...seed,
+      logEntryId: `log-${String(index).padStart(2, "0")}`,
+      externalId: String(index),
+    }));
+    const repeated = { ...seed, externalId: "0", logEntryId: "log-repeat" };
+    mocks.seeds.mockResolvedValue([...seeds, repeated]);
+    let active = 0;
+    let peak = 0;
+    mocks.state.mockImplementation(async () => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await Promise.resolve();
+      active -= 1;
+      return "pending";
+    });
+
+    const { service, repository } = setup();
+    const getMany = vi.spyOn(service.cache, "getMany");
+    const result = await repository.getContexts([
+      ...seeds.map(({ logEntryId }) => logEntryId),
+      repeated.logEntryId,
+    ]);
+
+    expect(mocks.state).toHaveBeenCalledTimes(40);
+    expect(getMany.mock.calls.map(([keys]) => keys.length)).toEqual([32, 8]);
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(32);
+    expect(result.contexts.size).toBe(41);
+    expect(result.contexts.get("log-00")).toEqual(result.contexts.get("log-repeat"));
+  });
   it("keeps cached actionable errors and does not automatically retry them", async () => {
     const { service, repository } = setup();
     await service.markFailed(seed, new Error("Source is blocked. Refresh later."));

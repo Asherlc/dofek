@@ -331,6 +331,17 @@ export function TrainingAnalysis({
     isHydrated && isOverview ? workloadQuery : undefined,
     workloadQuery.data != null,
   );
+  useDisplayWait(
+    "climbing-strengths",
+    isHydrated && show("climbing")
+      ? {
+          status: climbingStrengths.error ? "error" : climbingStrengthsQuery.status,
+          fetchStatus: climbingStrengthsQuery.fetchStatus,
+          isPlaceholderData: climbingStrengthsQuery.isPlaceholderData,
+        }
+      : undefined,
+    climbingStrengths.data != null,
+  );
   const hasCachedClimbingData = trainingData?.climbing != null;
   const shouldShowTrainingQueryError = trainingQuery.isError && !hasCachedTrainingData;
   const shouldShowOverviewWorkloadLoading =

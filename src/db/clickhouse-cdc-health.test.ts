@@ -8,6 +8,9 @@ import {
 
 interface SlotRow {
   active: boolean;
+  inactive_since_seconds: number | string | null;
+  source_uptime_seconds: number | string | null;
+  source_wal_stats_reset_seconds: number | string | null;
   restart_lsn: string | null;
   retained_wal_bytes: number | string | null;
   slot_name: string;
@@ -21,6 +24,7 @@ interface FreshnessRow {
 }
 
 interface PeerDbMirrorRow {
+  catalog_uptime_seconds: number | string | null;
   name: string;
   status: number | string | null;
   updated_at: string | null;
@@ -114,8 +118,11 @@ const mirrorNames = [
 function healthySlotRows(overrides: Partial<SlotRow> = {}): SlotRow[] {
   return slotNames.map((slotName) => ({
     active: true,
+    inactive_since_seconds: null,
     restart_lsn: "33/A67E2A78",
     retained_wal_bytes: "1024",
+    source_uptime_seconds: null,
+    source_wal_stats_reset_seconds: null,
     slot_name: slotName,
     wal_status: "reserved",
     ...overrides,
@@ -124,6 +131,7 @@ function healthySlotRows(overrides: Partial<SlotRow> = {}): SlotRow[] {
 
 function healthyPeerDbMirrorRows(overrides: Partial<PeerDbMirrorRow> = {}): PeerDbMirrorRow[] {
   return mirrorNames.map((mirrorName) => ({
+    catalog_uptime_seconds: null,
     name: mirrorName,
     status: 1,
     updated_at: "2026-06-03 19:45:00.000000",
@@ -179,6 +187,7 @@ describe("checkClickHouseCdcHealth", () => {
     });
 
     expect(report.issues).toEqual([]);
+    expect(report.inactiveSlotSummary).toBeNull();
     expect(report.slotCount).toBe(3);
     expect(report.mirrorCount).toBe(2);
     expect(clickHouseClient.queryOptions).toEqual([
@@ -214,6 +223,90 @@ describe("checkClickHouseCdcHealth", () => {
       severity: "failure",
       message: "Missing required PeerDB replication slot peerflow_slot_dofek_fitness_raw_analytics",
     });
+  });
+
+  it("summarizes inactive duration and both database uptimes without raw timestamps", async () => {
+    const slots = withSlotOverride(healthySlotRows(), slotNames[0], {
+      active: false,
+      inactive_since_seconds: 42,
+      source_uptime_seconds: 900,
+      source_wal_stats_reset_seconds: 3_600,
+    });
+    const postgresClient = new FakePostgresClient(slots);
+    const peerDbClient = new FakePeerDbClient(
+      healthyPeerDbMirrorRows({ catalog_uptime_seconds: 1_800 }),
+    );
+    const report = await checkClickHouseCdcHealth({
+      postgresClient,
+      peerDbClient,
+      clickHouseClient: new FakeClickHouseClient(healthyFreshnessRows()),
+      now: new Date("2026-06-03T20:00:00.000Z"),
+    });
+
+    expect(report.inactiveSlotSummary).toEqual({
+      count: 1,
+      failureCount: 1,
+      minInactiveSeconds: 42,
+      maxInactiveSeconds: 42,
+      sourceUptimeSeconds: 900,
+      catalogUptimeSeconds: 1_800,
+      sourceWalStatsResetSeconds: 3_600,
+    });
+    expect(postgresClient.queryTexts[0]).toContain("inactive_since");
+    expect(postgresClient.queryTexts[0]).toContain("pg_postmaster_start_time()");
+    expect(postgresClient.queryTexts[0]).toContain("GREATEST(0");
+    expect(postgresClient.queryTexts[0]).toContain("stats_reset IS NULL");
+    expect(peerDbClient.queryTexts[0]).toContain("pg_postmaster_start_time()");
+  });
+
+  it("keeps unknown inactive timing null and excludes active slots", async () => {
+    const slots = withSlotOverride(healthySlotRows(), slotNames[0], {
+      active: false,
+      inactive_since_seconds: null,
+      source_uptime_seconds: null,
+    });
+    const report = await checkHealth(slots, healthyFreshnessRows());
+
+    expect(report.inactiveSlotSummary).toEqual({
+      count: 1,
+      failureCount: 1,
+      minInactiveSeconds: null,
+      maxInactiveSeconds: null,
+      sourceUptimeSeconds: null,
+      catalogUptimeSeconds: null,
+      sourceWalStatsResetSeconds: null,
+    });
+  });
+
+  it("summarizes recent and long-running inactive slots as numeric seconds", async () => {
+    const slots = healthySlotRows().map((row, index) => ({
+      ...row,
+      active: index === 2,
+      inactive_since_seconds: index === 0 ? "30" : index === 1 ? "86400" : null,
+      source_uptime_seconds: "172800",
+    }));
+    const report = await checkHealth(slots, healthyFreshnessRows());
+
+    expect(report.inactiveSlotSummary).toEqual({
+      count: 2,
+      failureCount: 2,
+      minInactiveSeconds: 30,
+      maxInactiveSeconds: 86_400,
+      sourceUptimeSeconds: 172_800,
+      catalogUptimeSeconds: null,
+      sourceWalStatsResetSeconds: null,
+    });
+  });
+
+  it("does not summarize a lost inactive slot as an ordinary inactive failure", async () => {
+    const slots = withSlotOverride(healthySlotRows(), slotNames[0], {
+      active: false,
+      restart_lsn: null,
+      wal_status: "lost",
+    });
+    const report = await checkHealth(slots, healthyFreshnessRows());
+
+    expect(report.inactiveSlotSummary).toBeNull();
   });
 
   it("fails when a required PeerDB raw mirror is missing from the catalog", async () => {

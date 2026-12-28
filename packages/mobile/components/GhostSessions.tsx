@@ -14,6 +14,7 @@ import { Linking, Pressable, StyleSheet, Text, View } from "react-native";
 import { captureException } from "../lib/telemetry";
 import { trpc } from "../lib/trpc";
 import { useUnitConverter } from "../lib/units";
+import { useDisplayWait } from "../lib/useDisplayWait";
 import { colors, radius, spacing } from "../theme";
 import { getQueryErrorMessage, QueryStatePanel } from "./QueryStatePanel";
 import { RouteMap } from "./RouteMap";
@@ -255,6 +256,7 @@ export function GhostSessions({ activityId }: { activityId: string }) {
     (detailQuery.data === verifiedLabels.detail ||
       detailQuery.dataUpdatedAt > verifiedLabels.detailUpdatedAt);
   const detail = detailQuery.data;
+  useDisplayWait("activity-ghost", detailQuery, detail != null);
   const sections =
     detail?.availability === "ready"
       ? detail.sections.filter((section) => labelsAllowed || !("name" in section))

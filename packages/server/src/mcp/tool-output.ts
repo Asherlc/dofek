@@ -5,12 +5,7 @@ import {
 import { healthMetricSchema } from "@dofek/mcp-contracts/health-explorer";
 import { FREE_ROCK_GRADE_SYSTEMS } from "@dofek/training/climbing-grades";
 import { z } from "zod";
-import {
-  activityLocationSchema,
-  climbingSourceActivityLocationSchema,
-  processingActivityLocationSchema,
-  recordedGpsActivityLocationSchema,
-} from "../contracts/activity-location.ts";
+import { activityLocationSchema } from "../contracts/activity-location.ts";
 import { baselineRelativeMetricSchema } from "../contracts/baseline-relative-metrics.ts";
 import { climbingLogEntryDetailResponseSchema } from "../contracts/climbing-log-contracts.ts";
 import { cyclingPowerCurveEffortSchema } from "../contracts/cycling-power-profile.ts";
@@ -42,14 +37,6 @@ const rangeSchema = z.object({
   timezone: z.string(),
 });
 const jsonResult = <T extends z.ZodType>(result: T) => z.object({ result });
-const activityDataStateSchema = z.discriminatedUnion("status", [
-  z.object({ status: z.literal("available") }),
-  z.object({
-    status: z.enum(["missing", "stale", "failed", "processing", "conflicting"]),
-    reason: z.string().min(1),
-  }),
-]);
-
 const dailyMetricsSchema = z.object({
   date: z.string(),
   user_id: z.string(),
@@ -137,57 +124,6 @@ export const sleepSummaryOutputSchema = jsonResult(
       respiratory_rate_avg: nullableNumber,
     }),
   ),
-);
-
-const activitySearchLocationSchema = z.discriminatedUnion("kind", [
-  processingActivityLocationSchema,
-  recordedGpsActivityLocationSchema.partial({ mapPreview: true }),
-  climbingSourceActivityLocationSchema.partial({ mapPreview: true }),
-]);
-const activityListItemSchema = z.object({
-  id: z.string(),
-  canonical_type: z.string(),
-  provider_type: z.string(),
-  raw_type: z.string(),
-  modality: nullableString,
-  started_at: z.string(),
-  ended_at: nullableString,
-  name: nullableString,
-  provider_id: z.string(),
-  timezone: nullableString,
-  start_utc_offset_minutes: nullableNumber,
-  end_utc_offset_minutes: nullableNumber,
-  local_time_source: localTimeSourceSchema,
-  source_providers: z.array(z.string()),
-  avg_hr: nullableNumber,
-  max_hr: nullableNumber,
-  avg_power: nullableNumber,
-  distance_meters: nullableNumber,
-  elevation_gain_m: nullableNumber,
-  distance_state: activityDataStateSchema,
-  elevation_state: activityDataStateSchema,
-  max_power: nullableNumber.optional(),
-  avg_speed: nullableNumber.optional(),
-  max_speed: nullableNumber.optional(),
-  avg_cadence: nullableNumber.optional(),
-  total_distance: nullableNumber.optional(),
-  elevation_loss_m: nullableNumber.optional(),
-  sample_count: nullableNumber.optional(),
-  location: activitySearchLocationSchema.nullable().optional(),
-});
-const compactActivityListItemSchema = z.strictObject({
-  id: z.string(),
-  canonical_type: z.string(),
-  started_at: z.string(),
-  ended_at: nullableString,
-  source_providers: z.array(z.string()),
-});
-export const searchActivitiesOutputSchema = jsonResult(
-  z.object({
-    items: z.array(z.union([activityListItemSchema, compactActivityListItemSchema])),
-    totalCount: z.number().int().nonnegative(),
-    next_cursor: nullableString,
-  }),
 );
 
 const activityPowerSummarySchema = z.object({
@@ -681,7 +617,6 @@ export const mcpOutputSchemas = {
   nutritionSummary: nutritionSummaryOutputSchema,
   providerSync: providerSyncOutputSchema,
   providers: providersOutputSchema,
-  searchActivities: searchActivitiesOutputSchema,
   sleepSummary: sleepSummaryOutputSchema,
   trainingLoad: trainingLoadToolOutputSchema,
 };

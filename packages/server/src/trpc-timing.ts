@@ -1,11 +1,31 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { ServerResponse } from "node:http";
+import { z } from "zod";
 import type { OperationStatus } from "./lib/operation-progress.ts";
 import { logger } from "./logger.ts";
+import {
+  mixedOverviewProviderTransportMode,
+  type OverviewProviderRequestInfo,
+  type OverviewProviderTransportMode,
+  projectOverviewProviderTransportMode,
+  providerTimingFields,
+  type SyncProvidersCacheTiming,
+  type SyncProvidersTiming,
+} from "./overview-provider-timing.ts";
+
+export interface SensorQueryTiming {
+  queryOffsetMs?: number;
+  queryMs?: number;
+  clickHouseElapsedMs?: number;
+  bodyAndJsonMs?: number;
+  mapRowsMs?: number;
+}
 
 interface ClickHouseReadTiming {
   offsetMs: number;
   waitMs: number;
   postAdmissionMs: number;
+  queryId?: string;
 }
 
 export interface SyncStatusTiming {
@@ -15,16 +35,141 @@ export interface SyncStatusTiming {
   status?: OperationStatus["status"];
 }
 
+interface ActiveSyncsTiming {
+  queueMs?: number;
+  progressMs?: number;
+}
+
+export interface WeekListV2Timing {
+  activeRowsMs?: number;
+  visibilityMs?: number;
+  hiddenRowsMs?: number;
+  selectionMs?: number;
+  activeGroupsMs?: number;
+  hiddenGroupsMs?: number;
+  routePreviewsMs?: number;
+  sourceLocationsMs?: number;
+  logSessionsMs?: number;
+  mapReadinessMs?: number;
+}
+
+export interface PmcChartTiming {
+  parametersMs?: number;
+  countMs?: number;
+  activitiesMs?: number;
+  visibilityMs?: number;
+  powerMs?: number;
+  currentThresholdMs?: number;
+  buildMs?: number;
+}
+
+interface ActivityPowerZonesTiming {
+  activityLookupMs?: number;
+  thresholdActivityMs?: number;
+  normalizedPowerMs?: number;
+  activityWindowMs?: number;
+  zoneReadMs?: number;
+}
+
+interface ClimbingVolumeOverTimeTiming {
+  repositorySetupMs?: number;
+  weeklyReadMs?: number;
+}
+
+const trainingScreenSchema = z.enum(["training", "activity-detail", "hidden", "other"]).optional();
+
+export interface ActivitySensorWindowTiming {
+  identityResolutionMs?: number;
+  sensorWindowMs?: number;
+  joinedWindow?: true;
+}
+
+interface ActivityMetricSourcesTiming extends ActivitySensorWindowTiming {
+  hardwareMs?: number;
+  ancestryMs?: number;
+  logSessionsMs?: number;
+  sourceTreeMs?: number;
+}
+
+interface DailyMetricsTrendsTiming {
+  dispatchOffsetMs?: number;
+  restingHeartRateMs?: number;
+  baselineMs?: number;
+  processingStatusMs?: number;
+  sleepDurationMs?: number;
+  trendsMs?: number;
+}
+
+type ActivityMetricSourcesStage = "hardwareMs" | "ancestryMs" | "logSessionsMs";
+
 export interface ProcedureTiming {
   path: string;
   startedAt: number;
   isQuery: boolean;
   timing?: TrpcTiming;
   clickhouseReads?: ClickHouseReadTiming[];
+  calendarReadMs?: number;
   syncStatus?: SyncStatusTiming;
+  providerCache?: SyncProvidersCacheTiming;
+  syncProvidersTiming?: SyncProvidersTiming;
+  activeSyncs?: ActiveSyncsTiming;
+  foodByDate?: { settingsMs?: number; entriesMs?: number; nutritionMs?: number };
+  weekListV2?: WeekListV2Timing;
+  pmcChart?: PmcChartTiming;
+  activityRoute?: ActivitySensorWindowTiming;
+  activityMetricSources?: ActivityMetricSourcesTiming;
+  climbingVolumeOverTime?: ClimbingVolumeOverTimeTiming;
+  activityPowerZones?: ActivityPowerZonesTiming;
+  dashboardV2Read?: SensorQueryTiming;
+  dailyMetricsTrends?: DailyMetricsTrendsTiming;
 }
 
 export const activeProcedure = new AsyncLocalStorage<ProcedureTiming>();
+
+export async function measureActivityMetricSourcesStage<T>(
+  field: ActivityMetricSourcesStage,
+  work: () => Promise<T>,
+): Promise<T> {
+  const timing = activeProcedure.getStore();
+  if (timing?.path !== "activity.metricSources") return work();
+  const startedAt = performance.now();
+  try {
+    return await work();
+  } finally {
+    timing.activityMetricSources ??= {};
+    timing.activityMetricSources[field] = Math.round(performance.now() - startedAt);
+  }
+}
+
+export async function measurePowerZonePhase<T>(
+  phase: keyof ActivityPowerZonesTiming,
+  read: () => Promise<T>,
+): Promise<T> {
+  const procedure = activeProcedure.getStore();
+  if (procedure?.path !== "activity.powerZones") return read();
+  const startedAt = performance.now();
+  try {
+    return await read();
+  } finally {
+    procedure.activityPowerZones ??= {};
+    procedure.activityPowerZones[phase] = Math.round(performance.now() - startedAt);
+  }
+}
+
+export async function measureClimbingVolumeOverTimePhase<T>(
+  phase: keyof ClimbingVolumeOverTimeTiming,
+  work: () => Promise<T>,
+): Promise<T> {
+  const procedure = activeProcedure.getStore();
+  if (procedure?.path !== "climbing.volumeOverTime") return work();
+  const startedAt = performance.now();
+  try {
+    return await work();
+  } finally {
+    procedure.climbingVolumeOverTime ??= {};
+    procedure.climbingVolumeOverTime[phase] = Math.round(performance.now() - startedAt);
+  }
+}
 
 interface CompletedProcedure {
   state: ProcedureTiming;
@@ -38,8 +183,10 @@ export class TrpcTiming {
   readonly contextStartedAt = Date.now();
   sessionMs = 0;
   contextMs = 0;
+  accessWindowMs: number | undefined;
 
   #lastCompletionAt: number | undefined;
+  #firstWriteHeadAt: number | undefined;
   #procedures: CompletedProcedure[] = [];
   #omittedCount = 0;
   #hasQuery = false;
@@ -48,9 +195,30 @@ export class TrpcTiming {
   #completedReadCount = 0;
   #pendingReadCount = 0;
   #emitted = false;
+  readonly #trainingScreen: z.infer<typeof trainingScreenSchema>;
+  readonly #transportMode: OverviewProviderTransportMode | undefined;
+
+  constructor(trainingScreen?: string, requestInfo?: OverviewProviderRequestInfo) {
+    this.#trainingScreen = trainingScreenSchema.safeParse(trainingScreen).data;
+    this.#transportMode = projectOverviewProviderTransportMode(requestInfo);
+  }
 
   finishContext(): void {
     this.contextMs = Date.now() - this.contextStartedAt;
+  }
+
+  observeResponse(response: ServerResponse): void {
+    const writeHead = response.writeHead;
+    const timing = this;
+    response.writeHead = function (this: ServerResponse, ...args: unknown[]) {
+      timing.recordWriteHead();
+      return Reflect.apply(writeHead, this, args);
+    };
+  }
+
+  /** Records only the first response-header write; carries no status, header, or body data. */
+  recordWriteHead(): void {
+    this.#firstWriteHeadAt ??= Date.now();
   }
 
   /** Registers a procedure as soon as it starts, so a query still in flight at close is visible. */
@@ -108,7 +276,60 @@ export class TrpcTiming {
         durationMs,
         outcome,
         clickhouseReads: state.clickhouseReads,
+        calendarReadMs: state.calendarReadMs,
         syncStatus: state.syncStatus,
+        ...(providerTimingFields(state) ?? {}),
+        activeSyncs:
+          state.path === "sync.activeSyncs" && state.activeSyncs
+            ? { queueMs: state.activeSyncs.queueMs, progressMs: state.activeSyncs.progressMs }
+            : undefined,
+        foodByDate: state.foodByDate,
+        weekListV2: state.weekListV2,
+        pmcChart: state.pmcChart,
+        activityPowerZones:
+          state.path === "activity.powerZones" ? state.activityPowerZones : undefined,
+        climbingVolumeOverTime:
+          state.path === "climbing.volumeOverTime" && state.climbingVolumeOverTime
+            ? {
+                repositorySetupMs: state.climbingVolumeOverTime.repositorySetupMs,
+                weeklyReadMs: state.climbingVolumeOverTime.weeklyReadMs,
+              }
+            : undefined,
+        activityRoute: state.path === "activity.route" ? state.activityRoute : undefined,
+        activityMetricSources:
+          state.path === "activity.metricSources" && state.activityMetricSources
+            ? {
+                identityResolutionMs: state.activityMetricSources.identityResolutionMs,
+                sensorWindowMs: state.activityMetricSources.sensorWindowMs,
+                joinedWindow: state.activityMetricSources.joinedWindow,
+                hardwareMs: state.activityMetricSources.hardwareMs,
+                ancestryMs: state.activityMetricSources.ancestryMs,
+                logSessionsMs: state.activityMetricSources.logSessionsMs,
+                sourceTreeMs: state.activityMetricSources.sourceTreeMs,
+              }
+            : undefined,
+        dashboardV2Read:
+          state.path === "mobileDashboard.dashboardV2" &&
+          state.dashboardV2Read?.queryOffsetMs !== undefined
+            ? {
+                queryOffsetMs: state.dashboardV2Read.queryOffsetMs,
+                queryMs: state.dashboardV2Read.queryMs,
+                clickHouseElapsedMs: state.dashboardV2Read.clickHouseElapsedMs,
+                bodyAndJsonMs: state.dashboardV2Read.bodyAndJsonMs,
+                mapRowsMs: state.dashboardV2Read.mapRowsMs,
+              }
+            : undefined,
+        dailyMetricsTrends:
+          state.path === "dailyMetrics.trends" && state.dailyMetricsTrends
+            ? {
+                dispatchOffsetMs: state.dailyMetricsTrends.dispatchOffsetMs,
+                restingHeartRateMs: state.dailyMetricsTrends.restingHeartRateMs,
+                baselineMs: state.dailyMetricsTrends.baselineMs,
+                processingStatusMs: state.dailyMetricsTrends.processingStatusMs,
+                sleepDurationMs: state.dailyMetricsTrends.sleepDurationMs,
+                trendsMs: state.dailyMetricsTrends.trendsMs,
+              }
+            : undefined,
       })),
     );
   }
@@ -121,6 +342,22 @@ export class TrpcTiming {
     return this.#completedReadCount - visibleReadCount;
   }
 
+  #finishedTail(lastCompletionAt: number, finishedAt: number) {
+    const firstWriteHeadAt = this.#firstWriteHeadAt;
+    if (
+      firstWriteHeadAt === undefined ||
+      firstWriteHeadAt < lastCompletionAt ||
+      firstWriteHeadAt > finishedAt
+    ) {
+      return { tailMs: finishedAt - lastCompletionAt };
+    }
+    return {
+      tailMs: finishedAt - lastCompletionAt,
+      beforeWriteHeadMs: firstWriteHeadAt - lastCompletionAt,
+      writeHeadToFinishMs: finishedAt - firstWriteHeadAt,
+    };
+  }
+
   finish(startedAt: number, totalMs: number, closedBeforeFinish = false): void {
     if (
       this.#emitted ||
@@ -130,12 +367,19 @@ export class TrpcTiming {
       return;
     }
     this.#emitted = true;
+    const finishAt = startedAt + totalMs;
+    const procedurePaths = [
+      ...this.#procedures.map(({ state }) => state.path),
+      ...[...this.#pendingProcedures].map((state) => state.path),
+    ];
+    const transportMode = mixedOverviewProviderTransportMode(this.#transportMode, procedurePaths);
     const lastCompletionAt = this.#lastCompletionAt ?? this.contextStartedAt + this.contextMs;
     const omittedReadCount = this.#omittedReadCount();
     logger.info("trpc.slow_request", {
       totalMs,
       contextMs: this.contextMs,
       sessionMs: this.sessionMs,
+      ...(this.accessWindowMs !== undefined ? { accessWindowMs: this.accessWindowMs } : {}),
       ...(closedBeforeFinish
         ? {
             closedBeforeFinish: true,
@@ -149,11 +393,13 @@ export class TrpcTiming {
               })),
             ),
           }
-        : { tailMs: startedAt + totalMs - lastCompletionAt }),
+        : this.#finishedTail(lastCompletionAt, finishAt)),
       omittedCount: this.#omittedCount,
       ...(omittedReadCount > 0 ? { omittedReadCount } : {}),
       ...(this.#pendingReadCount > 0 ? { pendingReadCount: this.#pendingReadCount } : {}),
       procedures: this.#serializedProcedures(startedAt),
+      ...(this.#trainingScreen ? { trainingScreen: this.#trainingScreen } : {}),
+      ...(transportMode ? { transportMode } : {}),
     });
   }
 }

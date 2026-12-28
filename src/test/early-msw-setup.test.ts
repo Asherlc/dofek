@@ -43,12 +43,14 @@ it("constructs the retained client", () => {});
       write(
         "second.test.ts",
         `
+import { execFileSync } from "node:child_process";
 import { beforeAll, expect, it } from "vitest";
 import { http, HttpResponse } from "msw";
 import { createIntegrationMswFixture } from ${JSON.stringify(path.join(process.cwd(), "src/test/early-msw-lifecycle.ts"))};
 const server = createIntegrationMswFixture(http.get(globalThis.base + "/baseline", () => HttpResponse.text("baseline")));
 beforeAll(() => server.activate({ onUnhandledFrame: "error" }));
 it("uses current handlers and persists rotated authorization before revocation", async () => {
+  if (process.platform === "linux") execFileSync(process.execPath, ["-e", "require('node:crypto').pbkdf2Sync('fixture', 'salt', 500000, 32, 'sha256')"]);
   let persisted;
   let refreshCalls = 0;
   let revokeCalls = 0;
@@ -123,6 +125,25 @@ export default defineConfig({ test: { ...integration, include: [${JSON.stringify
       expect(output).toContain('"event":"http.request.error"');
       expect(output).toContain('"operation":"docker.ping"');
       expect(output).toContain('"event":"http.request.summary"');
+      if (process.platform === "linux") {
+        const workerCpu = output
+          .split("\n")
+          .filter((line) => line.includes('"event":"worker.cpu"'))
+          .map((line) => JSON.parse(line));
+        expect(workerCpu).toHaveLength(4);
+        for (const event of workerCpu) {
+          expect(Object.keys(event).sort()).toEqual(
+            ["childTicks", "elapsedMs", "event", "ticksPerSecond", "workerTicks"].sort(),
+          );
+          expect(event.ticksPerSecond).toEqual(expect.any(Number));
+          expect(event.ticksPerSecond).toBeGreaterThan(0);
+          for (const field of ["workerTicks", "childTicks", "elapsedMs"]) {
+            expect(event[field]).toEqual(expect.any(Number));
+            expect(event[field]).toBeGreaterThanOrEqual(0);
+          }
+        }
+        expect(workerCpu[1].childTicks).toBeGreaterThan(0);
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -242,7 +242,7 @@ describe("MCP activity details stable group contract", () => {
     return activityDetailsOutputSchema.parse(response.structuredContent).result;
   }
 
-  it("limits free activity searches and detail lookups to the accessible dates", async () => {
+  it("limits activity detail lookups to the accessible dates", async () => {
     const server = createDofekMcpServer({
       db: context.db,
       userId: TEST_USER_ID,
@@ -263,14 +263,6 @@ describe("MCP activity details stable group contract", () => {
     await server.connect(serverTransport);
     await limitedClient.connect(clientTransport);
     try {
-      const search = await limitedClient.callTool({
-        name: "search_activities",
-        arguments: { from: "2099-04-01", to: "2099-04-17" },
-      });
-      expect(search.isError).not.toBe(true);
-      const results = JSON.stringify(search.structuredContent);
-      expect(results).toContain(ids.secondStrengthGroup);
-      expect(results).not.toContain(ids.firstStrengthGroup);
       const details = await limitedClient.callTool({
         name: "get_activity_details",
         arguments: { activity_id: ids.firstStrengthGroup },

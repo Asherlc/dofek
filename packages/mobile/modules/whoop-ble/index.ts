@@ -203,6 +203,16 @@ const WhoopBufferCheckpointSchema = z.object({
     .object({
       appendTransactionCount: DiagnosticCountSchema,
       appendSampleCount: DiagnosticCountSchema,
+      appendCompressedInboxBytes: DiagnosticCountSchema.optional(),
+      appendSingleSmallChunkCount: DiagnosticCountSchema.optional(),
+      appendSingleSmallChunkWalPagesWritten: DiagnosticCountSchema.optional(),
+      appendSingleSmallChunkCompressedBytes: DiagnosticCountSchema.optional(),
+      appendSingleLargeChunkCount: DiagnosticCountSchema.optional(),
+      appendSingleLargeChunkWalPagesWritten: DiagnosticCountSchema.optional(),
+      appendSingleLargeChunkCompressedBytes: DiagnosticCountSchema.optional(),
+      appendMultipleChunksCount: DiagnosticCountSchema.optional(),
+      appendMultipleChunksWalPagesWritten: DiagnosticCountSchema.optional(),
+      appendMultipleChunksCompressedBytes: DiagnosticCountSchema.optional(),
       appendWalPagesWritten: DiagnosticCountSchema,
       appendWalPagesSpilled: DiagnosticCountSchema,
       appendMeasurementFailureCount: DiagnosticCountSchema,
@@ -236,6 +246,10 @@ const WhoopBufferCheckpointSchema = z.object({
       reservationCheckpointEmptyReads: DiagnosticCountSchema.optional(),
       reservationCheckpointErrorReads: DiagnosticCountSchema.optional(),
       reservationCheckpointInvalidReads: DiagnosticCountSchema.optional(),
+      newReservationBodyWriteCount: DiagnosticCountSchema.optional(),
+      newReservationBodyBytes: DiagnosticCountSchema.optional(),
+      existingReservationBodyWriteCount: DiagnosticCountSchema.optional(),
+      existingReservationBodyBytes: DiagnosticCountSchema.optional(),
       nativeBuild: z.string().min(1).optional(),
     })
     .optional(),
@@ -299,6 +313,27 @@ export const WhoopHistoryReconnectSummarySchema = z.object({
 
 export type WhoopHistoryReconnectSummary = z.infer<typeof WhoopHistoryReconnectSummarySchema>;
 
+const CaptureKindTimestampSchema = DiagnosticTimestampSchema.nullable().optional();
+const WhoopCaptureReceiverSchema = z.enum(["iphone", "apple_watch"]);
+
+/** Metadata-only live versus historical IMU counts. Older native builds omit it. */
+export const WhoopCaptureKindSummarySchema = z.object({
+  liveImuPacketCount: DiagnosticCountSchema,
+  liveImuSampleCount: DiagnosticCountSchema,
+  historicalImuPacketCount: DiagnosticCountSchema,
+  historicalImuSampleCount: DiagnosticCountSchema,
+  liveImuSourceOldestAt: CaptureKindTimestampSchema,
+  liveImuSourceNewestAt: CaptureKindTimestampSchema,
+  liveImuReceiptOldestAt: CaptureKindTimestampSchema,
+  liveImuReceiptNewestAt: CaptureKindTimestampSchema,
+  historicalImuSourceOldestAt: CaptureKindTimestampSchema,
+  historicalImuSourceNewestAt: CaptureKindTimestampSchema,
+  historicalImuReceiptOldestAt: CaptureKindTimestampSchema,
+  historicalImuReceiptNewestAt: CaptureKindTimestampSchema,
+});
+
+export type WhoopCaptureKindSummary = z.infer<typeof WhoopCaptureKindSummarySchema>;
+
 const WhoopConnectionEventSchema = z.object({
   eventId: z.uuid(),
   occurredAt: DiagnosticTimestampSchema,
@@ -308,6 +343,7 @@ const WhoopConnectionEventSchema = z.object({
   connectionState: z.string().min(1),
   centralState: z.string().min(1),
   reconnectIntent: z.boolean(),
+  receiver: WhoopCaptureReceiverSchema.optional(),
   peripheralId: z.string().optional(),
   errorDomain: z.string().optional(),
   errorCode: z.number().int().optional(),
@@ -334,8 +370,17 @@ function connectionDiagnosticsSchema(reportInvalidHistorySummary?: (error: z.Zod
         return undefined;
       })
     : WhoopHistoryReconnectSummarySchema;
+  const captureSummarySchema = reportInvalidHistorySummary
+    ? z.unknown().transform((value) => {
+        const result = WhoopCaptureKindSummarySchema.safeParse(value);
+        if (result.success) return result.data;
+        reportInvalidHistorySummary(result.error);
+        return undefined;
+      })
+    : WhoopCaptureKindSummarySchema;
   const eventSchema = WhoopConnectionEventSchema.extend({
     historySummary: summarySchema.optional(),
+    captureSummary: captureSummarySchema.optional(),
   });
   return z.object({
     events: z.array(eventSchema).max(64),
@@ -372,6 +417,8 @@ const WhoopDataPathStatsSchema = z.object({
   lastParsedRealtimeAt: DiagnosticTimestampSchema.nullable(),
   /** Latest device timestamp with a positive reported heart rate, not receipt time. */
   lastValidHeartRateAt: DiagnosticTimestampSchema.nullable(),
+  receiver: WhoopCaptureReceiverSchema.optional(),
+  ...WhoopCaptureKindSummarySchema.partial().shape,
   buffers: WhoopBufferCheckpointSchema.extend({
     activeUploadCount: DiagnosticCountSchema,
     blockedUploadStreams: z.array(z.enum(["imu", "realtime", "sensorRecords"])),

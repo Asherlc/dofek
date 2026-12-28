@@ -1,10 +1,16 @@
 import Foundation
 
 enum WhoopUploadBody {
+    static func removeAll(in directory: URL) throws {
+        for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+            try FileManager.default.removeItem(at: file)
+        }
+    }
+
     static func write(
         _ body: Data, to path: URL, gzipSupported: Bool, writeIntervalBegin: WhoopQueueWriteBegin?,
         reportCompressionError: (Error) -> Void
-    ) throws -> (file: URL, isGzip: Bool) {
+    ) throws -> (file: URL, isGzip: Bool, uploadBytes: Int) {
         var uploadBytes = body
         var isGzip = false
         if gzipSupported, body.count <= WhoopUploadStream.maxCompressedBodyBytes {
@@ -27,7 +33,7 @@ enum WhoopUploadBody {
                 [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: file.path)
             #endif
         }
-        return (file, isGzip)
+        return (file, isGzip, uploadBytes.count)
     }
 
     static func removeRetiredBodies(in directory: URL, identity: String, remove: (URL) throws -> Void) -> Error? {

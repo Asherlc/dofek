@@ -45,7 +45,7 @@ export function isRetryableCatalogueSearchError(error: unknown): boolean {
 export function catalogueSeedCacheKey(seed: CatalogueSeed): string {
   const { logEntryId: _logEntryId, ...source } = catalogueSeedSchema.parse(seed);
   const fingerprint = createHash("sha256").update(JSON.stringify(source)).digest("hex");
-  return `${seed.userId}:climbing.catalogueContext:v6:${fingerprint}`;
+  return `${seed.userId}:climbing.catalogueContext:v8:${fingerprint}`;
 }
 
 /** Disposable source context. It never writes facts, matches, or winners to the database. */
@@ -58,7 +58,15 @@ export class ClimbingCatalogueService {
   }
 
   async read(seed: CatalogueSeed): Promise<ClimbingCatalogueContext> {
-    const cached = await this.cache.get(catalogueSeedCacheKey(seed));
+    return this.#decode(await this.cache.get(catalogueSeedCacheKey(seed)));
+  }
+
+  async readMany(keys: string[]): Promise<ClimbingCatalogueContext[]> {
+    const values = await this.cache.getMany(keys);
+    return values.map((value) => this.#decode(value));
+  }
+
+  #decode(cached: unknown): ClimbingCatalogueContext {
     if (cached === undefined) return { ...missing, sources: [] };
     const result = climbingCatalogueContextSchema.parse(cached);
     return result.expiresAt && Date.parse(result.expiresAt) <= Date.now()
@@ -115,8 +123,11 @@ export class ClimbingCatalogueService {
     }
     const previous = await this.read(seed);
     const partialSources = error instanceof CatalogueSearchError ? error.sources : [];
-    const sourcesByProvider = new Map(
-      [...previous.sources, ...partialSources].map((source) => [source.providerId, source]),
+    const sourcesByAdapter = new Map(
+      [...previous.sources, ...partialSources].map((source) => [
+        source.adapterId ?? source.providerId,
+        source,
+      ]),
     );
     const expiresAt =
       partialSources.length === 0 && previous.fetchedAt && previous.expiresAt
@@ -126,7 +137,7 @@ export class ClimbingCatalogueService {
       catalogueSeedCacheKey(seed),
       {
         ...previous,
-        sources: [...sourcesByProvider.values()],
+        sources: [...sourcesByAdapter.values()],
         ...(partialSources.length > 0 ? { fetchedAt: new Date().toISOString() } : {}),
         status: "error",
         expiresAt,

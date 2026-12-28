@@ -18,6 +18,7 @@ public class WhoopBleModule: Module {
     internal var captureFailure: String?
     internal var captureSuspended = true
     var cleanupFailure: String?
+    var removeUploadBodies: (URL) throws -> Void = WhoopUploadBody.removeAll
     internal var uploader: WhoopBleBackgroundUploader {
         get throws { try WhoopBleUploadRuntime.shared() }
     }
@@ -196,6 +197,7 @@ public class WhoopBleModule: Module {
                     "coalescedCmdFrames": Int(self.cmdFrameParser.coalescedFrameCount),
                     "buffers": try self.uploader.diagnostics(),
                     "connectionDiagnostics": self.connectionManager.connectionDiagnostics.payload,
+                    "receiver": "iphone",
                 ]
                 stats.merge(self.captureDiagnostics.payload) { _, captured in captured }
                 return stats
@@ -259,7 +261,12 @@ public class WhoopBleModule: Module {
                     userId: userId, serverURL: serverURL, token: token, headers: headers,
                     diagnosticId: diagnosticId
                 )
-                if bindingChanged { self.dropRetainedHistorySummaries() }
+                if bindingChanged {
+                    self.connectionManager.syncOnBleQueue {
+                        self.connectionManager.clearHistorySummaries()
+                        self.captureDiagnostics.discardCaptureKind()
+                    }
+                }
                 self.connectionManager.syncOnBleQueue {
                     if bindingChanged { self.fullHistoryRecording = WhoopBleFullHistoryRecording() }
                     self.captureFailure = nil
@@ -304,6 +311,7 @@ public class WhoopBleModule: Module {
                     self.historyObserver.finish(reason: .disconnect)
                     self.stopManagedHistory()
                     self.fullHistoryRecording = WhoopBleFullHistoryRecording()
+                    self.publishCaptureKindSummary()
                 },
                 completion: { [weak self] in
                     self?.emitDeviceState()
@@ -347,6 +355,7 @@ public class WhoopBleModule: Module {
                     self.packetTypeCounts.removeAll()
                     self.lastCommandResponse = "none"
                     self.captureDiagnostics = WhoopBleCaptureDiagnostics()
+                    self.captureDiagnostics.discardCaptureKind()
                     self.lastKnownDeviceId = nil
                     self.lastKnownDeviceName = nil
                     self.lastKnownHistorySupported = false

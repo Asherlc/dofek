@@ -100,6 +100,7 @@ describe("worker startup", () => {
     const Sentry = await import("@sentry/node");
     const { initProductionPostHog } = await import("../lib/posthog.ts");
     expect(Sentry.init).toHaveBeenCalledWith({
+      beforeBreadcrumb: expect.any(Function),
       beforeSend: expect.any(Function),
       beforeSendSpan: expect.any(Function),
       beforeSendTransaction: expect.any(Function),

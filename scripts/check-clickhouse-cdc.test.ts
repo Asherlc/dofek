@@ -119,6 +119,7 @@ describe("check-clickhouse-cdc", () => {
         ],
         replicationSlots: [],
       },
+      inactiveSlotSummary: null,
       issues: [],
       mirrorCount: 1,
       peerDbMirrorCount: 1,
@@ -248,6 +249,63 @@ describe("check-clickhouse-cdc", () => {
       "[clickhouse-cdc-health] Error: POSTGRES_PASSWORD is required",
     );
     expect(process.exit).toHaveBeenCalledWith(1);
+  });
+
+  it("sends only numeric inactivity context to Sentry for inactive-slot failures", async () => {
+    process.env.CLICKHOUSE_URL = "http://default:clickhouse-password@clickhouse:8123";
+    process.env.DATABASE_URL = "postgres://health:postgres-password@db:5432/health";
+    process.env.PEERDB_SQL_PASSWORD = "peerdb-password";
+    mockedCheckClickHouseCdcHealth.mockResolvedValue({
+      evidence: {
+        peerDbMirrors: [
+          {
+            name: "private marker",
+            status: "secret status",
+            updatedAt: "secret timestamp",
+            workflowId: "secret workflow",
+          },
+        ],
+        replicationSlots: [],
+      },
+      inactiveSlotSummary: {
+        count: 1,
+        failureCount: 1,
+        minInactiveSeconds: 12,
+        maxInactiveSeconds: 12,
+        sourceUptimeSeconds: 900,
+        catalogUptimeSeconds: 800,
+        sourceWalStatsResetSeconds: 700,
+      },
+      issues: [{ severity: "failure", message: "replication slot private marker inactive secret" }],
+      mirrorCount: 1,
+      peerDbMirrorCount: 1,
+      slotCount: 1,
+    });
+    mockedAssertClickHouseCdcHealth.mockImplementation(() => {
+      throw new Error("private marker secret exception text");
+    });
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    await expect(main()).rejects.toBe(processExitSentinel);
+
+    expect(mockedSentrySetContext).toHaveBeenCalledWith("clickhouse_cdc_health", {
+      count: 1,
+      failureCount: 1,
+      minInactiveSeconds: 12,
+      maxInactiveSeconds: 12,
+      sourceUptimeSeconds: 900,
+      catalogUptimeSeconds: 800,
+      sourceWalStatsResetSeconds: 700,
+    });
+    expect(mockedSentryCaptureException).toHaveBeenCalledWith(
+      new Error("Inactive Postgres replication slots detected"),
+    );
+    expect(JSON.stringify(mockedSentryCaptureException.mock.calls)).not.toContain("private marker");
+    expect(JSON.stringify(mockedSentryCaptureException.mock.calls)).not.toContain("secret");
+    expect(consoleError).toHaveBeenCalledWith(
+      "[clickhouse-cdc-health] Inactive Postgres replication slots detected",
+    );
+    expect(consoleError.mock.calls.flat().join(" ")).not.toContain("private marker");
   });
 
   it.each([

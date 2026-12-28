@@ -111,6 +111,56 @@ WHERE slot_name LIKE 'peerflow_slot_dofek_%'
 ORDER BY slot_name;
 ```
 
+When the health report finds inactive slots, it includes a numeric summary.
+
+- `count` is the number of required slots that are inactive and not already
+  classified as lost.
+- `minInactiveSeconds` and `maxInactiveSeconds` bound the observed inactive
+  durations from PostgreSQL 18's `pg_replication_slots.inactive_since`. Null
+  means PostgreSQL did not provide a usable value.
+- `sourceUptimeSeconds` is elapsed time since the source Postgres postmaster
+  started. `catalogUptimeSeconds` is the same measure for the PeerDB catalog
+  Postgres instance. These distinguish a recently restarted database from one
+  whose process has been running longer than the slot inactivity.
+- `sourceWalStatsResetSeconds` is elapsed time since the source's
+  `pg_stat_wal.stats_reset`. PostgreSQL can reset these statistics after an
+  unclean startup, but an operator can also reset them manually. This age is
+  supporting evidence, not proof of a restart or its cause. Negative ages from
+  clock adjustments are reported as zero, and missing timestamps remain null.
+- `failureCount` preserves the count of all health failures when the inactive
+  slot summary is sent to Sentry. Timing values are numeric seconds. Unavailable
+  measurements are null, and no raw timestamps or identifying issue text are
+  included in that Sentry context.
+
+PostgreSQL documents `inactive_since` in the
+[`pg_replication_slots` view](https://www.postgresql.org/docs/18/view-pg-replication-slots.html),
+postmaster start time in its
+[system information functions](https://www.postgresql.org/docs/18/functions-info.html),
+and WAL statistics reset semantics in the
+[`pg_stat_wal` view](https://www.postgresql.org/docs/18/monitoring-stats.html#MONITORING-PG-STAT-WAL-VIEW).
+
+Check the kernel journal privately with `journalctl -k --utc`. Match the
+PostgreSQL victim and the exhausted [memory limit](https://docs.kernel.org/admin-guide/cgroup-v2.html)
+to the database container at the time of the disconnect. Compare that time with
+PostgreSQL crash, shutdown, and readiness logs. Signal 9
+alone cannot establish memory pressure. A "too many clients" error indicates a
+separate connection limit.
+
+PostgreSQL can [reinitialize](https://www.postgresql.org/docs/18/runtime-config-error-handling.html)
+after a backend crash while its container stays up. Check Swarm task history
+with [`docker service ps`](https://docs.docker.com/reference/cli/docker/service/ps/).
+For the affected container, use [`docker inspect`](https://docs.docker.com/reference/cli/docker/inspect/)
+to select only `.State.StartedAt` and `.RestartCount`. Report UTC times,
+release, restart count, and cause. Keep identifiers, SQL, and raw logs private.
+
+For a later inactive-slot event, compare the first observed inactive time and
+the reported source/catalog uptime with the GitHub production deployment
+window. Inspect workflow start, server admission, and apply boundaries. A run
+that stops before apply is not evidence that the database changed. A time
+coincidence with a deployment window cannot establish intent, causality, or
+recovery. Confirm recovery from subsequent health checks and the exact
+replication/freshness evidence described below.
+
 Check persisted normalization progress in the PeerDB catalog:
 
 ```sql

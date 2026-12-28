@@ -194,21 +194,24 @@ final class WhoopBleJoinedConnectTests: XCTestCase {
         }
 
         var joiningResults: [Result<Bool, WhoopBleConnectionError>] = []
-        manager.connect(peripheralId: peripheral.identifier.uuidString) { joiningResults.append($0) }
-
-        // The waiter's deadline starts at connect time. The disconnect lands halfway
-        // through it and the checkpoint follows 0.15s later, past the original
-        // deadline and ahead of any deadline the automatic reconnect would set.
         let pending = expectation(description: "joined waiter pending before the disconnect")
-        manager.bleQueue.asyncAfter(deadline: .now() + (timeout / 2 - 0.05)) {
-            XCTAssertTrue(joiningResults.isEmpty, "The joined waiter stays pending until the disconnect")
-            pending.fulfill()
-        }
-
         let expired = expectation(description: "joined waiter expired on its original deadline")
-        manager.bleQueue.asyncAfter(deadline: .now() + timeout / 2) {
-            manager.handlePeripheralDisconnected(peripheral, error: nil)
-            manager.bleQueue.asyncAfter(deadline: .now() + 0.15) {
+        manager.connect(peripheralId: peripheral.identifier.uuidString) { joiningResults.append($0) }
+        manager.syncOnBleQueue {
+            // Queue these after connect registers the waiter. At 250 ms the original 200 ms deadline has passed, but a timer restarted on disconnect would still be pending.
+            let anchor = DispatchTime.now()
+            manager.bleQueue.asyncAfter(deadline: anchor + (timeout / 4)) {
+                XCTAssertTrue(joiningResults.isEmpty, "The joined waiter stays pending before the disconnect")
+                pending.fulfill()
+            }
+            manager.bleQueue.asyncAfter(deadline: anchor + (timeout / 2)) {
+                XCTAssertTrue(joiningResults.isEmpty, "The joined waiter stays pending immediately before the disconnect")
+                XCTAssertEqual(manager.state, .disconnecting)
+                manager.handlePeripheralDisconnected(peripheral, error: nil)
+                XCTAssertEqual(manager.state, .connecting)
+                XCTAssertTrue(joiningResults.isEmpty, "The joined waiter stays pending immediately after the disconnect")
+            }
+            manager.bleQueue.asyncAfter(deadline: anchor + (timeout * 1.25)) {
                 XCTAssertEqual(joiningResults.count, 1)
                 if case .failure(.timeout) = joiningResults.first {} else {
                     XCTFail("Expected the original deadline to time out the joined waiter")

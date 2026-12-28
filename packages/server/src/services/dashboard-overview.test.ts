@@ -109,4 +109,73 @@ describe("loadDashboardOverview", () => {
       stagingAvailable: false,
     });
   });
+
+  it("computes each stage percentage from a positive sleep duration", async () => {
+    const result = await loadDashboardOverview({
+      accessWindow: { kind: "full" },
+      endDate: "2026-06-30",
+      sensorStore: makeSensorStore({
+        sleepDurationMinutes: 100,
+      }),
+      userId: "user-1",
+    });
+
+    expect(result.sleep?.lastNight).toMatchObject({
+      deepPct: 70,
+      remPct: 95,
+      lightPct: 260,
+      awakePct: 30,
+    });
+  });
+
+  it("falls back from a newer night without duration and keeps the newest date", async () => {
+    const result = await loadDashboardOverview({
+      accessWindow: { kind: "full" },
+      endDate: "2026-06-30",
+      sensorStore: makeSensorStore({
+        sleepNights: [
+          { date: "2026-06-29", durationMinutes: 480 },
+          { date: "2026-06-30", durationMinutes: null },
+        ],
+      }),
+      userId: "user-1",
+    });
+
+    expect(result.latestDate).toBe("2026-06-30");
+    expect(result.sleep.lastNight?.date).toBe("2026-06-29");
+  });
+
+  it("keeps a stale recorded date without presenting it as last night", async () => {
+    const result = await loadDashboardOverview({
+      accessWindow: { kind: "full" },
+      endDate: "2026-06-30",
+      sensorStore: makeSensorStore({
+        sleepNights: [{ date: "2026-06-20", durationMinutes: 480 }],
+      }),
+      userId: "user-1",
+    });
+
+    expect(result.latestDate).toBe("2026-06-20");
+    expect(result.sleep?.lastNight).toBeNull();
+  });
+
+  it("retains zero-duration nights without calculating stage percentages", async () => {
+    const result = await loadDashboardOverview({
+      accessWindow: { kind: "full" },
+      endDate: "2026-06-30",
+      sensorStore: makeSensorStore({
+        sleepNights: [{ date: "2026-06-29", durationMinutes: 0, stagingAvailable: true }],
+      }),
+      userId: "user-1",
+    });
+
+    expect(result.sleep?.lastNight).toMatchObject({
+      durationMinutes: 0,
+      deepPct: null,
+      remPct: null,
+      lightPct: null,
+      awakePct: null,
+      stagingAvailable: true,
+    });
+  });
 });

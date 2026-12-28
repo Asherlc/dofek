@@ -21,7 +21,8 @@ bool IsFitTimestampField(const fit::FieldBase& field) {
     return false;
   }
   const std::string name = field.GetName();
-  return name == "timestamp" || name == "start_time" || name == "time_created";
+  return name == "timestamp" || name == "start_time" || name == "end_time" ||
+         name == "time_created";
 }
 
 std::string FitTimestampJson(const fit::FieldBase& field, FIT_UINT8 value_index) {

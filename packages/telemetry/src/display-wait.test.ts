@@ -27,11 +27,26 @@ function setup(surface: DisplayWaitSurface = "sleep") {
 }
 
 const visibleWaitSurfaces = [
+  "data-sources-processing",
+  "provider-processing",
   "overview",
+  "overview-trends",
+  "overview-insights",
+  "overview-baseline",
   "overview-findings",
   "activities",
   "activities-overview",
+  "training-calendar",
   "activity-photos",
+  "activity-rotation",
+  "activity-ghost",
+  "activity-performance-context",
+  "activities-processing",
+  "overview-processing",
+  "sleep-processing",
+  "sleep-trend",
+  "sleep-stages",
+  "processing-alerts",
 ] as const;
 
 const waitingFetch = {
@@ -239,13 +254,23 @@ describe("createDisplayWait", () => {
 });
 
 const shortWaitSurfaces = [
+  "recovery",
+  "body",
   "activity-detail",
   "activity-performance",
   "data-sources",
   "provider-detail",
+  "provider-history",
+  "provider-stats",
+  "data-sources-history",
+  "data-sources-stats",
   "provider-records",
   "training",
   "training-load",
+  "training-chart",
+  "training-weekly-volume",
+  "nutrition",
+  "climbing-strengths",
 ] as const;
 
 describe("createDisplayWait short wait thresholds", () => {
@@ -271,6 +296,19 @@ describe("createDisplayWait short wait thresholds", () => {
     }
   });
 
+  it.each(["refresh", "inactive"] as const)(
+    "emits the climbing-strengths %s state above 100ms",
+    (state) => {
+      const { events, tracker, setNow } = setup("climbing-strengths");
+      tracker.update({ ...waitingFetch, state });
+      setNow(101);
+      tracker.update({ state, ...readySettle });
+      expect(events).toEqual([
+        { surface: "climbing-strengths", state, outcome: "ready", duration: "0.1-1s" },
+      ]);
+    },
+  );
+
   it("emits new fixed surfaces for fractional durations above 100ms", () => {
     const { events, tracker, setNow } = setup("training-load");
     tracker.update(waitingFetch);
@@ -288,6 +326,21 @@ describe("createDisplayWait short wait thresholds", () => {
     tracker.update({ state: "waiting", ...readySettle });
     expect(events).toEqual([
       { surface: "data-sources", state: "waiting", outcome: "ready", duration: "1-2s" },
+    ]);
+  });
+
+  it("reports refresh waits for the fixed nutrition surface", () => {
+    const { events, tracker, setNow } = setup("nutrition");
+    tracker.update({
+      state: "refresh",
+      status: "success",
+      fetchStatus: "fetching",
+      isPlaceholderData: false,
+    });
+    setNow(150);
+    tracker.update({ state: "refresh", ...readySettle });
+    expect(events).toEqual([
+      { surface: "nutrition", state: "refresh", outcome: "ready", duration: "0.1-1s" },
     ]);
   });
 
@@ -432,6 +485,17 @@ describe("createDisplayWait visible wait surfaces", () => {
     expect(events).toEqual([]);
   });
 
+  it.each(visibleWaitSurfaces)(
+    "emits failure for %s when a slow fetch settles with an error",
+    (surface) => {
+      const { events, tracker, setNow } = setup(surface);
+      tracker.update(waitingFetch);
+      setNow(1500);
+      tracker.update({ state: "waiting", ...errorSettle });
+      expect(events).toEqual([{ surface, state: "waiting", outcome: "failure", duration: "1-2s" }]);
+    },
+  );
+
   it.each(visibleWaitSurfaces)("suppresses %s refresh and inactive even above 1s", (surface) => {
     const refresh = setup(surface);
     refresh.tracker.update({
@@ -449,5 +513,23 @@ describe("createDisplayWait visible wait surfaces", () => {
     inactive.setNow(1500);
     inactive.tracker.update({ state: "inactive", ...readySettle });
     expect(inactive.events).toEqual([]);
+  });
+
+  it("starts the context-only wait after stream settlement and interrupts it on exit", () => {
+    const { events, tracker, setNow } = setup("activity-performance-context");
+    tracker.update({ ...waitingFetch, state: "refresh" });
+    setNow(1500);
+    tracker.update(waitingFetch);
+    setNow(1850);
+    tracker.close();
+
+    expect(events).toEqual([
+      {
+        surface: "activity-performance-context",
+        state: "waiting",
+        outcome: "interrupted",
+        duration: "0.1-1s",
+      },
+    ]);
   });
 });

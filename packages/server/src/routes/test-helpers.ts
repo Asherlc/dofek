@@ -33,7 +33,7 @@ class InProcessRequest extends IncomingMessage {
 
   constructor(
     socket: Socket,
-    payload: string,
+    payload: string | Buffer,
     headers: IncomingHttpHeaders,
     path: string,
     method: string,
@@ -80,11 +80,20 @@ export function getJsonResponseInProcess(
   return requestJsonInProcess(app, path, "GET", "", headers);
 }
 
+export async function postRawInProcess(
+  app: express.Express,
+  path: string,
+  payload: Buffer,
+  headers: Record<string, string>,
+) {
+  return requestJsonInProcess(app, path, "POST", payload, headers);
+}
+
 async function requestJsonInProcess(
   app: express.Express,
   path: string,
   method: string,
-  payload: string,
+  payload: string | Buffer,
   headers: Record<string, string>,
 ): Promise<{ status: number; body: unknown; headers: OutgoingHttpHeaders }> {
   const socket = new InProcessSocket();

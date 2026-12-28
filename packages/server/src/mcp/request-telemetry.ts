@@ -43,7 +43,6 @@ const mcpToolNames = new Set([
   "list_providers",
   "render_health_explorer",
   "restore_food_entry",
-  "search_activities",
   "search_food_entries",
   "start_provider_sync",
   "update_food_entry",
@@ -102,9 +101,22 @@ export interface McpToolsListResponseTelemetry {
   tool_schema_valid?: boolean;
 }
 
-interface McpToolCallbackTiming {
+export interface McpToolCallbackTiming {
   startedAt: number;
   endedAt?: number;
+  climbing_list_ms?: number;
+  climbing_logs_ms?: number;
+  climbing_observations_ms?: number;
+  details?: ActivityDetailsTiming;
+}
+
+export interface ActivityDetailsTiming {
+  details_lookup_ms?: number;
+  details_preference_ms?: number;
+  details_strength_ms?: number;
+  details_climbing_ms?: number;
+  details_finger_loading_ms?: number;
+  details_prepare_ms?: number;
 }
 
 // One stateless McpServer is created per POST, so the server instance keys this request's timing.
@@ -122,14 +134,27 @@ export function mcpToolTiming(
   server: McpServer | undefined,
   requestStartedAt: number,
   endedAt: number,
-): { pre_tool_ms?: number; tool_ms?: number; post_tool_ms?: number } {
+) {
   if (!server) return {};
   const timing = mcpToolCallbackTimings.get(server);
   if (!timing) return {};
+  const end = timing.endedAt ?? endedAt;
   return {
     pre_tool_ms: Math.round(timing.startedAt - requestStartedAt),
-    tool_ms: Math.round((timing.endedAt ?? endedAt) - timing.startedAt),
+    tool_ms: Math.round(end - timing.startedAt),
     ...(timing.endedAt !== undefined ? { post_tool_ms: Math.round(endedAt - timing.endedAt) } : {}),
+    ...timing.details,
+    ...climbingSessionTiming(timing),
+  };
+}
+
+function climbingSessionTiming(timing: McpToolCallbackTiming) {
+  return {
+    ...(timing.climbing_list_ms === undefined ? {} : { climbing_list_ms: timing.climbing_list_ms }),
+    ...(timing.climbing_logs_ms === undefined ? {} : { climbing_logs_ms: timing.climbing_logs_ms }),
+    ...(timing.climbing_observations_ms === undefined
+      ? {}
+      : { climbing_observations_ms: timing.climbing_observations_ms }),
   };
 }
 

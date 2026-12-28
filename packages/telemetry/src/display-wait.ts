@@ -14,24 +14,49 @@ export interface DisplayWaitEvent {
 
 /** These screens report waits over 100 ms in all states. */
 const SHORT_WAIT_SURFACES = [
+  "recovery",
+  "body",
   "activity-detail",
   "activity-performance",
   "data-sources",
   "provider-detail",
+  "provider-history",
+  "provider-stats",
+  "data-sources-history",
+  "data-sources-stats",
   "provider-records",
   "training",
   "training-load",
+  "training-chart",
+  "training-weekly-volume",
+  "nutrition",
+  "climbing-strengths",
 ] as const;
 
 type ShortWaitSurface = (typeof SHORT_WAIT_SURFACES)[number];
 
 /** Report only visible waits over 100 ms on these screens. */
 const VISIBLE_WAIT_SURFACES = [
+  "data-sources-processing",
+  "provider-processing",
   "overview",
+  "overview-trends",
+  "overview-insights",
+  "overview-baseline",
   "overview-findings",
   "activities",
   "activities-overview",
+  "training-calendar",
   "activity-photos",
+  "activity-rotation",
+  "activity-ghost",
+  "activity-performance-context",
+  "activities-processing",
+  "overview-processing",
+  "sleep-processing",
+  "sleep-trend",
+  "sleep-stages",
+  "processing-alerts",
 ] as const;
 
 type VisibleWaitSurface = (typeof VISIBLE_WAIT_SURFACES)[number];

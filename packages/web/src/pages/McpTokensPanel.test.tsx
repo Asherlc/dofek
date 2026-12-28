@@ -240,6 +240,30 @@ describe("McpTokensPanel", () => {
     expect(invalidateMcp).toHaveBeenCalled();
   });
 
+  it("allows an explicitly opted-in upload-only token", async () => {
+    createTokenMutateAsync.mockResolvedValueOnce({ token: "dofek_mcp_upload" });
+    render(<McpTokensPanel />);
+    expect(screen.getByLabelText("Upload FIT activities")).toHaveProperty("checked", false);
+    for (const label of [
+      "Modify food records",
+      "Nutrition summaries",
+      "Health summaries",
+      "Activity history",
+      "Provider status",
+      "Start sync jobs",
+    ])
+      fireEvent.click(screen.getByLabelText(label));
+    fireEvent.click(screen.getByLabelText("Upload FIT activities"));
+    fireEvent.click(screen.getByRole("button", { name: "Create Token" }));
+    await waitFor(() =>
+      expect(createTokenMutateAsync).toHaveBeenCalledWith({
+        name: "Codex",
+        scopes: ["activity:write"],
+        expiresAt: null,
+      }),
+    );
+  });
+
   it("selects nutrition write access by default", () => {
     render(<McpTokensPanel />);
 
@@ -392,12 +416,12 @@ describe("McpTokensPanel", () => {
     ).toBeTruthy();
   });
 
-  it("revokes an active token", async () => {
+  it.each(["health:read", "activity:write"])("revokes an active token with %s", async (scope) => {
     listTokensQuery.data = [
       {
         id: "00000000-0000-0000-0000-000000000001",
         name: "Codex",
-        scopes: ["health:read"],
+        scopes: [scope],
         createdAt: "2026-05-20T12:00:00Z",
         lastUsedAt: null,
         expiresAt: null,
@@ -407,7 +431,7 @@ describe("McpTokensPanel", () => {
     revokeTokenMutateAsync.mockResolvedValueOnce({
       id: "00000000-0000-0000-0000-000000000001",
       name: "Codex",
-      scopes: ["health:read"],
+      scopes: [scope],
       createdAt: "2026-05-20T12:00:00Z",
       lastUsedAt: null,
       expiresAt: null,

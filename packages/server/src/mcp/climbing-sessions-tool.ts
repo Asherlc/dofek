@@ -43,7 +43,7 @@ export function registerClimbingSessionsTool(server: McpServer, context: DofekMc
       }),
       outputSchema: climbingSessionsOutputSchema,
     },
-    async ({ start_date, end_date, response_version }) => {
+    async ({ start_date, end_date, response_version }, _context, timing) => {
       requireMcpScope(context.scopes, "activity:read");
       assertDateRange(start_date, end_date);
       const preference = await loadClimbingGradePreference(context.db, context.userId);
@@ -61,14 +61,21 @@ export function registerClimbingSessionsTool(server: McpServer, context: DofekMc
         context.accessWindow,
         preference,
       );
-      const activities = (
-        await activityRepository.listRange(start_date, end_date, ["climbing", "hiking"])
-      ).map((row) => sessionActivitySchema.parse(row));
+      const activityListStartedAt = performance.now();
+      const activityRows = await activityRepository.listRange(start_date, end_date, [
+        "climbing",
+        "hiking",
+      ]);
+      timing.climbing_list_ms = Math.round(performance.now() - activityListStartedAt);
+      const activities = activityRows.map((row) => sessionActivitySchema.parse(row));
+      const climbingLogsStartedAt = performance.now();
+      const logsByActivity = await climbingRepository.getActivityLogEntriesByActivityIds(
+        activities.map((activity) => activity.id),
+      );
+      timing.climbing_logs_ms = Math.round(performance.now() - climbingLogsStartedAt);
       const sessions = [];
       for (const activity of activities) {
-        const logs = (await climbingRepository.getActivityLogEntries(activity.id)).map((log) =>
-          log.toDetail(),
-        );
+        const logs = (logsByActivity.get(activity.id) ?? []).map((log) => log.toDetail());
         if (activity.canonical_type === "hiking" && !logs.length) continue;
         sessions.push({
           activity_id: activity.id,
@@ -89,10 +96,12 @@ export function registerClimbingSessionsTool(server: McpServer, context: DofekMc
           ),
         });
       }
+      const observationsStartedAt = performance.now();
       const observations = await climbingRepository.getAttachedRockObservations(
         start_date,
         end_date,
       );
+      timing.climbing_observations_ms = Math.round(performance.now() - observationsStartedAt);
       const distributions = new Map<
         string,
         {

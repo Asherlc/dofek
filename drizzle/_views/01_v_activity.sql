@@ -6,8 +6,64 @@
 -- deployed view definition must change.
 -- Git merge conflicts here force developers to reconcile concurrent changes.
 
-CREATE OR REPLACE VIEW fitness.v_activity_group AS
-WITH apple_health_revisions AS (
+-- Include whole groups if a live member could supply the calendar start.
+-- The caller checks exact local dates and access limits after grouping.
+CREATE OR REPLACE FUNCTION fitness.activity_groups_in_window(
+  p_user_id uuid,
+  p_start_date date,
+  p_end_date_exclusive date
+)
+RETURNS TABLE (
+  id uuid,
+  canonical_id uuid,
+  provider_id text,
+  user_id uuid,
+  canonical_type fitness.canonical_activity_type,
+  provider_type text,
+  modality fitness.activity_modality,
+  started_at timestamptz,
+  ended_at timestamptz,
+  source_name text,
+  perceived_exertion real,
+  name text,
+  notes text,
+  timezone text,
+  start_utc_offset_minutes bigint,
+  end_utc_offset_minutes bigint,
+  local_time_source text,
+  raw jsonb,
+  source_providers text[],
+  source_external_ids jsonb,
+  member_activity_ids uuid[],
+  absent_source_external_ids jsonb,
+  inferred_recording_activity_id uuid,
+  inferred_imported_activity_id uuid,
+  inferred_recording_app_match text,
+  confirmed_recording_activity_id uuid,
+  manual_merge_canonical_type text
+)
+LANGUAGE sql STABLE AS $$
+WITH candidate_groups AS (
+  SELECT DISTINCT group_id
+  FROM fitness.activity
+  WHERE
+    user_id = p_user_id
+    AND provider_absent_at IS null
+    AND deleted_at IS null
+    -- Local dates can fall on either side of UTC midnight.
+    AND started_at >= ((p_start_date - 1)::timestamp AT TIME ZONE 'UTC')
+    AND started_at < ((p_end_date_exclusive + 1)::timestamp AT TIME ZONE 'UTC')
+),
+
+scoped_activity AS NOT MATERIALIZED (
+  SELECT a.*
+  FROM fitness.activity AS a
+  WHERE
+    p_user_id IS null
+    OR (a.user_id = p_user_id AND a.group_id IN (SELECT group_id FROM candidate_groups))
+),
+
+apple_health_revisions AS (
   -- HealthKit replaces a workout by sync identifier even when its UUID and times change.
   -- Rank before lifecycle filtering so a removed latest revision cannot revive an older one.
   SELECT
@@ -32,6 +88,7 @@ WITH apple_health_revisions AS (
   FROM fitness.activity
   WHERE
     provider_id = 'apple_health'
+    AND (p_user_id IS null OR user_id = p_user_id)
     AND NULLIF(TRIM(raw -> 'metadata' ->> 'HKMetadataKeySyncIdentifier'), '') IS NOT null
 ),
 
@@ -49,7 +106,7 @@ ranked AS (
     payload.complete_working_set_count,
     payload.set_count,
     payload.exercise_count
-  FROM fitness.activity AS a
+  FROM scoped_activity AS a
   LEFT JOIN fitness.provider_priority AS pp ON a.provider_id = pp.provider_id
   LEFT JOIN fitness.provider_field_priority AS name_priority
     ON a.provider_id = name_priority.provider_id AND name_priority.field_key = 'activity.name'
@@ -105,7 +162,7 @@ tombstoned AS (
       NULLIF(TRIM(a.raw ->> 'sourceName'), ''),
       NULLIF(TRIM(a.source_name), '')
     ) AS subsource
-  FROM fitness.activity AS a
+  FROM scoped_activity AS a
   WHERE
     a.provider_absent_at IS NOT null
     AND a.provider_type <> 'climbing_log'
@@ -647,8 +704,41 @@ merged AS (
   LEFT JOIN fitness.activity_group AS ag ON b.group_id = ag.id
 )
 
--- Keep canonical dates and membership available without resolving recording origin.
 SELECT * FROM merged;
+$$;
+
+--> statement-breakpoint
+
+CREATE OR REPLACE VIEW fitness.v_activity_group AS
+SELECT
+  id,
+  canonical_id,
+  provider_id,
+  user_id,
+  canonical_type,
+  provider_type,
+  modality,
+  started_at,
+  ended_at,
+  source_name,
+  perceived_exertion,
+  name,
+  notes,
+  timezone,
+  start_utc_offset_minutes,
+  end_utc_offset_minutes,
+  local_time_source,
+  raw,
+  source_providers,
+  source_external_ids,
+  member_activity_ids,
+  absent_source_external_ids,
+  inferred_recording_activity_id,
+  inferred_imported_activity_id,
+  inferred_recording_app_match,
+  confirmed_recording_activity_id,
+  manual_merge_canonical_type
+FROM fitness.activity_groups_in_window(null, null, null);
 
 --> statement-breakpoint
 

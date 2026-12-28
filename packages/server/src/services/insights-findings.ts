@@ -154,7 +154,9 @@ export async function loadInsightsFindings(
     | "bodyMs"
     | "strengthMs";
   const startedAt = performance.now();
-  const timings: Partial<Record<FindingsTimingField, number>> = {};
+  const timings: Partial<Record<FindingsTimingField, number>> &
+    HealthStatusTimings &
+    ClimbingTimings = {};
   async function recordTiming<Value>(
     field: FindingsTimingField,
     promise: Promise<Value>,
@@ -189,8 +191,12 @@ export async function loadInsightsFindings(
         }),
       )
     : undefined;
-  const healthStatusRhrCte = async () =>
-    restingHeartRateValuesCte((await restingHeartRateRowsPromise) ?? []);
+  const healthStatusRhrCte = async () => {
+    const start = performance.now();
+    const cte = restingHeartRateValuesCte((await restingHeartRateRowsPromise) ?? []);
+    timings.healthStatusInputMs = Math.round(performance.now() - start);
+    return cte;
+  };
   const anomalyRhrCte = async () =>
     restingHeartRateValuesCte(
       ((await restingHeartRateRowsPromise) ?? []).filter(
@@ -213,7 +219,7 @@ export async function loadInsightsFindings(
   }
 
   if (wants("climbing")) {
-    jobs.push(["climbingMs", () => loadClimbingFindings(input, now, endDate)]);
+    jobs.push(["climbingMs", () => loadClimbingFindings(input, now, endDate, timings)]);
   }
 
   if (anomalyCategories.length > 0) {
@@ -239,19 +245,22 @@ export async function loadInsightsFindings(
     jobs.push([
       "healthStatusMs",
       async () =>
-        loadHealthStatusFindings({
-          db,
-          sensorStore,
-          userId,
-          timezone,
-          now,
-          accessWindow,
-          endDate,
-          fullBaselineAccess,
-          wantsSleep,
-          wantsRecovery,
-          restingHeartRateCte: wantsRecovery ? await healthStatusRhrCte() : undefined,
-        }),
+        loadHealthStatusFindings(
+          {
+            db,
+            sensorStore,
+            userId,
+            timezone,
+            now,
+            accessWindow,
+            endDate,
+            fullBaselineAccess,
+            wantsSleep,
+            wantsRecovery,
+            restingHeartRateCte: wantsRecovery ? healthStatusRhrCte() : undefined,
+          },
+          timings,
+        ),
     ]);
   }
 
@@ -272,10 +281,16 @@ export async function loadInsightsFindings(
   };
 }
 
+interface ClimbingTimings {
+  climbingVolumeMs?: number;
+  climbingAttemptsMs?: number;
+}
+
 async function loadClimbingFindings(
   input: LoadInsightsFindingsInput,
   now: Date,
   endDate: string,
+  timings: ClimbingTimings,
 ): Promise<InsightFinding[]> {
   const repository = new ClimbingVolumeRepository(
     input.db,
@@ -283,9 +298,18 @@ async function loadClimbingFindings(
     input.timezone,
     input.accessWindow,
   );
+  async function timed<Value>(
+    field: keyof ClimbingTimings,
+    operation: () => Promise<Value>,
+  ): Promise<Value> {
+    const startedAt = performance.now();
+    const result = await operation();
+    timings[field] = Math.round(performance.now() - startedAt);
+    return result;
+  }
   const [volume, attempts] = await Promise.all([
-    repository.getIncrease(now),
-    repository.getAttemptIncrease(now),
+    timed("climbingVolumeMs", () => repository.getIncrease(now)),
+    timed("climbingAttemptsMs", () => repository.getAttemptIncrease(now)),
   ]);
   const windows = {
     recentWindow: {
@@ -386,29 +410,62 @@ async function loadAnomalyFindings(input: AnomalyFindingsInput): Promise<Insight
     .filter((finding): finding is InsightFinding => finding !== null);
 }
 
+interface HealthStatusTimings {
+  healthStatusInputMs?: number;
+  healthStatusBaselineMs?: number;
+  healthStatusTrendsMs?: number;
+  healthStatusTrendsSourceMs?: number;
+  healthStatusTrendsQueryMs?: number;
+  healthStatusProcessingMs?: number;
+}
+
 interface HealthStatusFindingsInput extends LoadInsightsFindingsInput {
   endDate: string;
   fullBaselineAccess: boolean;
   wantsSleep: boolean;
   wantsRecovery: boolean;
-  restingHeartRateCte: ReturnType<typeof restingHeartRateValuesCte> | undefined;
+  restingHeartRateCte: Promise<ReturnType<typeof restingHeartRateValuesCte>> | undefined;
 }
 
 async function loadHealthStatusFindings(
   input: HealthStatusFindingsInput,
+  timings: HealthStatusTimings,
 ): Promise<InsightFinding[]> {
   // Processing status only changes insufficient-data states, which never enter
   // this feed, so evaluators receive null and no status query is issued.
-  const baselineRows = input.fullBaselineAccess
-    ? await new RecoveryBaselineRepository(
-        input.userId,
-        input.sensorStore,
-        input.accessWindow,
-      ).listRange(
-        dateWindowStartString(input.endDate, HEALTH_STATUS_RHR_LOOKBACK_DAYS - 1),
-        input.endDate,
-      )
-    : [];
+  const baselineStart = performance.now();
+  const baselinePromise = input.fullBaselineAccess
+    ? new RecoveryBaselineRepository(input.userId, input.sensorStore, input.accessWindow)
+        .listRange(
+          dateWindowStartString(input.endDate, HEALTH_STATUS_RHR_LOOKBACK_DAYS - 1),
+          input.endDate,
+        )
+        .then((rows) => {
+          timings.healthStatusBaselineMs = Math.round(performance.now() - baselineStart);
+          return rows;
+        })
+    : Promise.resolve([]);
+  const trendsStart = performance.now();
+  const trendsPromise =
+    input.wantsRecovery && input.restingHeartRateCte
+      ? new DailyMetricsRepository(
+          input.db,
+          input.userId,
+          input.timezone,
+          input.sensorStore,
+          input.accessWindow,
+        )
+          .getTrends(90, input.endDate, input.restingHeartRateCte, (sourceMs, queryMs) => {
+            timings.healthStatusTrendsSourceMs = sourceMs;
+            timings.healthStatusTrendsQueryMs = queryMs;
+          })
+          .then((result) => {
+            timings.healthStatusTrendsMs = Math.round(performance.now() - trendsStart);
+            return result;
+          })
+      : Promise.resolve(null);
+  const [baselineRows, trends] = await Promise.all([baselinePromise, trendsPromise]);
+  const processingStart = performance.now();
   const baseMetrics = latestRecoveryBaselineMetrics(baselineRows);
   const measuredDates = new Map<HealthMetricKey, string | null>(
     baseMetrics.map((metric) => {
@@ -429,20 +486,9 @@ async function loadHealthStatusFindings(
   );
   const notable = new Map<HealthMetricKey, HealthStatusMetric>();
 
-  if (input.wantsRecovery) {
-    const trends = input.restingHeartRateCte
-      ? await new DailyMetricsRepository(
-          input.db,
-          input.userId,
-          input.timezone,
-          input.sensorStore,
-          input.accessWindow,
-        ).getTrends(90, input.endDate, input.restingHeartRateCte)
-      : null;
-    if (trends) {
-      for (const status of buildDailyMetricHealthStatuses(trends, baseMetrics, null, 90)) {
-        if (NOTABLE_TOKENS.has(status.statusToken)) notable.set(status.metric, status);
-      }
+  if (trends) {
+    for (const status of buildDailyMetricHealthStatuses(trends, baseMetrics, null, 90)) {
+      if (NOTABLE_TOKENS.has(status.statusToken)) notable.set(status.metric, status);
     }
   }
 
@@ -456,13 +502,15 @@ async function loadHealthStatusFindings(
     }
   }
 
-  return [...notable].flatMap(([metric, status]) => {
+  const findings = [...notable].flatMap(([metric, status]) => {
     const measuredOn = measuredDates.get(metric) ?? null;
     if (metric === "sleep_efficiency") {
       return input.wantsSleep ? [baselineDeviationFinding(status, "sleep", measuredOn)] : [];
     }
     return input.wantsRecovery ? [baselineDeviationFinding(status, "recovery", measuredOn)] : [];
   });
+  timings.healthStatusProcessingMs = Math.round(performance.now() - processingStart);
+  return findings;
 }
 
 async function loadBodyFindings(

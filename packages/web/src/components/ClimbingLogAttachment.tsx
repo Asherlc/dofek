@@ -26,8 +26,8 @@ export function ClimbingLogAttachment({
   const attachment = trpc.climbing.attachClimbingLogEntry.useMutation({
     meta: locallyReportedErrorMeta,
     onSuccess: async (_result, input) => {
-      await Promise.all([
-        utils.climbing.locationMap.invalidate(),
+      await utils.climbing.locationMap.invalidate();
+      void Promise.all([
         utils.climbing.activityLogEntries.invalidate(),
         utils.climbing.unattachedClimbingLogEntries.invalidate(),
         utils.climbing.sessionSummary.invalidate(),
@@ -39,7 +39,7 @@ export function ClimbingLogAttachment({
         utils.activity.images.invalidate({ id: input.activityId }),
         utils.activity.list.invalidate(),
         utils.calendar.weekListV2.invalidate(),
-      ]);
+      ]).catch((error: unknown) => captureException(error));
       onClose();
     },
     onError: (error) => captureException(error, { component: "ClimbingLogAttachment" }),

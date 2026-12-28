@@ -288,8 +288,10 @@ export async function withAccountErasureUserWriteFence<T>(
   database: Pick<Database, "transaction">,
   userId: string,
   operation: (transaction: TransactionDatabase) => Promise<T>,
+  onTransactionStart?: () => void,
 ): Promise<T> {
   return database.transaction(async (transaction) => {
+    onTransactionStart?.();
     await lockAndRejectAccountErasureUserWrite(transaction, userId);
     return operation(transaction);
   });

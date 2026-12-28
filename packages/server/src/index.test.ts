@@ -1,5 +1,7 @@
 import { statSync } from "node:fs";
 import http from "node:http";
+import { performance } from "node:perf_hooks";
+import { PassThrough } from "node:stream";
 import { TRPCError } from "@trpc/server";
 import express from "express";
 import { beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
@@ -16,6 +18,8 @@ const mockQueue = {
   close: mockQueueClose,
 };
 const mockLoggerInfo = vi.fn();
+const slowRequestLogs = () =>
+  mockLoggerInfo.mock.calls.filter(([message]) => message === "trpc.slow_request");
 const mockHttpRequestDurationObserve = vi.fn();
 const mockSentryCaptureException = vi.fn();
 const mockInitSentry = vi.fn();
@@ -182,7 +186,7 @@ vi.mock("./lib/readiness.ts", () => ({ checkReadiness: mockCheckReadiness }));
 vi.mock("../routes/activity-export.ts", () => ({
   createActivityExportRouter: vi.fn(() => express.Router()),
 }));
-vi.mock("../routes/auth/index.ts", () => ({ createAuthRouter: vi.fn(() => express.Router()) }));
+vi.mock("./routes/auth/index.ts", () => ({ createAuthRouter: vi.fn(() => express.Router()) }));
 vi.mock("../routes/export.ts", () => ({ createExportRouter: vi.fn(() => express.Router()) }));
 vi.mock("./routes/external-write-api.ts", () => ({
   createExternalWriteApiRouter: mockCreateExternalWriteApiRouter,
@@ -317,7 +321,15 @@ describe("createApp", () => {
     mockSentryCaptureException.mockReset();
   });
 
-  it.each([100, 101, 149, 150])("logs queries above 100ms (%sms)", async (total) => {
+  it.each([
+    { total: 100, accessWindowDuration: 10 },
+    { total: 101, accessWindowDuration: 10 },
+    { total: 149, accessWindowDuration: 10 },
+    { total: 150, accessWindowDuration: 10 },
+    { total: 108, accessWindowDuration: 5 },
+    { total: 321, accessWindowDuration: 154 },
+    { total: 500, accessWindowDuration: 0 },
+  ])("logs queries above 100ms ($total ms)", async ({ total, accessWindowDuration }) => {
     const { createDatabaseFromEnv } = await import("dofek/db");
     const { router, publicProcedure, protectedProcedure } = await import("./trpc.ts");
     let elapsed = 0;
@@ -327,12 +339,12 @@ describe("createApp", () => {
     let finishSpy: MockInstance<TrpcTiming["finish"]> | undefined;
     const closed = Promise.withResolvers<void>();
     try {
-      vi.mocked(getSessionCredentialFromRequest).mockReturnValueOnce({
-        sessionId: "session-id",
-        source: "bearer",
+      vi.mocked(getSessionCredentialFromRequest).mockImplementationOnce(() => {
+        elapsed = 3;
+        return { sessionId: "session-id", source: "bearer" };
       });
       vi.mocked(lookupSession).mockImplementationOnce(async () => {
-        elapsed = 20;
+        elapsed += 20;
         return {
           kind: "valid",
           userId: "user-1",
@@ -340,16 +352,16 @@ describe("createApp", () => {
         };
       });
       vi.mocked(getAccessWindowForUser).mockImplementationOnce(async () => {
-        elapsed = 30;
+        elapsed += accessWindowDuration;
         return undefined;
       });
       const testRouter = router({
         ok: publicProcedure.query(() => {
-          elapsed = 60;
+          elapsed += 30;
           return "ok";
         }),
         fail: protectedProcedure.query(() => {
-          elapsed = 80;
+          elapsed += 20;
           throw new Error("private-sentinel");
         }),
       });
@@ -375,30 +387,40 @@ describe("createApp", () => {
       expect(finishSpy).toHaveBeenCalledTimes(1);
       expect(firstOutcome).toBe("ok");
       expect(failOutcome?.status).toBe("rejected");
-      const slowRequestLogs = mockLoggerInfo.mock.calls.filter(
-        ([message]) => message === "trpc.slow_request",
-      );
       if (total <= 100) {
-        expect(slowRequestLogs).toEqual([]);
+        expect(slowRequestLogs()).toEqual([]);
       } else {
-        expect(slowRequestLogs).toEqual([
+        expect(slowRequestLogs()).toEqual([
           [
             "trpc.slow_request",
             {
               totalMs: total,
-              contextMs: 30,
+              contextMs: 23 + accessWindowDuration,
               sessionMs: 20,
-              tailMs: total - 80,
+              accessWindowMs: accessWindowDuration,
+              tailMs: total - (73 + accessWindowDuration),
+              beforeWriteHeadMs: total - (73 + accessWindowDuration),
+              writeHeadToFinishMs: 0,
               omittedCount: 0,
               procedures: JSON.stringify([
-                { procedure: "ok", offsetMs: 30, durationMs: 30, outcome: "ok" },
-                { procedure: "fail", offsetMs: 60, durationMs: 20, outcome: "error" },
+                {
+                  procedure: "ok",
+                  offsetMs: 23 + accessWindowDuration,
+                  durationMs: 30,
+                  outcome: "ok",
+                },
+                {
+                  procedure: "fail",
+                  offsetMs: 53 + accessWindowDuration,
+                  durationMs: 20,
+                  outcome: "error",
+                },
               ]),
             },
           ],
         ]);
       }
-      expect(JSON.stringify(slowRequestLogs)).not.toContain("private-sentinel");
+      expect(JSON.stringify(slowRequestLogs())).not.toContain("private-sentinel");
     } finally {
       dateSpy.mockRestore();
     }
@@ -440,9 +462,7 @@ describe("createApp", () => {
       await requestClosingBeforeResponse(app, started.promise);
       await closed.promise;
 
-      const slowLogs = () =>
-        mockLoggerInfo.mock.calls.filter(([message]) => message === "trpc.slow_request");
-      expect(slowLogs()).toEqual([
+      expect(slowRequestLogs()).toEqual([
         [
           "trpc.slow_request",
           {
@@ -458,10 +478,11 @@ describe("createApp", () => {
           },
         ],
       ]);
+      expect(slowRequestLogs()[0]?.[1]).not.toHaveProperty("accessWindowMs");
 
       gate.resolve();
       await expect(result.promise).resolves.toBe("private-deferred-result");
-      expect(slowLogs()).toHaveLength(1);
+      expect(slowRequestLogs()).toHaveLength(1);
       const serialized = JSON.stringify(mockLoggerInfo.mock.calls);
       for (const sentinel of [
         "private-url-sentinel",
@@ -509,9 +530,7 @@ describe("createApp", () => {
       await closed.promise;
       await expect(result.promise).resolves.toBe("ok");
 
-      expect(
-        mockLoggerInfo.mock.calls.filter(([message]) => message === "trpc.slow_request"),
-      ).toEqual([]);
+      expect(slowRequestLogs()).toEqual([]);
     } finally {
       dateSpy.mockRestore();
     }
@@ -543,9 +562,7 @@ describe("createApp", () => {
 
       expect(sawTiming).toBeUndefined();
       expect(closeError).toBeUndefined();
-      expect(
-        mockLoggerInfo.mock.calls.filter(([message]) => message === "trpc.slow_request"),
-      ).toEqual([]);
+      expect(slowRequestLogs()).toEqual([]);
     } finally {
       gate.resolve();
     }
@@ -557,6 +574,32 @@ describe("createApp", () => {
     const app = createApp(fakeDb, makeMockSensorStore());
     const res = await request(app, "GET", "/api/nonexistent");
     expect(res.status).toBe(404);
+  });
+
+  it("finishes successful password login timing from the response finish event", async () => {
+    const { createDatabaseFromEnv } = await import("dofek/db");
+    const { createAuthRouter } = await import("./routes/auth/index.ts");
+    const finishPasswordLogin = vi.fn();
+    let elapsed = 1_000;
+    vi.mocked(createAuthRouter).mockImplementationOnce(() => {
+      const router = express.Router();
+      router.get("/__test_password_login", (_req, res) => {
+        res.locals.finishPasswordLogin = finishPasswordLogin;
+        elapsed = 1_400;
+        res.sendStatus(204);
+      });
+      return router;
+    });
+    const performanceSpy = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+    const dateSpy = vi.spyOn(Date, "now").mockReturnValue(100);
+    try {
+      const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
+      await request(app, "GET", "/__test_password_login");
+      expect(finishPasswordLogin).toHaveBeenCalledExactlyOnceWith(1_000, 1_400);
+    } finally {
+      dateSpy.mockRestore();
+      performanceSpy.mockRestore();
+    }
   });
 
   it("passes the configured MCP auth rate limit to the resource router", async () => {
@@ -1092,47 +1135,183 @@ describe("createApp", () => {
   });
 
   it.each([
-    { label: "plain 100ms", path: "/logos/synthetic-logo.svg?v=synthetic-secret", total: 100 },
-    { label: "plain 101ms", path: "/logos/synthetic-logo.svg?v=synthetic-secret", total: 101 },
+    { method: "GET", path: "/synthetic-static-file.svg", added: 0 },
+    { method: "HEAD", path: "/logos/synthetic-logo.svg", added: 0 },
+    { method: "GET", path: "/logos/synthetic-logo.svg", added: 1 },
+  ])("limits logo pipe observers to logo GETs %#", async ({ method, path, added }) => {
+    const { createDatabaseFromEnv } = await import("dofek/db");
+    const pipeListenerDeltas: number[] = [];
+    const staticSpy = vi
+      .spyOn(express, "static")
+      .mockImplementation((_root, options) => (_req: express.Request, res: express.Response) => {
+        const before = res.listenerCount("pipe");
+        options?.setHeaders?.(res, _req.url, statSync(import.meta.filename));
+        pipeListenerDeltas.push(res.listenerCount("pipe") - before);
+        res.status(200).end();
+      });
+    try {
+      const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
+      const res = await request(app, method, path);
+      expect(res.status).toBe(200);
+    } finally {
+      staticSpy.mockRestore();
+    }
+    expect(pipeListenerDeltas).toEqual([added]);
+  });
+
+  it("cleans up logo timing and logs only the fixed route for a missing static file", async () => {
+    const { createDatabaseFromEnv } = await import("dofek/db");
+    const staticSpy = vi
+      .spyOn(express, "static")
+      .mockImplementation(() => (_req, _res, next) => next());
+    const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const res = await request(app, "GET", "/logos/missing.svg");
+      expect(res.status).toBe(404);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(mockLoggerInfo.mock.calls).toEqual([
+        [expect.stringMatching(/^\[web\] GET \/logos\/\* 404 \d+ms$/)],
+      ]);
+    } finally {
+      staticSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { label: "before headers", afterHeaders: false },
+    { label: "during transfer after headers", afterHeaders: true },
+  ])("cleans up logo timing when the client disconnects $label", async ({ afterHeaders }) => {
+    const { createDatabaseFromEnv } = await import("dofek/db");
+    const responseClosed = Promise.withResolvers<void>();
+    const staticSpy = vi
+      .spyOn(express, "static")
+      .mockImplementation((_root, options) => (_req: express.Request, res: express.Response) => {
+        res.once("close", responseClosed.resolve);
+        if (afterHeaders) {
+          options?.setHeaders?.(res, _req.url, statSync(import.meta.filename));
+          const file = new PassThrough();
+          file.pipe(res);
+          file.write("first");
+        }
+        res.destroy();
+      });
+    const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      await expect(request(app, "GET", "/logos/disconnect.svg")).rejects.toMatchObject({
+        code: "ECONNRESET",
+      });
+      await responseClosed.promise;
+      expect(vi.getTimerCount()).toBe(0);
+      expect(mockLoggerInfo.mock.calls).toEqual([]);
+    } finally {
+      staticSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    {
+      label: "plain 100ms",
+      path: "/logos/synthetic-logo.svg?v=synthetic-secret",
+      total: 100,
+      firstChunk: null,
+    },
+    {
+      label: "plain 101ms",
+      path: "/logos/synthetic-logo.svg?v=synthetic-secret",
+      total: 101,
+      firstChunk: null,
+    },
     {
       label: "encoded separator",
       path: `/logos${encodeURIComponent("/")}synthetic-logo.svg?v=synthetic-secret`,
       total: 101,
+      firstChunk: null,
     },
     {
       label: "encoded prefix",
       path: "/%6C%6F%67%6F%73/synthetic-logo.svg?v=synthetic-secret",
       total: 101,
+      firstChunk: null,
     },
     {
       label: "parent segment",
       path: "/synthetic/../logos/synthetic-logo.svg?v=synthetic-secret",
       total: 101,
+      firstChunk: null,
     },
     {
       label: "encoded parent segment",
       path: "/synthetic/%2e%2e/logos/synthetic-logo.svg?v=synthetic-secret",
       total: 101,
+      firstChunk: null,
     },
-  ])("logs exact logo phase timings only above 100ms total for $label", async ({ path, total }) => {
+    {
+      label: "early first chunk",
+      path: "/logos/synthetic-logo.svg",
+      total: 150,
+      firstChunk: 80,
+    },
+    {
+      label: "late first chunk",
+      path: "/logos/synthetic-logo.svg",
+      total: 150,
+      firstChunk: 120,
+    },
+  ])("logs logo timings above 100ms for $label", async ({ path, total, firstChunk }) => {
     const { createDatabaseFromEnv } = await import("dofek/db");
     let elapsed = 0;
+    const busy = firstChunk === 80;
+    const active = busy ? 60 : 1;
+    const performanceNowSpy = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+    const eventLoopUtilizationMock = vi
+      .spyOn(performance, "eventLoopUtilization")
+      .mockImplementation((previous) =>
+        previous
+          ? { active, idle: 60 - active, utilization: active / 60 }
+          : { active: 0, idle: 0, utilization: 0 },
+      );
     const dateSpy = vi.spyOn(Date, "now").mockImplementation(() => 1_000_000 + elapsed);
     const staticSpy = vi
       .spyOn(express, "static")
       .mockImplementation((_root, options) => (_req: express.Request, res: express.Response) => {
+        if (!busy) {
+          elapsed = 25;
+          vi.advanceTimersByTime(25);
+          elapsed = 50;
+          vi.advanceTimersByTime(25);
+        }
         elapsed = 60;
         options?.setHeaders?.(res, _req.url, statSync(import.meta.filename));
+        if (firstChunk === null) {
+          elapsed = total;
+          res.status(200).end();
+          return;
+        }
+        const file = new PassThrough();
+        file.pipe(res);
+        elapsed = firstChunk;
+        file.write("first-");
+        elapsed = 130;
+        file.end("last");
         elapsed = total;
-        res.status(200).end();
       });
     try {
       const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
       const res = await request(app, "GET", path);
       expect(res.status).toBe(200);
+      expect(res.body).toBe(firstChunk === null ? "" : "first-last");
+      expect(vi.getTimerCount()).toBe(0);
     } finally {
       staticSpy.mockRestore();
       dateSpy.mockRestore();
+      performanceNowSpy.mockRestore();
+      eventLoopUtilizationMock.mockRestore();
+      vi.useRealTimers();
     }
     const logoLog = mockLoggerInfo.mock.calls.find(
       ([message]) => typeof message === "string" && message.startsWith("[web] GET /logos/*"),
@@ -1142,6 +1321,9 @@ describe("createApp", () => {
       expect(logoLog?.[1]).toEqual({
         logo_to_static_ms: 0,
         logo_lookup_ms: 60,
+        logo_lookup_event_loop_active_ms: active,
+        logo_lookup_max_tick_lateness_ms: busy ? 35 : 0,
+        ...(firstChunk !== null ? { logo_first_chunk_ms: firstChunk - 60 } : {}),
         logo_transfer_ms: total - 60,
       });
     } else {
@@ -1495,7 +1677,10 @@ describe("main", () => {
         authenticatedAt: new Date("2026-07-28T00:00:00.000Z"),
       };
     });
-    vi.mocked(getAccessWindowForUser).mockRejectedValueOnce(accessError);
+    vi.mocked(getAccessWindowForUser).mockImplementationOnce(async () => {
+      now = 1280;
+      throw accessError;
+    });
     createApp(fakeDb, makeMockSensorStore());
     const middlewareOptions = mockCreateExpressMiddleware.mock.calls.at(-1)?.[0];
     const locals: Record<string, unknown> = {};
@@ -1514,7 +1699,8 @@ describe("main", () => {
     if (!(timing instanceof TrpcTiming)) {
       throw new Error("expected request timing collector");
     }
-    expect(timing.contextMs).toBeGreaterThan(0);
+    expect(timing.contextMs).toBe(280);
+    expect(timing.accessWindowMs).toBe(250);
   });
 
   it("rejects an invalid request timezone before access-window resolution", async () => {

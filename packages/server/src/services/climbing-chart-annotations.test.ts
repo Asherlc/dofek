@@ -102,3 +102,29 @@ describe("climbing chart annotations", () => {
     ]);
   });
 });
+
+it.each([
+  ["2026-11-10T12:00:00Z", "2026-11-10T12:00:15Z", true],
+  ["2026-11-10T12:00:15Z", "2026-11-10T12:00:00Z", false],
+  ["invalid", "2026-11-10T12:00:15Z", false],
+] as const)("plots precise ordered FIT intervals (%s, %s)", (start_time, end_time, valid) => {
+  const entry = climbingLogEntryFixture({
+    providerId: "garmin",
+    externalId: "fit:climb:233f492b-29f7-4c4e-8aa1-1a1fdffd7e26:1",
+    title: "Climb 1",
+    displayGrade: "V5",
+    raw: { start_time, end_time },
+  });
+  expect(climbingChartAnnotations(entry)).toEqual(
+    valid
+      ? [
+          {
+            id: entry.id,
+            label: "Climb 1 · V5",
+            startedAt: "2026-11-10T12:00:00.000Z",
+            endedAt: "2026-11-10T12:00:15.000Z",
+          },
+        ]
+      : [],
+  );
+});

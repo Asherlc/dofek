@@ -14,6 +14,7 @@ import { processingPollInterval } from "@dofek/providers/processing-status";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AppRouterOutputs } from "dofek-server/router";
 import { type RefObject, useCallback, useEffect, useId, useState } from "react";
+import { useDisplayWait } from "../hooks/useDisplayWait.ts";
 import { trpc } from "../lib/trpc.ts";
 import { QueryStatePanel } from "./QueryStatePanel.tsx";
 
@@ -359,6 +360,7 @@ export function ActivitySensorRotation({
     },
   );
   const inventory = query.data;
+  useDisplayWait("activity-rotation", query, inventory != null);
   const slots = inventory ? motionDevicesFor(inventory) : [];
   const selected = slots.find((item) => item.deviceKey === selectedKey) ?? slots[0];
   const resolvedKey = selected?.deviceKey;

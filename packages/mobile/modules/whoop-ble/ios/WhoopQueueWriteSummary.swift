@@ -49,6 +49,18 @@ struct WhoopSQLiteWriteMeasurement: Equatable {
 /// failed page measurement; page totals only cover measured transactions,
 /// so missing measurements never read as zero pages.
 struct WhoopQueueWriteSummary {
+    private struct AppendGroup {
+        var count = 0
+        var pages = 0
+        var bytes = 0
+
+        mutating func record(_ measurement: WhoopSQLiteWriteMeasurement, compressedBytes: Int) {
+            count = Stage.saturatingAdd(count, 1)
+            pages = Stage.saturatingAdd(pages, measurement.walPagesWritten)
+            bytes = Stage.saturatingAdd(bytes, compressedBytes)
+        }
+    }
+
     private struct Stage {
         var transactionCount = 0
         var sampleCount = 0
@@ -99,7 +111,7 @@ struct WhoopQueueWriteSummary {
             }
         }
 
-        private static func saturatingAdd(_ lhs: Int, _ rhs: Int) -> Int {
+        fileprivate static func saturatingAdd(_ lhs: Int, _ rhs: Int) -> Int {
             let (sum, overflow) = lhs.addingReportingOverflow(rhs)
             return overflow ? Int.max : sum
         }
@@ -108,14 +120,43 @@ struct WhoopQueueWriteSummary {
     private var append = Stage()
     private var acknowledge = Stage()
     private var reservation = Stage()
+    private var appendCompressedInboxBytes = 0
+    private var appendSingleSmallChunk = AppendGroup()
+    private var appendSingleLargeChunk = AppendGroup()
+    private var appendMultipleChunks = AppendGroup()
+    private var newReservationBodyWriteCount = 0
+    private var newReservationBodyBytes = 0
+    private var existingReservationBodyWriteCount = 0
+    private var existingReservationBodyBytes = 0
+
+    mutating func recordUploadBodyWrite(isNewReservation: Bool, byteCount: Int) {
+        if isNewReservation {
+            newReservationBodyWriteCount = Stage.saturatingAdd(newReservationBodyWriteCount, 1)
+            newReservationBodyBytes = Stage.saturatingAdd(newReservationBodyBytes, byteCount)
+        } else {
+            existingReservationBodyWriteCount = Stage.saturatingAdd(existingReservationBodyWriteCount, 1)
+            existingReservationBodyBytes = Stage.saturatingAdd(existingReservationBodyBytes, byteCount)
+        }
+    }
 
     mutating func recordAppend(
         measurement: WhoopSQLiteWriteMeasurement?, sampleCount: Int,
-        checkpointObservation: WhoopCheckpointObservation?
+        checkpointObservation: WhoopCheckpointObservation?, compressedInboxBytes: Int,
+        insertedChunkCount: Int
     ) {
         append.record(
             measurement: measurement, sampleCount: sampleCount,
             checkpointObservation: checkpointObservation)
+        if let measurement {
+            appendCompressedInboxBytes = Stage.saturatingAdd(appendCompressedInboxBytes, compressedInboxBytes)
+            if insertedChunkCount > 1 {
+                appendMultipleChunks.record(measurement, compressedBytes: compressedInboxBytes)
+            } else if insertedChunkCount == 1 && compressedInboxBytes <= 512 {
+                appendSingleSmallChunk.record(measurement, compressedBytes: compressedInboxBytes)
+            } else if insertedChunkCount == 1 {
+                appendSingleLargeChunk.record(measurement, compressedBytes: compressedInboxBytes)
+            }
+        }
     }
 
     mutating func recordAcknowledge(
@@ -152,6 +193,14 @@ struct WhoopQueueWriteSummary {
         Self.flatten(append, prefix: "append", includeSampleCount: true, into: &result)
         Self.flatten(acknowledge, prefix: "acknowledge", includeSampleCount: true, into: &result)
         Self.flatten(reservation, prefix: "reservation", includeSampleCount: false, into: &result)
+        result["appendCompressedInboxBytes"] = appendCompressedInboxBytes
+        Self.flatten(appendSingleSmallChunk, prefix: "appendSingleSmallChunk", into: &result)
+        Self.flatten(appendSingleLargeChunk, prefix: "appendSingleLargeChunk", into: &result)
+        Self.flatten(appendMultipleChunks, prefix: "appendMultipleChunks", into: &result)
+        result["newReservationBodyWriteCount"] = newReservationBodyWriteCount
+        result["newReservationBodyBytes"] = newReservationBodyBytes
+        result["existingReservationBodyWriteCount"] = existingReservationBodyWriteCount
+        result["existingReservationBodyBytes"] = existingReservationBodyBytes
         return result
     }
 
@@ -178,5 +227,11 @@ struct WhoopQueueWriteSummary {
         result["\(prefix)CheckpointErrorReads"] = stage.checkpointErrorReads
         result["\(prefix)CheckpointInvalidReads"] = stage.checkpointInvalidReads
         result["\(prefix)CheckpointUnavailableReads"] = stage.checkpointUnavailableReads
+    }
+
+    private static func flatten(_ group: AppendGroup, prefix: String, into result: inout [String: Int]) {
+        result["\(prefix)Count"] = group.count
+        result["\(prefix)WalPagesWritten"] = group.pages
+        result["\(prefix)CompressedBytes"] = group.bytes
     }
 }

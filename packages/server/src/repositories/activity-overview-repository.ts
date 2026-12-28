@@ -88,7 +88,9 @@ export class ActivityOverviewRepository extends BaseRepository {
       this.query(
         z.object({ id: z.string(), is_current: z.boolean() }),
         sql`SELECT a.id::text AS id, ${postgresActivityDate} >= ${currentWindowStart}::date AS is_current
-            FROM fitness.v_activity_group a
+            FROM fitness.activity_groups_in_window(
+              ${this.userId}::uuid, ${previousWindowStart}::date, ${endDateExclusive}::date
+            ) a
             WHERE a.user_id = ${this.userId}::uuid
               AND ${postgresActivityDate} >= ${previousWindowStart}::date
               AND ${postgresActivityDate} < ${endDateExclusive}::date

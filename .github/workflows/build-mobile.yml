@@ -88,13 +88,13 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: packages/mobile/ios/Pods
-          key: pods-v11-xcode-27.2-${{ hashFiles('packages/mobile/app.json', 'packages/mobile/app.config.js', 'packages/mobile/plugins/Sentry.podspec', 'pnpm-lock.yaml') }}
+          key: pods-v11-xcode-27.2-${{ hashFiles('packages/mobile/app.json', 'packages/mobile/app.config.js', 'packages/mobile/plugins/*.podspec', 'pnpm-lock.yaml') }}
           restore-keys: pods-v11-xcode-27.2-
       - name: Cache DerivedData
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.DERIVED_DATA_PATH }}
-          key: deriveddata-v2-${{ hashFiles('packages/mobile/app.json', 'packages/mobile/app.config.js', 'packages/mobile/plugins/Sentry.podspec', 'pnpm-lock.yaml', 'packages/mobile/modules/*/ios/**/*.swift', 'packages/mobile/modules/*/ios/**/*.m', 'packages/mobile/modules/*/ios/**/*.h') }}
+          key: deriveddata-v2-${{ hashFiles('packages/mobile/app.json', 'packages/mobile/app.config.js', 'packages/mobile/plugins/*.podspec', 'pnpm-lock.yaml', 'packages/mobile/modules/*/ios/**/*.swift', 'packages/mobile/modules/*/ios/**/*.m', 'packages/mobile/modules/*/ios/**/*.h') }}
           restore-keys: deriveddata-v2-
       - name: Install CocoaPods dependencies
         run: cd packages/mobile/ios && RUBYOPT="-r$GITHUB_WORKSPACE/packages/mobile/cocoapods-trunk-diagnostics.rb${RUBYOPT:+ $RUBYOPT}" pod install
@@ -205,7 +205,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: packages/mobile/ios/Pods
-          key: pods-watch-v2-xcode-27.2-${{ hashFiles('packages/mobile/app.json', 'packages/mobile/app.config.js', 'packages/mobile/plugins/Sentry.podspec', 'packages/mobile/targets/DofekWatch/pods.rb', 'pnpm-lock.yaml') }}
+          key: pods-watch-v2-xcode-27.2-${{ hashFiles('packages/mobile/app.json', 'packages/mobile/app.config.js', 'packages/mobile/plugins/*.podspec', 'packages/mobile/targets/DofekWatch/pods.rb', 'pnpm-lock.yaml') }}
           restore-keys: pods-watch-v2-xcode-27.2-
       - name: Install CocoaPods dependencies
         run: cd packages/mobile/ios && RUBYOPT="-r$GITHUB_WORKSPACE/packages/mobile/cocoapods-trunk-diagnostics.rb${RUBYOPT:+ $RUBYOPT}" pod install

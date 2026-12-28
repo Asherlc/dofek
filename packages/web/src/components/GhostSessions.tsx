@@ -9,6 +9,7 @@ import { type UseQueryResult, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { getQueryKey } from "@trpc/react-query";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useDisplayWait } from "../hooks/useDisplayWait.ts";
 import { trpc } from "../lib/trpc.ts";
 import { useUnitConverter } from "../lib/unitContext.ts";
 import { ActivityRouteMap, ghostReplayMarkerColors } from "./ActivityRouteMap.tsx";
@@ -58,6 +59,7 @@ export function GhostSessions({ activityId }: { activityId: string }) {
           : false,
     },
   );
+  useDisplayWait("activity-ghost", session, session.data != null);
   if (session.data?.availability === "unavailable") return null;
 
   return (

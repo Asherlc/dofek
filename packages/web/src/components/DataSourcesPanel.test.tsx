@@ -79,6 +79,9 @@ const mockLogsQuery = vi.hoisted(() =>
   })),
 );
 const mockCaptureException = vi.hoisted(() => vi.fn());
+const mockUseDisplayWait = vi.hoisted(() => vi.fn());
+
+vi.mock("../hooks/useDisplayWait.ts", () => ({ useDisplayWait: mockUseDisplayWait }));
 
 vi.mock("../lib/trpc.ts", () => ({
   trpc: {
@@ -236,6 +239,7 @@ afterEach(cleanup);
 
 describe("DataSourcesPanel", () => {
   beforeEach(() => {
+    mockUseDisplayWait.mockClear();
     mockProvidersQuery.mockReturnValue({
       data: [
         {
@@ -289,6 +293,41 @@ describe("DataSourcesPanel", () => {
     mockLogsQuery.mockReset();
     mockLogsQuery.mockReturnValue({ data: [], isLoading: false, error: null });
     mockCaptureException.mockReset();
+  });
+
+  it("measures visible sync history, provider stats, and processing status waits", () => {
+    mockLogsQuery.mockReturnValue({ data: undefined, isLoading: true, error: null });
+    render(<DataSourcesPanel />);
+
+    expect(mockUseDisplayWait).toHaveBeenCalledWith(
+      "data-sources-history",
+      expect.objectContaining({ data: undefined, isLoading: true }),
+      false,
+    );
+    expect(mockUseDisplayWait).toHaveBeenCalledWith(
+      "data-sources-stats",
+      expect.objectContaining({ data: [], isLoading: false }),
+      true,
+    );
+    expect(mockUseDisplayWait).toHaveBeenCalledWith(
+      "data-sources-processing",
+      expect.objectContaining({ data: undefined, isLoading: false }),
+      false,
+    );
+  });
+
+  it("does not measure history or stats while provider cards are hidden loading", () => {
+    mockProvidersQuery.mockReturnValue({ data: undefined, isLoading: true, error: null });
+
+    render(<DataSourcesPanel />);
+
+    expect(mockUseDisplayWait).toHaveBeenCalledWith("data-sources-history", undefined, false);
+    expect(mockUseDisplayWait).toHaveBeenCalledWith("data-sources-stats", undefined, false);
+    expect(mockUseDisplayWait).toHaveBeenCalledWith(
+      "data-sources-processing",
+      expect.objectContaining({ data: undefined, isLoading: false }),
+      false,
+    );
   });
 
   it("uses the Settings section as its single Data Sources heading", () => {

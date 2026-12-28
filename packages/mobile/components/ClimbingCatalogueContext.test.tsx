@@ -507,6 +507,39 @@ it.each([
   },
 );
 
+it.each(["unverified", "truncated", "confirmed"] as const)(
+  "describes %s search coverage",
+  (searchCoverage) => {
+    useQuery.mockReturnValue({
+      isFetchedAfterMount: true,
+      refetch,
+      error: null,
+      data: {
+        ...ready,
+        sources: [
+          {
+            providerId: "openbeta",
+            searchComplete: searchCoverage === "confirmed",
+            searchCoverage,
+            searchArea: {
+              externalId: "goat-rock",
+              name: "Goat Rock",
+              scope: "area",
+              coordinates: null,
+            },
+            matches: [],
+          },
+        ],
+      },
+    });
+    render(<ClimbingCatalogueContext id="log-1" />);
+    open();
+    expect(screen.getByText("No catalogue candidates to display.")).toBeTruthy();
+    expect(screen.getByText("Search area: Goat Rock")).toBeTruthy();
+    expect(Boolean(screen.queryByText(/Search incomplete/))).toBe(searchCoverage === "truncated");
+  },
+);
+
 it("qualifies empty results when local discovery is incomplete", () => {
   useQuery.mockReturnValue({
     isFetchedAfterMount: true,

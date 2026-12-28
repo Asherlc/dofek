@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import type http from "node:http";
 import { extname, join, posix } from "node:path";
 import { unescape as decodePath } from "node:querystring";
+import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { constants as zlibConstants } from "node:zlib";
 import { createBullBoard } from "@bull-board/api";
@@ -45,6 +46,7 @@ import { isAdmin } from "./auth/admin.ts";
 import { getSessionCredentialFromRequest, getSessionIdFromRequest } from "./auth/cookies.ts";
 import { lookupSession, validateSession } from "./auth/session.ts";
 import { getAccessWindowForUser } from "./billing/access-window-repository.ts";
+import { startEventLoopTiming } from "./lib/event-loop-timing.ts";
 import { httpRequestDuration, registry } from "./lib/metrics.ts";
 import { checkReadiness } from "./lib/readiness.ts";
 import { requestTimezoneSchema } from "./lib/request-timezone.ts";
@@ -60,6 +62,7 @@ import { LimitedActivitySensorStore } from "./repositories/limited-activity-sens
 import { appRouter } from "./router.ts";
 import { ensureProvidersRegistered } from "./routers/sync-helpers.ts";
 import { createActivityExportRouter } from "./routes/activity-export.ts";
+import { createActivityFitRouter } from "./routes/activity-fit.ts";
 import { createAppStoreWebhookRouter } from "./routes/app-store-webhook.ts";
 import { createAuthRouter } from "./routes/auth/index.ts";
 import { authRateLimiter } from "./routes/auth/shared.ts";
@@ -263,6 +266,7 @@ function setupRoutes(
   // ── Request logging + metrics ──
   app.use((req, res, next) => {
     const start = Date.now();
+    const requestStartedAt = performance.now();
     const oidcTimingPath = classifyOidcTimingPath(req.path)?.path;
     const oidcWebPath =
       oidcTimingPath ??
@@ -300,6 +304,7 @@ function setupRoutes(
     res.on("finish", () => {
       const finishedAt = Date.now();
       const durationMs = finishedAt - start;
+      res.locals.finishPasswordLogin?.(requestStartedAt, performance.now());
       const route = fixedPath ?? req.route?.path ?? req.originalUrl.split("?")[0];
       httpRequestDuration.observe(
         { method: req.method, route, status_code: res.statusCode },
@@ -308,6 +313,7 @@ function setupRoutes(
       const message = `[web] ${req.method} ${logPathSearch} ${res.statusCode} ${durationMs}ms`;
       const staticEnteredAt: unknown = res.locals.logoStaticEnteredAt;
       const headersAt: unknown = res.locals.logoHeadersAt;
+      const firstChunkAt: unknown = res.locals.logoFirstChunkAt;
       if (
         req.method === "GET" &&
         res.statusCode === 200 &&
@@ -318,6 +324,11 @@ function setupRoutes(
         logger.info(message, {
           logo_to_static_ms: staticEnteredAt - start,
           logo_lookup_ms: headersAt - staticEnteredAt,
+          logo_lookup_event_loop_active_ms: res.locals.logoLookupEventLoopActiveMs,
+          logo_lookup_max_tick_lateness_ms: res.locals.logoLookupMaxTickLatenessMs,
+          ...(typeof firstChunkAt === "number"
+            ? { logo_first_chunk_ms: firstChunkAt - headersAt }
+            : {}),
           logo_transfer_ms: finishedAt - headersAt,
         });
       } else {
@@ -421,6 +432,7 @@ function setupRoutes(
     }),
   );
   app.use("/api/external/v1", createExternalWriteApiRouter({ db }));
+  app.use("/api/activities", createActivityFitRouter({ db }));
   app.use("/api/activity", createActivityExportRouter({ db, sensorStore }));
   const mcpOAuth = createMcpOAuthRouter(db, options.mcpAuthRateLimit);
   app.use(mcpOAuth.router);
@@ -462,9 +474,13 @@ function setupRoutes(
     app,
     createExpressMiddleware({
       router: appRouter,
-      createContext: async ({ req, res }): Promise<Context> => {
-        const trpcTiming = new TrpcTiming();
+      createContext: async ({ req, res, info }): Promise<Context> => {
+        const trpcTiming = new TrpcTiming(
+          getSingleHeaderValue(req.headers["x-training-screen"]),
+          info,
+        );
         res.locals.trpcTiming = trpcTiming;
+        trpcTiming.observeResponse(res);
         try {
           const { sessionId, source: healthKitAuthSessionSource } =
             getSessionCredentialFromRequest(req);
@@ -493,16 +509,19 @@ function setupRoutes(
           const timezone = timezoneResult.data;
           const appVersion = getSingleHeaderValue(req.headers["x-app-version"]);
           const assetsVersion = getSingleHeaderValue(req.headers["x-assets-version"]);
-          let accessWindow: Context["accessWindow"];
-          try {
-            accessWindow = session
-              ? await getAccessWindowForUser(db, session.userId, timezone)
-              : undefined;
-          } catch (error) {
-            if (error instanceof BillingProfileNotFoundError) {
-              throw new TRPCError({ code: "NOT_FOUND", message: error.message });
+          let accessWindow: Context["accessWindow"] = undefined;
+          if (session) {
+            const accessWindowStartedAt = Date.now();
+            try {
+              accessWindow = await getAccessWindowForUser(db, session.userId, timezone);
+            } catch (error) {
+              if (error instanceof BillingProfileNotFoundError) {
+                throw new TRPCError({ code: "NOT_FOUND", message: error.message });
+              }
+              throw error;
+            } finally {
+              trpcTiming.accessWindowMs = Date.now() - accessWindowStartedAt;
             }
-            throw error;
           }
           return {
             accountErasureRestoreLedger,
@@ -554,9 +573,12 @@ function setupRoutes(
     // Other static files (favicon, manifest, etc.)
     // Marks when logo requests enter static serving so the request logger can
     // report bounded phase timings for slow successful GETs (see above).
-    app.use((_req, res, next) => {
-      if (res.locals.logoStaticEnteredAt === null) {
+    app.use((req, res, next) => {
+      if (req.method === "GET" && res.locals.logoStaticEnteredAt === null) {
         res.locals.logoStaticEnteredAt = Date.now();
+        const stop = startEventLoopTiming();
+        res.locals.finishLogoLookup = stop;
+        res.once("close", stop);
       }
       next();
     });
@@ -564,8 +586,18 @@ function setupRoutes(
       express.static(webDistPath, {
         index: false,
         setHeaders: (res) => {
-          if (typeof res.locals.logoStaticEnteredAt === "number") {
+          if (res.req.method === "GET" && typeof res.locals.logoStaticEnteredAt === "number") {
             res.locals.logoHeadersAt = Date.now();
+            const stop: ReturnType<typeof startEventLoopTiming> = res.locals.finishLogoLookup;
+            res.off("close", stop);
+            const { activeMs, maxTickLatenessMs } = stop();
+            res.locals.logoLookupEventLoopActiveMs = activeMs;
+            res.locals.logoLookupMaxTickLatenessMs = maxTickLatenessMs;
+            res.once("pipe", (source: Readable) => {
+              source.prependOnceListener("data", () => {
+                res.locals.logoFirstChunkAt = Date.now();
+              });
+            });
           }
         },
       }),

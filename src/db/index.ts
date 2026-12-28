@@ -13,6 +13,26 @@ type QueryRow = Record<string, unknown>;
 type Execute = <TRow extends QueryRow = QueryRow>(query: SQLWrapper | string) => Promise<TRow[]>;
 type TransactionConfig = Parameters<DrizzleDatabase["transaction"]>[1];
 
+const postgresBackendPidByError = new WeakMap<Error, number>();
+
+function associatePostgresBackendPid(error: unknown, processID: unknown): void {
+  if (
+    error instanceof Error &&
+    typeof processID === "number" &&
+    Number.isSafeInteger(processID) &&
+    processID > 0
+  ) {
+    postgresBackendPidByError.set(error, processID);
+  }
+}
+
+export function getPostgresBackendPid(error: unknown): number | undefined {
+  if (!(error instanceof Error)) return undefined;
+  const direct = postgresBackendPidByError.get(error);
+  if (direct !== undefined) return direct;
+  return error.cause instanceof Error ? postgresBackendPidByError.get(error.cause) : undefined;
+}
+
 export type Database = Omit<DrizzleDatabase, "execute" | "transaction"> & {
   execute: Execute;
   transaction<T>(
@@ -98,12 +118,22 @@ export function createDatabase(connectionString: string): Database {
   const client = new Pool({
     connectionString,
     max: 10, // must exceed parallel query fan-out in mobile-dashboard endpoints
-    // Return idle web connections between bursts so background jobs can connect.
-    idleTimeoutMillis: process.env.PGAPPNAME === "dofek-web" ? 10_000 : 300_000,
+    // Release idle web and worker clients between bursts.
+    idleTimeoutMillis:
+      process.env.PGAPPNAME === "dofek-web" || process.env.PGAPPNAME === "dofek-worker"
+        ? 10_000
+        : 300_000,
     connectionTimeoutMillis: 10_000,
     maxLifetimeSeconds: 600, // 10 min — recycle connections to avoid stale server-side state
     keepAlive: true, // TCP keep-alive detects dead connections from network/server drops
     keepAliveInitialDelayMillis: 60_000,
+  });
+  // pg emits the release error; Drizzle may wrap it as the direct cause.
+  client.on("release", (error, releasedClient) => {
+    associatePostgresBackendPid(
+      error,
+      "processID" in releasedClient ? releasedClient.processID : undefined,
+    );
   });
   registerPostgresPoolMetrics(client);
   client.on("error", (error) => {

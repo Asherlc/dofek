@@ -124,11 +124,7 @@ extension WhoopBleModuleTests {
         captures.expect(cleanupEventCaptured, matching: "bodies")
         captures.expect(controlEventCaptured, matching: "NativeAttributionControl")
         let (context, module) = try makeModule()
-        _ = try module.uploader
-        let fixture = try makeBodyRemovalFailure()
-        defer {
-            XCTAssertNoThrow(try restoreBodyDirectory(fixture.directory, backup: fixture.backup))
-        }
+        module.removeUploadBodies = { _ in throw bodyRemovalError }
         let blocked = expectation(description: "BLE queue occupied during disable failure")
         let release = DispatchSemaphore(value: 0)
         module.connectionManager.bleQueue.async {
@@ -177,17 +173,15 @@ extension WhoopBleModuleTests {
 
     func testCleanupFailureKeepsConfigurationFencedUntilSuccessfulRetry() async throws {
         let (context, module) = try makeModule()
-        _ = try module.uploader
-        let fixture = try makeBodyRemovalFailure()
+        let uploader = try module.uploader
+        module.removeUploadBodies = { _ in throw bodyRemovalError }
         defer {
-            XCTAssertNoThrow(try restoreBodyDirectory(fixture.directory, backup: fixture.backup))
-            XCTAssertNoThrow(try module.uploader.disable())
+            XCTAssertNoThrow(try uploader.disable())
         }
 
         let cleanupFailure = try await outcome("disableUploads()", in: context)
         XCTAssertNotEqual(cleanupFailure, "unexpected success")
         module.connectionManager.syncOnBleQueue { XCTAssertTrue(module.captureSuspended) }
-        try restoreBodyDirectory(fixture.directory, backup: fixture.backup)
 
         let configure = """
             configureUpload({
@@ -195,6 +189,7 @@ extension WhoopBleModuleTests {
                 token: 'test-session', headers: {}
             })
             """
+        module.removeUploadBodies = WhoopUploadBody.removeAll
         let rejectedConfiguration = try await outcome(configure, in: context)
         XCTAssertNotEqual(rejectedConfiguration, "unexpected success")
         module.connectionManager.syncOnBleQueue { XCTAssertTrue(module.captureSuspended) }

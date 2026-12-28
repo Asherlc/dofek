@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MetricStreamConsumerReadiness } from "./consumer-readiness.ts";
-import type { MetricStreamEventV1 } from "./events.ts";
+import { createMetricStreamBatchCompletedEvent, type MetricStreamEventV1 } from "./events.ts";
 import type { RunMetricStreamEventConsumerOptions } from "./redpanda-consumer.ts";
 import { heartRateEvent } from "./test-helpers.ts";
 
@@ -194,11 +194,17 @@ describe("runMetricStreamClickHouseSinkFromEnv", () => {
       query: makeEmptyGenerationQuery(),
       close: vi.fn(async () => undefined),
     };
-    const owned = { insert: vi.fn(async () => undefined), query: makeEmptyGenerationQuery() };
+    const owned = {
+      insert: vi.fn(async () => undefined),
+      command: vi.fn(async () => undefined),
+      query: makeEmptyGenerationQuery(),
+    };
     const database = {
       $client: { end: vi.fn(async () => undefined) },
       execute: vi.fn(async () => [{ position: 1 }]),
     };
+    const released = vi.fn();
+
     const withOwner = vi.fn(
       async (
         _database: unknown,
@@ -207,7 +213,8 @@ describe("runMetricStreamClickHouseSinkFromEnv", () => {
         operation: (owner: { client: typeof owned }) => Promise<unknown>,
       ) => {
         await held;
-        return operation({ client: owned });
+        await operation({ client: owned });
+        released();
       },
     );
     const runConsumer = vi.fn(async (_options: RunMetricStreamEventConsumerOptions) => undefined);
@@ -262,9 +269,38 @@ describe("runMetricStreamClickHouseSinkFromEnv", () => {
     expect(withOwner.mock.calls[1]?.[2].intentId).toBe(withOwner.mock.calls[0]?.[2].intentId);
     await options.handleEvents([heartRateEvent], { ...context, eventOffsets: ["43"] });
     expect(withOwner.mock.calls[2]?.[2].intentId).not.toBe(withOwner.mock.calls[0]?.[2].intentId);
+    expect(database.execute).toHaveBeenCalledOnce();
+    const batchCompletedMarker = createMetricStreamBatchCompletedEvent(
+      {
+        operationId: "30000000-0000-4000-8000-000000000001",
+        batchId: "late-batch",
+        datasetKeys: ["recovery"],
+      },
+      2,
+    );
+    await options.handleEvents([batchCompletedMarker], {
+      ...context,
+      eventOffsets: ["44"],
+    });
+    expect(owned.command).toHaveBeenCalledOnce();
+    expect(database.execute).toHaveBeenCalledTimes(2);
+    expect(owned.command.mock.invocationCallOrder[0]).toBeLessThan(
+      released.mock.invocationCallOrder[3] ?? 0,
+    );
+    expect(released.mock.invocationCallOrder[3]).toBeLessThan(
+      database.execute.mock.invocationCallOrder[1] ?? 0,
+    );
+
+    const unavailable = new Error("Reconciliation unavailable");
+    database.execute.mockRejectedValueOnce(unavailable);
+    await expect(
+      options.handleEvents([batchCompletedMarker], { ...context, eventOffsets: ["45"] }),
+    ).rejects.toBe(unavailable);
+    expect(released.mock.invocationCallOrder[4]).toBeLessThan(
+      database.execute.mock.invocationCallOrder[2] ?? 0,
+    );
     process.emit("SIGTERM");
     await running;
-    expect(database.execute).toHaveBeenCalledOnce();
     expect(owned.insert).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({

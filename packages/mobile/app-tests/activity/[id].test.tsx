@@ -236,6 +236,39 @@ function openPerformance(metric?: string) {
 }
 
 describe("ActivityDetailScreen", () => {
+  it("loads performance queries only while Performance is open for climbing", () => {
+    mocks.byIdQuery.mockReturnValue(defaultObserver(climbingActivity));
+    renderActivityDetail();
+    expect(getQueryEnabledFlag(mocks.streamQuery.mock.calls.at(-1)?.[1])).toBe(false);
+    expect(getQueryEnabledFlag(mocks.hrZonesQuery.mock.calls.at(-1)?.[1])).toBe(false);
+    expect(getQueryEnabledFlag(mocks.heartRateContextQuery.mock.calls.at(-1)?.[1])).toBe(false);
+    openPerformance();
+    expect(getQueryEnabledFlag(mocks.streamQuery.mock.calls.at(-1)?.[1])).toBe(true);
+    expect(getQueryEnabledFlag(mocks.hrZonesQuery.mock.calls.at(-1)?.[1])).toBe(true);
+    expect(getQueryEnabledFlag(mocks.heartRateContextQuery.mock.calls.at(-1)?.[1])).toBe(true);
+    fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+    expect(getQueryEnabledFlag(mocks.streamQuery.mock.calls.at(-1)?.[1])).toBe(false);
+    expect(getQueryEnabledFlag(mocks.hrZonesQuery.mock.calls.at(-1)?.[1])).toBe(false);
+    expect(getQueryEnabledFlag(mocks.heartRateContextQuery.mock.calls.at(-1)?.[1])).toBe(false);
+  });
+
+  it.each([
+    ["summary power", { ...baseCyclingActivity, avgPower: 180, maxPower: 240 }],
+    ["zero summary power", { ...baseCyclingActivity, avgPower: 0, maxPower: 0 }],
+  ])("keeps Overview stream disabled for cycling with %s", (_label, activity) => {
+    mocks.byIdQuery.mockReturnValue(defaultObserver(activity));
+    renderActivityDetail();
+    expect(getQueryEnabledFlag(mocks.streamQuery.mock.calls.at(-1)?.[1])).toBe(false);
+  });
+
+  it("enables Overview stream for cycling without summary power", () => {
+    mocks.byIdQuery.mockReturnValue(
+      defaultObserver({ ...baseCyclingActivity, avgPower: null, maxPower: null }),
+    );
+    renderActivityDetail();
+    expect(getQueryEnabledFlag(mocks.streamQuery.mock.calls.at(-1)?.[1])).toBe(true);
+  });
+
   it("loads rotation on demand and follows the Performance chart without GPS", async () => {
     mocks.sensorRotationDevicesQuery.mockReturnValue(defaultObserver(rotationDevices));
     mocks.routeQuery.mockReturnValue(defaultObserver({ status: "unavailable" }));
@@ -368,12 +401,47 @@ describe("ActivityDetailScreen", () => {
 
   it("shows surrounding HR readings supplied by the server for climbing", async () => {
     mocks.byIdQuery.mockReturnValue(defaultObserver(climbingActivity));
-    mocks.heartRateContextQuery.mockReturnValue(defaultObserver(surroundingClimbingHeartRate));
+    const cachedContext = defaultObserver(surroundingClimbingHeartRate);
+    mocks.heartRateContextQuery.mockReturnValue(cachedContext);
+    mockUseDisplayWait.mockClear();
     renderActivityDetail();
     openPerformance();
+    expect(mockUseDisplayWait).toHaveBeenCalledWith(
+      "activity-performance-context",
+      cachedContext,
+      true,
+    );
     fireEvent.click(await screen.findByRole("button", { name: "View Heart Rate data" }));
     expect(screen.getByText("91 bpm")).toBeDefined();
     expect(screen.getByText("92 bpm")).toBeDefined();
+  });
+
+  it("tracks Performance context only while selected and after the stream resolves", () => {
+    mocks.byIdQuery.mockReturnValue(defaultObserver(climbingActivity));
+    const pendingContext = { ...defaultObserver(undefined), isLoading: true, isFetching: true };
+    mocks.heartRateContextQuery.mockReturnValue(pendingContext);
+    mockUseDisplayWait.mockClear();
+    const view = renderActivityDetail();
+    expect(mockUseDisplayWait).toHaveBeenCalledWith(
+      "activity-performance-context",
+      undefined,
+      false,
+    );
+
+    openPerformance();
+    expect(mockUseDisplayWait).toHaveBeenCalledWith(
+      "activity-performance-context",
+      pendingContext,
+      false,
+    );
+
+    mocks.streamQuery.mockReturnValue({ ...defaultObserver(undefined), isLoading: true });
+    view.rerender(<ActivityDetailScreen />);
+    expect(mockUseDisplayWait).toHaveBeenCalledWith(
+      "activity-performance-context",
+      pendingContext,
+      true,
+    );
   });
   it("opens lineage with actionable refresh errors in the real activity header", async () => {
     mocks.byIdQuery.mockReturnValue(
@@ -660,7 +728,7 @@ describe("ActivityDetailScreen", () => {
     await waitFor(() => {
       expect(mocks.climbingEntriesInvalidate).toHaveBeenCalledWith({
         activityId: baseCyclingActivity.id,
-        responseVersion: 5,
+        responseVersion: 6,
       });
     });
   });

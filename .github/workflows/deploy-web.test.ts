@@ -22,6 +22,9 @@ const workflow = z
       automatic: workflowSteps,
       "release-summary": workflowSteps,
       "refresh-registry": workflowSteps,
+      manual: z.object({
+        secrets: z.object({ CLOUDFLARE_TERRAFORM_R2_API_TOKEN: z.string() }),
+      }),
     }),
   })
   .parse(parse(readFileSync(".github/workflows/deploy-web.yml", "utf8")));
@@ -105,6 +108,17 @@ describe("automatic production release selection", () => {
       ios_build_number: "456",
       ios_marketing_version: "1.2.789",
     });
+  });
+
+  it("keeps a Terraform-flagged stack-only change on the automatic server path", () => {
+    const inputs = releaseInputs();
+    inputs["detect-changes"].outputs.docker_server = "false";
+    inputs["detect-changes"].outputs.web = "false";
+    inputs["detect-changes"].outputs.terraform = "true";
+    inputs["detect-changes"].outputs.docker_ota = "false";
+    inputs["detect-changes"].outputs.mobile = "false";
+    inputs["check-mobile"].result = "skipped";
+    expect(selectRelease(inputs)).toMatchObject({ server_ready: "true", image_ref: imageRef });
   });
 
   it.each([
@@ -265,6 +279,20 @@ describe("automatic production release selection", () => {
       ios_ready: "false",
     });
   });
+});
+
+it.each([
+  { target: "web", token: "" },
+  { target: "web-stack", token: "" },
+  { target: "all", token: "" },
+  { target: "infra", token: "infra-token" },
+])("forwards the Terraform token only for manual $target", ({ target, token }) => {
+  const expression = workflow.jobs.manual.secrets.CLOUDFLARE_TERRAFORM_R2_API_TOKEN
+    .replace(/^\$\{\{\s*|\s*\}\}$/g, "");
+  expect(runInNewContext(expression, {
+    inputs: { target },
+    secrets: { CLOUDFLARE_TERRAFORM_R2_API_TOKEN: "infra-token" },
+  })).toBe(token);
 });
 
 it("reports an App Review failure separately from the recorded TestFlight upload", () => {

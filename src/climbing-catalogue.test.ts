@@ -12,7 +12,7 @@ import type { CatalogueSeed } from "@dofek/training/climbing-catalogue";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { ClimbingCatalogueService } from "./climbing-catalogue.ts";
+import { ClimbingCatalogueService, catalogueSeedCacheKey } from "./climbing-catalogue.ts";
 import { MemoryCacheStore } from "./lib/cache.ts";
 import { captureException } from "./lib/error-reporting.ts";
 import { logger } from "./logger.ts";
@@ -498,6 +498,37 @@ describe("ClimbingCatalogueService", () => {
     return { service, search, cache };
   };
 
+  it("keeps compatible catalogue results readable across web and worker releases", () => {
+    expect(catalogueSeedCacheKey(seed)).toContain(":climbing.catalogueContext:v8:");
+  });
+  it("keeps both same-provider adapter sources when a later refresh fails", async () => {
+    const cache = new MemoryCacheStore();
+    const webCandidate = { ...candidate, externalId: "web-route", name: "Web Route" };
+    const apiCandidate = { ...candidate, externalId: "api-route", name: "API Route" };
+    const service = new ClimbingCatalogueService(cache, [
+      {
+        adapterId: "thecrag-web",
+        providerId: "thecrag",
+        search: async () => ({ candidates: [webCandidate], complete: true }),
+      },
+      {
+        adapterId: "thecrag-api",
+        providerId: "thecrag",
+        search: async () => ({ candidates: [apiCandidate], complete: true }),
+      },
+      {
+        providerId: "openbeta",
+        search: async () => {
+          throw new Error("OpenBeta API service unavailable (502). Try again later.");
+        },
+      },
+    ]);
+    await expect(service.refresh(seed)).rejects.toBeInstanceOf(AggregateError);
+    expect((await service.read(seed)).sources.map((source) => source.adapterId)).toEqual([
+      "thecrag-web",
+      "thecrag-api",
+    ]);
+  });
   it("reads a missing cache without making an upstream request", async () => {
     const { service, search } = setup();
     expect(await service.read(seed)).toEqual({
@@ -833,6 +864,34 @@ describe("ClimbingCatalogueService", () => {
       error: null,
       sources: [],
     });
+    expect(await service.readMany([catalogueSeedCacheKey(seed)])).toEqual([
+      {
+        status: "missing",
+        fetchedAt: null,
+        expiresAt: null,
+        error: null,
+        sources: [],
+      },
+    ]);
+  });
+
+  it("reads ready and missing catalogue contexts together", async () => {
+    const { service } = setup();
+    const ready = await service.refresh(seed);
+    const missingSeed = { ...seed, externalId: "missing-source" };
+
+    await expect(
+      service.readMany([catalogueSeedCacheKey(seed), catalogueSeedCacheKey(missingSeed)]),
+    ).resolves.toEqual([
+      ready,
+      {
+        status: "missing",
+        fetchedAt: null,
+        expiresAt: null,
+        error: null,
+        sources: [],
+      },
+    ]);
   });
 
   it("shares disposable source context across repeated logs while isolating source facts and users", async () => {

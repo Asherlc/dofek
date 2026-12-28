@@ -356,6 +356,73 @@ describe("applyMetricStreamEventsToClickHouse", () => {
     });
   });
 
+  it("awaits the receipt callback only after durable acknowledgement succeeds", async () => {
+    const command = vi.fn(async () => undefined);
+    const insert = vi.fn(async () => undefined);
+    const heartbeat = vi.fn(async () => undefined);
+    const query = makeEmptyGenerationQuery();
+    const receiptCallback = vi.fn(async () => undefined);
+    const marker = createMetricStreamBatchCompletedEvent(
+      {
+        operationId: "30000000-0000-4000-8000-000000000001",
+        batchId: "heart-rate-1",
+        datasetKeys: ["recovery"],
+      },
+      1,
+    );
+
+    await applyMetricStreamEventsToClickHouse(
+      { command, insert, query },
+      [heartRateEvent, marker],
+      {
+        topic: "metric-stream-v1",
+        partition: 2,
+        eventOffsets: ["41", "42"],
+        heartbeat,
+      },
+      undefined,
+      receiptCallback,
+    );
+
+    expect(receiptCallback).toHaveBeenCalledOnce();
+    expect(command.mock.invocationCallOrder[0]).toBeLessThan(
+      receiptCallback.mock.invocationCallOrder[0] ?? 0,
+    );
+  });
+
+  it("propagates receipt callback failures after durable acknowledgement", async () => {
+    const failure = new Error("receipt callback failed");
+    const command = vi.fn(async () => undefined);
+    const insert = vi.fn(async () => undefined);
+    const query = makeEmptyGenerationQuery();
+    const marker = createMetricStreamBatchCompletedEvent(
+      {
+        operationId: "30000000-0000-4000-8000-000000000001",
+        batchId: "heart-rate-1",
+        datasetKeys: ["recovery"],
+      },
+      1,
+    );
+
+    await expect(
+      applyMetricStreamEventsToClickHouse(
+        { command, insert, query },
+        [heartRateEvent, marker],
+        {
+          topic: "metric-stream-v1",
+          partition: 2,
+          eventOffsets: ["41", "42"],
+          heartbeat: vi.fn(async () => undefined),
+        },
+        undefined,
+        async () => {
+          throw failure;
+        },
+      ),
+    ).rejects.toBe(failure);
+    expect(command).toHaveBeenCalledOnce();
+  });
+
   const processingMarker = createProcessingMarker();
   it.each(processingMarkerFailureCases)(
     "requires $reason before acknowledging a correlated batch",
@@ -369,6 +436,7 @@ describe("applyMetricStreamEventsToClickHouse", () => {
   it("does not acknowledge a correlated batch fenced by account erasure", async () => {
     const command = vi.fn(async () => undefined);
     const query = vi.fn(async () => ({ json: async () => [{ operation_hash: "f".repeat(64) }] }));
+    const receiptCallback = vi.fn(async () => undefined);
     const marker = createMetricStreamBatchCompletedEvent(
       {
         operationId: "30000000-0000-4000-8000-000000000001",
@@ -388,11 +456,47 @@ describe("applyMetricStreamEventsToClickHouse", () => {
           eventOffsets: ["42"],
           heartbeat: vi.fn(async () => undefined),
         },
+        undefined,
+        receiptCallback,
       ),
     ).resolves.toBe(0);
 
     expect(query).toHaveBeenCalledOnce();
     expect(command).not.toHaveBeenCalled();
+    expect(receiptCallback).not.toHaveBeenCalled();
+  });
+
+  it("does not invoke the receipt callback when durable acknowledgement fails", async () => {
+    const failure = new Error("ack failed");
+    const command = vi.fn(async () => {
+      throw failure;
+    });
+    const receiptCallback = vi.fn(async () => undefined);
+    const marker = createMetricStreamBatchCompletedEvent(
+      {
+        operationId: "30000000-0000-4000-8000-000000000001",
+        batchId: "heart-rate-1",
+        datasetKeys: ["recovery"],
+      },
+      1,
+    );
+
+    await expect(
+      applyMetricStreamEventsToClickHouse(
+        { command, insert: vi.fn(async () => undefined), query: makeEmptyGenerationQuery() },
+        [heartRateEvent, marker],
+        {
+          topic: "metric-stream-v1",
+          partition: 2,
+          eventOffsets: ["41", "42"],
+          heartbeat: vi.fn(async () => undefined),
+        },
+        undefined,
+        receiptCallback,
+      ),
+    ).rejects.toBe(failure);
+
+    expect(receiptCallback).not.toHaveBeenCalled();
   });
 
   it("tombstones an event when the provider generation fence advances during insertion", async () => {

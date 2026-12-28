@@ -93,7 +93,7 @@ final class WhoopBleBackgroundUploader: NSObject {
                 // Capture identities to clear before store.configure purges them.
                 rotatedIdentities = try cancelOwnedTasks()
                 active.removeAll(); submitted.removeAll(); authRetriedEpoch.removeAll()
-                try removeBodies()
+                try WhoopUploadBody.removeAll(in: directory)
             }
             try store.configure(binding)
             if changed && existingBinding != nil {
@@ -122,9 +122,10 @@ final class WhoopBleBackgroundUploader: NSObject {
                 try store.append(
                     deviceId: deviceId, samplesByStream: samplesByStream,
                     sensorRecords: sensorRecords, historicalImuIndices: historicalImuIndices,
-                    reportWrites: { measurement in
+                    reportWrites: { measurement, compressedInboxBytes, insertedChunkCount in
                         self.queueWriteSummary.recordAppend(measurement: measurement, sampleCount: sampleCount,
-                            checkpointObservation: self.store.checkpointObservation(for: measurement)) }
+                            checkpointObservation: self.store.checkpointObservation(for: measurement),
+                            compressedInboxBytes: compressedInboxBytes, insertedChunkCount: insertedChunkCount) }
                 )
             }
             for (stream, samples) in samplesByStream where !samples.isEmpty && firstArrival[stream] == nil {
@@ -166,12 +167,20 @@ final class WhoopBleBackgroundUploader: NSObject {
         }
     }
 
-    func disable(cutoff: Date? = nil, onStage: WhoopCleanupStageHandler = { _ in }) throws {
+    func disable(
+        cutoff: Date? = nil,
+        removeBodies: (URL) throws -> Void = WhoopUploadBody.removeAll,
+        onStage: WhoopCleanupStageHandler = { _ in }
+    ) throws {
         onStage(WhoopCleanupStage("uploader_queue_wait"))
-        try queue.sync { try disableLocked(cutoff: cutoff, onStage: onStage) }
+        try queue.sync { try disableLocked(cutoff: cutoff, removeBodies: removeBodies, onStage: onStage) }
     }
 
-    private func disableLocked(cutoff: Date? = nil, onStage: WhoopCleanupStageHandler) throws {
+    private func disableLocked(
+        cutoff: Date? = nil,
+        removeBodies: (URL) throws -> Void = WhoopUploadBody.removeAll,
+        onStage: WhoopCleanupStageHandler
+    ) throws {
         lastUploadOutcome = nil
         metrics.resetReservations()
         token = nil; headers = [:]; blocked.removeAll()
@@ -195,7 +204,7 @@ final class WhoopBleBackgroundUploader: NSObject {
         try store.purge(onStage: onStage)
         telemetry.logPurged(purgedIdentities, previousDiagnosticId: previousDiagnosticId)
         onStage(WhoopCleanupStage("uploader_remove_bodies"))
-        try removeBodies()
+        try removeBodies(directory)
     }
 
     func purge(cutoff: Date) throws {
@@ -292,19 +301,22 @@ final class WhoopBleBackgroundUploader: NSObject {
                 let count = try store.queuedCount(stream: stream, limit: stream.batchLimit)
                 let since = lastSubmission[stream] ?? firstArrival[stream] ?? now()
                 guard count >= stream.batchLimit || partial || now().timeIntervalSince(since) >= 30 else { continue }
+                var createdReservation = false
                 guard let reservation = try measureWhoopQueueWrite(.reserveBatch, begin: writeIntervalBegin, {
                     try store.reserve(stream: stream, reportWrites: { measurement in
+                        createdReservation = true
                         self.queueWriteSummary.recordReservation(measurement: measurement,
                             checkpointObservation: self.store.checkpointObservation(for: measurement)) })
                 }) else { continue }
                 let batch = reservation.batch
                 let identity = identity(batch)
                 guard !active.contains(identity) || refreshActive else { continue }
-                let (request, file) = try WhoopUploadRequest.prepare(WhoopUploadRequest.Submission(
+                let (request, file, uploadBytes) = try WhoopUploadRequest.prepare(WhoopUploadRequest.Submission(
                     serverURL: binding.serverURL, route: stream.route, token: token, headers: headers,
                     body: reservation.body, directory: directory, identity: identity,
                     gzipSupported: gzipSupport[stream] == true, writeIntervalBegin: writeIntervalBegin,
                     reportCompressionError: { self.record($0) }))
+                queueWriteSummary.recordUploadBodyWrite(isNewReservation: createdReservation, byteCount: uploadBytes)
                 submissionSequence += 1
                 guard transport.start(request: request, file: file, identity: identity, attempt: submissionSequence) else { continue }
                 active.insert(identity); lastSubmission[stream] = now()
@@ -385,20 +397,12 @@ final class WhoopBleBackgroundUploader: NSObject {
     }
 
     private func record(_ error: Error, outcome: WhoopUploadOutcome? = nil, reportToSentry: Bool = true) {
-        lastError = error.localizedDescription
-        guard reportToSentry else { return }
-        if let outcome {
-            reportError(WhoopUploadTelemetry.adding(outcome.sentryData, to: error))
-        } else {
-            reportError(error)
-        }
+        let reportedError: Error = outcome.map { WhoopUploadTelemetry.adding($0.sentryData, to: error) } ?? error
+        lastError = WhoopUploadOutcome.isSecureConnectionFailure(error as NSError)
+            ? reportedError.localizedDescription : error.localizedDescription
+        if reportToSentry { reportError(reportedError) }
     }
     private func identity(_ batch: WhoopStoredBatch) -> String { batch.generation + "." + batch.id }
-    private func removeBodies() throws {
-        for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
-            try FileManager.default.removeItem(at: file)
-        }
-    }
     private static func iso(_ date: Date) -> String { ISO8601DateFormatter().string(from: date) }
 }
 
@@ -478,12 +482,8 @@ private extension WhoopBleBackgroundUploader {
         return true
     }
 
-    func reportCompletionFailure(
-        identity: String,
-        error: Error,
-        outcome: inout WhoopUploadOutcome?,
-        reportToSentry: Bool = true
-    ) {
+    func reportCompletionFailure(identity: String, error: Error, outcome: inout WhoopUploadOutcome?,
+                                 reportToSentry: Bool = true) {
         var stateError: Error?
         do {
             let pendingBatch = try store.pendingBatches().first(where: { self.identity($0) == identity })

@@ -1,5 +1,6 @@
 interface ClickHouseJsonResult<TRow> {
   json(): Promise<TRow[]>;
+  response_headers?: Record<string, string | string[] | undefined>;
 }
 
 export interface ClickHouseQueryClient {
@@ -8,6 +9,7 @@ export interface ClickHouseQueryClient {
     format: "JSONEachRow";
     query_params: Record<string, unknown>;
     abort_signal?: AbortSignal;
+    query_id?: string;
   }): Promise<ClickHouseJsonResult<TRow>>;
 }
 

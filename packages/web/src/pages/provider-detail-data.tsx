@@ -49,6 +49,7 @@ export function SyncHistory({
     offset: page * pageSize,
     filters: activeFilters,
   });
+  useDisplayWait("provider-history", logs, logs.data != null);
 
   const rows = logs.data ?? [];
 

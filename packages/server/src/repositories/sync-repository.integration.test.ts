@@ -43,14 +43,19 @@ const explainPlanRowSchema = z.object({
   "QUERY PLAN": z.array(z.object({ Plan: queryPlanNodeSchema })).length(1),
 });
 
-function scannedSyncLogRows(plan: QueryPlanNode): number {
+function scannedRelationRows(plan: QueryPlanNode, relationName: string): number {
   const scannedRows =
-    plan["Relation Name"] === "sync_log"
+    plan["Relation Name"] === relationName
       ? (plan["Actual Rows"] + (plan["Rows Removed by Filter"] ?? 0)) * plan["Actual Loops"]
       : 0;
   return (
-    scannedRows + (plan.Plans ?? []).reduce((total, child) => total + scannedSyncLogRows(child), 0)
+    scannedRows +
+    (plan.Plans ?? []).reduce((total, child) => total + scannedRelationRows(child, relationName), 0)
   );
+}
+
+function scannedSyncLogRows(plan: QueryPlanNode): number {
+  return scannedRelationRows(plan, "sync_log");
 }
 
 describe("SyncRepository integration", () => {
@@ -142,11 +147,12 @@ describe("SyncRepository integration", () => {
       kind?: "push_ingest" | "provider_sync";
       status?: "succeeded" | "failed" | "running";
       errorCode?: string;
+      providerId?: string;
     }) {
       const ownerId = input.userId ?? SYNC_REPOSITORY_TEST_USER_ID;
       const operation = await createProcessingOperation(testContext.db, {
         userId: ownerId,
-        providerId: "sync-repository-provider",
+        providerId: input.providerId ?? "sync-repository-provider",
         kind: input.kind ?? "push_ingest",
         datasetKeys: ["activity"],
       });
@@ -258,6 +264,54 @@ describe("SyncRepository integration", () => {
       await expect(repository.getLastProcessedUpdateTimes()).resolves.toEqual([
         { providerId: "sync-repository-provider", lastSynced: "2026-10-24T14:01:00.000Z" },
       ]);
+    });
+
+    it("limits push history per provider without reading all operations repeatedly", async () => {
+      await seedProviders();
+
+      // Equal timestamps are ordered by descending ID.
+      const firstFailedId = await seedOperation({ at: "2026-10-24T10:00:00Z", status: "failed" });
+      const secondFailedId = await seedOperation({ at: "2026-10-24T10:00:00Z", status: "failed" });
+      const thirdFailedId = await seedOperation({ at: "2026-10-24T10:00:00Z", status: "failed" });
+
+      await seedOperation({
+        at: "2026-10-24T11:00:00Z",
+        status: "failed",
+        userId: SECOND_SYNC_REPOSITORY_TEST_USER_ID,
+      });
+
+      const historicalResultId = await seedOperation({
+        at: "2026-10-24T12:00:00Z",
+        output: true,
+        providerId: "sync-repository-historical-provider",
+      });
+
+      await seedOperation({ at: "2026-10-24T13:00:00Z" });
+
+      await testContext.db.execute(
+        sql`ANALYZE fitness.provider, fitness.processing_operation, fitness.processing_stage_event, fitness.processing_operation_output`,
+      );
+
+      const { result: recent, plan } = await runRepositoryQuery((repository) =>
+        repository.getRecentPushUpdatesByProvider(2),
+      );
+
+      const defaultProviderIds = recent.get("sync-repository-provider")?.map((row) => row.id) ?? [];
+      expect(defaultProviderIds).toHaveLength(2);
+      expect(defaultProviderIds).toEqual(
+        [firstFailedId, secondFailedId, thirdFailedId].sort().reverse().slice(0, 2),
+      );
+      expect(recent.get("sync-repository-historical-provider")).toEqual([
+        expect.objectContaining({
+          id: historicalResultId,
+          syncedAt: "2026-10-24T12:00:00.000Z",
+        }),
+      ]);
+      expect(recent.has("sync-repository-other-provider")).toBe(false);
+
+      const scannedRows = scannedRelationRows(plan, "processing_operation");
+      expect(scannedRows).toBeGreaterThan(0);
+      expect(scannedRows).toBeLessThanOrEqual(12);
     });
   });
 
@@ -655,6 +709,84 @@ describe("SyncRepository integration", () => {
           lastAttempt: "2026-07-09T12:00:00.000Z",
           lastError: "later attempt failed",
           consecutiveFailures: 1,
+        },
+      ]);
+    });
+  });
+
+  describe("tie-breaking latest sync log entry", () => {
+    it("bounds rows scanned for getLastSyncTimes and getLatestErrors with dense history and ties", async () => {
+      await seedProviders();
+      await testContext.db.execute(
+        sql`INSERT INTO fitness.sync_log (provider_id, user_id, data_type, status, origin, synced_at)
+            SELECT 'sync-repository-provider', ${SYNC_REPOSITORY_TEST_USER_ID}, 'sync',
+                   'success', 'scheduled',
+                   '2026-07-01T00:00:00Z'::timestamptz + entry * INTERVAL '1 second'
+            FROM generate_series(1, 10000) AS entry`,
+      );
+      await testContext.db.execute(
+        sql`INSERT INTO fitness.sync_log
+              (id, provider_id, user_id, data_type, status, error_message, origin,
+               auth_failure_reason, synced_at)
+            VALUES
+              ('00000000-0000-5000-8000-000000000001', 'sync-repository-provider',
+               ${SYNC_REPOSITORY_TEST_USER_ID}, 'sync', 'error', 'first', 'manual', NULL,
+               '2026-07-09T12:00:00Z'),
+              ('00000000-0000-5000-8000-000000000002', 'sync-repository-provider',
+               ${SYNC_REPOSITORY_TEST_USER_ID}, 'sync', 'error', 'winner', 'unknown',
+               'authorization_failed', '2026-07-09T12:00:00Z'),
+              ('00000000-0000-5000-8000-000000000003', 'sync-repository-provider',
+               ${SYNC_REPOSITORY_TEST_USER_ID}, 'sync', 'success', NULL, 'scheduled', NULL,
+               '2026-07-09T12:00:00Z'),
+              ('00000000-0000-6000-8000-000000000001', 'sync-repository-historical-provider',
+               ${SYNC_REPOSITORY_TEST_USER_ID}, 'sync', 'error', 'older error', 'unknown', NULL,
+               '2026-07-09T11:00:00Z'),
+              ('00000000-0000-6000-8000-000000000002', 'sync-repository-historical-provider',
+               ${SYNC_REPOSITORY_TEST_USER_ID}, 'sync', 'success', NULL, 'manual', NULL,
+               '2026-07-09T13:00:00Z'),
+              ('00000000-0000-6000-8000-000000000003', 'sync-repository-historical-provider',
+               ${SECOND_SYNC_REPOSITORY_TEST_USER_ID}, 'sync', 'error', 'other user error',
+               'unknown', NULL, '2026-07-09T14:00:00Z'),
+              ('00000000-0000-6000-8000-000000000004', 'sync-repository-other-provider',
+               ${SECOND_SYNC_REPOSITORY_TEST_USER_ID}, 'sync', 'success', NULL, 'manual', NULL,
+               '2026-07-09T15:00:00Z')`,
+      );
+      await testContext.db.execute(sql`ANALYZE fitness.provider, fitness.sync_log`);
+
+      const { result: lastSyncResult, plan } = await runRepositoryQuery((repository) =>
+        repository.getLastSyncTimes(),
+      );
+
+      const scannedRows = scannedSyncLogRows(plan);
+      expect.soft(scannedRows).toBeGreaterThan(0);
+      expect.soft(scannedRows, JSON.stringify(plan)).toBeLessThan(100);
+
+      const { result: lastSyncErrors, plan: errorsPlan } = await runRepositoryQuery((repository) =>
+        repository.getLatestErrors(),
+      );
+      const errorScannedRows = scannedSyncLogRows(errorsPlan);
+      expect.soft(errorScannedRows).toBeGreaterThan(0);
+      expect.soft(errorScannedRows, JSON.stringify(errorsPlan)).toBeLessThan(100);
+
+      const sortedResult = [...lastSyncResult].sort((left, right) =>
+        left.providerId.localeCompare(right.providerId),
+      );
+      expect(sortedResult).toEqual([
+        {
+          providerId: "sync-repository-historical-provider",
+          lastSynced: "2026-07-09T13:00:00.000Z",
+        },
+        {
+          providerId: "sync-repository-provider",
+          lastSynced: "2026-07-09T12:00:00.000Z",
+        },
+      ]);
+      expect(lastSyncErrors).toEqual([
+        {
+          providerId: "sync-repository-provider",
+          errorMessage: "winner",
+          authFailureReason: "authorization_failed",
+          syncedAt: new Date("2026-07-09T12:00:00Z"),
         },
       ]);
     });

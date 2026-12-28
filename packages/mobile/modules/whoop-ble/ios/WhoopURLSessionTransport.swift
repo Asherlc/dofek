@@ -80,6 +80,7 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
         var completed = false
         var replacement: Submission?
         var networkPathChanges: [WhoopUploadNetworkPathChange] = []
+        var networkPathStatusAtSubmission: String?
     }
 
     private let queue = DispatchQueue(label: "app.dofek.whoop-ble.transport")
@@ -234,7 +235,8 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
         task.taskDescription = identity
         let execution = Execution()
         deliveries[identity] = Delivery(
-            task: task, key: key(session, task), request: submission.request, attempt: submission.attempt, execution: execution
+            task: task, key: key(session, task), request: submission.request, attempt: submission.attempt,
+            execution: execution, networkPathStatusAtSubmission: networkPath?.status
         )
         let begin = beginExecution
         Task { @MainActor in execution.start(task, begin: begin) }
@@ -405,7 +407,10 @@ final class WhoopURLSessionTransport: NSObject, WhoopUploadTransport, URLSession
         let executionInterruption = delivery.execution?.interruption
         let uploadAttemptId = key.legacy ? nil : task.originalRequest?.value(forHTTPHeaderField: Self.attemptHeader)
         let uploadAttempt = uploadAttemptId.map {
-            WhoopUploadAttempt(id: $0, timing: timing, executionInterruptedAtMs: executionInterruption?.occurredAtMs)
+            WhoopUploadAttempt(
+                id: $0, timing: timing, executionInterruptedAtMs: executionInterruption?.occurredAtMs,
+                networkPathStatusAtSubmission: delivery.networkPathStatusAtSubmission
+            )
         }
         let context = WhoopUploadCompletionContext(
             attempt: delivery.attempt, responseURL: response?.url, taskIdentifier: key.id,

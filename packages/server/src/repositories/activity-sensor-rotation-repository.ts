@@ -224,16 +224,25 @@ export class ActivitySensorRotationRepository {
     // status processing for one extra poll; that is the intended behavior. The reverse order
     // could report ready from the stale 1 Hz source and stop polling before raw data is playable.
     const motionEvidence = await this.#evidenceStatus(window, evidence);
+    // Motion writers repeat metadata per device; collapse it before JSON extraction. Nullable
+    // initial offsets preserve the requirement that inventory has a pose-initializing sample.
     const rows = await this.#store.query(
       deviceSchema,
       `SELECT ${sourceKey} AS sourceId, provider_id AS providerId, device_id AS deviceId,
-          minIf(${elapsedSeconds}, ${canInitializePose}) AS firstOffsetSeconds,
-          countIf(channel IN ('accel', 'accelerometer', 'imu') AND ${canInitializePose}) AS rawRows,
-          argMaxIf(${motionDeviceType}, tuple(recorded_at, _peerdb_version), ${motionDeviceType} != '') AS motionDeviceType,
-          argMaxIf(${motionDeviceName}, tuple(recorded_at, _peerdb_version), ${motionDeviceName} != '') AS motionDeviceName
-        ${this.#scope}
+          min(initial) AS firstOffsetSeconds,
+          sum(rawCount) AS rawRows,
+          argMaxIf(${motionDeviceType}, latest, ${motionDeviceType} != '') AS motionDeviceType,
+          argMaxIf(${motionDeviceName}, latest, ${motionDeviceName} != '') AS motionDeviceName
+        FROM (
+          SELECT provider_id, device_id, metadata,
+              max(tuple(recorded_at, _peerdb_version)) AS latest,
+              minOrNullIf(${elapsedSeconds}, ${canInitializePose}) AS initial,
+              countIf(channel IN ('accel', 'accelerometer', 'imu') AND ${canInitializePose}) AS rawCount
+            ${this.#scope}
+            GROUP BY provider_id, device_id, metadata
+        )
         GROUP BY provider_id, device_id
-        HAVING countIf(${canInitializePose}) > 0
+        HAVING firstOffsetSeconds IS NOT NULL
         ORDER BY device_id, provider_id`,
       this.#params(window),
     );

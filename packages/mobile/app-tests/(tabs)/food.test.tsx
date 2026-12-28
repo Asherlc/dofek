@@ -8,6 +8,7 @@ const loggerInfoMock = vi.fn();
 const openExternalUrlMock = vi.fn(() => Promise.resolve(true));
 const invalidateFoodByDateMock = vi.fn(() => Promise.resolve());
 const mockUseRefresh = vi.fn(() => ({ refreshing: false, onRefresh: vi.fn() }));
+const { mockUseDisplayWait } = vi.hoisted(() => ({ mockUseDisplayWait: vi.fn() }));
 let foodByDateQuery: {
   data: unknown;
   error?: Error;
@@ -29,6 +30,9 @@ vi.mock("../../lib/trpc", () => ({
 }));
 vi.mock("../../lib/useRefresh", () => ({
   useRefresh: (...args: unknown[]) => mockUseRefresh(...args),
+}));
+vi.mock("../../lib/useDisplayWait", () => ({
+  useDisplayWait: mockUseDisplayWait,
 }));
 
 describe("FoodScreen", () => {
@@ -110,6 +114,25 @@ describe("FoodScreen", () => {
     render(<FoodScreen />);
     expect(screen.getByText("Greek yogurt")).toBeTruthy();
     expect(screen.queryByText("Loading...")).toBeNull();
+  });
+
+  it("shows loading before the first usable response", async () => {
+    foodByDateQuery = { data: undefined, isError: false, isLoading: true, isFetching: true };
+    const { default: FoodScreen } = await import("../../app/food");
+    render(<FoodScreen />);
+
+    expect(screen.getByTestId("query-state-loading")).toBeTruthy();
+    expect(mockUseDisplayWait).toHaveBeenLastCalledWith("nutrition", foodByDateQuery, false);
+  });
+
+  it("preserves a usable empty response during a background refetch", async () => {
+    foodByDateQuery = { ...foodByDateQuery, isFetching: true };
+    const { default: FoodScreen } = await import("../../app/food");
+    render(<FoodScreen />);
+
+    expect(screen.queryByTestId("query-state-loading")).toBeNull();
+    expect(screen.getByText("Breakfast")).toBeTruthy();
+    expect(mockUseDisplayWait).toHaveBeenLastCalledWith("nutrition", foodByDateQuery, true);
   });
 
   it("opens the read-only nutrition attribution link", async () => {

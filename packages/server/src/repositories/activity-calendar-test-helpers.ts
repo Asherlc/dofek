@@ -195,15 +195,14 @@ export function normalizeSql(queryText: string | undefined): string {
 export function expectDedupedActivitiesWithSummaryMetrics(queryText: string | undefined): void {
   const normalizedQueryText = normalizeSql(queryText);
   expect(normalizedQueryText).toContain("FROM analytics.deduped_activities AS activity FINAL");
-  expect(normalizedQueryText).toContain("LEFT JOIN analytics.activity_summary asum");
+  expect(normalizedQueryText).toContain("LEFT JOIN analytics.activity_summary_rows AS asum FINAL");
 }
 
 export function expectDedupedActivitiesDriveActivityListIdentity(
   queryText: string | undefined,
 ): void {
+  expectDedupedActivitiesWithSummaryMetrics(queryText);
   const normalizedQueryText = normalizeSql(queryText);
-  expect(normalizedQueryText).toContain("FROM analytics.deduped_activities AS activity FINAL");
-  expect(normalizedQueryText).toContain("LEFT JOIN analytics.activity_summary asum");
   expect(normalizedQueryText).toContain("toString(activity.activity_id) AS id");
   expect(normalizedQueryText).toContain("activity.name AS name");
   expect(normalizedQueryText).toContain("activity.canonical_type AS canonical_type");

@@ -45,6 +45,10 @@ see the [removal scope](../../docs/superpowers/specs/2026-11-03-remove-daily-sco
 
 The [Sleep route](app/sleep.tsx) lets users browse stages by sleep date independently
 of the trend range and starts on the latest date returned by the server.
+The mobile route records visible waits over 100 ms while the app and screen are
+foregrounded. Events use the fixed `sleep-trend` and `sleep-stages` labels and
+contain only surface, state, outcome, and duration. Date and range values are not
+recorded. Cached usable data is treated as a refresh.
 Below Recent Nights, **Late workouts & sleep** follows the trend range. Tap
 **View nights** to compare recorded workout finish and sleep onset with usual onset
 and inspect load availability and source records. The card labels the effective
@@ -149,10 +153,7 @@ The Activities calendar groups workouts by day. Completed opens to the last
 four weeks, including today. Choose **This week** for the current Monday–Sunday
 week. Upcoming shows imported workout plans for the next 90 days, including
 today. Expand **Training time** for recorded period comparisons and the daily
-training-time calendar. Choose **Location** to search
-recorded gym or crag names, or use
-**Look up a place** and select a result to find nearby GPS activities. Search
-uses the current sport filter and pages through accessible history.
+training-time calendar.
 The [activity detail](<app/activity/[id].tsx>) opens on key stats and
 the activity's route, exercises, or climbs when available. Performance shows
 one metric at a time with the recording source and exact chart data. Scrubbing
@@ -600,11 +601,13 @@ The native dependency set also includes ExpoNetwork, the pnpm patch to
 `expo-apple-authentication@58.0.3`, and [MapLibre Native](https://maplibre.org/maplibre-react-native/docs/setup/expo/).
 
 Expo Updates depends on ReachabilitySwift. The iOS [extraPods](https://docs.expo.dev/versions/latest/sdk/build-properties/#extraiospoddependency)
-entry in [app.json](./app.json) pins the [5.2.4 release](https://github.com/ashleymills/Reachability.swift/releases/tag/v5.2.4)
-by [Git commit](https://guides.cocoapods.org/syntax/podfile.html#pod).
-This lets CocoaPods read the podspec from that checkout without fetching
-historical ReachabilitySwift specs from the CDN. When updating Expo Updates,
-check its podspec and verify the resolved commit in the generated Podfile.lock.
+entry in [app.json](./app.json) selects a [local podspec](./plugins/ReachabilitySwift.podspec).
+It preserves the [upstream 5.2.4 specification](https://github.com/ashleymills/Reachability.swift/blob/21d1dc412cfecbe6e34f1f4c4eb88d3f912654a6/ReachabilitySwift.podspec)
+and uses a [checksum-verified HTTP source](https://guides.cocoapods.org/syntax/podspec.html#source)
+so installation needs neither a Git clone nor historical specs from the CDN.
+When upgrading, compare the upstream podspec, verify the source archive against
+the intended revision, update the URL and SHA-256 together, and check the
+generated Podfile.lock and privacy bundle after a clean install.
 
 The [Haptics patch](../../patches/expo-haptics@58.0.8.patch) declares
 `HapticsModule` for Apple autolinking. The

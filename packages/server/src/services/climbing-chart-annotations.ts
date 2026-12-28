@@ -10,8 +10,33 @@ const preciseInstantSchema = z.iso.datetime({ offset: true });
 const exportedInstantPattern =
   /^[A-Z][a-z]{2} [A-Z][a-z]{2} \d{2} \d{4} \d{2}:\d{2}:\d{2} GMT[+-](?:[01]\d|2[0-3])[0-5]\d(?: \([^)]*\))?$/;
 
+export function fitClimbOrdinal(log: Pick<ClimbingLogEntryDetail, "externalId">): number | null {
+  const match = /^fit:climb:([0-9a-f-]{36}):([1-9]\d*)$/i.exec(log.externalId ?? "");
+  if (!match || !z.guid().safeParse(match[1]).success) return null;
+  const ordinal = Number(match[2]);
+  return Number.isSafeInteger(ordinal) ? ordinal : null;
+}
+
 /** Source ascent/log instants qualify, never session starts or ingestion times. */
 export function climbingChartAnnotations(log: ClimbingLogEntryDetail): ClimbingChartAnnotation[] {
+  if (fitClimbOrdinal(log) !== null) {
+    const timing = z
+      .object({ start_time: preciseInstantSchema, end_time: preciseInstantSchema })
+      .safeParse(log.raw);
+    if (!timing.success) return [];
+    const start = Date.parse(timing.data.start_time);
+    const end = Date.parse(timing.data.end_time);
+    if (end < start) return [];
+    const name = climbingLogEntryName(log);
+    return [
+      {
+        id: log.id,
+        label: log.displayGrade ? `${name} · ${log.displayGrade}` : name,
+        startedAt: new Date(start).toISOString(),
+        endedAt: new Date(end).toISOString(),
+      },
+    ];
+  }
   const isAscent = log.providerId === "kaya" && log.externalId?.startsWith("kaya:ascent:");
   const isExport = log.providerId === "kaya-export" && log.externalId?.startsWith("kaya:entry:");
   const isKilter = log.providerId === "kilter" && log.externalId?.startsWith("kilter:log:");

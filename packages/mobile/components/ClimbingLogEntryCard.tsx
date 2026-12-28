@@ -3,6 +3,7 @@ import {
   formatClimbingRecordedResult,
   formatClimbingResultOutcome,
 } from "@dofek/format/climbing-log";
+import { formatDurationSeconds } from "@dofek/format/format";
 import { climbingLogEntryAreaPath, climbingLogEntryName } from "@dofek/training/climbing-log";
 import type { ClimbingMapLocation } from "@dofek/training/climbing-map";
 import { Pressable, StyleSheet, Text, View } from "react-native";
@@ -60,16 +61,22 @@ export function ClimbingLogEntryCard({
 }) {
   const name = climbingLogEntryName(entry);
   const attachmentPending = attachmentState?.pending ?? false;
-  const attemptStyles = climbingAttemptStyleLabels(entry.attempts);
+  const split = entry.splitDetails;
+  const attemptStyles = climbingAttemptStyleLabels(entry.attempts)
+    .map((labels) =>
+      split?.falls != null ? labels.filter((label) => label !== "Fell/Hung") : labels,
+    )
+    .filter((labels) => labels.length > 0);
   const climbResultLabels = entry.attempts
     .filter((attempt) => attempt.scope === "climb")
     .flatMap((attempt) => attempt.rockResultLabels);
-  const recordedOutcome =
-    entry.recordedClimbAttemptCount === 0
+  const recordedOutcome = split
+    ? split.outcome
+    : entry.recordedClimbAttemptCount === 0
       ? null
       : formatClimbingResultOutcome(entry.recordedClimbOutcome, climbResultLabels, entry.freeSend);
   const recordedResult =
-    entry.recordedClimbAttemptCount === 0
+    split || entry.recordedClimbAttemptCount === 0
       ? null
       : formatClimbingRecordedResult(
           null,
@@ -134,10 +141,23 @@ export function ClimbingLogEntryCard({
           ))}
         </View>
       ))}
-      {(recordedOutcome || recordedResult) && (
+      {(recordedOutcome ||
+        recordedResult ||
+        split?.activeSeconds != null ||
+        split?.falls != null) && (
         <View style={styles.resultRow}>
           {recordedOutcome && <ClimbingBadge label={recordedOutcome} />}
           {recordedResult && <Text style={styles.summary}>{recordedResult}</Text>}
+          {split?.activeSeconds != null && (
+            <Text style={styles.summary}>
+              {formatDurationSeconds(split.activeSeconds, { precision: "second" })} active
+            </Text>
+          )}
+          {split?.falls != null && (
+            <Text style={styles.summary}>
+              {split.falls} {split.falls === 1 ? "fall" : "falls"}
+            </Text>
+          )}
         </View>
       )}
       {entry.pitchResults.map((result) => {
@@ -165,6 +185,7 @@ export function ClimbingLogEntryCard({
       })}
       {entry.attempts.map(
         (attempt) =>
+          !split &&
           attempt.rockResultLabels.length > 0 && (
             <View key={attempt.id} style={styles.resultRow}>
               {attempt.rockResultLabels

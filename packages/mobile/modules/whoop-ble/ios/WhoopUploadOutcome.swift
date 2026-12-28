@@ -1,4 +1,8 @@
+#if canImport(CFNetwork)
+import CFNetwork
+#endif
 import Foundation
+import Security
 
 struct WhoopUploadTiming {
     let taskCreatedAtMs: Int64
@@ -77,6 +81,7 @@ struct WhoopUploadAttempt {
     let id: String
     var timing: WhoopUploadTiming?
     var executionInterruptedAtMs: Int64?
+    var networkPathStatusAtSubmission: String?
 }
 
 struct WhoopUploadCompletionContext {
@@ -115,6 +120,8 @@ struct WhoopUploadOutcome {
     var recoveredFromUploadAttemptId: String?
     var transportErrorDomain: String?
     var transportErrorCode: Int?
+    var secureConnectionPhase: String?
+    var secureConnectionErrorCategory: String?
     var conflictEvidence: WhoopUploadConflictEvidence?
 
     var reportsFailedUploadAttempt: Bool {
@@ -168,6 +175,8 @@ struct WhoopUploadOutcome {
         if let taskIdentifier { data["taskIdentifier"] = taskIdentifier }
         if let transportPath { data["transportPath"] = transportPath }
         if let conflictEvidence { data["conflictEvidence"] = conflictEvidence.rawValue }
+        if let secureConnectionPhase { data["secureConnectionPhase"] = secureConnectionPhase }
+        if let secureConnectionErrorCategory { data["secureConnectionErrorCategory"] = secureConnectionErrorCategory }
         if let timing {
             data["taskCreatedAtMs"] = timing.taskCreatedAtMs
             if let fetchStartedAtMs = timing.fetchStartedAtMs { data["fetchStartedAtMs"] = fetchStartedAtMs }
@@ -194,6 +203,7 @@ struct WhoopUploadOutcome {
         data["previousNetworkPathStatus"] = pathChange?.previous.status
         data["previousNetworkPathInterface"] = pathChange?.previous.interface
         data["networkPathChangedAtMs"] = pathChange?.observedAtMs
+        data["networkPathStatusAtSubmission"] = uploadAttempt.networkPathStatusAtSubmission
         data["executionInterruptedAtMs"] = uploadAttempt.executionInterruptedAtMs
         if let transaction {
             data.merge(transaction.sentryData) { _, value in value }
@@ -210,6 +220,8 @@ struct WhoopUploadOutcome {
     ) -> Self {
         let interruption = response.error as? WhoopUploadExecutionError
         let transportError = response.error as NSError?
+        let secureError = transportError.flatMap { Self.isSecureConnectionFailure($0) ? $0 : nil }
+        let transaction = context.timing?.transaction ?? context.uploadAttempt?.timing?.transaction
         return Self(
             batchIdentity: identity, stream: batch.stream.rawValue, route: batch.stream.route,
             stage: interruption?.rawValue ?? (response.error == nil ? "response_received" : "transport_error"),
@@ -219,7 +231,38 @@ struct WhoopUploadOutcome {
             taskIdentifier: context.taskIdentifier, transportPath: context.transportPath,
             occurredAt: occurredAt,
             transportConnectionLost: isNetworkConnectionLost(response.error), uploadAttempt: context.uploadAttempt,
-            transportErrorDomain: transportError?.domain, transportErrorCode: transportError?.code)
+            transportErrorDomain: transportError?.domain, transportErrorCode: transportError?.code,
+            secureConnectionPhase: secureError == nil ? nil : transaction.map(Self.securePhase) ?? "missing_transaction",
+            secureConnectionErrorCategory: secureError.map(Self.secureCategory))
+    }
+
+    static func isSecureConnectionFailure(_ error: NSError) -> Bool {
+        error.domain == NSURLErrorDomain && error.code == NSURLErrorSecureConnectionFailed
+    }
+
+    private static func securePhase(_ transaction: WhoopUploadTransaction) -> String {
+        if transaction.responseStartedAtMs != nil { return "response_started" }
+        if transaction.requestStartedAtMs != nil { return "request_started" }
+        if transaction.secureConnectionEndedAtMs != nil { return "secure_ended" }
+        if transaction.secureConnectionStartedAtMs != nil { return "secure_started" }
+        if transaction.connectStartedAtMs != nil { return "connect_started" }
+        if transaction.domainLookupStartedAtMs != nil { return "lookup_started" }
+        if transaction.fetchStartedAtMs != nil { return "fetch_started" }
+        return "no_phase"
+    }
+
+    private static func secureCategory(_ error: NSError) -> String {
+        guard let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError else { return "absent" }
+        #if canImport(CFNetwork)
+        guard underlying.domain == (kCFErrorDomainCFNetwork as String) else { return "other" }
+        let info = underlying.userInfo
+        let domain = info["_kCFStreamErrorDomainKey"] as? Int
+        let code = info["_kCFStreamErrorCodeKey"] as? Int
+        guard domain == Int(kCFStreamErrorDomainSSL) else { return "cfnetwork" }
+        return code == Int(errSSLClosedNoNotify) ? "closed_without_notify" : "other_ssl"
+        #else
+        return "other"
+        #endif
     }
 
     static func batchNotFound(
@@ -326,6 +369,9 @@ enum WhoopUploadTelemetry {
     static func adding(_ context: [String: Any], to error: Error, key: String = contextKey) -> NSError {
         let original = error as NSError
         var userInfo = original.userInfo
+        if WhoopUploadOutcome.isSecureConnectionFailure(original) {
+            userInfo = [:]
+        }
         userInfo[key] = context
         return NSError(domain: original.domain, code: original.code, userInfo: userInfo)
     }
