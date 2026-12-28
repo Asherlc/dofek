@@ -351,6 +351,14 @@
 - **Validation and SQL assessment.** The focused unit command passed 62 tests. A disposable local ClickHouse comparison ran ten alternating queries. Reference and candidate rows matched, while the candidate was slower in median wall time and `QueryAnalysisMicroseconds`. No SQL change was made. Production timing after the code change is not yet verified.
 - **Follow-up.** On the next slow Overview report, inspect the route-local phase timings in `trpc.slow_request` and compare `trendsMs` with the existing ClickHouse read timing and query-log analysis. Preserve the distinction between application elapsed time and ClickHouse analysis. Do not attribute the residual gap without matching evidence. See [daily metrics trends](../packages/server/src/routers/daily-metrics.ts) and [tRPC slow-request timing](../packages/server/src/trpc-timing.ts).
 
+## 2026-12-28 (UTC) — Sleep episode pair grouping
+
+On Dec 27 at 18:09:06–07 UTC, Axiom recorded independent request timings of 1,114 ms for stages, 744 ms for trend, and 548 ms for consistency. Four exact matches showed database and analysis timings of 792/670 ms and 217/143 ms for stages, 729/391 ms for trend, and 535/281 ms for consistency. Admission wait was under 1 ms. Adjacent mobile waits were not linked to these requests.
+
+The episode query had an avoidable extra join between the session list and matched pairs. Grouping from the left join retained sessions without a match. In 48 alternating local synthetic pairs, outputs were equal. Chart median was 127 to 112 ms, with analysis at 67.693 to 55.806 ms over 32 pairs. Sixteen access-limited wake pairs had a median of 99 to 98 ms. These local results do not establish a production improvement or address CPU contention.
+
+After release, recheck matched timings and investigate visible waits separately. See the [sleep episode SQL](../src/db/clickhouse-sleep-episodes.ts) and [sleep range integration test](../packages/server/src/repositories/sleep-episode-range.integration.test.ts).
+
 ## 2026-12-24 (UTC) — Sleep chart analysis repeated device-priority work
 
 - **Evidence and impact.** At 11:59:15.158 UTC, Axiom iPhone Sleep recorded `recovery.sleepAnalytics` at 518/485/470/0.10 ms for request/procedure/ClickHouse HTTP/queue. At 11:59:47.146 UTC, it recorded `sleep.stagesByDate` at 1,005/994/987/0.17 ms. The ClickHouse query log shows overlapping chart reads at 11:59:15.178, 11:59:15.184, and 11:59:15.207 UTC taking 690/563/475 ms, including 549.5/368.6/327.9 ms of analysis. Exact per-read attribution is ambiguous. The 11:59:47.165 UTC chart read for the stage request took 988 ms, including 665.3 ms of analysis, and used three temporary tables.
