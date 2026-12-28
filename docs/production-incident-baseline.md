@@ -2504,6 +2504,22 @@ After release, group `client_display_wait` events in web PostHog and mobile Axio
   [Passing CI job](https://github.com/Asherlc/dofek/actions/runs/45409126832/job/138499652967)
   · [Host attribution query](../deploy/fly-runner/README.md#see-which-host-ran-sync-jobs)
 
+## 2026-12-27 (UTC) — Sleep late-workouts timing attribution remains provisional
+
+- **Evidence and impact.** One sanitized `sleep.lateWorkouts` request took
+  781 ms overall, with a 702 ms procedure and a 689 ms ClickHouse read. Its
+  admission interval was negligible. Overlapping query-log activity contained
+  a plausible 689 ms query with 448 ms of analysis, but no exact read ID linked
+  the two. The mobile comparison waits for a fresh answer to respect access
+  changes. Its exact visible wait is unknown. Cause and broader user impact are
+  unknown.
+- **Instrumentation and follow-up.** The existing [timed-read correlation
+  runbook](axiom-observability-runbook.md#correlating-timed-sleep-and-overview-reads)
+  now includes `sleep.lateWorkouts`. Compare its `postAdmissionMs` with the
+  exact matched ClickHouse `query_duration_ms` and inspect analysis separately.
+  Timing attribution is provisional. This observation does not establish a
+  speed change.
+
 ## 2026-12-26 (UTC) — Sleep trend request-time ClickHouse analysis cost
 
 - **Evidence at 05:53 UTC.** The request trace for `recovery.sleepAnalytics`
