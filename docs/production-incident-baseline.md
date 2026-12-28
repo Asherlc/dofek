@@ -465,6 +465,24 @@
   Other failures are `unknown`. [Synthetic tests](../src/jobs/account-erasure-outbox.test.ts)
   cover redaction and polling. Erasure and retry behavior are unchanged.
 
+## 2026-12-28 (UTC) — Correlation comparison client waits unmeasured
+
+- **Symptoms and evidence.** At Dec 27 18:09:34.400 UTC, a sanitized web
+  `trpc.slow_request` event recorded 360 ms total: 349 ms observations,
+  305 ms compute, and 6 ms metrics. No sampled spans were available.
+  Client-visible impact remains unresolved.
+- **Change.** Both clients report `correlation-result` and
+  `correlation-observations` through the [mobile screen](../packages/mobile/app/correlation.tsx),
+  [web page](../packages/web/src/pages/CorrelationExplorerPage.tsx), and
+  [shared tracker](../packages/telemetry/src/display-wait.ts). Events over
+  100 ms contain only fixed surface, state, outcome, and duration fields.
+  Observation timing starts only after a result is visible. `waiting` means
+  no usable result is displayed. `refresh` means cached usable data is visible.
+  `inactive` means the app or screen is unfocused.
+- **Follow-up.** After release, compare aggregate `client_display_wait` counts
+  in mobile Axiom and web PostHog with server timing aggregates. Keep the
+  comparison aggregate-only. Do not join events or infer request-level cause.
+
 ## 2026-12-26 (UTC) — Mobile Overview first dashboard read timing unresolved
 
 - **Symptoms and evidence.** The initial mobile Overview card can wait about

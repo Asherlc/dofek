@@ -12,6 +12,7 @@ import { ChartRangeProvider, DofekChart } from "../components/DofekChart.tsx";
 import { PageLayout } from "../components/PageLayout.tsx";
 import { QueryStatePanel } from "../components/QueryStatePanel.tsx";
 import { TimeRangeSelector } from "../components/TimeRangeSelector.tsx";
+import { useDisplayWait } from "../hooks/useDisplayWait.ts";
 import { useTimeRangePreference } from "../hooks/useTimeRangePreference.ts";
 import {
   chartThemeColors,
@@ -334,9 +335,10 @@ export function CorrelationExplorerPage() {
   const resetObservationCursor = () => setObservationCursors([undefined]);
 
   const metricsQuery = trpc.correlation.metrics.useQuery({});
+  const comparisonEnabled = metricX !== metricY;
   const correlationQuery = trpc.correlation.computeV2.useQuery(
     { metricX, metricY, ...selectedRangeQueryInput(days), lag },
-    { enabled: metricX !== metricY },
+    { enabled: comparisonEnabled },
   );
   const observationsQuery = trpc.correlation.observations.useQuery(
     {
@@ -347,11 +349,21 @@ export function CorrelationExplorerPage() {
       pageSize: 25,
       ...(observationCursor === undefined ? {} : { cursor: observationCursor }),
     },
-    { enabled: metricX !== metricY },
+    { enabled: comparisonEnabled },
   );
 
   const grouped = metricsQuery.data ? groupByDomain(metricsQuery.data) : {};
   const data = correlationQuery.data;
+  useDisplayWait(
+    "correlation-result",
+    comparisonEnabled ? correlationQuery : undefined,
+    Boolean(data),
+  );
+  useDisplayWait(
+    "correlation-observations",
+    comparisonEnabled && data ? observationsQuery : undefined,
+    Boolean(observationsQuery.data),
+  );
   const dataPoints = Array.isArray(data?.dataPoints) ? data.dataPoints : [];
 
   const xMetric = metricsQuery.data?.find((m) => m.id === metricX);
