@@ -5,11 +5,17 @@ import {
 } from "@dofek/training/activity-heatmap";
 import type { Database } from "dofek/db";
 import { sql } from "drizzle-orm";
+import type { Pool } from "pg";
 import { z } from "zod";
 import { ChartRange } from "../lib/chart-range.ts";
 import type { RangeDays } from "../lib/date-window.ts";
-import { dateStringSchema, executeWithSchema } from "../lib/typed-sql.ts";
+import { dateStringSchema, executeWithSchema, type SqlExecutor } from "../lib/typed-sql.ts";
+import { activeProcedure } from "../trpc-timing.ts";
 import { postgresActivityCalendarDate } from "./activity-local-date.ts";
+import {
+  executeWithPoolTiming,
+  type PoolQueryTiming,
+} from "./strength-progression-query-timing.ts";
 
 // ---------------------------------------------------------------------------
 // Domain model
@@ -67,11 +73,15 @@ const calendarRowSchema = z.object({
 
 /** Data access for the activity calendar heatmap. */
 export class CalendarRepository {
-  readonly #db: Pick<Database, "execute">;
+  readonly #db: Pick<Database, "execute"> & { $client?: Pool };
   readonly #userId: string;
   readonly #timezone: string;
 
-  constructor(db: Pick<Database, "execute">, userId: string, timezone: string) {
+  constructor(
+    db: Pick<Database, "execute"> & { $client?: Pool },
+    userId: string,
+    timezone: string,
+  ) {
     this.#db = db;
     this.#userId = userId;
     this.#timezone = timezone;
@@ -81,10 +91,29 @@ export class CalendarRepository {
   async getCalendarData(days: RangeDays): Promise<CalendarDay[]> {
     const rangeFilter = ChartRange.fromDays(days).postgresTimestampAfterNow(sql`a.started_at`);
     const activityDate = postgresActivityCalendarDate(sql`a`, this.#timezone);
-    const rows = await executeWithSchema(
-      this.#db,
-      calendarRowSchema,
-      sql`SELECT
+    const procedure = activeProcedure.getStore();
+    const pool = this.#db.$client;
+    const timed =
+      procedure?.path === "calendar.calendarData" && pool !== undefined
+        ? { procedure, pool }
+        : undefined;
+    const poolTiming: PoolQueryTiming = {};
+    let driverReturnedAt: number | undefined;
+    const executor: SqlExecutor = timed
+      ? {
+          execute: async (query) => {
+            const result = await executeWithPoolTiming(timed.pool, query, poolTiming);
+            driverReturnedAt = performance.now();
+            return result;
+          },
+        }
+      : this.#db;
+
+    try {
+      const rows = await executeWithSchema(
+        executor,
+        calendarRowSchema,
+        sql`SELECT
           ${activityDate} as date,
           COUNT(*)::int as activity_count,
           ROUND(SUM(EXTRACT(EPOCH FROM (a.ended_at - a.started_at)) / 60)::numeric) as total_minutes,
@@ -95,16 +124,24 @@ export class CalendarRepository {
           AND a.ended_at IS NOT NULL
         GROUP BY 1
         ORDER BY date`,
-    );
+      );
 
-    return rows.map(
-      (row) =>
-        new CalendarDay({
-          date: row.date,
-          activityCount: row.activity_count,
-          totalMinutes: row.total_minutes,
-          activityTypes: row.canonical_types,
-        }),
-    );
+      return rows.map(
+        (row) =>
+          new CalendarDay({
+            date: row.date,
+            activityCount: row.activity_count,
+            totalMinutes: row.total_minutes,
+            activityTypes: row.canonical_types,
+          }),
+      );
+    } finally {
+      if (timed) {
+        timed.procedure.calendarRead = poolTiming;
+        if (driverReturnedAt !== undefined) {
+          timed.procedure.calendarRead.rowProcessingMs = performance.now() - driverReturnedAt;
+        }
+      }
+    }
   }
 }

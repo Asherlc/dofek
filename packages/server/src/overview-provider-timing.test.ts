@@ -1,6 +1,10 @@
+import { activePostgresReadTiming, startPostgresCheckout } from "dofek/db/pool-read-timing";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import { logger } from "./logger.ts";
 import {
   mixedOverviewProviderTransportMode,
+  postgresResolverTimingFields,
   projectOverviewProviderTransportMode,
   providerTimingFields,
   recordSyncProvidersTiming,
@@ -12,7 +16,7 @@ import {
   makeMockSensorStore,
   makeTestCaller,
 } from "./routers/test-helpers.ts";
-import { router } from "./trpc.ts";
+import { CacheTTL, cachedProtectedQuery, router } from "./trpc.ts";
 import { activeProcedure, type ProcedureTiming, TrpcTiming } from "./trpc-timing.ts";
 
 vi.mock("dofek/jobs/queues", async (importOriginal) => ({
@@ -123,6 +127,156 @@ describe("Overview provider timing", () => {
     expect(
       providerTimingFields({ ...base, providerCache: cache, syncProvidersTiming: stages }),
     ).toEqual({ providerCache: { hit: true, lookupMs: 2 }, syncProvidersTiming: { readsMs: 4 } });
+  });
+
+  it("projects only numeric PostgreSQL and event-loop fields for allowlisted paths", () => {
+    const state = {
+      path: "processing.status",
+      postgresReads: [
+        {
+          dispatchOffsetMs: 3,
+          checkoutMs: 8,
+          heldMs: 21,
+          idleCount: 2,
+          waitingCount: 0,
+          sql: "synthetic-private-sql",
+        },
+      ],
+      eventLoop: {
+        durationMs: 40,
+        activeMs: 2,
+        maxTickLatenessMs: 1,
+        privateValue: "synthetic-private-value",
+      },
+    };
+    expect(postgresResolverTimingFields(state)).toEqual({
+      postgresReads: [
+        {
+          dispatchOffsetMs: 3,
+          checkoutMs: 8,
+          heldMs: 21,
+          idleCount: 2,
+          waitingCount: 0,
+        },
+      ],
+      eventLoop: { durationMs: 40, activeMs: 2, maxTickLatenessMs: 1 },
+    });
+    expect(postgresResolverTimingFields({ ...state, path: "sync.activeSyncs" })).toBeUndefined();
+    for (const path of [
+      "sync.providers",
+      "sync.logs",
+      "providerDetail.logs",
+      "processing.status",
+      "processing.alerts",
+    ]) {
+      expect(postgresResolverTimingFields({ ...state, path })).toBeDefined();
+    }
+  });
+
+  it("times only allowlisted cache misses with request timing enabled", async () => {
+    const observedStores: unknown[] = [];
+    const failure = new Error("synthetic resolver failure");
+    const sensitive = "synthetic-private-query-fragment";
+    const pool = { idleCount: 1, waitingCount: 0 };
+    let completeLate: (() => void) | undefined;
+    const resolver = ({ input }: { input: { mode: "read" | "fail" } }) => {
+      observedStores.push(activePostgresReadTiming.getStore());
+      if (input.mode === "fail") {
+        const completeFirst = startPostgresCheckout(pool);
+        const completeSecond = startPostgresCheckout(pool);
+        const reads = activePostgresReadTiming.getStore()?.postgresReads;
+        if (reads) {
+          Object.assign(reads[0], { query: sensitive });
+          Object.assign(reads[1], { query: sensitive });
+        }
+        completeFirst?.();
+        completeLate = completeSecond;
+        throw failure;
+      }
+      startPostgresCheckout(pool)?.();
+      return "ok";
+    };
+    const inputSchema = z.object({ mode: z.enum(["read", "fail"]) });
+    const cachePolicy = { maxAge: CacheTTL.SHORT };
+    const createCaller = createTestCallerFactory(
+      router({
+        sync: router({
+          providers: cachedProtectedQuery(cachePolicy).input(inputSchema).query(resolver),
+        }),
+        misc: router({
+          read: cachedProtectedQuery(cachePolicy).input(inputSchema).query(resolver),
+        }),
+      }),
+    );
+    const context = {
+      db: {},
+      sensorStore: makeMockSensorStore(),
+      timezone: "UTC",
+      cacheMode: "refresh",
+    } as const;
+    const timedCaller = createCaller({
+      ...context,
+      userId: "timed-user",
+      trpcTiming: new TrpcTiming(),
+    });
+    await expect(timedCaller.sync.providers({ mode: "read" })).resolves.toBe("ok");
+
+    const callerWithoutTiming = createCaller({ ...context, userId: "without-timing-user" });
+    await expect(callerWithoutTiming.sync.providers({ mode: "read" })).resolves.toBe("ok");
+
+    const unrelatedCaller = createCaller({
+      ...context,
+      userId: "unrelated-user",
+      trpcTiming: new TrpcTiming(),
+    });
+    await expect(unrelatedCaller.misc.read({ mode: "read" })).resolves.toBe("ok");
+
+    expect(observedStores[0]).toMatchObject({ postgresReads: [{ idleCount: 1, waitingCount: 0 }] });
+    expect(observedStores[1]).toBeUndefined();
+    expect(observedStores[2]).toBeUndefined();
+    const info = vi.spyOn(logger, "info");
+    const failedTiming = new TrpcTiming();
+    const failedCaller = createCaller({
+      ...context,
+      userId: "failed-user",
+      trpcTiming: failedTiming,
+    });
+    await expect(failedCaller.sync.providers({ mode: "fail" })).rejects.toMatchObject({
+      cause: failure,
+      message: failure.message,
+    });
+    completeLate?.();
+    failedTiming.finish(0, 200);
+
+    const failedRecord = info.mock.calls.find(([event]) => event === "trpc.slow_request")?.[1];
+    expect(JSON.parse(String(failedRecord?.procedures))).toEqual([
+      {
+        procedure: "sync.providers",
+        offsetMs: expect.any(Number),
+        durationMs: expect.any(Number),
+        outcome: "error",
+        providerCache: { hit: false, lookupMs: expect.any(Number) },
+        postgresReads: [
+          {
+            dispatchOffsetMs: expect.any(Number),
+            checkoutMs: expect.any(Number),
+            idleCount: 1,
+            waitingCount: 0,
+          },
+          {
+            dispatchOffsetMs: expect.any(Number),
+            idleCount: 1,
+            waitingCount: 0,
+          },
+        ],
+        eventLoop: {
+          durationMs: expect.any(Number),
+          activeMs: expect.any(Number),
+          maxTickLatenessMs: expect.any(Number),
+        },
+      },
+    ]);
+    expect(JSON.stringify(failedRecord)).not.toContain(sensitive);
   });
 
   it("records provider registration timing through the nested sync router on failure", async () => {

@@ -1,12 +1,13 @@
 import { httpBatchLink, httpLink, splitLink, type TRPCLink } from "@trpc/client";
 import type { AppRouter } from "dofek-server/router";
+import { OverviewDisplayTiming } from "./overview-display-timing";
 
 export function createMobileTrpcLinks(
   options: Parameters<typeof httpLink<AppRouter>>[0] &
     Parameters<typeof httpBatchLink<AppRouter>>[0],
 ): TRPCLink<AppRouter>[] {
   const batchLink = httpBatchLink<AppRouter>(options);
-  const individualLink = httpLink<AppRouter>({
+  const individualOptions: Parameters<typeof httpLink<AppRouter>>[0] = {
     ...options,
     headers: async (operationOptions) => {
       const headers =
@@ -31,7 +32,31 @@ export function createMobileTrpcLinks(
       }
       return headers ?? {};
     },
-  });
+  };
+  const individualLink = httpLink<AppRouter>(individualOptions);
+
+  const timedIndividualLink: TRPCLink<AppRouter> = (runtime) => (operationOptions) => {
+    const { op } = operationOptions;
+    const timing = op.context.overviewDisplayWait;
+    if (
+      op.type !== "query" ||
+      (op.path !== "mobileDashboard.dashboardV2" && op.path !== "insights.findings") ||
+      !(timing instanceof OverviewDisplayTiming)
+    ) {
+      return individualLink(runtime)(operationOptions);
+    }
+
+    const timedFetch: NonNullable<typeof individualOptions.fetch> = async (input, init) => {
+      const startedAt = performance.now();
+      timing.onFetchStart(startedAt);
+      const response = await (individualOptions.fetch ?? fetch)(input, init);
+      timing.onFetchFinished(startedAt, performance.now());
+      return response;
+    };
+    return httpLink<AppRouter>({ ...individualOptions, fetch: timedFetch })(runtime)(
+      operationOptions,
+    );
+  };
 
   const innerSplitLink = splitLink({
     condition: (operation) =>
@@ -52,7 +77,7 @@ export function createMobileTrpcLinks(
           operation.path === "climbing.volumeOverTime" ||
           operation.path === "activitySensorRotation.timelinePage" ||
           operation.path === "calendar.weekListV2")),
-    true: individualLink,
+    true: timedIndividualLink,
     false: batchLink,
   });
 

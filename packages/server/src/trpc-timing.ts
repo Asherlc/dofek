@@ -7,11 +7,14 @@ import {
   mixedOverviewProviderTransportMode,
   type OverviewProviderRequestInfo,
   type OverviewProviderTransportMode,
+  type PostgresResolverTiming,
+  postgresResolverTimingFields,
   projectOverviewProviderTransportMode,
   providerTimingFields,
   type SyncProvidersCacheTiming,
   type SyncProvidersTiming,
 } from "./overview-provider-timing.ts";
+import type { PoolQueryTiming } from "./repositories/strength-progression-query-timing.ts";
 
 export interface SensorQueryTiming {
   queryOffsetMs?: number;
@@ -133,13 +136,14 @@ export interface CorrelationTiming {
 
 type ActivityMetricSourcesStage = "hardwareMs" | "ancestryMs" | "logSessionsMs";
 
-export interface ProcedureTiming {
+export interface ProcedureTiming extends PostgresResolverTiming {
   path: string;
   startedAt: number;
   isQuery: boolean;
   timing?: TrpcTiming;
   clickhouseReads?: ClickHouseReadTiming[];
   calendarReadMs?: number;
+  calendarRead?: PoolQueryTiming & { rowProcessingMs?: number };
   syncStatus?: SyncStatusTiming;
   providerCache?: SyncProvidersCacheTiming;
   syncProvidersTiming?: SyncProvidersTiming;
@@ -309,8 +313,17 @@ export class TrpcTiming {
         outcome,
         clickhouseReads: state.clickhouseReads,
         calendarReadMs: state.calendarReadMs,
+        calendarRead:
+          state.path === "calendar.calendarData" && state.calendarRead
+            ? {
+                checkoutMs: state.calendarRead.checkoutMs,
+                queryDriverMs: state.calendarRead.queryDriverMs,
+                rowProcessingMs: state.calendarRead.rowProcessingMs,
+              }
+            : undefined,
         syncStatus: state.syncStatus,
         ...(providerTimingFields(state) ?? {}),
+        ...(postgresResolverTimingFields(state) ?? {}),
         activeSyncs:
           state.path === "sync.activeSyncs" && state.activeSyncs
             ? {

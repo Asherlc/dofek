@@ -1,4 +1,5 @@
 import type { TRPCRequestInfo } from "@trpc/server/http";
+import type { PostgresPoolRead } from "dofek/db/pool-read-timing";
 
 export type OverviewProviderTransportMode = "buffered" | "streamed";
 export type OverviewProviderRequestInfo = Pick<TRPCRequestInfo, "isBatchCall" | "accept">;
@@ -23,6 +24,43 @@ export type SyncProvidersTiming = {
 export interface SyncProvidersCacheTiming {
   hit: boolean;
   lookupMs: number;
+}
+
+const POSTGRES_TIMED_PROCEDURES = new Set([
+  "sync.providers",
+  "sync.logs",
+  "providerDetail.logs",
+  "processing.status",
+  "processing.alerts",
+]);
+
+export function hasPostgresResolverTiming(path: string): boolean {
+  return POSTGRES_TIMED_PROCEDURES.has(path);
+}
+
+export interface PostgresResolverTiming {
+  postgresReads?: PostgresPoolRead[];
+  eventLoop?: { durationMs: number; activeMs: number; maxTickLatenessMs: number };
+}
+
+export function postgresResolverTimingFields(state: ProviderTimingState & PostgresResolverTiming) {
+  if (!POSTGRES_TIMED_PROCEDURES.has(state.path)) return;
+  return {
+    postgresReads: state.postgresReads?.slice(0, 8).map((read) => ({
+      dispatchOffsetMs: read.dispatchOffsetMs,
+      checkoutMs: read.checkoutMs,
+      heldMs: read.heldMs,
+      idleCount: read.idleCount,
+      waitingCount: read.waitingCount,
+    })),
+    eventLoop: state.eventLoop
+      ? {
+          durationMs: state.eventLoop.durationMs,
+          activeMs: state.eventLoop.activeMs,
+          maxTickLatenessMs: state.eventLoop.maxTickLatenessMs,
+        }
+      : undefined,
+  };
 }
 
 interface ProviderTimingState {

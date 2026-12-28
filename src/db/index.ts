@@ -1,10 +1,11 @@
 import type { SQLWrapper } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
-import { Pool } from "pg";
+import { Pool, type PoolClient } from "pg";
 import { captureException } from "../lib/error-reporting.ts";
 import { logger } from "../logger.ts";
 import { drizzleSchema as schema } from "./drizzle-schema.ts";
 import { registerPostgresPoolMetrics } from "./pool-metrics.ts";
+import { recordPostgresClientRelease, startPostgresCheckout } from "./pool-read-timing.ts";
 import { runSavepointEffects, runTransactionEffects } from "./transaction-effects.ts";
 
 type DrizzleDatabase = ReturnType<typeof drizzle<typeof schema>>;
@@ -14,6 +15,29 @@ type Execute = <TRow extends QueryRow = QueryRow>(query: SQLWrapper | string) =>
 type TransactionConfig = Parameters<DrizzleDatabase["transaction"]>[1];
 
 const postgresBackendPidByError = new WeakMap<Error, number>();
+
+type PoolConnectCallback = (
+  error: Error | undefined,
+  client: PoolClient | undefined,
+  release: (error?: Error | boolean) => void,
+) => void;
+
+class TimedPool extends Pool {
+  override connect(): Promise<PoolClient>;
+  override connect(callback: PoolConnectCallback): void;
+  override connect(callback?: PoolConnectCallback) {
+    if (!callback) return super.connect();
+    const finishCheckout = startPostgresCheckout(this);
+    if (!finishCheckout) {
+      super.connect(callback);
+      return;
+    }
+    super.connect((error, client, release) => {
+      finishCheckout(client);
+      callback(error, client, release);
+    });
+  }
+}
 
 function associatePostgresBackendPid(error: unknown, processID: unknown): void {
   if (
@@ -115,7 +139,7 @@ function normalizeTransaction(transaction: RawTransactionDatabase): TransactionD
 }
 
 export function createDatabase(connectionString: string): Database {
-  const client = new Pool({
+  const client = new TimedPool({
     connectionString,
     max: 10, // must exceed parallel query fan-out in mobile-dashboard endpoints
     // Release idle web and worker clients between bursts.
@@ -130,6 +154,7 @@ export function createDatabase(connectionString: string): Database {
   });
   // pg emits the release error; Drizzle may wrap it as the direct cause.
   client.on("release", (error, releasedClient) => {
+    recordPostgresClientRelease(releasedClient);
     associatePostgresBackendPid(
       error,
       "processID" in releasedClient ? releasedClient.processID : undefined,

@@ -1,9 +1,90 @@
 import { createTRPCClient, createTRPCUntypedClient } from "@trpc/client";
 import type { AppRouter } from "dofek-server/router";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { OverviewDisplayTiming } from "./overview-display-timing";
 import { createMobileTrpcLinks } from "./trpc-links";
 
 describe("createMobileTrpcLinks", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("reports boundaries only for explicitly scoped Overview operations", async () => {
+    let clock = 10;
+    const fetchImpl = vi.fn<typeof fetch>(async () => {
+      clock = 50;
+      const response = Response.json({ result: { data: {} } });
+      const readJson = response.json.bind(response);
+      response.json = async () => {
+        clock = 250;
+        return readJson();
+      };
+      return response;
+    });
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    const client = createTRPCUntypedClient<AppRouter>({
+      links: createMobileTrpcLinks({
+        url: "https://dofek.test/api/trpc",
+        fetch: fetchImpl,
+        methodOverride: "POST",
+      }),
+    });
+    const ready = {
+      surface: "overview-findings",
+      state: "waiting",
+      outcome: "ready",
+      duration: "0.1-1s",
+    } as const;
+    const findingsCapture = vi.fn();
+    const findingsTiming = new OverviewDisplayTiming(findingsCapture);
+    findingsTiming.start();
+
+    await client.query(
+      "insights.findings",
+      {},
+      {
+        context: { overviewDisplayWait: findingsTiming },
+      },
+    );
+    clock = 350;
+    findingsTiming.captureEvent(ready, clock);
+    expect(findingsCapture).toHaveBeenCalledWith(ready, {
+      fetchDuration: "<50ms",
+      postFetchDuration: "250-500ms",
+    });
+
+    clock = 10;
+    const dashboardCapture = vi.fn();
+    const dashboardTiming = new OverviewDisplayTiming(dashboardCapture);
+    dashboardTiming.start();
+    await client.query(
+      "mobileDashboard.dashboardV2",
+      { endDate: "2026-12-28" },
+      {
+        context: { overviewDisplayWait: dashboardTiming },
+      },
+    );
+    clock = 350;
+    const dashboardReady = { ...ready, surface: "overview" };
+    dashboardTiming.captureEvent(dashboardReady, clock);
+    expect(dashboardCapture).toHaveBeenCalledWith(dashboardReady, {
+      fetchDuration: "<50ms",
+      postFetchDuration: "250-500ms",
+    });
+
+    clock = 10;
+    const recoveryCapture = vi.fn();
+    const recoveryTiming = new OverviewDisplayTiming(recoveryCapture);
+    recoveryTiming.start();
+    await client.query(
+      "mobileDashboard.recovery",
+      { days: 7, endDate: "2026-12-28" },
+      {
+        context: { overviewDisplayWait: recoveryTiming },
+      },
+    );
+    recoveryTiming.captureEvent(ready, 350);
+    expect(recoveryCapture).toHaveBeenCalledWith(ready);
+  });
+
   it("lets realtime finish independently while the motion HTTP response is pending", async () => {
     const motionResponse = Promise.withResolvers<void>();
     const realtimeResponse = Promise.withResolvers<void>();

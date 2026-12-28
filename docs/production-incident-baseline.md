@@ -1,5 +1,40 @@
 # Production Incident Baseline
 
+## 2026-12-27 (UTC) — Connected provider and processing resolver waits unexplained
+
+**Symptoms and impact:** Sampled `dofek-web` `trpc.slow_request` records showed
+provider misses and overlapping reads. One buffered Overview request reported
+seven overlapping PostgreSQL reads; other samples showed slow provider and
+processing procedures. Adjacent anonymous display events cannot establish user
+impact. No sampled stage breakdown identified a cause.
+
+**Evidence and source:** Axiom samples on 2026-12-27 showed a provider cache
+miss at 18:08:43.413 UTC (146 ms). At 18:08:44.385 UTC, buffered Overview took
+254 ms; `sync.providers` took 239 ms with 6 ms cache lookup, and seven
+overlapping PostgreSQL reads each took 167–203 ms. At 18:09:16.107 UTC, Data
+Sources took 396 ms; `sync.logs` took 349 ms, `providerDetail.logs` took 334 ms,
+and `processing.status` took 349 ms. The deployed server source was verified as
+[`5e5873b58` (`trpc.ts`)](https://github.com/Asherlc/dofek/blob/5e5873b58/packages/server/src/trpc.ts)
+from release job evidence; relevant paths match the instrumentation source at
+`4085fcbfc`. The rollout workflow ran from `4500c907a`. No Sentry mapping was
+used.
+
+**Root cause:** Unresolved. The observed intervals overlap, and no sampled
+breakdown separates pool checkout, connection hold, event-loop activity, and
+other resolver work.
+
+**Change and validation:** Add capped numeric pool checkout and held intervals
+and one event-loop sample on cache misses for the five affected procedures.
+Retain no SQL, row data, identifiers, or errors. This instrumentation does not
+change database semantics or request behavior. Validate synthetic concurrency,
+redaction, failure snapshots, cache-hit skipping, and real PostgreSQL checkout
+and release behavior.
+
+**Limitations and follow-up:** A held interval is the driver connection-use
+round trip, not PostgreSQL execution time. Intervals may overlap; no speedup is
+proven. After rollout, compare pool checkout and held durations with resolver
+and event-loop timing. Do not infer user impact from adjacent anonymous events.
+
 ## 2026-12-28 (UTC) — Shared mutation preparation exceeded its job limit
 
 - **Evidence and impact.** [CI run 52393433614](https://github.com/Asherlc/dofek/actions/runs/52393433614) requested all branches and tags at 21:55:38 UTC. Shared Mutation Prep was canceled at 22:00:37 UTC after its five-minute limit. The downstream shared check failed because prep did not succeed. Cause of the delay is unknown. Full selected history contained 93,010 packed objects compared with 7,477 at depth two. A diverged history had 23 commits on the selected side and one on the base side, with the same 39 changed files and one shard.
@@ -45611,6 +45646,13 @@ on recurrence. The cause and frequency remain open.
 - **Evidence and impact.** One Axiom `trpc.slow_request` event at 05:04:48.487 UTC recorded a 198 ms request with `calendar.calendarData` taking 174 ms. There was no sampled parent trace. Whether anyone waited for the calendar is unknown.
 - **Cause.** Unknown. Older mobile revisions could query the calendar while collapsed. [The mobile change in #3662](https://github.com/Asherlc/dofek/pull/3662) already limits requests to the expanded calendar. The new measurements leave loading behavior unchanged.
 - **Follow-up.** After release, compare mobile Axiom and web PostHog `client_display_wait` samples for visible `training-calendar` waits over 100 ms with slow procedure `calendarReadMs`. This field includes repository work and is omitted when no read ran. There is no direct per-user join.
+
+## 2026-12-27 (UTC) — Calendar read phase follow-up
+
+- **Evidence and impact.** One Axiom slow request recorded 179 ms total, 171 ms in `calendar.calendarData`, and 166 ms in `calendarReadMs`. No sampled spans were available. User impact is unknown, and anonymous training-calendar waits cannot be linked to this event.
+- **Cause.** Unknown. The existing event does not distinguish pool checkout, driver round trip, or row processing, so it does not support a SQL or UI change.
+- **Change and risk.** Add allowlisted `calendarRead.checkoutMs`, `calendarRead.queryDriverMs`, and `calendarRead.rowProcessingMs` to the existing timing event. `queryDriverMs` is the pool-client query round trip including driver time, not server execution time alone. Query, range and access limits, cache behavior, and response remain unchanged. These phases may locate work but do not establish a cause or user impact by themselves.
+- **Next check.** After release, inspect these three fields on the next slow `calendar.calendarData` event. Do not infer linkage to anonymous training-calendar waits.
 
 ## 2026-12-18 (UTC) — Mobile Overview findings waited for health status
 
