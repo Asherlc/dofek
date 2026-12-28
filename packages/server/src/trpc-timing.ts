@@ -100,6 +100,14 @@ interface DailyMetricsTrendsTiming {
   trendsMs?: number;
 }
 
+export interface CorrelationTiming {
+  sharedLoad?: true;
+  loadMs?: number;
+  readMs?: number;
+  joinMs?: number;
+  computeMs?: number;
+}
+
 type ActivityMetricSourcesStage = "hardwareMs" | "ancestryMs" | "logSessionsMs";
 
 export interface ProcedureTiming {
@@ -122,6 +130,7 @@ export interface ProcedureTiming {
   activityPowerZones?: ActivityPowerZonesTiming;
   dashboardV2Read?: SensorQueryTiming;
   dailyMetricsTrends?: DailyMetricsTrendsTiming;
+  correlation?: CorrelationTiming;
 }
 
 export const activeProcedure = new AsyncLocalStorage<ProcedureTiming>();
@@ -328,6 +337,17 @@ export class TrpcTiming {
                 processingStatusMs: state.dailyMetricsTrends.processingStatusMs,
                 sleepDurationMs: state.dailyMetricsTrends.sleepDurationMs,
                 trendsMs: state.dailyMetricsTrends.trendsMs,
+              }
+            : undefined,
+        correlation:
+          (state.path === "correlation.computeV2" || state.path === "correlation.observations") &&
+          state.correlation
+            ? {
+                sharedLoad: state.correlation.sharedLoad,
+                loadMs: state.correlation.loadMs,
+                readMs: state.correlation.readMs,
+                joinMs: state.correlation.joinMs,
+                computeMs: state.correlation.computeMs,
               }
             : undefined,
       })),
