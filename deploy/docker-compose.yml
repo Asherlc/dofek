@@ -766,7 +766,7 @@ services:
           memory: 128M
 
   peerdb-ui:
-    image: ghcr.io/peerdb-io/peerdb-ui:stable-v0.37.17
+    image: ghcr.io/peerdb-io/peerdb-ui:stable-v0.37.18
     environment:
       PEERDB_CATALOG_HOST: peerdb-catalog
       PEERDB_CATALOG_PORT: "5432"
