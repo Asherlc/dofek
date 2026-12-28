@@ -550,6 +550,20 @@ travels beside `capture_snapshot` and gives matched totals for one uploader
 lifetime.
 [Apple MetricKit signpost measurements](https://developer.apple.com/documentation/metrickit/mxsignpostintervaldata/cumulativelogicalwrites)
 
+The daily anonymous `whoop_queue_write_summary` log is emitted for recognized
+stages with finite, nonnegative logical-write bytes; zero is valid. The
+`whoop_queue_write_unavailable` log uses one of `mixed_versions`,
+`no_matching_stage`, `missing_writes`, or `invalid_writes`. The latter two
+include the recognized `stage`; every unavailable log includes
+`period_start`/`period_end` and, for single-version reports, a nonempty
+`report_build` when MetricKit supplies one. Unavailable logs never include
+bytes or counts, and there is at most one unavailable entry per recognized
+stage/reason per report. Mixed-version logs omit stage and build. After a
+native release, compare aggregate counts by operation and reason over complete
+MetricKit periods. If neither operation appears, there is no observation for
+that period; this telemetry does not link a report to an individual disk
+warning or prove cause or impact.
+
 After a transaction or prepared upload, the mobile logger emits an anonymous
 report at the existing snapshot cadence. It skips reports without a native
 build or a valid nonnegative duration. The `nativeBuild`

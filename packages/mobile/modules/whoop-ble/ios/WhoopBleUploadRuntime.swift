@@ -173,15 +173,22 @@ enum WhoopBleUploadRuntime {
 /// daily Sentry write summaries. Kept out of the standalone SwiftPM target so
 /// the protocol package has no MetricKit or Sentry dependency.
 private enum WhoopQueueWriteMetrics {
-    static let category = "WhoopQueueWrites"
     static let operation = "whoop_queue_write_summary"
-    static let logAttributes: Set<String> = [
+    static let unavailableOperation = "whoop_queue_write_unavailable"
+    static let summaryLogAttributes: Set<String> = [
         "operation", "stage", "logical_write_bytes", "signpost_count", "period_start", "period_end", "report_build",
         "sentry.release", "sentry.environment", "sentry.sdk.name", "sentry.sdk.version"
     ]
+    static let unavailableLogAttributes: Set<String> = [
+        "operation", "reason", "stage", "period_start", "period_end", "report_build",
+        "sentry.release", "sentry.environment", "sentry.sdk.name", "sentry.sdk.version"
+    ]
+    static let mixedLogAttributes: Set<String> = [
+        "operation", "reason", "period_start", "period_end",
+        "sentry.release", "sentry.environment", "sentry.sdk.name", "sentry.sdk.version"
+    ]
 
-    private static let logHandle = MXMetricManager.makeLogHandle(category: category)
-    private static let stages = Set(WhoopQueueWriteStage.allCases.map(\.name))
+    private static let logHandle = MXMetricManager.makeLogHandle(category: WhoopQueueWriteReport.category)
     private static let subscriber: WhoopQueueWriteDailySubscriber = {
         let subscriber = WhoopQueueWriteDailySubscriber()
         MXMetricManager.shared.add(subscriber)
@@ -203,39 +210,43 @@ private enum WhoopQueueWriteMetrics {
         }
     }
 
-    static func isKnownStage(_ name: String) -> Bool { stages.contains(name) }
 }
 
 private final class WhoopQueueWriteDailySubscriber: NSObject, MXMetricManagerSubscriber {
     func didReceive(_ payloads: [MXMetricPayload]) {
         let formatter = ISO8601DateFormatter()
         for payload in payloads {
-            // A payload covering an app update cannot attribute writes to one build.
-            guard !payload.includesMultipleApplicationVersions else { continue }
             let periodStart = formatter.string(from: payload.timeStampBegin)
             let periodEnd = formatter.string(from: payload.timeStampEnd)
-            let reportBuild = payload.metaData?.applicationBuildVersion
-
-            for metric in payload.signpostMetrics ?? [] where
-                metric.signpostCategory == WhoopQueueWriteMetrics.category &&
-                WhoopQueueWriteMetrics.isKnownStage(metric.signpostName) {
-                // A missing measurement emits no log; a measured zero emits a
-                // log with logical_write_bytes = 0 so the two stay distinct.
-                guard let writes = metric.signpostIntervalData?.cumulativeLogicalWrites else { continue }
-                let bytes = writes.converted(to: .bytes).value
-                guard bytes.isFinite, bytes >= 0 else { continue }
-                var attributes: [String: SentryAttribute] = [
-                    "operation": .init(string: WhoopQueueWriteMetrics.operation),
-                    "stage": .init(string: metric.signpostName),
-                    "logical_write_bytes": .init(double: bytes),
-                    "signpost_count": .init(integer: Int(metric.totalCount)),
-                    "period_start": .init(string: periodStart),
-                    "period_end": .init(string: periodEnd)
-                ]
-                if let reportBuild, !reportBuild.isEmpty {
-                    attributes["report_build"] = .init(string: reportBuild)
+            let periodAttributes: [String: SentryAttribute] = [
+                "period_start": .init(string: periodStart),
+                "period_end": .init(string: periodEnd)
+            ]
+            var sharedAttributes = periodAttributes
+            if !payload.includesMultipleApplicationVersions,
+               let reportBuild = payload.metaData?.applicationBuildVersion, !reportBuild.isEmpty {
+                sharedAttributes["report_build"] = .init(string: reportBuild)
+            }
+            var report = WhoopQueueWriteReport(mixedVersions: payload.includesMultipleApplicationVersions)
+            if !payload.includesMultipleApplicationVersions {
+                for metric in payload.signpostMetrics ?? [] {
+                    let bytes = metric.signpostIntervalData?.cumulativeLogicalWrites?.converted(to: .bytes).value
+                    guard report.accept(category: metric.signpostCategory, stage: metric.signpostName, bytes: bytes),
+                          let bytes else { continue }
+                    var attributes = sharedAttributes
+                    attributes["operation"] = .init(string: WhoopQueueWriteMetrics.operation)
+                    attributes["stage"] = .init(string: metric.signpostName)
+                    attributes["logical_write_bytes"] = .init(double: bytes)
+                    attributes["signpost_count"] = .init(integer: Int(metric.totalCount))
+                    SentrySDK.logger.info("WHOOP queue write summary", attributes: attributes)
                 }
-                SentrySDK.logger.info("WHOOP queue write summary", attributes: attributes)
+            }
+            for unavailable in report.unavailableReasons {
+                var attributes = sharedAttributes
+                attributes["operation"] = .init(string: WhoopQueueWriteMetrics.unavailableOperation)
+                attributes["reason"] = .init(string: unavailable.reason.rawValue)
+                if let stage = unavailable.stage { attributes["stage"] = .init(string: stage) }
+                SentrySDK.logger.info("WHOOP queue write data unavailable", attributes: attributes)
             }
         }
     }
@@ -248,6 +259,8 @@ extension WhoopBleModule {
         let beforeSendLog = options.beforeSendLog
         options.beforeSendLog = { log in
             let operation = log.attributes["operation"]?.value as? String
+            let isMixedWriteReport = operation == WhoopQueueWriteMetrics.unavailableOperation &&
+                (log.attributes["reason"]?.value as? String) == WhoopQueueWriteUnavailable.Reason.mixedVersions.rawValue
             let isUploadAttempt = operation == WhoopBleUploadRuntime.uploadAttemptLogOperation
             let isUploadAuth = operation == WhoopBleUploadRuntime.uploadAuthLogOperation
             let accountAttributes = ["user.id", "user.name", "user.email"]
@@ -276,7 +289,15 @@ extension WhoopBleModule {
                 filtered.spanId = nil
             }
             if operation == WhoopQueueWriteMetrics.operation {
-                filtered.attributes = filtered.attributes.filter { WhoopQueueWriteMetrics.logAttributes.contains($0.key) }
+                filtered.attributes = filtered.attributes.filter { WhoopQueueWriteMetrics.summaryLogAttributes.contains($0.key) }
+                filtered.traceId = SentryId()
+                filtered.spanId = nil
+            }
+            if operation == WhoopQueueWriteMetrics.unavailableOperation {
+                let allowed = isMixedWriteReport
+                    ? WhoopQueueWriteMetrics.mixedLogAttributes
+                    : WhoopQueueWriteMetrics.unavailableLogAttributes
+                filtered.attributes = filtered.attributes.filter { allowed.contains($0.key) }
                 filtered.traceId = SentryId()
                 filtered.spanId = nil
             }
