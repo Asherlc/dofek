@@ -10,6 +10,7 @@ import { executeWithSchema } from "./typed-sql.ts";
 
 let ctx: TestContext;
 const developerClientOwnerId = "00000000-0000-4000-8000-000000000096";
+const singleIntegerSchema = z.object({ one: z.number() });
 
 beforeAll(async () => {
   ctx = await setupTestDatabase();
@@ -40,7 +41,7 @@ describe("createDatabase", () => {
     const timing: PostgresReadTiming = { startedAt: performance.now(), postgresReads: [] };
     try {
       const rows = await activePostgresReadTiming.run(timing, () =>
-        db.execute<{ one: number }>(sql`SELECT 1 AS one`),
+        executeWithSchema(db, singleIntegerSchema, sql`SELECT 1 AS one`),
       );
       expect(rows[0]?.one).toBe(1);
       expect(timing.postgresReads).toHaveLength(1);
@@ -63,14 +64,12 @@ describe("createDatabase", () => {
     let pendingQuery: Promise<Array<{ one: number }>> | undefined;
     let rows: Array<{ one: number }> | undefined;
     try {
-      const maxConnections = db.$client.options.max;
-      if (maxConnections === undefined) throw new Error("PostgreSQL pool max is required");
-      for (let index = 0; index < maxConnections; index += 1) {
+      for (let index = 0; index < db.$client.options.max; index += 1) {
         leases.push(await db.$client.connect());
       }
       timing.startedAt = performance.now();
       pendingQuery = activePostgresReadTiming.run(timing, () =>
-        db.execute<{ one: number }>(sql`SELECT 1 AS one`),
+        executeWithSchema(db, singleIntegerSchema, sql`SELECT 1 AS one`),
       );
       await expect.poll(() => db.$client.waitingCount).toBe(1);
     } finally {

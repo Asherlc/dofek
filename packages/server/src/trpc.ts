@@ -468,13 +468,8 @@ function cached(policy: CachePolicy) {
 
     const dbStart = performance.now();
     const procedure = activeProcedure.getStore();
-    const timed =
-      ctx.trpcTiming !== undefined &&
-      type === "query" &&
-      hasPostgresResolverTiming(path) &&
-      procedure?.path === path;
     let result: Awaited<ReturnType<typeof next>>;
-    if (timed) {
+    if (procedure?.timing && hasPostgresResolverTiming(procedure.path)) {
       const timing: PostgresReadTiming = { startedAt: dbStart, postgresReads: [] };
       const stopEventLoopTiming = startEventLoopTiming();
       try {

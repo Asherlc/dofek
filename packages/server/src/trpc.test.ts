@@ -31,10 +31,15 @@ vi.mock("./logger.ts", () => ({
 
 const safeInternalErrorMessage =
   "We couldn't complete this request. Please try again. If the problem continues, contact support.";
+const procedureRecordsSchema = z.array(z.record(z.string(), z.unknown()));
 
 function testContext(partial: Partial<Context>): Context {
   const context: Context = partial;
   return context;
+}
+
+function timingContext(trpcTiming: TrpcTiming): Context {
+  return testContext({ db: {}, sensorStore: {}, userId: "user-1", timezone: "UTC", trpcTiming });
 }
 
 async function serializeTransportError(error: unknown) {
@@ -755,15 +760,7 @@ describe("slow-request timing for overlapping siblings", () => {
           .input(z.object({ key: z.string() }))
           .query(resolver),
       }),
-    }).createCaller(
-      testContext({
-        db: {},
-        sensorStore: {},
-        userId: "user-1",
-        timezone: "UTC",
-        trpcTiming: timing,
-      }),
-    );
+    }).createCaller(timingContext(timing));
 
     await expect(caller.sync.providers({ key: "synthetic-private-cache-input" })).resolves.toBe(
       "cached-hit",
@@ -774,18 +771,17 @@ describe("slow-request timing for overlapping siblings", () => {
     const record = vi
       .mocked(logger.info)
       .mock.calls.find(([event]) => event === "trpc.slow_request")?.[1];
-    const procedures = z
-      .array(z.record(z.string(), z.unknown()))
-      .parse(JSON.parse(String(record?.procedures)));
+    const procedures = procedureRecordsSchema.parse(JSON.parse(String(record?.procedures)));
+    const milliseconds = expect.any(Number);
     expect(procedures).toMatchObject([
       { providerCache: { hit: true, lookupMs: 7 } },
       {
         providerCache: { hit: false, lookupMs: 5 },
         postgresReads: [],
         eventLoop: {
-          durationMs: expect.any(Number),
-          activeMs: expect.any(Number),
-          maxTickLatenessMs: expect.any(Number),
+          durationMs: milliseconds,
+          activeMs: milliseconds,
+          maxTickLatenessMs: milliseconds,
         },
       },
     ]);
