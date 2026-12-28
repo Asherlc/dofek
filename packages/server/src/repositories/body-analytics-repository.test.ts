@@ -256,6 +256,45 @@ describe("BodyAnalyticsRepository", () => {
     expect(query).toHaveBeenCalledOnce();
   });
 
+  it("shares one fetch across concurrent weight and body-fat trends and predictions, preserving null gaps", async () => {
+    const { repo, query } = makeRepository([
+      { date: "2024-01-01", weight_kg: "80", body_fat_pct: "20" },
+      { date: "2024-01-02", weight_kg: "80", body_fat_pct: null },
+      { date: "2024-01-03", weight_kg: "81", body_fat_pct: "19" },
+    ]);
+
+    const [weightTrend, weightPrediction, trend, prediction] = await Promise.all([
+      repo.getSmoothedWeight(null, "2024-06-01"),
+      repo.getWeightPrediction(90, "2024-06-01", null),
+      repo.getSmoothedBodyFat(null, "2024-06-01"),
+      repo.getBodyFatPrediction(90, "2024-06-01"),
+    ]);
+
+    expect(query).toHaveBeenCalledOnce();
+    expect(weightTrend).toHaveLength(3);
+    expect(weightPrediction.periodDeltas.days7).toBeNull();
+    expect(trend.map(({ date, rawBodyFatPct }) => [date, rawBodyFatPct])).toEqual([
+      ["2024-01-01", 20],
+      ["2024-01-02", null],
+      ["2024-01-03", 19],
+    ]);
+    expect(prediction.periodDeltas.days7).toBeNull();
+  });
+
+  it("keeps body-fat predictions unchanged when null body-fat rows are omitted", async () => {
+    const rows = Array.from({ length: 14 }, (_, index) => ({
+      date: `2024-01-${String(index + 1).padStart(2, "0")}`,
+      weight_kg: "80",
+      body_fat_pct: index === 6 ? null : String(22 - index / 10),
+    }));
+    const withNullRows = makeRepository(rows);
+    const withoutNullRows = makeRepository(rows.filter((row) => row.body_fat_pct !== null));
+
+    await expect(withNullRows.repo.getBodyFatPrediction(90, "2024-01-14")).resolves.toEqual(
+      await withoutNullRows.repo.getBodyFatPrediction(90, "2024-01-14"),
+    );
+  });
+
   it("builds decision context from the same trend series and body provenance", async () => {
     const rows = Array.from({ length: 8 }, (_, index) => {
       const date = `2024-01-${String(index + 1).padStart(2, "0")}`;

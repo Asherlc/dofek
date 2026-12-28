@@ -22,6 +22,11 @@ struct WhoopFrame {
         packetType == WhoopBleConstants.packetTypeHistoricalIMU || isHistoricalR21
     }
 
+    var isLiveImuPacket: Bool {
+        packetType == WhoopBleConstants.packetTypeRealtimeIMU
+            || (packetType == WhoopBleConstants.packetTypeRealtimeRawData && recordType == 21)
+    }
+
     /// A metadata frame that passes the same length checks the history
     /// offload applies before acting on it. Classification only; it sends
     /// nothing and reads no replay state.

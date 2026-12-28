@@ -7,8 +7,6 @@
     "ioredis": "6.0.0"
   },
   "exports": {
-    "./activity-search/config": "./src/activity-search/config.ts",
-    "./activity-search/opensearch": "./src/activity-search/opensearch.ts",
     "./providers/kilter": "./src/providers/kilter.ts",
     "./providers/tension": "./src/providers/tension.ts",
     "./providers/grasshopper": "./src/providers/grasshopper.ts",
@@ -375,7 +373,7 @@
     "sherif": "1.13.0",
     "size-limit": "14.3.0",
     "structured-headers": "2.1.1",
-    "stylelint": "17.14.0",
+    "stylelint": "18.2.0",
     "supports-color": "11.0.0",
     "testcontainers": "12.2.1",
     "tsx": "4.23.15",

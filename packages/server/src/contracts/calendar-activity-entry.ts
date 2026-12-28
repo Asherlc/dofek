@@ -6,7 +6,7 @@ import { recordLocalTimeContextSchema } from "@dofek/format/record-local-time";
 import { activityOriginSchema } from "@dofek/providers/activity-origin";
 import { activitySourceTreeSchema } from "@dofek/providers/activity-source-tree";
 import { z } from "zod";
-import { dateStringSchema, timestampStringSchema } from "../lib/typed-sql.ts";
+import { timestampStringSchema } from "../lib/typed-sql.ts";
 import { activityLocationSchema } from "./activity-location.ts";
 
 const activityStatSchema = z.discriminatedUnion("status", [
@@ -62,8 +62,4 @@ export const calendarActivityEntrySchema = z.object({
       }),
     )
     .optional(),
-});
-
-export const datedCalendarActivityEntrySchema = calendarActivityEntrySchema.extend({
-  date: dateStringSchema,
 });

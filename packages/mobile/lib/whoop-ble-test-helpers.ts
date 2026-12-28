@@ -27,6 +27,7 @@ export function makeWhoopCaptureStats(): WhoopCaptureStats {
     lastParsedRealtimeAt: null,
     lastValidHeartRateAt: null,
     lastKnownDeviceId: null,
+    receiver: "iphone",
     buffers: {
       activeUploadCount: 0,
       blockedUploadStreams: [],

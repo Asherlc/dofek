@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { loggedStrengthExerciseIdentity } from "@dofek/training/training";
+import type { Database } from "dofek/db";
 import { type SQL, sql } from "drizzle-orm";
+import type { Pool } from "pg";
 import { z } from "zod";
 import type { LoggedSetComparison, LoggedSetExercise } from "../contracts/logged-set-comparison.ts";
 import {
@@ -12,10 +14,15 @@ import { BaseRepository } from "../lib/base-repository.ts";
 import { ChartRange } from "../lib/chart-range.ts";
 import type { RangeDays } from "../lib/date-window.ts";
 import type { SqlExecutor } from "../lib/typed-sql.ts";
-import { dateStringSchema, executeWithSchema, timestampStringSchema } from "../lib/typed-sql.ts";
+import { dateStringSchema, executeWithSchema } from "../lib/typed-sql.ts";
 import { logger } from "../logger.ts";
 import { activeProcedure } from "../trpc-timing.ts";
 import { selectStrengthProgressionEvidence } from "./strength-progression-evidence.ts";
+import {
+  executeWithPoolTiming,
+  type PoolQueryTiming,
+} from "./strength-progression-query-timing.ts";
+import { rowSchema, summaryRowSchema } from "./strength-progression-rows.ts";
 import { EstimatedOneRepMax } from "./strength-repository.ts";
 import {
   type ConsolidatedSet,
@@ -23,35 +30,7 @@ import {
   consolidateSets,
   estimateConsolidatedStrengthSet,
   isWorking,
-  strengthSetRowSchema,
 } from "./strength-set-estimate.ts";
-
-const sourceExternalIdSchema = z.object({
-  providerId: z.string(),
-  externalId: z.string(),
-  memberActivityId: z.string().optional(),
-  subsource: z.string().nullable().optional(),
-});
-
-const summaryRowSchema = strengthSetRowSchema.extend({
-  activity_started_at: timestampStringSchema,
-  session_date: dateStringSchema,
-});
-
-const rowSchema = summaryRowSchema.extend({
-  activity_name: z.string().nullable(),
-  activity_ended_at: timestampStringSchema.nullable(),
-  source_providers: z.array(z.string()),
-  source_external_ids: z.array(sourceExternalIdSchema).nullable().default(null),
-  member_activity_ids: z.array(z.string().uuid()),
-  timezone: z.string().nullable(),
-  start_utc_offset_minutes: z.coerce.number().int().nullable(),
-  end_utc_offset_minutes: z.coerce.number().int().nullable(),
-  local_time_source: z.string(),
-  muscle_groups: z.array(z.string()).nullable(),
-  exercise_type: z.string().nullable(),
-  movement: z.string().nullable(),
-});
 
 const coverageRowSchema = z.object({ first_observed_date: dateStringSchema.nullable() });
 const cursorSchema = z
@@ -251,7 +230,9 @@ function encodeCursor(row: Row, userId: string, shape: string): string {
 }
 
 /** Exact-range, anomaly-safe strength progression over canonical activity groups. */
-export class StrengthProgressionRepository extends BaseRepository {
+export class StrengthProgressionRepository extends BaseRepository<
+  Pick<Database, "execute"> & { $client?: Pool }
+> {
   #localDateSql() {
     return sql`CASE
       WHEN a.local_time_source IN (
@@ -345,7 +326,12 @@ export class StrengthProgressionRepository extends BaseRepository {
     );
   }
 
-  #readSummaryRows(predicate: SQL, prior = false, db: SqlExecutor = this.db) {
+  #readSummaryRows(
+    predicate: SQL,
+    prior = false,
+    db: SqlExecutor = this.db,
+    source: SQL = sql`fitness.v_activity_group`,
+  ) {
     const localDate = this.#localDateSql();
     return executeWithSchema(
       db,
@@ -370,7 +356,7 @@ export class StrengthProgressionRepository extends BaseRepository {
             strength.rpe,
             strength.notes,
             strength.raw
-          ${this.#fromCanonicalActivities(sql`fitness.v_activity_group`, localDate, predicate)}
+          ${this.#fromCanonicalActivities(source, localDate, predicate)}
           ORDER BY a.started_at ${prior ? sql`ASC` : sql`DESC`}, a.id, strength.exercise_index, strength.set_index,
             strength.created_at, strength.id`,
     );
@@ -960,12 +946,16 @@ export class StrengthProgressionRepository extends BaseRepository {
     const timed = activeProcedure.getStore()?.path === "insights.findings";
     const start = timed ? performance.now() : 0;
     let readEnd: number | undefined;
+    const poolTiming: PoolQueryTiming = {};
     let validated: number | undefined;
     let status = "error";
     const executor: SqlExecutor = timed
       ? {
           execute: async (query) => {
-            const result = await this.db.execute(query);
+            const pool = this.db.$client;
+            const result = pool
+              ? await executeWithPoolTiming(pool, query, poolTiming)
+              : await this.db.execute(query);
             readEnd = performance.now();
             return result;
           },
@@ -978,6 +968,11 @@ export class StrengthProgressionRepository extends BaseRepository {
       AND a.started_at <= CURRENT_TIMESTAMP`,
         false,
         executor,
+        sql`fitness.activity_groups_in_window(
+          ${this.userId}::uuid,
+          (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - ${STRENGTH_EVIDENCE_WINDOW_DAYS}::integer,
+          (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date + 1
+        )`,
       );
       if (timed) validated = performance.now();
       const result = selectStrengthProgressionEvidence(consolidateSets(rows).sets);
@@ -990,6 +985,7 @@ export class StrengthProgressionRepository extends BaseRepository {
           status,
           totalMs: end - start,
           dbMs: (readEnd ?? end) - start,
+          ...poolTiming,
           validationMs: (validated ?? end) - (readEnd ?? end),
           processingMs: end - (validated ?? end),
         });
