@@ -42,24 +42,46 @@ function createGitFixture() {
   writeFileSync(join(directory, "src/server-value.ts"), "export const serverValue = 2;\n");
   git("add", "--all");
   git("commit", "--message", "selected release source");
-  return { directory, parentSha };
+  return { directory, git, parentSha };
 }
 
 function workflowShardStep(path: string): string {
   const workflow = parse(readFileSync(path, "utf8")) as {
     jobs: Record<string, { steps?: Array<{ id?: string; run?: string }> }>;
   };
-  const step = workflow.jobs["mutation-shared-prep"]?.steps?.find(({ id }) => id === "shard") ??
+  const step =
+    workflow.jobs["mutation-shared-prep"]?.steps?.find(({ id }) => id === "shard") ??
     workflow.jobs["mutation-prep"]?.steps?.find(({ id }) => id === "shard");
   if (!step?.run) throw new Error(`Could not find executable mutation selection step in ${path}`);
   return step.run;
 }
 
-function runSelection(path: string) {
-  const fixture = createGitFixture();
-  const bin = join(fixture.directory, "bin");
+function workflowBasePreparationStep(path: string): string {
+  const workflow = parse(readFileSync(path, "utf8")) as {
+    jobs: Record<string, { steps?: Array<{ name?: string; run?: string }> }>;
+  };
+  const step = workflow.jobs["mutation-shared-prep"]?.steps?.find(
+    ({ name }) => name === "Ensure mutation base is available",
+  );
+  if (!step?.run) throw new Error(`Could not find mutation base preparation step in ${path}`);
+  return step.run;
+}
+
+function runBasePreparation(directory: string, path: string, baseSha: string) {
+  return spawnSync("bash", ["-e", "-o", "pipefail", "-c", workflowBasePreparationStep(path)], {
+    cwd: directory,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      BASE_SHA: baseSha,
+    },
+  });
+}
+
+function runSelection(directory: string, path: string, baseSha: string) {
+  const bin = join(directory, "bin");
   mkdirSync(bin);
-  const outputPath = join(fixture.directory, "output");
+  const outputPath = join(directory, "output");
   writeFileSync(outputPath, "");
   const tsx = resolve(workspace, "node_modules/.bin/tsx");
   writeFileSync(
@@ -75,14 +97,14 @@ process.exit(result.status ?? 1);
   );
   chmodSync(join(bin, "pnpm"), 0o755);
   const result = spawnSync("bash", ["-e", "-o", "pipefail", "-c", workflowShardStep(path)], {
-    cwd: fixture.directory,
+    cwd: directory,
     encoding: "utf8",
     env: {
       ...process.env,
       PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
       EVENT_NAME: "workflow_dispatch",
       PR_BASE_SHA: "",
-      MUTATION_BASE_SHA: fixture.parentSha,
+      MUTATION_BASE_SHA: baseSha,
       CONTROL_COMMIT_SHA: "c".repeat(40),
       GITHUB_OUTPUT: outputPath,
     },
@@ -99,8 +121,64 @@ describe("historical manual release mutation selection", () => {
     [".github/workflows/check-shared.yml", "packages/format/src/value.ts"],
     [".github/workflows/check-server.yml", "src/server-value.ts"],
   ] as const)("selects %s changes relative to the chosen source parent", (workflowPath, file) => {
-    const { output, result } = runSelection(resolve(workspace, workflowPath));
+    const fixture = createGitFixture();
+    const { output, result } = runSelection(
+      fixture.directory,
+      resolve(workspace, workflowPath),
+      fixture.parentSha,
+    );
     expect(result.status, result.stdout + result.stderr).toBe(0);
-    expect(output).toContain(`shards=[\"${file}:1-1\"]`);
+    expect(output).toContain(`shards=["${file}:1-1"]`);
+  });
+});
+
+describe("shared mutation base preparation", () => {
+  it("fetches a diverged base and preserves the expected shard at configured depth", () => {
+    const source = createGitFixture();
+    source.git("checkout", "-b", "mutation-base", source.parentSha);
+    writeFileSync(join(source.directory, "base-only.txt"), "base\n");
+    source.git("add", "base-only.txt");
+    source.git("commit", "--message", "diverged base");
+    const baseSha = source.git("rev-parse", "HEAD");
+    source.git("checkout", "main");
+    source.git("commit", "--allow-empty", "--message", "merge candidate follow-up one");
+    source.git("commit", "--allow-empty", "--message", "merge candidate follow-up two");
+    const selectedSha = source.git("rev-parse", "HEAD");
+    const checkoutPath = join(source.directory, "shallow-checkout");
+    const workflowPath = resolve(workspace, ".github/workflows/check-shared.yml");
+    const workflow = parse(readFileSync(workflowPath, "utf8")) as {
+      jobs: Record<string, { steps?: Array<{ uses?: string; with?: Record<string, unknown> }> }>;
+    };
+    const depth = workflow.jobs["mutation-shared-prep"]?.steps?.find(({ uses }) =>
+      uses?.startsWith("actions/checkout@"),
+    )?.with?.["fetch-depth"];
+    expect(depth).toBe(2);
+    execFileSync("git", ["clone", `--depth=${depth}`, `file://${source.directory}`, checkoutPath], {
+      encoding: "utf8",
+    });
+    const git = (...argumentsToPass: string[]) =>
+      execFileSync("git", argumentsToPass, { cwd: checkoutPath, encoding: "utf8" }).trim();
+    expect(git("rev-list", "--count", "HEAD")).toBe("2");
+    const fastPath = runBasePreparation(checkoutPath, workflowPath, git("rev-parse", "HEAD^1"));
+    expect(fastPath.status, fastPath.stdout + fastPath.stderr).toBe(0);
+    expect(git("rev-list", "--count", "HEAD")).toBe("2");
+    const result = runBasePreparation(checkoutPath, workflowPath, baseSha);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(git("merge-base", baseSha, "HEAD")).toBe(source.parentSha);
+    expect(git("rev-parse", "HEAD")).toBe(selectedSha);
+    const { output, result: shardResult } = runSelection(checkoutPath, workflowPath, baseSha);
+    expect(shardResult.status, shardResult.stdout + shardResult.stderr).toBe(0);
+    expect(output).toContain('shards=["packages/format/src/value.ts:1-1"]');
+  });
+
+  it("fails for a missing base", () => {
+    const fixture = createGitFixture();
+    const result = runBasePreparation(
+      fixture.directory,
+      resolve(workspace, ".github/workflows/check-shared.yml"),
+      "",
+    );
+    expect(result.status).not.toBe(0);
+    expect(result.stdout + result.stderr).toContain("mutation base SHA is missing or invalid");
   });
 });
