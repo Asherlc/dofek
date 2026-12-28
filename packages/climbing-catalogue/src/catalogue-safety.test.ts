@@ -52,6 +52,43 @@ function required<T>(value: T | undefined): T {
   return value;
 }
 
+it("uses a verified direct listing parent for cached children without overriding conflicting IDs", async () => {
+  const parent = makeArea("kaya", "1720", "Berkeley");
+  const children = ["14466", "46806"].map((id) =>
+    makeArea("kaya", id, "Cragmont Park", ["United States", "Berkeley"], {
+      latitude: 37.8922,
+      longitude: -122.2642,
+    }),
+  );
+  const catalogue = new ClimbingCatalogue({
+    adapters: [
+      makeAdapter("kaya", {
+        searchAreas: async () => ({ areas: [parent], complete: true }),
+        getAreaRoutes: async () => ({
+          searchArea: {
+            externalId: parent.externalId,
+            name: parent.name,
+            scope: "area",
+            coordinates: null,
+          },
+          candidates: [],
+          complete: true,
+          childAreas: { areas: children, complete: true },
+        }),
+      }),
+    ],
+  });
+  const selected = required((await catalogue.searchAreas(parent.name)).areas[0]);
+  const read = async () => (await catalogue.getAreaRoutes(selected)).childAreas;
+  expect((await read()).map((row) => row.sources.map((member) => member.area.externalId))).toEqual([
+    ["14466", "46806"],
+  ]);
+  required(children[0]).parentExternalId = "999";
+  const conflicting = await read();
+  expect(conflicting).toHaveLength(2);
+  expect(conflicting[0]?.area.parentExternalId).toBe("999");
+});
+
 describe("catalogue tick reference safety", () => {
   it.each([
     ["The Yodel King", false],

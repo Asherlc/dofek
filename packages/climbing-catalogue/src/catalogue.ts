@@ -161,6 +161,7 @@ function locatedObservation(
       providerId: member.attribution.providerId,
       name: member.area.name,
       coordinates: member.area.coordinates,
+      parentExternalId: member.area.parentExternalId,
       childAreasCount: member.area.childAreasCount,
     },
     childNames: children && new Set(children.map(normalizeCatalogueName).filter(Boolean)),
@@ -186,6 +187,7 @@ function groupAreas(
   members: readonly AreaMember[],
   context: "search" | "nearby" | "children" = "search",
   childNames?: ReadonlyMap<string, readonly string[]>,
+  listingParents?: ReadonlyMap<AreaMember["area"], string>,
 ): ClimbingCatalogueArea[] {
   const unique = new Map<string, AreaMember>();
   for (const member of members) {
@@ -207,6 +209,12 @@ function groupAreas(
       continue;
     const key = nativeAreaKey(member);
     const observation = locatedObservation(member, key, childNames?.get(key));
+    // The search layer verifies the requested native parent. Keep the raw
+    // source intact when an older cached child omits the ID or contradicts it.
+    const parent = listingParents?.get(member.area);
+    if (parent && observation.area.parentExternalId && observation.area.parentExternalId !== parent)
+      continue;
+    observation.area.parentExternalId ??= parent;
     const group = located.get(key);
     if (group) group.push(observation);
     else located.set(key, [observation]);
@@ -467,6 +475,7 @@ export class ClimbingCatalogue {
     );
     const issues: ClimbingCatalogueIssue[] = [];
     const children: AreaMember[] = [];
+    const listingParents = new Map<AreaMember["area"], string>();
     for (const result of results) {
       if (result.status === "failed")
         issues.push(
@@ -514,19 +523,22 @@ export class ClimbingCatalogue {
                 result.adapterId,
               ),
             );
-          for (const foundArea of result.childAreas.areas)
+          for (const foundArea of result.childAreas.areas) {
+            if (result.searchArea?.externalId)
+              listingParents.set(foundArea, result.searchArea.externalId);
             children.push({
               area: foundArea,
               adapterId: result.adapterId,
               attribution: attribution(result.providerId, foundArea.externalId, foundArea.url),
             });
+          }
         }
       }
     }
     const childNames = children.length
       ? await options?.childAreaNamesById?.(children.map((child) => child.attribution))
       : undefined;
-    const childAreas = groupAreas(children, "children", childNames);
+    const childAreas = groupAreas(children, "children", childNames, listingParents);
     const mountainProjectAdapter = options?.includeChildPaths
       ? this.#adapters.find(
           (adapter) => adapter.providerId === "mountain-project" && adapter.searchAreas,

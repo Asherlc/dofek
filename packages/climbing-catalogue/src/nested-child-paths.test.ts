@@ -47,6 +47,106 @@ function hit(id: string, name: string, ancestors: string[], coordinates = point)
 }
 
 describe("addNestedChildPaths", () => {
+  it("combines a pinned sibling alias only with a unique listed guide ID", async () => {
+    const park = child("mountain-project", "park", "Granite Ridge Park", ["Town"], null, 4);
+    const leaf = child("openbeta", "ridge", "Granite Ridge", ["World", "Town"]);
+    const near = hit("park", "Granite Ridge Park", ["Town"]);
+    const discover = (...areas: CatalogueAreaResult["areas"]) =>
+      addNestedChildPaths([leaf, park], async () => ({ areas, complete: true }));
+    const combined = await discover(near);
+    expect(combined.map((row) => row.sources.map((member) => member.area.externalId))).toEqual([
+      ["park", "ridge"],
+    ]);
+    expect(await discover({ ...near, externalId: "another" })).toEqual([leaf, park]);
+    expect(
+      await discover({ ...near, coordinates: { latitude: 37.9, longitude: -122.26 } }),
+    ).toEqual([leaf, park]);
+    expect(await discover(near, { ...near, externalId: "another" })).toEqual([leaf, park]);
+    expect(await discover({ ...near, ancestors: ["Another Town"] })).toEqual([leaf, park]);
+    expect(
+      await discover(near, hit("ridge", "Granite Ridge", ["Town", "Granite Ridge Park"])),
+    ).toEqual([{ ...leaf, nestedPath: ["Granite Ridge Park"] }, park]);
+  });
+
+  it("keeps a named rock inside its park and a distinct guide alias at its own pin", async () => {
+    const parent = child("mountain-project", "park", "Mortar Rock Park", ["Berkeley"], null, 3);
+    const rock = child("openbeta", "rock", "Mortar Rock", ["Berkeley"]);
+    const ridge = child("mountain-project", "peak", "Grizzly Peak Boulders", ["Berkeley"], null, 7);
+    const alias = child("kaya", "alias", "Grizzly Peak", ["Berkeley"]);
+    const result = await addNestedChildPaths([parent, rock, ridge, alias], async () => ({
+      areas: [
+        hit("park", "Mortar Rock Park", ["Berkeley"]),
+        hit("stone", "Mortar Rock", ["Berkeley", "Mortar Rock Park"]),
+        hit("peak", "Grizzly Peak Boulders", ["Berkeley"]),
+      ],
+      complete: true,
+    }));
+    expect(result).toEqual([
+      parent,
+      { ...rock, nestedPath: ["Mortar Rock Park"] },
+      { ...ridge, sources: [...ridge.sources, ...alias.sources] },
+    ]);
+  });
+
+  it("requires rooted regional evidence for a shortened park name without a pin", async () => {
+    const parent = child("mountain-project", "range", "Front Range", ["Colorado"], null, 4);
+    const park = child("eight-a", "park", "Granite Gardens", ["USA", "Colorado"], null);
+    const result = await addNestedChildPaths([parent, park], async () => ({
+      areas: [hit("garden", "Granite Gardens State Park", ["Colorado", "Front Range"])],
+      complete: true,
+    }));
+    expect(result[1]?.nestedPath).toEqual(["Front Range"]);
+  });
+
+  it("places unpinned children only under a unique path in the same rooted region", async () => {
+    const parent = child("mountain-project", "parent", "Front Range", ["Colorado"], null, 4);
+    const leaf = child(
+      "eight-a",
+      "leaf",
+      "Granite Gardens",
+      ["United States of America", "Colorado"],
+      null,
+    );
+    const foreign = child("kaya", "other", "Blue Cliffs", ["Canada", "Colorado"], null);
+    const disputed = child("kaya", "twin", "Twin Lakes", ["United States", "Colorado"], null);
+    const result = await addNestedChildPaths([parent, leaf, foreign, disputed], async () => ({
+      areas: [
+        hit("other-state", "Granite Gardens", ["Utah", "Front Range"]),
+        hit("gardens", "Granite Gardens", ["Colorado", "Front Range", "Boulder"]),
+        hit("cliffs", "Blue Cliffs", ["Colorado", "Front Range"]),
+        hit("twin-one", "Twin Lakes", ["Colorado", "Front Range"]),
+        hit("twin-two", "Twin Lakes", ["Colorado", "Other Range"]),
+      ],
+      complete: false,
+      coverage: "truncated",
+    }));
+    expect(result.map((row) => row.nestedPath)).toEqual([
+      undefined,
+      ["Front Range", "Boulder"],
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it("uses the same hierarchy rules for unpinned children outside the US", async () => {
+    const parent = child(
+      "mountain-project",
+      "parent",
+      "West Coast",
+      ["International", "Europe", "France", "Brittany"],
+      null,
+      3,
+    );
+    const leaf = child("kaya", "leaf", "Mt Blanc", ["France", "Brittany"], null);
+    const result = await addNestedChildPaths([parent, leaf], async () => ({
+      areas: [
+        hit("peak", "Mount Blanc", ["International", "Europe", "France", "Brittany", "West Coast"]),
+      ],
+      complete: true,
+    }));
+    expect(result[1]?.nestedPath).toEqual(["West Coast"]);
+  });
+
   it("adds exact nearby paths across regions and accepts a truncated positive", async () => {
     const parent = child(
       "mountain-project",

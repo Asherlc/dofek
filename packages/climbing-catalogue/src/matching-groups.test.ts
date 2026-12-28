@@ -33,6 +33,7 @@ const outdoorArea = (
   name: string,
   parents: string[],
   options: {
+    parentExternalId?: string;
     longitude?: number;
     latitude?: number;
     childAreasCount?: number;
@@ -44,6 +45,7 @@ const outdoorArea = (
       id,
       providerId,
       name,
+      parentExternalId: options.parentExternalId,
       coordinates: { latitude: options.latitude ?? 40, longitude: options.longitude ?? -121.4 },
       ...(options.childAreasCount !== undefined
         ? { childAreasCount: options.childAreasCount }
@@ -262,6 +264,45 @@ it("matches outdoor park suffixes only with compatible ancestry and known local 
         ).values(),
       ),
     ).toHaveLength(expected);
+});
+
+it("groups repeated display listings only at an exact distinctive pin and ancestry", () => {
+  const parent = { parentExternalId: "42" };
+  const first = outdoorArea("one", "kaya", "Granite Gardens", ["USA", "Boulder"], parent);
+  const second = outdoorArea("two", "kaya", "Granite Gardens", ["USA", "Boulder"], parent);
+  for (const parentExternalId of [undefined, "43"]) {
+    expect(childGroups(first, { ...second, area: { ...second.area, parentExternalId } })).toBe(2);
+  }
+  const third = outdoorArea("three", "openbeta", "Granite Gardens", ["Colorado", "Boulder"]);
+  for (const context of ["children", "search"] as const) {
+    const groups = groupCatalogueAreas(
+      new Map([first, second, third].map((item) => [item.area.id, item])),
+      context,
+    );
+    expect([...groups.values()]).toEqual(["one", "one", "one"]);
+  }
+  expect(childGroups(first, second)).toBe(1);
+  expect(childGroups(first, { ...second, parents: [{ name: "Boulder" }] })).toBe(2);
+  expect(childGroups(first, { ...second, area: { ...second.area, coordinates: null } })).toBe(2);
+  expect(
+    childGroups(
+      first,
+      outdoorArea("two", "kaya", "Granite Gardens", ["USA", "Boulder"], {
+        ...parent,
+        longitude: -121.40001,
+      }),
+    ),
+  ).toBe(2);
+  expect(
+    childGroups(first, second, outdoorArea("other", "kaya", "Other Place", ["USA", "Boulder"])),
+  ).toBe(3);
+  expect(
+    childGroups(
+      ...["one", "two"].map((id) =>
+        outdoorArea(id, "kaya", "Main Wall", ["USA", "Boulder"], parent),
+      ),
+    ),
+  ).toBe(2);
 });
 
 it("preserves same-provider, owner, and conflicting-setting boundaries", () => {
