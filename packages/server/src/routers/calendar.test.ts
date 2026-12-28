@@ -1,4 +1,5 @@
 import { TRPCError } from "@trpc/server";
+import { Client, Pool } from "pg";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { activeProcedure, type ProcedureTiming } from "../trpc-timing.ts";
 import { createTestCallerFactory } from "./test-helpers.ts";
@@ -133,11 +134,83 @@ describe("calendarRouter", () => {
           await expect(result).resolves.toEqual([]);
         }
         expect(state.calendarReadMs).toBe(12);
+        expect(state.calendarRead).toBeUndefined();
       } finally {
         nowSpy.mockRestore();
       }
     },
   );
+
+  it.each([
+    {
+      stage: "success",
+      total: 45,
+      expected: { checkoutMs: 10, queryDriverMs: 20, rowProcessingMs: 15 },
+    },
+    { stage: "checkout failure", total: 10, expected: { checkoutMs: 10 } },
+    { stage: "query failure", total: 30, expected: { checkoutMs: 10, queryDriverMs: 20 } },
+  ] as const)("records calendar read phases for $stage", async (scenario) => {
+    const failure = new Error("synthetic calendar read failure");
+    let elapsed = 100;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+    const pool = new Pool();
+    const release = vi.fn();
+    const client = Object.assign(new Client(), { release });
+    const row = {
+      date: "2026-03-18",
+      activity_count: 1,
+      total_minutes: 45,
+      get canonical_types() {
+        elapsed += 15;
+        return ["running"];
+      },
+    };
+    const connect = vi.spyOn(pool, "connect").mockImplementation(async () => {
+      elapsed += 10;
+      if (scenario.stage === "checkout failure") throw failure;
+      return client;
+    });
+    const query = vi.spyOn(client, "query").mockImplementation(async () => {
+      elapsed += 20;
+      if (scenario.stage === "query failure") throw failure;
+      return { command: "SELECT", fields: [], oid: 0, rowCount: 1, rows: [row] };
+    });
+    const execute =
+      scenario.stage === "success"
+        ? vi.fn().mockResolvedValue([row])
+        : vi.fn().mockRejectedValue(failure);
+    const db = { execute, $client: pool };
+    const state: ProcedureTiming = {
+      path: "calendar.calendarData",
+      startedAt: 100,
+      isQuery: true,
+    };
+
+    try {
+      const result = activeProcedure.run(state, () =>
+        createCaller({ db, userId: "test", timezone: "UTC" }).calendarData({ days: 7 }),
+      );
+
+      if (scenario.stage === "success") {
+        await expect(result).resolves.toMatchObject([
+          { date: "2026-03-18", activityCount: 1, totalMinutes: 45, activityTypes: ["running"] },
+        ]);
+      } else {
+        await expect(result).rejects.toMatchObject({
+          code: "INTERNAL_SERVER_ERROR",
+          cause: scenario.stage === "checkout failure" ? failure : { cause: failure },
+        });
+      }
+      expect(connect).toHaveBeenCalledTimes(1);
+      expect(query).toHaveBeenCalledTimes(scenario.stage === "checkout failure" ? 0 : 1);
+      expect(state.calendarReadMs).toBe(scenario.total);
+      expect(state.calendarRead).toEqual(scenario.expected);
+      if (scenario.stage === "success") expect(release).toHaveBeenCalledWith(undefined);
+      if (scenario.stage === "query failure") expect(release).toHaveBeenCalledWith(failure);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
 
   describe("upcomingWorkouts", () => {
     const context = {

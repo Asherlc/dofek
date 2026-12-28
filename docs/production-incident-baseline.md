@@ -45606,6 +45606,13 @@ on recurrence. The cause and frequency remain open.
 - **Cause.** Unknown. Older mobile revisions could query the calendar while collapsed. [The mobile change in #3662](https://github.com/Asherlc/dofek/pull/3662) already limits requests to the expanded calendar. The new measurements leave loading behavior unchanged.
 - **Follow-up.** After release, compare mobile Axiom and web PostHog `client_display_wait` samples for visible `training-calendar` waits over 100 ms with slow procedure `calendarReadMs`. This field includes repository work and is omitted when no read ran. There is no direct per-user join.
 
+## 2026-12-27 (UTC) — Calendar read phase follow-up
+
+- **Evidence and impact.** One Axiom slow request recorded 179 ms total, 171 ms in `calendar.calendarData`, and 166 ms in `calendarReadMs`. No sampled spans were available. User impact is unknown, and anonymous training-calendar waits cannot be linked to this event.
+- **Cause.** Unknown. The existing event does not distinguish pool checkout, driver round trip, or row processing, so it does not support a SQL or UI change.
+- **Change and risk.** Add allowlisted `calendarRead.checkoutMs`, `calendarRead.queryDriverMs`, and `calendarRead.rowProcessingMs` to the existing timing event. `queryDriverMs` is the pool-client query round trip including driver time, not server execution time alone. Query, range and access limits, cache behavior, and response remain unchanged. These phases may locate work but do not establish a cause or user impact by themselves.
+- **Next check.** After release, inspect these three fields on the next slow `calendar.calendarData` event. Do not infer linkage to anonymous training-calendar waits.
+
 ## 2026-12-18 (UTC) — Mobile Overview findings waited for health status
 
 - **Impact.** The first request was near a visible 2–5 second wait. The second may have refreshed in the background.

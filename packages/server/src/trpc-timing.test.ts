@@ -741,17 +741,34 @@ describe("TrpcTiming", () => {
     let now = 1000;
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const timing = new TrpcTiming();
+    const suppliedCalendarRead = {
+      checkoutMs: 10,
+      queryDriverMs: 20,
+      rowProcessingMs: 15,
+      privateMarker: "synthetic-private-marker",
+    };
+    const unrelatedCalendarRead = {
+      checkoutMs: 99,
+      privateMarker: "synthetic-unrelated-marker",
+    };
     now = 1010;
     timing.finishContext();
     now = 1040;
-    const calendarState = {
+    const calendarState: ProcedureTiming = {
       path: "calendar.calendarData",
       startedAt: 1015,
       isQuery: true,
-      calendarReadMs: 12,
+      calendarReadMs: 45,
+      calendarRead: suppliedCalendarRead,
+    };
+    const unrelatedState: ProcedureTiming = {
+      path: "calendar.weekList",
+      startedAt: 1016,
+      isQuery: true,
+      calendarRead: unrelatedCalendarRead,
     };
     timing.recordProcedure(calendarState, true);
-    timing.recordProcedure({ path: "calendar.weekList", startedAt: 1016, isQuery: true }, true);
+    timing.recordProcedure(unrelatedState, true);
 
     timing.finish(1000, 200);
 
@@ -769,7 +786,8 @@ describe("TrpcTiming", () => {
             offsetMs: 15,
             durationMs: 25,
             outcome: "ok",
-            calendarReadMs: 12,
+            calendarReadMs: 45,
+            calendarRead: { checkoutMs: 10, queryDriverMs: 20, rowProcessingMs: 15 },
           },
           { procedure: "calendar.weekList", offsetMs: 16, durationMs: 24, outcome: "ok" },
         ]),
