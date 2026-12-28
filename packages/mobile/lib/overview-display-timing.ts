@@ -33,6 +33,10 @@ export class OverviewDisplayTiming {
     this.#capture = capture;
   }
 
+  get isOpen(): boolean {
+    return this.#open;
+  }
+
   start(): void {
     if (!this.#sealed) this.#open = true;
   }

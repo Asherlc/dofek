@@ -127,18 +127,19 @@ describe("useDisplayWait", () => {
   });
 
   it("keeps both timing buckets for a focused cold Overview settle", () => {
-    const timing = new OverviewDisplayTiming((event, fields) =>
-      mockCaptureDisplayWait(event, fields),
-    );
+    const timing = new OverviewDisplayTiming(mockCaptureDisplayWait);
     let query: DisplayWaitQuery = {
       status: "pending",
-      fetchStatus: "fetching",
+      fetchStatus: "idle",
       isPlaceholderData: false,
     };
     const hook = renderHook(() =>
       useDisplayWait("overview", query, query.status === "success", undefined, timing),
     );
 
+    now = 5;
+    query = { status: "pending", fetchStatus: "fetching", isPlaceholderData: false };
+    hook.rerender();
     now = 10;
     timing.onFetchStart(now);
     now = 50;
@@ -154,10 +155,70 @@ describe("useDisplayWait", () => {
     hook.unmount();
   });
 
+  it("does not attach initial timing after restoring usable cached data", () => {
+    const timing = new OverviewDisplayTiming(mockCaptureDisplayWait);
+    let query: DisplayWaitQuery = {
+      status: "pending",
+      fetchStatus: "idle",
+      isPlaceholderData: false,
+    };
+    let usable = false;
+    const hook = renderHook(() => useDisplayWait("overview", query, usable, undefined, timing));
+    query = { status: "success", fetchStatus: "idle", isPlaceholderData: false };
+    usable = true;
+    now = 5;
+    hook.rerender();
+    query = { status: "pending", fetchStatus: "fetching", isPlaceholderData: false };
+    usable = false;
+    now = 10;
+    hook.rerender();
+    timing.onFetchStart(now);
+    timing.onFetchFinished(10, 50);
+    query = { status: "success", fetchStatus: "idle", isPlaceholderData: false };
+    now = 350;
+    hook.rerender();
+    expect(mockCaptureDisplayWait).toHaveBeenCalledWith({
+      surface: "overview",
+      state: "waiting",
+      outcome: "ready",
+      duration: "0.1-1s",
+    });
+    expect(mockCaptureDisplayWait).toHaveBeenCalledTimes(1);
+    hook.unmount();
+  });
+
+  it("does not reopen timing after an interrupted fetch returns to pending idle", () => {
+    const timing = new OverviewDisplayTiming(mockCaptureDisplayWait);
+    let query: DisplayWaitQuery = {
+      status: "pending",
+      fetchStatus: "fetching",
+      isPlaceholderData: false,
+    };
+    const hook = renderHook(() => useDisplayWait("overview", query, false, undefined, timing));
+    now = 10;
+    timing.onFetchStart(now);
+    query = { status: "pending", fetchStatus: "idle", isPlaceholderData: false };
+    now = 20;
+    hook.rerender();
+    query = { status: "pending", fetchStatus: "fetching", isPlaceholderData: false };
+    now = 30;
+    hook.rerender();
+    timing.onFetchStart(now);
+    timing.onFetchFinished(30, 50);
+    query = { status: "success", fetchStatus: "idle", isPlaceholderData: false };
+    now = 350;
+    hook.rerender();
+    expect(mockCaptureDisplayWait).toHaveBeenCalledWith({
+      surface: "overview",
+      state: "waiting",
+      outcome: "ready",
+      duration: "0.1-1s",
+    });
+    hook.unmount();
+  });
+
   it("does not attach timing when focus is lost before settle", () => {
-    const timing = new OverviewDisplayTiming((event, fields) =>
-      mockCaptureDisplayWait(event, fields),
-    );
+    const timing = new OverviewDisplayTiming(mockCaptureDisplayWait);
     let query: DisplayWaitQuery = {
       status: "pending",
       fetchStatus: "fetching",

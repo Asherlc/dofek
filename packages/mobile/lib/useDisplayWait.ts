@@ -43,6 +43,13 @@ export function useDisplayWait(
       status === "pending" &&
       fetchStatus === "fetching" &&
       !isPlaceholderData;
+    const initialRestorePending =
+      state === "waiting" &&
+      status === "pending" &&
+      fetchStatus === "idle" &&
+      !isPlaceholderData &&
+      timing !== undefined &&
+      !timing.isOpen;
     if (initialColdWait) {
       timing?.start();
     } else if (state === "inactive" || isPlaceholderData || fetchStatus === "fetching") {
@@ -55,7 +62,7 @@ export function useDisplayWait(
       isPlaceholderData,
       mode,
     });
-    if (fetchStatus !== "fetching") timing?.close();
+    if (fetchStatus !== "fetching" && !initialRestorePending) timing?.close();
   }, [tracker, state, query, mode, timing]);
   useEffect(() => () => tracker.close(), [tracker]);
 }
