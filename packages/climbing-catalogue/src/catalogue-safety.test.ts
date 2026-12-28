@@ -87,6 +87,107 @@ it("uses a verified direct listing parent for cached children without overriding
   const conflicting = await read();
   expect(conflicting).toHaveLength(2);
   expect(conflicting[0]?.area.parentExternalId).toBe("999");
+  required(children[1]).parentExternalId = "999";
+  expect(await read()).toHaveLength(2);
+});
+
+it("blocks the whole native ID when one adapter contradicts the verified parent", async () => {
+  const parent = makeArea("kaya", "123", "Granite Valley");
+  const child = (id: string, parentExternalId: string) => ({
+    ...makeArea("kaya", id, "Granite Gardens", [parent.name], { latitude: 40, longitude: -121 }),
+    parentExternalId,
+  });
+  const adapter = (adapterId: string, parentId: string) =>
+    makeAdapter("kaya", {
+      adapterId,
+      searchAreas: async () => ({ areas: [parent], complete: true }),
+      getAreaRoutes: async () => ({
+        searchArea: {
+          externalId: parent.externalId,
+          name: parent.name,
+          scope: "area",
+          coordinates: null,
+        },
+        candidates: [],
+        complete: true,
+        childAreas: { areas: [child("401", parentId), child("402", "123")], complete: true },
+      }),
+    });
+  async function groups(adapters: ClimbingCatalogueAdapter[]) {
+    const catalogue = new ClimbingCatalogue({ adapters });
+    const selected = required((await catalogue.searchAreas(parent.name)).areas[0]);
+    const { childAreas } = await catalogue.getAreaRoutes(selected);
+    return childAreas.map((row) => row.sources.map((member) => member.area.externalId).sort());
+  }
+  const first = adapter("first", "123");
+  const other = adapter("other", "999");
+  expect(await groups([first, adapter("second", "123")])).toEqual([["401", "401", "402", "402"]]);
+  for (const adapters of [
+    [first, other],
+    [other, first],
+  ]) {
+    expect(await groups(adapters)).toEqual([
+      ["401", "401"],
+      ["402", "402"],
+    ]);
+  }
+
+  const listed = {
+    ...makeArea("mountain-project", "11", "East Ridge", [parent.name]),
+    childAreasCount: 3,
+  };
+  const project = makeAdapter("mountain-project", {
+    searchAreas: async (name) => ({
+      areas:
+        name === parent.name
+          ? [makeArea("mountain-project", "10", parent.name)]
+          : [
+              makeArea("mountain-project", "12", "Granite Gardens", [parent.name, listed.name], {
+                latitude: 40,
+                longitude: -121,
+              }),
+            ],
+      complete: true,
+    }),
+    getAreaRoutes: async () => ({
+      searchArea: { externalId: "10", name: parent.name, scope: "area", coordinates: null },
+      candidates: [],
+      complete: true,
+      childAreas: { areas: [listed], complete: true },
+    }),
+  });
+  const catalogue = new ClimbingCatalogue({ adapters: [first, other, project] });
+  const { areas } = await catalogue.searchAreas(parent.name);
+  const selected = { ...required(areas[0]), sources: areas.flatMap((row) => row.sources) };
+  const result = await catalogue.getAreaRoutes(selected, { includeChildPaths: true });
+  expect(result.childAreas.map((row) => [row.area.externalId, row.nestedPath])).toEqual([
+    ["401", undefined],
+    ["402", ["East Ridge"]],
+    ["11", undefined],
+  ]);
+});
+
+it("rejects direct children from a response without a search area", async () => {
+  const parent = makeArea("kaya", "123", "Granite Valley");
+  const catalogue = new ClimbingCatalogue({
+    adapters: [
+      makeAdapter("kaya", {
+        searchAreas: async () => ({ areas: [parent], complete: true }),
+        getAreaRoutes: async () => ({
+          candidates: [],
+          complete: true,
+          childAreas: {
+            areas: [makeArea("kaya", "401", "Granite Gardens", [parent.name])],
+            complete: true,
+          },
+        }),
+      }),
+    ],
+  });
+  const selected = required((await catalogue.searchAreas(parent.name)).areas[0]);
+  const result = await catalogue.getAreaRoutes(selected);
+  expect(result.childAreas).toEqual([]);
+  expect(result.issues).toMatchObject([{ providerId: "kaya", status: "failed" }]);
 });
 
 describe("catalogue tick reference safety", () => {

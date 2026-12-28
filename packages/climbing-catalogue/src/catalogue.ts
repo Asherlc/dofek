@@ -187,7 +187,7 @@ function groupAreas(
   members: readonly AreaMember[],
   context: "search" | "nearby" | "children" = "search",
   childNames?: ReadonlyMap<string, readonly string[]>,
-  listingParents?: ReadonlyMap<AreaMember["area"], string>,
+  listingParents?: ReadonlyMap<string, string | null>,
 ): ClimbingCatalogueArea[] {
   const unique = new Map<string, AreaMember>();
   for (const member of members) {
@@ -208,12 +208,9 @@ function groupAreas(
     )
       continue;
     const key = nativeAreaKey(member);
+    const parent = listingParents?.get(key);
+    if (parent === null) continue;
     const observation = locatedObservation(member, key, childNames?.get(key));
-    // The search layer verifies the requested native parent. Keep the raw
-    // source intact when an older cached child omits the ID or contradicts it.
-    const parent = listingParents?.get(member.area);
-    if (parent && observation.area.parentExternalId && observation.area.parentExternalId !== parent)
-      continue;
     observation.area.parentExternalId ??= parent;
     const group = located.get(key);
     if (group) group.push(observation);
@@ -462,7 +459,7 @@ export class ClimbingCatalogue {
           });
           return result.providerId === null
             ? { ...result, providerId: source.attribution.providerId }
-            : result;
+            : { ...result, listingParentId: source.area.externalId };
         } catch (error) {
           return {
             adapterId: lookupId,
@@ -475,7 +472,7 @@ export class ClimbingCatalogue {
     );
     const issues: ClimbingCatalogueIssue[] = [];
     const children: AreaMember[] = [];
-    const listingParents = new Map<AreaMember["area"], string>();
+    const listingParents = new Map<string, string | null>();
     for (const result of results) {
       if (result.status === "failed")
         issues.push(
@@ -524,13 +521,21 @@ export class ClimbingCatalogue {
               ),
             );
           for (const foundArea of result.childAreas.areas) {
-            if (result.searchArea?.externalId)
-              listingParents.set(foundArea, result.searchArea.externalId);
-            children.push({
+            const member = {
               area: foundArea,
               adapterId: result.adapterId,
               attribution: attribution(result.providerId, foundArea.externalId, foundArea.url),
-            });
+            };
+            children.push(member);
+            // Search verified the requested parent. A contradiction from any
+            // adapter rules out the entire native key, regardless of order.
+            const key = nativeAreaKey(member);
+            const parent = result.listingParentId;
+            const previous = listingParents.get(key);
+            const agrees =
+              (previous === undefined || previous === parent) &&
+              (foundArea.parentExternalId ?? parent) === parent;
+            listingParents.set(key, agrees ? parent : null);
           }
         }
       }
@@ -548,6 +553,7 @@ export class ClimbingCatalogue {
       ? await addNestedChildPaths(
           childAreas,
           mountainProjectAdapter.searchAreas.bind(mountainProjectAdapter),
+          (child) => listingParents.get(nativeAreaKey(child)) !== null,
         )
       : childAreas;
     return {

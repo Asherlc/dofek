@@ -19,6 +19,10 @@ function shorterLabel(name: string) {
   return childName(name).replace(/ (?:state park|national park|park|boulders)$/u, "");
 }
 
+function safeLabel(name: string) {
+  return name.length > 0 && name.length <= 60 && !isGenericRegionalLabel(name);
+}
+
 // A suffix is only a search hint. A sibling merge requires the actual listed
 // guide ID, the same parent and agreement with every available pin.
 function listedSibling(
@@ -27,7 +31,11 @@ function listedSibling(
   hit: CatalogueAreaResult["areas"][number],
 ) {
   const parent = hit.ancestors.at(-1);
-  if (!parent || !child.sources.every(({ area }) => area.ancestors.at(-1) === parent)) return;
+  if (
+    !parent ||
+    !child.sources.every(({ area }) => childName(area.ancestors.at(-1) ?? "") === childName(parent))
+  )
+    return;
   const siblings = children.filter((row) =>
     row.sources.some(
       ({ attribution, area }) =>
@@ -75,8 +83,10 @@ function regionalPrefix(child: ClimbingCatalogueArea) {
 export async function addNestedChildPaths(
   children: ClimbingCatalogueArea[],
   searchAreas: NonNullable<ClimbingCatalogueAdapter["searchAreas"]>,
+  canMatch: (child: ClimbingCatalogueArea) => boolean = () => true,
 ): Promise<ClimbingCatalogueArea[]> {
-  const parents = children.flatMap((child) =>
+  const matchable = children.filter(canMatch);
+  const parents = matchable.flatMap((child) =>
     child.sources.filter(
       (source) =>
         source.attribution.providerId === "mountain-project" &&
@@ -95,7 +105,7 @@ export async function addNestedChildPaths(
       ids.add(source.area.externalId);
       pinCounts.set(key, ids);
     }
-  const eligibleChildren = children.filter(
+  const eligibleChildren = matchable.filter(
     (child) =>
       !child.sources.some(
         (source) =>
@@ -117,10 +127,7 @@ export async function addNestedChildPaths(
       : regionalPrefix(child);
     return child.sources.flatMap((source) => {
       const name = childName(source.area.name);
-      return (source.area.coordinates || prefix) &&
-        name &&
-        name.length <= 60 &&
-        !isGenericRegionalLabel(name)
+      return (source.area.coordinates || prefix) && safeLabel(name)
         ? [{ child, source, name, prefix }]
         : [];
     });
@@ -156,9 +163,25 @@ export async function addNestedChildPaths(
   await Promise.all(
     batches.map(async (batch) => {
       try {
+        const terms = batch.map((name) => `"${name}"`).join(" | ");
+        // Only scope a sibling lookup using the public guide's own ancestry.
+        const parent = childName(parents[0]?.area.ancestors.at(-1) ?? "");
+        const rows = candidates.filter(({ name }) => batch.includes(name));
+        const scope =
+          safeLabel(parent) &&
+          parents.every(({ area }) => childName(area.ancestors.at(-1) ?? "") === parent) &&
+          rows.every(({ source }) => childName(source.area.ancestors.at(-1) ?? "") === parent) &&
+          rows.some(
+            ({ source, name }) =>
+              source.area.coordinates &&
+              name.includes(" ") &&
+              parents.some(
+                ({ area }) => shorterLabel(area.name) === name && childName(area.name) !== name,
+              ),
+          );
         const result = validateAreaResult(
           "mountain-project",
-          await searchAreas(batch.map((name) => `"${name}"`).join(" | ")),
+          await searchAreas(scope ? `(${terms}) +"${parent}"` : terms),
         );
         for (const name of batch) {
           hits.set(
@@ -166,7 +189,9 @@ export async function addNestedChildPaths(
             result.areas.filter(
               (hit) =>
                 childName(hit.name) === name ||
-                (name.includes(" ") && shorterLabel(hit.name) === name),
+                (result.coverage === "confirmed" &&
+                  name.includes(" ") &&
+                  shorterLabel(hit.name) === name),
             ),
           );
         }
@@ -208,7 +233,7 @@ export async function addNestedChildPaths(
         rows.length === child.sources.length &&
         rows.every((row) => row.name === name)
       ) {
-        const sibling = listedSibling(children, child, hit);
+        const sibling = listedSibling(matchable, child, hit);
         if (sibling) {
           const matches = aliases.get(sibling) ?? new Set<ClimbingCatalogueArea>();
           matches.add(child);

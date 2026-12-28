@@ -47,6 +47,114 @@ function hit(id: string, name: string, ancestors: string[], coordinates = point)
 }
 
 describe("addNestedChildPaths", () => {
+  it.each(["truncated", "unverified"] as const)(
+    "uses only exact hits from a %s batch",
+    async (coverage) => {
+      const park = child("mountain-project", "park", "Granite Ridge Park", ["Town"], null, 4);
+      const ridge = child("openbeta", "ridge", "Granite Ridge", ["Town"]);
+      const hill = child("kaya", "hill", "Quartz Hill", ["Town"]);
+      const leaf = child("eight-a", "leaf", "Long Traverse", ["Town"]);
+      const result = await addNestedChildPaths([park, ridge, hill, leaf], async () => ({
+        areas: [
+          hit("park", "Granite Ridge Park", ["Town"]),
+          hit("boulders", "Quartz Hill Boulders", ["Town", "Granite Ridge Park"]),
+          hit("traverse", "Long Traverse", ["Town", "Granite Ridge Park"]),
+        ],
+        complete: false,
+        coverage,
+      }));
+      expect(result).toEqual([park, ridge, hill, { ...leaf, nestedPath: ["Granite Ridge Park"] }]);
+    },
+  );
+
+  it("scopes only batches with a pinned sibling candidate and a shared safe public parent", async () => {
+    const queryFor = async (
+      parent: string,
+      locality: string,
+      name = "Granite Ridge",
+      pinned = true,
+    ) => {
+      const rows = [
+        child("mountain-project", "park", "Granite Ridge Park", [parent], null, 3),
+        child("openbeta", "ridge", name, ["USA", locality], pinned ? point : null),
+        child("kaya", "hill", "Quartz Hill", ["USA", locality]),
+        child("thecrag", "private", "Private Wall", ["Private Town"]),
+      ];
+      const queries: string[] = [];
+      await addNestedChildPaths(rows, async (query) => {
+        queries.push(query);
+        return { areas: [], complete: true };
+      });
+      return queries;
+    };
+    const plain = '"granite ridge" | "quartz hill"';
+    expect(await queryFor("Glen / Valley", "GLEN VALLEY")).toEqual([`(${plain}) +"glen valley"`]);
+    expect(await queryFor("Glen Valley", "Other Valley")).toEqual([plain]);
+    expect(await queryFor("Main Wall", "Main Wall")).toEqual([plain]);
+    expect(await queryFor("x".repeat(61), "x".repeat(61))).toEqual([plain]);
+    expect(await queryFor("Colorado", "Colorado", "Granite Ridge", false)).toEqual([plain]);
+    expect(await queryFor("Glen Valley", "Glen Valley", "Slate Ridge")).toEqual([
+      '"quartz hill" | "slate ridge"',
+    ]);
+  });
+
+  it("leaves a mixed-parent batch unscoped even when one sibling agrees", async () => {
+    const park = child("mountain-project", "park", "Granite Ridge Park", ["Town"], null, 4);
+    const ridge = child("openbeta", "ridge", "Granite Ridge", ["Town"]);
+    const queries: string[] = [];
+    for (const other of [
+      child("kaya", "hill", "Quartz Hill", ["Other Town"]),
+      child("mountain-project", "hill", "Quartz Hill", ["Other Town"], null, 2),
+    ]) {
+      await addNestedChildPaths([park, ridge, other], async (query) => {
+        queries.push(query);
+        return { areas: [], complete: true };
+      });
+    }
+    expect(queries).toEqual(['"granite ridge" | "quartz hill"', '"granite ridge"']);
+  });
+
+  it("rejects a sibling alias with a shared guide or conflicting higher ancestry", async () => {
+    const path = ["Colorado", "Town"];
+    const park = source("mountain-project", "park", "Granite Ridge Park", path, null, 4);
+    const ridge = child("openbeta", "ridge", "Granite Ridge", path);
+    const sameGuide = source("openbeta", "other", "Granite Ridge Park", path);
+    const discover = async (sibling: ClimbingCatalogueArea, ancestors: string[]) =>
+      addNestedChildPaths([sibling, ridge], async () => ({
+        areas: [hit("park", "Granite Ridge Park", ancestors)],
+        complete: true,
+      }));
+    const shared = grouped(park, sameGuide);
+    expect(await discover(shared, path)).toEqual([shared, ridge]);
+    const listed = grouped(park);
+    expect(await discover(listed, ["Utah", "Town"])).toEqual([listed, ridge]);
+    expect(await discover(listed, path)).toEqual([
+      { ...listed, sources: [park, ...ridge.sources] },
+    ]);
+  });
+
+  it("requires all unpinned sources to agree on country and region", async () => {
+    const parent = child("mountain-project", "range", "Front Range", ["Colorado"], null, 3);
+    const first = source("eight-a", "peak", "Granite Peak", ["USA", "Colorado"], null);
+    const queries: string[] = [];
+    for (const path of [
+      ["Canada", "Colorado"],
+      ["USA", "Utah"],
+      ["USA", "Colorado", "Town"],
+    ]) {
+      const leaf = grouped(first, source("kaya", "other", "Granite Peak", path, null));
+      const rows = await addNestedChildPaths([parent, leaf], async (query) => {
+        queries.push(query);
+        return {
+          areas: [hit("peak", "Granite Peak", ["Colorado", "Front Range"])],
+          complete: true,
+        };
+      });
+      expect(rows).toEqual([parent, leaf]);
+    }
+    expect(queries).toEqual([]);
+  });
+
   it("combines a pinned sibling alias only with a unique listed guide ID", async () => {
     const park = child("mountain-project", "park", "Granite Ridge Park", ["Town"], null, 4);
     const leaf = child("openbeta", "ridge", "Granite Ridge", ["World", "Town"]);
