@@ -119,6 +119,35 @@
   counts, first-read offset, stage timings, joins, queue wait, and residual.
   Measurements do not claim a latency improvement.
 
+## 2026-12-27 (UTC) — Active sync queue lookup timing unresolved
+
+- **Symptoms and evidence.** One sanitized Axiom `trpc.slow_request` event
+  recorded 396 ms total and 378 ms in `sync.activeSyncs` at 18:09:16.107 UTC,
+  including 375 ms in queue enumeration and no progress reads. History, detail,
+  and status calls overlapped. No linked client evidence or sampled child spans
+  were available.
+  The deployed web source was confirmed as `5e5873b58` by production run
+  `52146781468`, job `161263204403`. The event's serving revision was not
+  recorded. Its queue implementation matched main.
+- **Cause and impact.** The delay is known to be within queue enumeration, but
+  the evidence does not distinguish Redis server latency from client-side queue
+  behavior. Client impact is unknown because the overlapping calls cannot be
+  linked to the server event.
+- **Measurement.** Record numeric dispatch duration, queue count, returned job
+  count before filtering, median queue-call duration, separate maximum
+  durations for empty and nonempty queue results, and event-loop active time
+  and maximum tick lateness to the existing guarded slow-request timing. Empty
+  and nonempty results are proxies for extra hydration work. Similar delays
+  across queues suggest a common wait, while an isolated maximum suggests an
+  outlier. Event-loop activity and lateness indicate process pressure. These
+  measurements do not establish Redis server latency or isolate job-fetch work.
+  If enumeration fails, only queue and event-loop durations are available.
+  Progress duration is recorded only when progress reads are attempted. Failed
+  enumeration does not publish a partial distribution. No identifiers or new
+  logs are added.
+- **Follow-up.** Compare these fields on a later slow event after release. No
+  speedup is claimed.
+
 ## 2026-12-22 (UTC) — Active sync progress-read timing unresolved
 
 - **Evidence and impact.** Axiom recorded a 334 ms `trpc.slow_request` at

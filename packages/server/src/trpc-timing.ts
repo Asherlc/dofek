@@ -38,6 +38,14 @@ export interface SyncStatusTiming {
 interface ActiveSyncsTiming {
   queueMs?: number;
   progressMs?: number;
+  dispatchMs?: number;
+  queueCount?: number;
+  jobCount?: number;
+  medianGetJobsMs?: number;
+  maxEmptyGetJobsMs?: number;
+  maxNonemptyGetJobsMs?: number;
+  eventLoopActiveMs?: number;
+  maxTickLatenessMs?: number;
 }
 
 export interface WeekListV2Timing {
@@ -281,7 +289,18 @@ export class TrpcTiming {
         ...(providerTimingFields(state) ?? {}),
         activeSyncs:
           state.path === "sync.activeSyncs" && state.activeSyncs
-            ? { queueMs: state.activeSyncs.queueMs, progressMs: state.activeSyncs.progressMs }
+            ? {
+                queueMs: state.activeSyncs.queueMs,
+                progressMs: state.activeSyncs.progressMs,
+                dispatchMs: state.activeSyncs.dispatchMs,
+                queueCount: state.activeSyncs.queueCount,
+                jobCount: state.activeSyncs.jobCount,
+                medianGetJobsMs: state.activeSyncs.medianGetJobsMs,
+                maxEmptyGetJobsMs: state.activeSyncs.maxEmptyGetJobsMs,
+                maxNonemptyGetJobsMs: state.activeSyncs.maxNonemptyGetJobsMs,
+                eventLoopActiveMs: state.activeSyncs.eventLoopActiveMs,
+                maxTickLatenessMs: state.activeSyncs.maxTickLatenessMs,
+              }
             : undefined,
         foodByDate: state.foodByDate,
         weekListV2: state.weekListV2,
