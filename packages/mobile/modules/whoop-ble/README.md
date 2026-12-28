@@ -561,8 +561,10 @@ bytes or counts, and there is at most one unavailable entry per recognized
 stage/reason per report. Mixed-version logs omit stage and build. After a
 native release, compare aggregate counts by operation and reason over complete
 MetricKit periods. If neither operation appears, there is no observation for
-that period; this telemetry does not link a report to an individual disk
-warning or prove cause or impact.
+that period. A report can produce multiple log records, so count records by
+operation, stage, and reason over complete periods, not distinct reports or
+devices. This telemetry does not link a report to an individual disk warning
+or prove cause or impact.
 
 After a transaction or prepared upload, the mobile logger emits an anonymous
 report at the existing snapshot cadence. It skips reports without a native
