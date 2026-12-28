@@ -283,7 +283,7 @@ describe("addNestedChildPaths", () => {
       queries.push(query);
       return { areas: [], complete: true };
     });
-    expect(queries).toEqual([`"safe crag" | "another crag" | "${"x".repeat(60)}"`]);
+    expect(queries).toEqual([`"${"x".repeat(60)}" | "another crag" | "safe crag"`]);
   });
 
   it("filters by locality before rejecting multiple nearby hit IDs", async () => {
@@ -420,13 +420,39 @@ describe("addNestedChildPaths", () => {
     expect(result[1]?.nestedPath).toBeUndefined();
   });
 
+  it("queries the same batches and finds the same paths after a cache reorders children", async () => {
+    const parent = child("mountain-project", "parent", "Front Range", ["Colorado"], null, 5);
+    const names = [
+      "Zircon",
+      "Aspen",
+      ...Array.from({ length: 12 }, (_, index) => `Blue Ridge ${index}`),
+    ];
+    const leaves = names.map((name) => child("eight-a", name, name, ["USA", "Colorado"], null));
+    async function discover(rows: ClimbingCatalogueArea[]) {
+      const queries: string[] = [];
+      const result = await addNestedChildPaths([parent, ...rows], async (query) => {
+        queries.push(query);
+        const areas = query.includes('"zircon"')
+          ? [hit("peak", "Zircon", ["Colorado", "Front Range"])]
+          : [];
+        return { areas, complete: false, coverage: "truncated" };
+      });
+      expect(result.find((row) => row.area.name === "Zircon")?.nestedPath).toEqual(["Front Range"]);
+      return queries;
+    }
+    const queries = await discover(leaves);
+    expect(await discover(leaves.toReversed())).toEqual(queries);
+    expect(queries).toHaveLength(2);
+    expect(queries[0]).toMatch(/^"aspen" \| "zircon" \| "blue ridge 0"/u);
+  });
+
   it("caps discovery at three parallel batches of twelve safe names", async () => {
     const parent = child("mountain-project", "parent", "Parent", ["Region"], point, 5);
     const leaves = Array.from({ length: 40 }, (_, index) =>
       child(
         "openbeta",
         `leaf-${index}`,
-        index === 0 ? "Distinct Crag / 0" : `Distinct Crag ${index}`,
+        index === 0 ? "Distinct Crag / 00" : `Distinct Crag ${String(index).padStart(2, "0")}`,
         ["World", "Region"],
         {
           latitude: 37.89 + index / 100_000,
@@ -437,7 +463,7 @@ describe("addNestedChildPaths", () => {
     const queries: string[] = [];
     const result = await addNestedChildPaths([parent, ...leaves], async (query) => {
       queries.push(query);
-      if (query.includes('"distinct crag 0"')) throw new Error("first batch failed");
+      if (query.includes('"distinct crag 00"')) throw new Error("first batch failed");
       return {
         areas: [hit("mp-leaf-12", "Distinct Crag 12", ["Region", "Parent", "Intermediate"])],
         complete: true,
@@ -445,9 +471,10 @@ describe("addNestedChildPaths", () => {
     });
     expect(queries).toEqual(
       Array.from({ length: 3 }, (_, batch) =>
-        Array.from({ length: 12 }, (_, offset) => `"distinct crag ${batch * 12 + offset}"`).join(
-          " | ",
-        ),
+        Array.from(
+          { length: 12 },
+          (_, offset) => `"distinct crag ${String(batch * 12 + offset).padStart(2, "0")}"`,
+        ).join(" | "),
       ),
     );
     expect(result.find((area) => area.area.externalId === "leaf-12")?.nestedPath).toEqual([

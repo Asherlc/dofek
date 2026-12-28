@@ -141,6 +141,12 @@ export async function addNestedChildPaths(
   const names = [...childrenByName]
     .filter(([, rows]) => rows.size === 1)
     .map(([name]) => name)
+    // Truncated guide responses depend on which names share a batch. Keep
+    // short queries together and make the cap independent of cache row order.
+    .sort(
+      (left, right) =>
+        left.split(" ").length - right.split(" ").length || left.localeCompare(right, "en"),
+    )
     .slice(0, 36);
   if (!names.length) return children;
   const hits = new Map<string, CatalogueAreaResult["areas"]>();
