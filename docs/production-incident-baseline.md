@@ -119,6 +119,35 @@
   counts, first-read offset, stage timings, joins, queue wait, and residual.
   Measurements do not claim a latency improvement.
 
+## 2026-12-27 (UTC) — Active sync queue lookup timing unresolved
+
+- **Symptoms and evidence.** One sanitized Axiom `trpc.slow_request` event
+  recorded 396 ms total and 378 ms in `sync.activeSyncs` at 18:09:16.107 UTC,
+  including 375 ms in queue enumeration and no progress reads. History, detail,
+  and status calls overlapped. No linked client evidence or sampled child spans
+  were available.
+  The deployed web source was confirmed as `5e5873b58` by production run
+  `52146781468`, job `161263204403`. The event's serving revision was not
+  recorded. Its queue implementation matched main.
+- **Cause and impact.** The delay is known to be within queue enumeration, but
+  the evidence does not distinguish Redis server latency from client-side queue
+  behavior. Client impact is unknown because the overlapping calls cannot be
+  linked to the server event.
+- **Measurement.** Record numeric dispatch duration, queue count, returned job
+  count before filtering, median queue-call duration, separate maximum
+  durations for empty and nonempty queue results, and event-loop active time
+  and maximum tick lateness to the existing guarded slow-request timing. Empty
+  and nonempty results are proxies for extra hydration work. Similar delays
+  across queues suggest a common wait, while an isolated maximum suggests an
+  outlier. Event-loop activity and lateness indicate process pressure. These
+  measurements do not establish Redis server latency or isolate job-fetch work.
+  If enumeration fails, only queue and event-loop durations are available.
+  Progress duration is recorded only when progress reads are attempted. Failed
+  enumeration does not publish a partial distribution. No identifiers or new
+  logs are added.
+- **Follow-up.** Compare these fields on a later slow event after release. No
+  speedup is claimed.
+
 ## 2026-12-22 (UTC) — Active sync progress-read timing unresolved
 
 - **Evidence and impact.** Axiom recorded a 334 ms `trpc.slow_request` at
@@ -359,6 +388,11 @@ The episode query had an avoidable extra join between the session list and match
 
 After release, recheck matched timings and investigate visible waits separately. See the [sleep episode SQL](../src/db/clickhouse-sleep-episodes.ts) and [sleep range integration test](../packages/server/src/repositories/sleep-episode-range.integration.test.ts).
 
+## 2026-12-28 (UTC) — Overview trends duration read needs exact correlation
+
+- **Evidence and impact.** One Dec 27 `dailyMetrics.trends` slow-request sample took 206 ms, with a 195 ms procedure and a 171 ms optional duration read (`dailyMetricsTrends.sleepDurationMs`) concurrent with other route work. Approximate timestamp and duration-only query-log matching found one 148 ms candidate with 97.56 ms of analysis and 0.17 ms of synchronous read wait. The match is not exact. Time outside analysis remains unclassified, and nearby interrupted mobile loads are unlinked. Axiom host release metadata and deployed source verify affected release `5e5873b58`. User-visible wait and cause are unverified.
+- **Instrumentation and follow-up.** The implementation records numeric phases and an exact generated query ID only for the owning timed duration read. The application phases and ClickHouse analysis overlap and do not fully explain elapsed time. This instrumentation makes no speed claim. On the next occurrence, compare `dailyMetricsTrends.sleepDurationRead` with its exact `clickhouseReads[].queryId` and the matching ClickHouse query-log entry. Inspect the phase and analysis timings separately. See [timed Sleep and Overview read correlation](axiom-observability-runbook.md#correlating-timed-sleep-and-overview-reads).
+
 ## 2026-12-24 (UTC) — Sleep chart analysis repeated device-priority work
 
 - **Evidence and impact.** At 11:59:15.158 UTC, Axiom iPhone Sleep recorded `recovery.sleepAnalytics` at 518/485/470/0.10 ms for request/procedure/ClickHouse HTTP/queue. At 11:59:47.146 UTC, it recorded `sleep.stagesByDate` at 1,005/994/987/0.17 ms. The ClickHouse query log shows overlapping chart reads at 11:59:15.178, 11:59:15.184, and 11:59:15.207 UTC taking 690/563/475 ms, including 549.5/368.6/327.9 ms of analysis. Exact per-read attribution is ambiguous. The 11:59:47.165 UTC chart read for the stage request took 988 ms, including 665.3 ms of analysis, and used three temporary tables.
@@ -472,6 +506,28 @@ After release, recheck matched timings and investigate visible waits separately.
   [classifier](../src/lib/retryable-infra-error.ts) recognized a known pattern.
   Other failures are `unknown`. [Synthetic tests](../src/jobs/account-erasure-outbox.test.ts)
   cover redaction and polling. Erasure and retry behavior are unchanged.
+
+## 2026-12-28 (UTC) — Correlation comparison client waits unmeasured
+
+- **Symptoms and evidence.** At Dec 27 18:09:34.400 UTC, a sanitized web
+  `trpc.slow_request` event recorded 360 ms total: 349 ms observations,
+  305 ms compute, and 6 ms metrics. No sampled spans were available.
+  Client-visible impact remains unresolved.
+- **Change.** Both clients report `correlation-result` and
+  `correlation-observations` through the [mobile screen](../packages/mobile/app/correlation.tsx),
+  [web page](../packages/web/src/pages/CorrelationExplorerPage.tsx), and
+  [shared tracker](../packages/telemetry/src/display-wait.ts). Events over
+  100 ms are measured by fixed surface, state, outcome, and duration fields.
+  These fields describe the measurement, not transport metadata. `waiting`
+  means that part of the screen has no usable data. Rows may still be pending
+  after the result is visible. `refresh` means usable data for that part remains
+  visible. `inactive` means the app or screen is unfocused. Web adds standard
+  event metadata with a fixed aggregate identity through
+  [PostHog capture](../packages/web/src/lib/posthog.ts). It contains no selected
+  metrics, lag, or personal identifiers.
+- **Follow-up.** After release, compare aggregate `client_display_wait` counts
+  in mobile Axiom and web PostHog with server timing aggregates. Keep the
+  comparison aggregate-only. Do not join events or infer request-level cause.
 
 ## 2026-12-26 (UTC) — Mobile Overview first dashboard read timing unresolved
 
@@ -2482,6 +2538,22 @@ After release, group `client_display_wait` events in web PostHog and mobile Axio
   passing on the deployed Machine version and Axiom events from both hosts.
   [Passing CI job](https://github.com/Asherlc/dofek/actions/runs/45409126832/job/138499652967)
   · [Host attribution query](../deploy/fly-runner/README.md#see-which-host-ran-sync-jobs)
+
+## 2026-12-27 (UTC) — Sleep late-workouts timing attribution remains provisional
+
+- **Evidence and impact.** One sanitized `sleep.lateWorkouts` request took
+  781 ms overall, with a 702 ms procedure and a 689 ms ClickHouse read. Its
+  admission interval was negligible. Overlapping query-log activity contained
+  a plausible 689 ms query with 448 ms of analysis, but no exact read ID linked
+  the two. The mobile comparison waits for a fresh answer to respect access
+  changes. Its exact visible wait is unknown. Cause and broader user impact are
+  unknown.
+- **Instrumentation and follow-up.** The existing [timed-read correlation
+  runbook](axiom-observability-runbook.md#correlating-timed-sleep-and-overview-reads)
+  now includes `sleep.lateWorkouts`. Compare its `postAdmissionMs` with the
+  exact matched ClickHouse `query_duration_ms` and inspect analysis separately.
+  Timing attribution is provisional. This observation does not establish a
+  speed change.
 
 ## 2026-12-26 (UTC) — Sleep trend request-time ClickHouse analysis cost
 
@@ -45785,6 +45857,28 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
 - **Evidence and impact.** Overview wait interrupted, HTTP took 204 ms, with a 195 ms handler. A strength read took 163 ms while trends took 177 ms; the reads overlap. The `insights.findings.strength_timing` event measured `dbMs` 154.27 ms and 23.12 ms in nearby observations, with no retained child spans. User impact and underlying cause are unknown.
 - **Instrumentation.** The existing scoped event now separates pool checkout (`checkoutMs`) from post-checkout Drizzle/driver execution (`queryDriverMs`), both inside `dbMs`. No query, selection, or response behavior changes. See the [Axiom observability runbook](axiom-observability-runbook.md).
 - **Remaining risk and follow-up.** Overlapping requests and trends remain possible contributors; these intervals do not establish a cause. Compare later events with the same event keys and review request traces where retained. Do not infer a speedup from instrumentation.
+
+## 2026-12-27 (UTC) — Correlation comparison source reads duplicated
+
+- **Historical evidence and impact.** A sanitized `trpc.slow_request` sample
+  recorded a 360 ms batch with `correlation.computeV2` at 305 ms and
+  `correlation.observations` at 349 ms. It had no sampled spans, PostgreSQL
+  execution counts, response-cache evidence, or client wait details. The
+  visible wait and its complete breakdown are unknown.
+- **Synthetic reproduction and change.** A paired synthetic cache-miss test
+  reproduced sequential independent preparation and four PostgreSQL
+  executions, then verified concurrent preparation and two executions with
+  request-local source sharing. This does not establish that the historical
+  sample had a cache miss. Each caller retains its own metrics, lag,
+  pagination, and result assembly.
+- **Timing and follow-up.** In later `trpc.slow_request` records,
+  `sharedLoad` marks a caller that joined an in-flight source read. `loadMs` is
+  that caller's elapsed source-load wait. The owner-only `readMs` covers
+  awaited preparation and fanout reads, and `joinMs` covers synchronous join
+  and evidence assembly. `computeMs` is each caller's synchronous comparison
+  calculation or page assembly. These fields have no source values or IDs.
+  Compare them after release. No production speedup is established, and
+  event-loop work or other residual time may remain unmeasured.
 
 ## 2026-12-27 (UTC) — Mobile Overview baseline waited for trends
 

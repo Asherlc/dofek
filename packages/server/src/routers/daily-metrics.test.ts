@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { logger } from "../logger.ts";
+import { activityChartReadTiming } from "../repositories/activity-chart-read-timing.ts";
 import { activeProcedure, type ProcedureTiming, TrpcTiming } from "../trpc-timing.ts";
 import { collectSqlText, createTestCallerFactory, makeMockSensorStore } from "./test-helpers.ts";
 
@@ -306,6 +307,13 @@ describe("dailyMetricsRouter", () => {
 
   describe("trends", () => {
     it("starts the trends source while processing and duration reads are pending", async () => {
+      const phases = {
+        queryOffsetMs: 0,
+        queryMs: 41,
+        clickHouseElapsedMs: 37,
+        bodyAndJsonMs: 3,
+        mapRowsMs: 1,
+      };
       const gate = Promise.withResolvers<void>();
       const durationStarted = Promise.withResolvers<void>();
       const execute = vi.fn().mockResolvedValue([makeTrendsRow()]);
@@ -319,6 +327,9 @@ describe("dailyMetricsRouter", () => {
       });
       sleepDurationReadingMock.mockImplementationOnce(async (input) => {
         durationStarted.resolve();
+        const queryTiming = activityChartReadTiming.getStore()?.queryTiming;
+        if (!queryTiming) throw new Error("Missing duration query timing context");
+        Object.assign(queryTiming, { ...phases, privateMarker: "omit" });
         await gate.promise;
         if (!originalSleepDurationReading) throw new Error("Missing sleep duration mock");
         return originalSleepDurationReading(input);
@@ -392,7 +403,7 @@ describe("dailyMetricsRouter", () => {
           procedures.map(
             (procedure: { dailyMetricsTrends?: unknown }) => procedure.dailyMetricsTrends,
           ),
-        ).toEqual([expectedDailyMetricsTrends, undefined]);
+        ).toEqual([{ ...expectedDailyMetricsTrends, sleepDurationRead: phases }, undefined]);
       } finally {
         gate.resolve();
         dateNow.mockRestore();

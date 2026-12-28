@@ -239,7 +239,7 @@ COPY --chown=node:node entrypoint.sh .
 # ── Userspace WireGuard client for the portable Fly runner ─────────────
 # Pin the post-v1.1.3 Landlock/TCP listener fix. go list -m maps the commit to
 # v1.1.4-0.20261116004624-e00074911d2e (https://github.com/windtf/wireproxy).
-FROM golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS wireproxy-build
+FROM golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS wireproxy-build
 RUN apk add --no-cache ca-certificates git
 ENV CGO_ENABLED=0
 RUN GOBIN=/out go install -trimpath -ldflags="-s -w" \

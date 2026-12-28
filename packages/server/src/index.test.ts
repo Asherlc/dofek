@@ -1056,6 +1056,9 @@ describe("createApp", () => {
     expect(first?.sensorWindowRequests).toBeInstanceOf(Map);
     expect(second?.sensorWindowRequests).toBeInstanceOf(Map);
     expect(first?.sensorWindowRequests).not.toBe(second?.sensorWindowRequests);
+    expect(first?.correlationLoads).toBeInstanceOf(Map);
+    expect(second?.correlationLoads).toBeInstanceOf(Map);
+    expect(first?.correlationLoads).not.toBe(second?.correlationLoads);
 
     vi.mocked(getSessionCredentialFromRequest).mockReturnValueOnce({
       sessionId: undefined,
@@ -1067,6 +1070,7 @@ describe("createApp", () => {
     });
 
     expect(anonymous?.sensorWindowRequests).toBeUndefined();
+    expect(anonymous?.correlationLoads).toBeUndefined();
   });
 
   it("returns ready when Postgres, ClickHouse, and queues are reachable", async () => {

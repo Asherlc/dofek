@@ -29,6 +29,7 @@ import {
   rangeDaysParams,
 } from "../lib/date-window.ts";
 import { executeWithSchema } from "../lib/typed-sql.ts";
+import { activeProcedure, type CorrelationTiming } from "../trpc-timing.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
 import { bodyCompClickHouseSchema, fetchBodyCompProvenanceRows } from "./body-clickhouse.ts";
 import { fetchSleepNights } from "./clickhouse-sleep-repository.ts";
@@ -204,6 +205,23 @@ interface CorrelationAnalysis {
   observations: CorrelationCalendarObservation[];
   pairs: Array<{ x: number; y: number; date: string }>;
   coverage: CorrelationCoverage;
+}
+
+interface CorrelationSourceData {
+  joined: JoinedDay[];
+  evidenceByDate: CorrelationEvidenceByDate;
+  range: { days: RangeDays; endDate: string };
+}
+
+export type CorrelationLoadRequests = Map<string, Promise<CorrelationSourceData>>;
+
+function currentCorrelationTiming(): CorrelationTiming | undefined {
+  const timing = activeProcedure.getStore();
+  if (timing?.path !== "correlation.computeV2" && timing?.path !== "correlation.observations") {
+    return undefined;
+  }
+  timing.correlation ??= {};
+  return timing.correlation;
 }
 
 function buildCorrelationAnalysis(
@@ -615,6 +633,7 @@ export class CorrelationRepository {
   readonly #timezone: string;
   readonly #sensorStore?: Pick<ActivitySensorStore, "query">;
   readonly #accessWindow?: AccessWindow;
+  readonly #correlationLoads?: CorrelationLoadRequests;
 
   constructor(
     db: Pick<Database, "execute">,
@@ -622,12 +641,14 @@ export class CorrelationRepository {
     timezone = "UTC",
     sensorStore?: Pick<ActivitySensorStore, "query">,
     accessWindow?: AccessWindow,
+    correlationLoads?: CorrelationLoadRequests,
   ) {
     this.#db = db;
     this.#userId = userId;
     this.#timezone = timezone;
     this.#sensorStore = sensorStore;
     this.#accessWindow = accessWindow;
+    this.#correlationLoads = correlationLoads;
   }
 
   getMetrics() {
@@ -677,13 +698,16 @@ export class CorrelationRepository {
   }
 
   async computeV2(metricX: string, metricY: string, days: RangeDays, lag: number, endDate: string) {
-    const { joined, range } = await this.#loadCorrelationData(days, endDate);
-    return computeCorrelationV2(joined, {
-      metricX,
-      metricY,
-      lag,
-      ...range,
-    });
+    const correlationTiming = currentCorrelationTiming();
+    const { joined, range } = await this.#loadCorrelationData(days, endDate, correlationTiming);
+    const startedAt = performance.now();
+    try {
+      return computeCorrelationV2(joined, { metricX, metricY, lag, ...range });
+    } finally {
+      if (correlationTiming) {
+        correlationTiming.computeMs = Math.round(performance.now() - startedAt);
+      }
+    }
   }
 
   async listObservations(
@@ -694,23 +718,38 @@ export class CorrelationRepository {
     endDate: string,
     pagination: { cursor?: string; pageSize: number },
   ): Promise<CorrelationObservationPage> {
-    const { joined, evidenceByDate, range } = await this.#loadCorrelationData(days, endDate);
-    return buildCorrelationObservationPage(
-      joined,
-      { metricX, metricY, lag, ...range },
-      evidenceByDate,
-      pagination,
+    const correlationTiming = currentCorrelationTiming();
+    const { joined, evidenceByDate, range } = await this.#loadCorrelationData(
+      days,
+      endDate,
+      correlationTiming,
     );
+    const startedAt = performance.now();
+    try {
+      return buildCorrelationObservationPage(
+        joined,
+        { metricX, metricY, lag, ...range },
+        evidenceByDate,
+        pagination,
+      );
+    } finally {
+      if (correlationTiming) {
+        correlationTiming.computeMs = Math.round(performance.now() - startedAt);
+      }
+    }
   }
 
   async #loadCorrelationData(
     days: RangeDays,
     effectiveEndDate: string,
-  ): Promise<{
-    joined: JoinedDay[];
-    evidenceByDate: CorrelationEvidenceByDate;
-    range: { days: RangeDays; endDate: string };
-  }> {
+    correlationTiming?: CorrelationTiming,
+  ): Promise<CorrelationSourceData> {
+    const loadStartedAt = performance.now();
+    const recordLoadMs = () => {
+      if (correlationTiming) {
+        correlationTiming.loadMs = Math.round(performance.now() - loadStartedAt);
+      }
+    };
     const access = this.#accessWindow;
     if (access?.kind === "limited") {
       const lastAccessibleDate = dateWindowStartString(access.endDateExclusive, 1);
@@ -720,6 +759,7 @@ export class CorrelationRepository {
       effectiveEndDate =
         effectiveEndDate < lastAccessibleDate ? effectiveEndDate : lastAccessibleDate;
       if (start > effectiveEndDate) {
+        recordLoadMs();
         return {
           joined: [],
           evidenceByDate: new Map(),
@@ -728,21 +768,39 @@ export class CorrelationRepository {
       }
       days = (Date.parse(effectiveEndDate) - Date.parse(start)) / 86_400_000 + 1;
     }
+    const key = JSON.stringify([days, effectiveEndDate, this.#userId, this.#timezone, access]);
+    const existing = this.#correlationLoads?.get(key);
+    if (existing && correlationTiming) correlationTiming.sharedLoad = true;
+    const pending =
+      existing ?? this.#readCorrelationData(days, effectiveEndDate, access, correlationTiming);
+    if (!existing) this.#correlationLoads?.set(key, pending);
+    try {
+      return await pending;
+    } finally {
+      if (!existing) this.#correlationLoads?.delete(key);
+      recordLoadMs();
+    }
+  }
+
+  async #readCorrelationData(
+    days: RangeDays,
+    effectiveEndDate: string,
+    access: AccessWindow | undefined,
+    correlationTiming: CorrelationTiming | undefined,
+  ): Promise<CorrelationSourceData> {
     const sensorStore = this.#requireSensorStore();
-    const restingHeartRateCte = await fetchRestingHeartRateValuesCte({
+    const sourceInput = {
       sensorStore,
       userId: this.#userId,
       timezone: this.#timezone,
       endDate: effectiveEndDate,
       days,
-    });
-    const dailyMetricsCte = await fetchDailyMetricsWithSpo2Cte({
-      sensorStore,
-      userId: this.#userId,
-      timezone: this.#timezone,
-      endDate: effectiveEndDate,
-      days,
-    });
+    };
+    const readStartedAt = performance.now();
+    const [restingHeartRateCte, dailyMetricsCte] = await Promise.all([
+      fetchRestingHeartRateValuesCte(sourceInput),
+      fetchDailyMetricsWithSpo2Cte(sourceInput),
+    ]);
     const [metrics, sleepResult, activities, nutrition, bodyComp] = await Promise.all([
       executeWithSchema(
         this.#db,
@@ -839,6 +897,11 @@ export class CorrelationRepository {
       ),
     ]);
 
+    if (correlationTiming) {
+      correlationTiming.readMs = Math.round(performance.now() - readStartedAt);
+    }
+
+    const joinStartedAt = performance.now();
     const joined = joinByDate(
       metrics.map((row) => dailyRowSchema.parse(row)),
       sleepResult.joinedRows,
@@ -896,6 +959,9 @@ export class CorrelationRepository {
       access?.kind === "limited"
         ? joined.filter((day) => day.date >= access.startDate && day.date < access.endDateExclusive)
         : joined;
+    if (correlationTiming) {
+      correlationTiming.joinMs = Math.round(performance.now() - joinStartedAt);
+    }
     return { joined: visibleDays, evidenceByDate, range: { days, endDate: effectiveEndDate } };
   }
 

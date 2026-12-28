@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { activityChartReadTiming } from "./activity-chart-read-timing.ts";
 import type {
   ActivitySensorQueryOptions,
   ActivitySensorStore,
@@ -76,11 +77,48 @@ function makeDelegate(overrides: Partial<ActivitySensorStore>): ActivitySensorSt
 describe("LimitedActivitySensorStore", () => {
   beforeEach(() => mockLoggerInfo.mockClear());
 
+  it("correlates only the owning daily trends duration read and skips its coalesced caller", async () => {
+    const query = vi.fn().mockResolvedValue([{ value: 1 }]);
+    const store = new LimitedActivitySensorStore(makeDelegate({ query }), 1);
+    const timing = new TrpcTiming();
+    const queryTiming = {};
+    const state: ProcedureTiming = {
+      path: "dailyMetrics.trends",
+      timing,
+      startedAt: Date.now(),
+      isQuery: true,
+      dailyMetricsTrends: { sleepDurationRead: queryTiming },
+    };
+    const schema = z.object({ value: z.number() });
+    const sql = "SELECT 1 AS value";
+
+    await activeProcedure.run(state, () =>
+      activityChartReadTiming.run({ queryTiming }, async () => {
+        await Promise.all([store.query(schema, sql), store.query(schema, sql)]);
+      }),
+    );
+    await activeProcedure.run(state, () =>
+      activityChartReadTiming.run({ queryTiming: {} }, () => store.query(schema, sql)),
+    );
+    await activeProcedure.run(state, () => store.query(schema, "SELECT 2 AS value"));
+
+    expect(query).toHaveBeenCalledTimes(3);
+    const coalescedReadId = query.mock.calls[0]?.[3]?.queryId;
+    expect(z.uuid({ version: "v4" }).safeParse(coalescedReadId).success).toBe(true);
+    expect(query.mock.calls[1]?.[3]).toEqual({});
+    expect(state.clickhouseReads?.map((read) => read.queryId)).toEqual([
+      coalescedReadId,
+      undefined,
+      undefined,
+    ]);
+  });
+
   it.each([
     "recovery.sleepAnalytics",
     "recovery.sleepConsistency",
     "sleep.stagesByDate",
     "mobileDashboard.dashboardV2",
+    "sleep.lateWorkouts",
   ])(
     "correlates coalesced and subsequent reads for %s without exposing inputs or results",
     async (path) => {

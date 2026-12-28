@@ -6,7 +6,7 @@ import {
   executeClickHouseTestCommand,
 } from "../routers/clickhouse-integration-test-helpers.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
-import { CorrelationRepository } from "./correlation-repository.ts";
+import { type CorrelationLoadRequests, CorrelationRepository } from "./correlation-repository.ts";
 
 const userA = "11111111-1111-4111-8111-111111111153";
 const userB = "22222222-2222-4222-8222-222222222153";
@@ -195,5 +195,57 @@ describe("CorrelationRepository observations", () => {
       },
     });
     expect(JSON.stringify(page.items)).not.toContain(activityIdsA[0]);
+  });
+
+  it("shares limited source reads while keeping comparison inputs and pagination independent", async () => {
+    const accessWindow = {
+      kind: "limited" as const,
+      paid: false,
+      reason: "free_recent_week" as const,
+      startDate: "2026-01-02",
+      endDateExclusive: "2026-01-09",
+    };
+    const correlationLoads: CorrelationLoadRequests = new Map();
+    const comparisonRepository = new CorrelationRepository(
+      testContext.db,
+      userA,
+      "UTC",
+      sensorStore,
+      accessWindow,
+      correlationLoads,
+    );
+    const observationsRepository = new CorrelationRepository(
+      testContext.db,
+      userA,
+      "UTC",
+      sensorStore,
+      accessWindow,
+      correlationLoads,
+    );
+
+    const [comparison, firstPage] = await Promise.all([
+      comparisonRepository.computeV2("steps", "exercise_duration", null, 1, "2026-01-09"),
+      observationsRepository.listObservations("exercise_duration", "steps", null, 0, "2026-01-09", {
+        pageSize: 1,
+      }),
+    ]);
+
+    expect(comparison.coverage.selectedDayCount).toBe(7);
+    expect(comparison.coverage.eligiblePairDayCount).toBe(6);
+    expect(firstPage.totalCount).toBe(2);
+    expect(firstPage.items.map(({ x, y }) => [x.metricId, y.metricId, x.date, y.date])).toEqual([
+      ["exercise_duration", "steps", "2026-01-03", "2026-01-03"],
+    ]);
+    expect(firstPage.nextCursor).toBe("2026-01-03");
+    const secondPage = await observationsRepository.listObservations(
+      "exercise_duration",
+      "steps",
+      null,
+      0,
+      "2026-01-09",
+      { cursor: firstPage.nextCursor ?? undefined, pageSize: 1 },
+    );
+    expect(secondPage.items.map(({ x }) => x.date)).toEqual(["2026-01-02"]);
+    expect(secondPage.nextCursor).toBeNull();
   });
 });

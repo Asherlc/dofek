@@ -2,6 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { activeProcedure, type ProcedureTiming, type SyncStatusTiming } from "../trpc-timing.ts";
 import { createTestCallerFactory } from "./test-helpers.ts";
 
+vi.mock("../lib/event-loop-timing.ts", () => ({
+  startEventLoopTiming: vi.fn(() => () => ({ durationMs: 9, activeMs: 4, maxTickLatenessMs: 2 })),
+}));
+
 const {
   mockAdd,
   mockGetJob,
@@ -2636,6 +2640,8 @@ describe("syncRouter", () => {
   describe("activeSyncs", () => {
     it("returns empty array when no active jobs", async () => {
       mockGetJobs.mockResolvedValueOnce([]);
+      const now = 100;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
 
       const caller = createCaller({
         db: { execute: vi.fn().mockResolvedValue([]) },
@@ -2643,9 +2649,31 @@ describe("syncRouter", () => {
         timezone: "UTC",
       });
 
-      const result = await caller.activeSyncs();
-      expect(result).toEqual([]);
-      expect(mockGetJobs).toHaveBeenCalledWith(["active", "waiting", "delayed"]);
+      const timing: ProcedureTiming = {
+        path: "sync.activeSyncs",
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+      try {
+        const result = await activeProcedure.run(timing, () => caller.activeSyncs());
+        expect(result).toEqual([]);
+        expect(mockGetJobs).toHaveBeenCalledTimes(5);
+        expect(mockGetJobs.mock.calls).toEqual(
+          Array.from({ length: 5 }, () => [["active", "waiting", "delayed"]]),
+        );
+        expect(timing.activeSyncs).toEqual({
+          queueMs: 0,
+          dispatchMs: 0,
+          queueCount: 5,
+          jobCount: 0,
+          medianGetJobsMs: 0,
+          maxEmptyGetJobsMs: 0,
+          eventLoopActiveMs: 4,
+          maxTickLatenessMs: 2,
+        });
+      } finally {
+        clock.mockRestore();
+      }
     });
 
     it("returns only jobs belonging to the current user", async () => {
@@ -2709,14 +2737,19 @@ describe("syncRouter", () => {
 
     it("reports Redis failures instead of returning no active syncs", async () => {
       const redisError = new Error("Redis connection refused");
-      mockGetJobs.mockRejectedValueOnce(redisError);
 
       const caller = createCaller({
         db: { execute: vi.fn().mockResolvedValue([]) },
         userId: "user-1",
         timezone: "UTC",
       });
-      const clock = vi.spyOn(performance, "now").mockReturnValueOnce(10).mockReturnValueOnce(20);
+      let now = 100;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+      mockGetJobs.mockImplementationOnce(async () => {
+        await Promise.resolve();
+        now = 125;
+        throw redisError;
+      });
       const timing: ProcedureTiming = {
         path: "sync.activeSyncs",
         startedAt: Date.now(),
@@ -2729,7 +2762,11 @@ describe("syncRouter", () => {
             message: "Active syncs are temporarily unavailable. Please try again.",
           },
         );
-        expect(timing.activeSyncs).toEqual({ queueMs: 10 });
+        expect(timing.activeSyncs).toEqual({
+          queueMs: 25,
+          eventLoopActiveMs: 4,
+          maxTickLatenessMs: 2,
+        });
         expect(mockCaptureException).toHaveBeenCalledWith(redisError, {
           tags: { procedure: "sync.activeSyncs" },
         });
@@ -2740,27 +2777,30 @@ describe("syncRouter", () => {
 
     it("reports Redis failures when reading an active job state", async () => {
       const redisError = new Error("Redis connection refused");
-      mockGetJobs.mockResolvedValueOnce([
-        {
-          id: "job-1",
-          data: { userId: "user-1", providerId: "wahoo" },
-          getState: vi.fn().mockRejectedValueOnce(redisError),
-          progress: {},
-        },
-      ]);
-
       const caller = createCaller({
         db: { execute: vi.fn().mockResolvedValue([]) },
         userId: "user-1",
         timezone: "UTC",
       });
 
-      const clock = vi
-        .spyOn(performance, "now")
-        .mockReturnValueOnce(10)
-        .mockReturnValueOnce(20)
-        .mockReturnValueOnce(30)
-        .mockReturnValueOnce(45);
+      let now = 100;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+      mockGetJobs.mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        now = 120;
+        return [
+          {
+            id: "job-1",
+            data: { userId: "user-1", providerId: "wahoo" },
+            getState: vi.fn().mockImplementationOnce(async () => {
+              await Promise.resolve();
+              now = 135;
+              throw redisError;
+            }),
+            progress: {},
+          },
+        ];
+      });
       const timing: ProcedureTiming = {
         path: "sync.activeSyncs",
         startedAt: Date.now(),
@@ -2773,7 +2813,18 @@ describe("syncRouter", () => {
             message: "Active syncs are temporarily unavailable. Please try again.",
           },
         );
-        expect(timing.activeSyncs).toEqual({ queueMs: 10, progressMs: 15 });
+        expect(timing.activeSyncs).toEqual({
+          queueMs: 20,
+          progressMs: 15,
+          dispatchMs: 0,
+          queueCount: 5,
+          jobCount: 1,
+          medianGetJobsMs: 0,
+          maxEmptyGetJobsMs: 0,
+          maxNonemptyGetJobsMs: 20,
+          eventLoopActiveMs: 4,
+          maxTickLatenessMs: 2,
+        });
         expect(mockCaptureException).toHaveBeenCalledWith(redisError, {
           tags: { procedure: "sync.activeSyncs" },
         });
@@ -2783,8 +2834,30 @@ describe("syncRouter", () => {
     });
 
     it("records queue and progress phases for active sync requests", async () => {
-      mockGetJobs.mockResolvedValueOnce([]);
-      const clock = vi.spyOn(performance, "now").mockReturnValueOnce(10).mockReturnValueOnce(42);
+      let now = 100;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+      const queueResults = [
+        [
+          {
+            id: "owned",
+            data: { userId: "user-1" },
+            getState: vi.fn().mockResolvedValue("active"),
+            progress: {},
+          },
+        ],
+        [],
+        [{ id: "excluded", data: { userId: "other-user" }, getState: vi.fn(), progress: {} }],
+        [],
+        [],
+      ];
+      queueResults.forEach((jobs, index) => {
+        mockGetJobs.mockImplementationOnce(async () => {
+          if (index === 0) now += 2;
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          now += 10;
+          return jobs;
+        });
+      });
       const caller = createCaller({
         db: { execute: vi.fn().mockResolvedValue([]) },
         userId: "user-1",
@@ -2798,17 +2871,37 @@ describe("syncRouter", () => {
 
       try {
         await activeProcedure.run(timing, () => caller.activeSyncs());
-        expect(timing.activeSyncs).toEqual({ queueMs: 32 });
+        expect(timing.activeSyncs).toEqual({
+          queueMs: 52,
+          progressMs: 0,
+          dispatchMs: 2,
+          queueCount: 5,
+          jobCount: 2,
+          medianGetJobsMs: 30,
+          maxEmptyGetJobsMs: 50,
+          maxNonemptyGetJobsMs: 30,
+          eventLoopActiveMs: 4,
+          maxTickLatenessMs: 2,
+        });
+        expect(mockGetJobs).toHaveBeenCalledTimes(5);
+        expect(mockGetJobs.mock.calls).toEqual(
+          Array.from({ length: 5 }, () => [["active", "waiting", "delayed"]]),
+        );
       } finally {
         clock.mockRestore();
       }
     });
 
     it("sums owned progress reads across provider and legacy queues", async () => {
+      let now = 100;
       const ownedFirst = {
         id: "owned-1",
         data: { userId: "user-1" },
-        getState: vi.fn().mockResolvedValue("active"),
+        getState: vi.fn().mockImplementation(async () => {
+          await Promise.resolve();
+          now += 7;
+          return "active";
+        }),
         progress: {},
       };
       const otherUser = {
@@ -2820,23 +2913,23 @@ describe("syncRouter", () => {
       const ownedSecond = {
         id: "owned-2",
         data: { userId: "user-1" },
-        getState: vi.fn().mockResolvedValue("waiting"),
+        getState: vi.fn().mockImplementation(async () => {
+          await Promise.resolve();
+          now += 7;
+          return "waiting";
+        }),
         progress: {},
       };
-      mockGetJobs
-        .mockResolvedValueOnce([ownedFirst, otherUser])
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([ownedSecond]);
-      const clock = vi
-        .spyOn(performance, "now")
-        .mockReturnValueOnce(0)
-        .mockReturnValueOnce(10)
-        .mockReturnValueOnce(20)
-        .mockReturnValueOnce(40)
-        .mockReturnValueOnce(50)
-        .mockReturnValueOnce(90);
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+      const queueResults = [[ownedFirst, otherUser], [], [], [], [ownedSecond]];
+      queueResults.forEach((jobs, index) => {
+        mockGetJobs.mockImplementationOnce(async () => {
+          if (index === 0) now += 2;
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          now += 10;
+          return jobs;
+        });
+      });
       const caller = createCaller({
         db: { execute: vi.fn().mockResolvedValue([]) },
         userId: "user-1",
@@ -2850,7 +2943,18 @@ describe("syncRouter", () => {
 
       try {
         await activeProcedure.run(timing, () => caller.activeSyncs());
-        expect(timing.activeSyncs).toEqual({ queueMs: 10, progressMs: 60 });
+        expect(timing.activeSyncs).toEqual({
+          queueMs: 52,
+          progressMs: 14,
+          dispatchMs: 2,
+          queueCount: 5,
+          jobCount: 3,
+          medianGetJobsMs: 30,
+          maxEmptyGetJobsMs: 40,
+          maxNonemptyGetJobsMs: 50,
+          eventLoopActiveMs: 4,
+          maxTickLatenessMs: 2,
+        });
         expect(ownedFirst.getState).toHaveBeenCalledTimes(1);
         expect(ownedSecond.getState).toHaveBeenCalledTimes(1);
         expect(otherUser.getState).not.toHaveBeenCalled();

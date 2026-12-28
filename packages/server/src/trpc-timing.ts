@@ -21,6 +21,20 @@ export interface SensorQueryTiming {
   mapRowsMs?: number;
 }
 
+function projectSensorQueryTiming(
+  timing: SensorQueryTiming | undefined,
+): SensorQueryTiming | undefined {
+  return timing?.queryOffsetMs !== undefined
+    ? {
+        queryOffsetMs: timing.queryOffsetMs,
+        queryMs: timing.queryMs,
+        clickHouseElapsedMs: timing.clickHouseElapsedMs,
+        bodyAndJsonMs: timing.bodyAndJsonMs,
+        mapRowsMs: timing.mapRowsMs,
+      }
+    : undefined;
+}
+
 interface ClickHouseReadTiming {
   offsetMs: number;
   waitMs: number;
@@ -38,6 +52,14 @@ export interface SyncStatusTiming {
 interface ActiveSyncsTiming {
   queueMs?: number;
   progressMs?: number;
+  dispatchMs?: number;
+  queueCount?: number;
+  jobCount?: number;
+  medianGetJobsMs?: number;
+  maxEmptyGetJobsMs?: number;
+  maxNonemptyGetJobsMs?: number;
+  eventLoopActiveMs?: number;
+  maxTickLatenessMs?: number;
 }
 
 export interface WeekListV2Timing {
@@ -98,6 +120,15 @@ interface DailyMetricsTrendsTiming {
   processingStatusMs?: number;
   sleepDurationMs?: number;
   trendsMs?: number;
+  sleepDurationRead?: SensorQueryTiming;
+}
+
+export interface CorrelationTiming {
+  sharedLoad?: true;
+  loadMs?: number;
+  readMs?: number;
+  joinMs?: number;
+  computeMs?: number;
 }
 
 type ActivityMetricSourcesStage = "hardwareMs" | "ancestryMs" | "logSessionsMs";
@@ -122,6 +153,7 @@ export interface ProcedureTiming {
   activityPowerZones?: ActivityPowerZonesTiming;
   dashboardV2Read?: SensorQueryTiming;
   dailyMetricsTrends?: DailyMetricsTrendsTiming;
+  correlation?: CorrelationTiming;
 }
 
 export const activeProcedure = new AsyncLocalStorage<ProcedureTiming>();
@@ -281,7 +313,18 @@ export class TrpcTiming {
         ...(providerTimingFields(state) ?? {}),
         activeSyncs:
           state.path === "sync.activeSyncs" && state.activeSyncs
-            ? { queueMs: state.activeSyncs.queueMs, progressMs: state.activeSyncs.progressMs }
+            ? {
+                queueMs: state.activeSyncs.queueMs,
+                progressMs: state.activeSyncs.progressMs,
+                dispatchMs: state.activeSyncs.dispatchMs,
+                queueCount: state.activeSyncs.queueCount,
+                jobCount: state.activeSyncs.jobCount,
+                medianGetJobsMs: state.activeSyncs.medianGetJobsMs,
+                maxEmptyGetJobsMs: state.activeSyncs.maxEmptyGetJobsMs,
+                maxNonemptyGetJobsMs: state.activeSyncs.maxNonemptyGetJobsMs,
+                eventLoopActiveMs: state.activeSyncs.eventLoopActiveMs,
+                maxTickLatenessMs: state.activeSyncs.maxTickLatenessMs,
+              }
             : undefined,
         foodByDate: state.foodByDate,
         weekListV2: state.weekListV2,
@@ -309,15 +352,8 @@ export class TrpcTiming {
               }
             : undefined,
         dashboardV2Read:
-          state.path === "mobileDashboard.dashboardV2" &&
-          state.dashboardV2Read?.queryOffsetMs !== undefined
-            ? {
-                queryOffsetMs: state.dashboardV2Read.queryOffsetMs,
-                queryMs: state.dashboardV2Read.queryMs,
-                clickHouseElapsedMs: state.dashboardV2Read.clickHouseElapsedMs,
-                bodyAndJsonMs: state.dashboardV2Read.bodyAndJsonMs,
-                mapRowsMs: state.dashboardV2Read.mapRowsMs,
-              }
+          state.path === "mobileDashboard.dashboardV2" && state.dashboardV2Read
+            ? projectSensorQueryTiming(state.dashboardV2Read)
             : undefined,
         dailyMetricsTrends:
           state.path === "dailyMetrics.trends" && state.dailyMetricsTrends
@@ -328,6 +364,20 @@ export class TrpcTiming {
                 processingStatusMs: state.dailyMetricsTrends.processingStatusMs,
                 sleepDurationMs: state.dailyMetricsTrends.sleepDurationMs,
                 trendsMs: state.dailyMetricsTrends.trendsMs,
+                sleepDurationRead: projectSensorQueryTiming(
+                  state.dailyMetricsTrends.sleepDurationRead,
+                ),
+              }
+            : undefined,
+        correlation:
+          (state.path === "correlation.computeV2" || state.path === "correlation.observations") &&
+          state.correlation
+            ? {
+                sharedLoad: state.correlation.sharedLoad,
+                loadMs: state.correlation.loadMs,
+                readMs: state.correlation.readMs,
+                joinMs: state.correlation.joinMs,
+                computeMs: state.correlation.computeMs,
               }
             : undefined,
       })),
