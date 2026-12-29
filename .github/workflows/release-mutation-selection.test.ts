@@ -79,15 +79,30 @@ function workflowBasePreparationStep(path: string): string {
   return step.run;
 }
 
-function runBasePreparation(directory: string, path: string, baseSha: string) {
+function runBasePreparation(directory: string, path: string, baseSha: string, traceGit = false) {
   return spawnSync("bash", ["-e", "-o", "pipefail", "-c", workflowBasePreparationStep(path)], {
     cwd: directory,
     encoding: "utf8",
     env: {
       ...process.env,
       BASE_SHA: baseSha,
+      ...(traceGit ? { GIT_TRACE: "1" } : {}),
     },
   });
+}
+
+function shallowCheckout(sourceDirectory: string, workflowPath: string) {
+  const depth = mutationSteps(workflowPath).find(({ uses }) =>
+    uses?.startsWith("actions/checkout@"),
+  )?.with?.["fetch-depth"];
+  if (depth === undefined) throw new Error(`Could not find checkout depth in ${workflowPath}`);
+  const directory = join(sourceDirectory, "shallow-checkout");
+  execFileSync("git", ["clone", `--depth=${depth}`, `file://${sourceDirectory}`, directory], {
+    encoding: "utf8",
+  });
+  const git = (...argumentsToPass: string[]) =>
+    execFileSync("git", argumentsToPass, { cwd: directory, encoding: "utf8" }).trim();
+  return { depth, directory, git };
 }
 
 function runSelection(directory: string, path: string, baseSha: string) {
@@ -156,26 +171,22 @@ describe("shared mutation base preparation", () => {
     source.git("commit", "--allow-empty", "--message", "merge candidate follow-up one");
     source.git("commit", "--allow-empty", "--message", "merge candidate follow-up two");
     const selectedSha = source.git("rev-parse", "HEAD");
-    const checkoutPath = join(source.directory, "shallow-checkout");
     const workflowPath = resolve(workspace, ".github/workflows/check-shared.yml");
-    const depth = mutationSteps(workflowPath).find(({ uses }) =>
-      uses?.startsWith("actions/checkout@"),
-    )?.with?.["fetch-depth"];
-    expect(depth).toBe(2);
-    execFileSync("git", ["clone", `--depth=${depth}`, `file://${source.directory}`, checkoutPath], {
-      encoding: "utf8",
-    });
-    const git = (...argumentsToPass: string[]) =>
-      execFileSync("git", argumentsToPass, { cwd: checkoutPath, encoding: "utf8" }).trim();
-    expect(git("rev-list", "--count", "HEAD")).toBe("2");
-    const fastPath = runBasePreparation(checkoutPath, workflowPath, git("rev-parse", "HEAD^1"));
+    const checkout = shallowCheckout(source.directory, workflowPath);
+    expect(checkout.depth).toBe(2);
+    expect(checkout.git("rev-list", "--count", "HEAD")).toBe("2");
+    const fastPath = runBasePreparation(
+      checkout.directory,
+      workflowPath,
+      checkout.git("rev-parse", "HEAD^1"),
+    );
     expect(fastPath.status, fastPath.stdout + fastPath.stderr).toBe(0);
-    expect(git("rev-list", "--count", "HEAD")).toBe("2");
-    const result = runBasePreparation(checkoutPath, workflowPath, baseSha);
+    expect(checkout.git("rev-list", "--count", "HEAD")).toBe("2");
+    const result = runBasePreparation(checkout.directory, workflowPath, baseSha);
     expect(result.status, result.stdout + result.stderr).toBe(0);
-    expect(git("merge-base", baseSha, "HEAD")).toBe(source.parentSha);
-    expect(git("rev-parse", "HEAD")).toBe(selectedSha);
-    const { output, result: shardResult } = runSelection(checkoutPath, workflowPath, baseSha);
+    expect(checkout.git("merge-base", baseSha, "HEAD")).toBe(source.parentSha);
+    expect(checkout.git("rev-parse", "HEAD")).toBe(selectedSha);
+    const { output, result: shardResult } = runSelection(checkout.directory, workflowPath, baseSha);
     expect(shardResult.status, shardResult.stdout + shardResult.stderr).toBe(0);
     expect(output).toContain('shards=["packages/format/src/value.ts:1-1"]');
   });
@@ -189,5 +200,23 @@ describe("shared mutation base preparation", () => {
     );
     expect(result.status).not.toBe(0);
     expect(result.stdout + result.stderr).toContain("mutation base SHA is missing or invalid");
+  });
+
+  it("fails when a valid base is absent from origin", () => {
+    const source = createGitFixture();
+    source.git("commit", "--allow-empty", "--message", "history beyond shallow depth");
+    const workflowPath = resolve(workspace, ".github/workflows/check-shared.yml");
+    const checkout = shallowCheckout(source.directory, workflowPath);
+    expect(checkout.git("rev-list", "--count", "HEAD")).toBe(String(checkout.depth));
+    const selectedSha = checkout.git("rev-parse", "HEAD");
+    const absentBaseSha = "f".repeat(40);
+    const result = runBasePreparation(checkout.directory, workflowPath, absentBaseSha, true);
+    expect(result.status).toBeGreaterThan(0);
+    expect(
+      result.stderr
+        .split("\n")
+        .some((line) => line.includes("git fetch ") && line.includes(absentBaseSha)),
+    ).toBe(true);
+    expect(checkout.git("rev-parse", "HEAD")).toBe(selectedSha);
   });
 });
