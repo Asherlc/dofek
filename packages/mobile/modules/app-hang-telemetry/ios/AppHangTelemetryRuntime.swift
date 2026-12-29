@@ -41,6 +41,24 @@ enum AppHangTelemetryRuntime {
             recordStartupMilestone(.firstMainQueueAfterBecomeActive)
         }
     }()
+    private static let launchProbeCallbacks: Void = {
+        for probe in AppHangLaunchProbe.allCases {
+            queue.asyncAfter(deadline: .now() + probe.delay) {
+                guard let update = timeline.recordLaunchProbeSubmission(probe, at: clock.now) else {
+                    return
+                }
+                DispatchQueue.main.async {
+                    let applicationState = appHangApplicationState(UIApplication.shared.applicationState)
+                    enqueue { receipt in
+                        timeline.recordLaunchProbeDelivery(
+                            probe, applicationState: applicationState, at: receipt
+                        )
+                    }
+                }
+                write(update)
+            }
+        }
+    }()
     private static let firstWindowReceipt: Void = recordStartupMilestone(.firstWindowBecameVisible)
     private static let firstContentReceipt: Void = recordStartupMilestone(.firstContentDidAppear)
     private static let accessibilityObservers: [NSObjectProtocol] = {
@@ -83,6 +101,7 @@ enum AppHangTelemetryRuntime {
         _ = accessibilityObservers
         _ = startupObservers
         _ = launchMainQueueCallback
+        _ = launchProbeCallbacks
     }
 
     static func recordLifecycle(_ event: AppHangLifecycleEvent) {
@@ -148,6 +167,15 @@ enum AppHangTelemetryRuntime {
     private static func recordStartupMilestone(_ milestone: AppHangStartupMilestone) {
         enqueue { receipt in
             timeline.recordStartupMilestone(milestone, at: receipt)
+        }
+    }
+
+    private static func appHangApplicationState(_ state: UIApplication.State) -> AppHangApplicationState {
+        switch state {
+        case .active: .active
+        case .inactive: .inactive
+        case .background: .background
+        @unknown default: .unknown
         }
     }
 

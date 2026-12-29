@@ -45984,3 +45984,21 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
   valid summaries. After release, compare aggregate summary and unavailable
   operation counts and reasons across complete reporting periods. No device
   validation or production impact is established here.
+
+## 2026-12-29 (UTC) — DOFEK-MOBILE-1P sign-in freeze
+
+- **Evidence and impact.** A Dec 28 23:42 UTC iPhone sign-in freeze sample
+  recorded window and first-main-queue receipts near 0.8 seconds, then
+  foreground, JavaScript marker, and content receipts near 6.5–6.7 seconds.
+  The recorded sample does not identify the cause or establish continuous
+  main-queue responsiveness.
+- **Change.** Added fixed 2- and 4-second off-main probes that retain actual
+  submission and main-queue delivery offsets with the application state
+  sampled at delivery. Submissions after the JavaScript marker are skipped;
+  already submitted callbacks remain eligible for receipt.
+- **Validation and follow-up.** Timeline regressions cover prompt and delayed
+  delivery, inactive and active response, late submission, in-flight receipt,
+  duplicate suppression, and bounded privacy-safe context. See the module's
+  [launch responsiveness probe notes](../packages/mobile/modules/app-hang-telemetry/README.md#launch-responsiveness-probes).
+  Verify physical-device delivery after a new native build, then reassess on
+  recurrence. The cause remains unresolved.

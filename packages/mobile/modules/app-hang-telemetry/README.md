@@ -42,7 +42,7 @@ and Sentry writes run later on the serial queue outside the lock, so a
 capture that happens before a queued write drains can miss the newest
 boundary. Sentry writes run outside the lock and the scope context
 is published first. The update also retains a bounded context snapshot
-(at most 26 keys) on the shared Sentry scope under `app_hang_timeline`:
+(at most 32 keys) on the shared Sentry scope under `app_hang_timeline`:
 
 - `launch_id`
 - `will_enter_foreground_ms`, `did_become_active_ms`,
@@ -52,6 +52,11 @@ is published first. The update also retains a bounded context snapshot
   `first_main_queue_after_become_active_ms`,
   `first_window_became_visible_ms`, `first_content_did_appear_ms`
   (first receipt each; later repeats are ignored)
+- `launch_probe_2s_submitted_ms`, `launch_probe_2s_delivered_ms`,
+  `launch_probe_2s_app_state`, `launch_probe_4s_submitted_ms`,
+  `launch_probe_4s_delivered_ms`, `launch_probe_4s_app_state`
+  (actual submission and main-queue receipt offsets, plus the fixed state
+  sampled at receipt; each slot is first-only)
 - `current_route`, `route_changed_ms`
 - `last_accessibility_notification`, `last_accessibility_notification_ms`
 - `<phase>_start_ms`, `<phase>_end_ms` for each JavaScript phase below
@@ -83,6 +88,34 @@ end. Compare the first-activation marker only with receipts from the same
 launch and activation. Missing keys mean no receipt was recorded by that
 snapshot. Observation starts with the subscriber, so earlier windows are not
 reconstructed.
+
+## Launch responsiveness probes
+
+The subscriber schedules one fixed probe after 2 seconds and one after 4
+seconds on the utility telemetry queue using
+[`DispatchQueue.asyncAfter`](https://developer.apple.com/documentation/dispatch/dispatchqueue/asyncafter(deadline:qos:flags:execute:)).
+At each actual submission, the runtime records the launch-clock offset and
+immediately dispatches a callback to the main queue. The callback samples
+[`UIApplication.applicationState`](https://developer.apple.com/documentation/uikit/uiapplication/applicationstate)
+there and records the delivery offset plus one of `active`, `inactive`,
+`background`, or `unknown`. Each slot is first-only. Submissions after the
+JavaScript phase-start marker are omitted; a callback already submitted still
+records its main-queue receipt.
+
+Compare the submission and delivery offsets with
+`will_enter_foreground_ms` and `javascript_start_ms` in the next same-process
+native Sentry event. A prompt submission whose callback arrives much later
+indicates a main-queue delay; a late submission followed by a prompt receipt
+shows the utility callback itself ran late. A prompt `inactive` receipt means
+the main queue responded while the app was inactive at that instant. An
+`active` receipt before `javascript_start_ms` means the native queue responded
+while the JavaScript milestone was still pending.
+These probes are sparse samples: they do not measure continuous responsiveness,
+may be delayed or omitted during process suspension, and the JavaScript marker
+is not the start of JavaScript execution. Their state is the value observed
+when the main callback runs, not a history of intervening transitions. Native
+changes require a new iOS build; validate delivery on a physical device because
+simulator lifecycle timing does not establish device behavior.
 
 ## JavaScript phases
 

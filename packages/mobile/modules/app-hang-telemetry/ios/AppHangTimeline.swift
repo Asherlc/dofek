@@ -39,6 +39,28 @@ enum AppHangStartupMilestone: String {
     var contextKey: String { "\(rawValue)_ms" }
 }
 
+/// One fixed launch-time responsiveness probe slot.
+enum AppHangLaunchProbe: String, CaseIterable {
+    case twoSeconds = "2s"
+    case fourSeconds = "4s"
+
+    var delay: DispatchTimeInterval {
+        self == .twoSeconds ? .seconds(2) : .seconds(4)
+    }
+
+    var submittedContextKey: String { "launch_probe_\(rawValue)_submitted_ms" }
+    var deliveredContextKey: String { "launch_probe_\(rawValue)_delivered_ms" }
+    var stateContextKey: String { "launch_probe_\(rawValue)_app_state" }
+}
+
+/// Fixed UIApplication lifecycle states; no arbitrary values are retained.
+enum AppHangApplicationState: String {
+    case active
+    case inactive
+    case background
+    case unknown
+}
+
 /// JavaScript startup/foreground phases reported by the JS bridge. The raw
 /// value is the stable kebab-case phase name carried by the breadcrumb;
 /// the scope context keys normalize dashes to underscores and append
@@ -85,13 +107,13 @@ private struct PhaseOffsets {
 /// this type carries no synchronization of its own. Every update carries
 /// the same per-process `launchId` and a monotonic `elapsed_ms` measured
 /// from timeline creation with `ContinuousClock`, which keeps counting
-/// across system sleep. The context snapshot is bounded to 26 keys: the
+/// across system sleep. The context snapshot is bounded to 32 keys: the
 /// launch ID, the three most recent lifecycle timestamps after launch
 /// completion, the four first-only startup milestone timestamps, the
 /// current file-template route and its change time, the last
-/// accessibility notification type and time, and the latest start/end
-/// offsets for each JavaScript phase. Launch completion is measured
-/// from the app-delegate baseline and is therefore near zero, so it is
+/// accessibility notification type and time, two launch probe slots, and
+/// the latest start/end offsets for each JavaScript phase. Launch completion
+/// is measured from the app-delegate baseline and is therefore near zero, so it is
 /// carried only by its breadcrumb. The specific event is carried by
 /// the breadcrumb payload, not duplicated into the context.
 final class AppHangTimeline {
@@ -105,6 +127,7 @@ final class AppHangTimeline {
     private var lastAccessibilityNotification: String?
     private var lastAccessibilityNotificationMs: Int?
     private var phaseOffsets: [AppHangJavaScriptPhase: PhaseOffsets] = [:]
+    private var probeStates: [AppHangLaunchProbe: AppHangApplicationState] = [:]
 
     init(baseline: ContinuousClock.Instant) {
         self.baseline = baseline
@@ -139,6 +162,39 @@ final class AppHangTimeline {
         let elapsed = elapsedMilliseconds(at: receipt)
         nativeMilliseconds[milestone.contextKey] = elapsed
         return makeUpdate(event: milestone.rawValue, elapsedMilliseconds: elapsed)
+    }
+
+    func recordLaunchProbeSubmission(
+        _ probe: AppHangLaunchProbe,
+        at submission: ContinuousClock.Instant
+    ) -> AppHangTimelineUpdate? {
+        guard phaseOffsets[.javascript]?.startMs == nil,
+              nativeMilliseconds[probe.submittedContextKey] == nil else { return nil }
+
+        let elapsed = elapsedMilliseconds(at: submission)
+        nativeMilliseconds[probe.submittedContextKey] = elapsed
+        return makeUpdate(
+            event: "launch_probe_\(probe.rawValue)_submitted",
+            elapsedMilliseconds: elapsed
+        )
+    }
+
+    func recordLaunchProbeDelivery(
+        _ probe: AppHangLaunchProbe,
+        applicationState: AppHangApplicationState,
+        at receipt: ContinuousClock.Instant
+    ) -> AppHangTimelineUpdate? {
+        guard nativeMilliseconds[probe.submittedContextKey] != nil,
+              nativeMilliseconds[probe.deliveredContextKey] == nil else { return nil }
+
+        let elapsed = elapsedMilliseconds(at: receipt)
+        nativeMilliseconds[probe.deliveredContextKey] = elapsed
+        probeStates[probe] = applicationState
+        return makeUpdate(
+            event: "launch_probe_\(probe.rawValue)_delivered",
+            elapsedMilliseconds: elapsed,
+            extraBreadcrumbData: ["app_state": applicationState.rawValue]
+        )
     }
 
     /// Records an Expo Router file-template route. Returns `nil` for an
@@ -258,6 +314,9 @@ final class AppHangTimeline {
         var context: [String: Any] = ["launch_id": launchId]
         for (key, value) in nativeMilliseconds {
             context[key] = value
+        }
+        for (probe, state) in probeStates {
+            context[probe.stateContextKey] = state.rawValue
         }
         if let currentRoute {
             context["current_route"] = currentRoute
