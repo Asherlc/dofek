@@ -83,6 +83,12 @@ runs `pod install` on every build, fetching dependencies when the cache is
 missing.
 [GitHub Actions cache matching](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#cache-key-matching).
 
+Matching workspace `DerivedData` paths let ccache reuse matching compiler work
+between signed and unsigned archives. The signed job starts with fresh build
+products and does not restore or save a DerivedData cache. Both archive commands
+request Xcode's build timing summary to distinguish compiler time from
+build-script work in the job log.
+
 CI uploads its native dependency results and outputs as
 `release-inputs-<run_attempt>` for main pushes. Release / Production is triggered
 by [`workflow_run`](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run)
