@@ -847,7 +847,10 @@ diagnostic; use database traces or query plans to establish execution cost.
 
 For slow cache misses to `sync.providers`, `sync.logs`, `providerDetail.logs`,
 `processing.status`, and `processing.alerts`, the procedure record can include
-`postgresReads` and `eventLoop`. A `postgresReads` item contains numeric
+`postgresReads` and `eventLoop`. `dailyMetrics.hrvBaseline` also includes those
+fields and a numeric `baselineRowProcessingMs`. This measures from completion
+of the database execute call through row schema mapping and requested-date
+filtering. A `postgresReads` item contains numeric
 `dispatchOffsetMs`, `checkoutMs`, `heldMs`, `idleCount`, and `waitingCount`. At
 most eight records are retained per procedure in dispatch order.
 `dispatchOffsetMs` is relative to cache-miss resolver start. The pool counts are
@@ -860,7 +863,8 @@ intervals can overlap, and scheduling can delay callbacks. Do not sum these
 durations as elapsed request time or attribute them to SQL alone.
 `eventLoop` contains `durationMs`, `activeMs`, and `maxTickLatenessMs` sampled
 during the resolver miss. Cache hits and other procedures do not receive these
-measurements. See the node-postgres [Pool client acquisition and release
+measurements. The baseline row-processing duration does not include pool or
+driver time. See the node-postgres [Pool client acquisition and release
 contract](https://node-postgres.com/apis/pool#releasing-clients).
 
 Compare checkout delays and pool counts with resolver duration, then compare

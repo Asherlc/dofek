@@ -1,4 +1,9 @@
-import { activePostgresReadTiming, startPostgresCheckout } from "dofek/db/pool-read-timing";
+import {
+  activePostgresReadTiming,
+  recordPostgresClientRelease,
+  startPostgresCheckout,
+} from "dofek/db/pool-read-timing";
+import { Client } from "pg";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { logger } from "./logger.ts";
@@ -9,6 +14,7 @@ import {
   providerTimingFields,
   recordSyncProvidersTiming,
 } from "./overview-provider-timing.ts";
+import { dailyMetricsRouter } from "./routers/daily-metrics.ts";
 import { syncRouter } from "./routers/sync.ts";
 import * as syncHelpers from "./routers/sync-helpers.ts";
 import {
@@ -171,6 +177,55 @@ describe("Overview provider timing", () => {
     ]) {
       expect(postgresResolverTimingFields({ ...state, path })).toBeDefined();
     }
+  });
+
+  it("projects baseline query and row-processing timing from the actual timed procedure", async () => {
+    const sensitive = "synthetic-private-baseline-query";
+    const client = Object.assign(new Client(), { release: vi.fn() });
+    const execute = vi.fn(async () => {
+      const checkedOut = startPostgresCheckout({ idleCount: 2, waitingCount: 0 });
+      checkedOut?.(client);
+      const reads = activePostgresReadTiming.getStore()?.postgresReads;
+      if (reads?.[0]) Object.assign(reads[0], { query: sensitive });
+      recordPostgresClientRelease(client);
+      return [];
+    });
+    const timing = new TrpcTiming();
+    const info = vi.spyOn(logger, "info");
+    const createCaller = createTestCallerFactory(router({ dailyMetrics: dailyMetricsRouter }));
+    const caller = createCaller({
+      db: { execute },
+      sensorStore: makeMockSensorStore(),
+      userId: "synthetic-user",
+      timezone: "UTC",
+      cacheMode: "refresh",
+      trpcTiming: timing,
+    });
+
+    await expect(
+      caller.dailyMetrics.hrvBaseline({ days: 1, endDate: "2026-10-10" }),
+    ).resolves.toEqual([]);
+    timing.finish(0, 200);
+
+    const record = info.mock.calls.find(([event]) => event === "trpc.slow_request")?.[1];
+    const procedures = z
+      .array(z.record(z.string(), z.unknown()))
+      .parse(JSON.parse(String(record?.procedures)));
+    expect(procedures).toContainEqual(
+      expect.objectContaining({
+        procedure: "dailyMetrics.hrvBaseline",
+        baselineRowProcessingMs: expect.any(Number),
+        postgresReads: [
+          expect.objectContaining({
+            checkoutMs: expect.any(Number),
+            heldMs: expect.any(Number),
+            idleCount: 2,
+            waitingCount: 0,
+          }),
+        ],
+      }),
+    );
+    expect(JSON.stringify(record)).not.toContain(sensitive);
   });
 
   it("times only allowlisted cache misses with request timing enabled", async () => {
