@@ -842,3 +842,31 @@ point-in-time view, not a historical wait profile
 After release, inspect several slow events and compare the category with the
 query duration and request completion. Treat categories as a point-in-time
 diagnostic; use database traces or query plans to establish execution cost.
+
+## Connected provider and processing reads
+
+For slow cache misses to `sync.providers`, `sync.logs`, `providerDetail.logs`,
+`processing.status`, and `processing.alerts`, the procedure record can include
+`postgresReads` and `eventLoop`. A `postgresReads` item contains numeric
+`dispatchOffsetMs`, `checkoutMs`, `heldMs`, `idleCount`, and `waitingCount`. At
+most eight records are retained per procedure in dispatch order.
+`dispatchOffsetMs` is relative to cache-miss resolver start. The pool counts are
+sampled at dispatch. `checkoutMs` is elapsed time from dispatch until the
+callback, including a failed checkout. It alone does not prove a client was
+acquired. `heldMs` is the driver's client-use interval through release, not pure
+SQL execution time. An absent `heldMs` can mean no client was acquired or that
+release happened after the response snapshot. Concurrent checkout and release
+intervals can overlap, and scheduling can delay callbacks. Do not sum these
+durations as elapsed request time or attribute them to SQL alone.
+`eventLoop` contains `durationMs`, `activeMs`, and `maxTickLatenessMs` sampled
+during the resolver miss. Cache hits and other procedures do not receive these
+measurements. See the node-postgres [Pool client acquisition and release
+contract](https://node-postgres.com/apis/pool#releasing-clients).
+
+Compare checkout delays and pool counts with resolver duration, then compare
+the overlapping intervals with the event-loop sample. These fields do not
+isolate database execution, establish a cause, or prove a speedup. Missing
+values mean the stage was not recorded or the slow-request snapshot occurred
+before it completed.
+Records contain numeric timing and pool state only; they omit SQL, parameters,
+rows, client identities, and errors.

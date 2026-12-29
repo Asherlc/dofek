@@ -1,5 +1,46 @@
 # Production Incident Baseline
 
+## 2026-12-27 (UTC) — Connected provider and processing resolver waits unexplained
+
+**Symptoms and impact:** Sampled `dofek-web` `trpc.slow_request` records showed
+provider misses and overlapping reads. One buffered Overview request reported
+seven overlapping PostgreSQL reads; other samples showed slow provider and
+processing procedures. Adjacent anonymous display events cannot establish user
+impact. No sampled stage breakdown identified a cause.
+
+**Evidence and source:** Axiom samples on 2026-12-27 showed a provider cache
+miss at 18:08:43.413 UTC (146 ms). At 18:08:44.385 UTC, buffered Overview took
+254 ms; `sync.providers` took 239 ms with 6 ms cache lookup, and seven
+overlapping PostgreSQL reads each took 167–203 ms. At 18:09:16.107 UTC, Data
+Sources took 396 ms; `sync.logs` took 349 ms, `providerDetail.logs` took 334 ms,
+and `processing.status` took 349 ms. The deployed server source was verified as
+[`5e5873b58` (`trpc.ts`)](https://github.com/Asherlc/dofek/blob/5e5873b58/packages/server/src/trpc.ts)
+from release job evidence; relevant paths match the instrumentation source at
+`4085fcbfc`. The rollout workflow ran from `4500c907a`. No Sentry mapping was
+used.
+
+**Root cause:** Unresolved. The observed intervals overlap, and no sampled
+breakdown separates pool checkout, connection hold, event-loop activity, and
+other resolver work.
+
+**Change and validation:** Add capped numeric pool checkout and held intervals
+and one event-loop sample on cache misses for the five affected procedures.
+Retain no SQL, row data, identifiers, or errors. This instrumentation does not
+change database semantics or request behavior. Validate synthetic concurrency,
+redaction, failure snapshots, cache-hit skipping, and real PostgreSQL checkout
+and release behavior.
+
+**Limitations and follow-up:** A held interval is the driver connection-use
+round trip, not PostgreSQL execution time. Intervals may overlap; no speedup is
+proven. After rollout, compare pool checkout and held durations with resolver
+and event-loop timing. Do not infer user impact from adjacent anonymous events.
+
+## 2026-12-28 (UTC) — Shared mutation preparation exceeded its job limit
+
+- **Evidence and impact.** [CI run 52393433614](https://github.com/Asherlc/dofek/actions/runs/52393433614) requested all branches and tags at 21:55:38 UTC. Shared Mutation Prep was canceled at 22:00:37 UTC after its five-minute limit. The downstream shared check failed because prep did not succeed. Cause of the delay is unknown. Full selected history contained 93,010 packed objects compared with 7,477 at depth two. A diverged history had 23 commits on the selected side and one on the base side, with the same 39 changed files and one shard.
+- **Fix.** Shared mutation prep uses depth two. For PRs and manual runs with an explicit base, it validates the SHA and fetches the exact selected and base commits when the base differs from the selected commit's first parent. Checkout credentials are not persisted. The fetch helper is configured on that command only. See the official [checkout depth options](https://github.com/actions/checkout#usage) and [git-fetch shallow repository guidance](https://git-scm.com/docs/git-fetch).
+- **Validation and follow-up.** Local Git fixtures exercise a diverged base, shard selection, the shallow first-parent fast path, and missing-base failure. Check later runs for prep completion within its existing limit. The cancellation cause remains unknown.
+
 ## 2026-12-27 (UTC) — Recovery body reads queued behind redundant percentage filters
 
 - **Evidence and impact.** The mobile Recovery overview's synthetic empty replay
@@ -45614,6 +45655,13 @@ on recurrence. The cause and frequency remain open.
 - **Cause.** Unknown. Older mobile revisions could query the calendar while collapsed. [The mobile change in #3662](https://github.com/Asherlc/dofek/pull/3662) already limits requests to the expanded calendar. The new measurements leave loading behavior unchanged.
 - **Follow-up.** After release, compare mobile Axiom and web PostHog `client_display_wait` samples for visible `training-calendar` waits over 100 ms with slow procedure `calendarReadMs`. This field includes repository work and is omitted when no read ran. There is no direct per-user join.
 
+## 2026-12-27 (UTC) — Calendar read phase follow-up
+
+- **Evidence and impact.** One Axiom slow request recorded 179 ms total, 171 ms in `calendar.calendarData`, and 166 ms in `calendarReadMs`. No sampled spans were available. User impact is unknown, and anonymous training-calendar waits cannot be linked to this event.
+- **Cause.** Unknown. The existing event does not distinguish pool checkout, driver round trip, or row processing, so it does not support a SQL or UI change.
+- **Change and risk.** Add allowlisted `calendarRead.checkoutMs`, `calendarRead.queryDriverMs`, and `calendarRead.rowProcessingMs` to the existing timing event. `queryDriverMs` is the pool-client query round trip including driver time, not server execution time alone. Query, range and access limits, cache behavior, and response remain unchanged. These phases may locate work but do not establish a cause or user impact by themselves.
+- **Next check.** After release, inspect these three fields on the next slow `calendar.calendarData` event. Do not infer linkage to anonymous training-calendar waits.
+
 ## 2026-12-18 (UTC) — Mobile Overview findings waited for health status
 
 - **Impact.** The first request was near a visible 2–5 second wait. The second may have refreshed in the background.
@@ -45896,3 +45944,43 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
   two requests instead of three. Synthetic request independence does not
   establish a production latency saving. After release, compare sanitized
   Overview section-wait aggregates with server timing windows in Axiom.
+
+## 2026-12-28 (UTC) — node-forge production dependency audit
+
+- **Failure and impact.** The [Dependency Audit job](https://github.com/Asherlc/dofek/actions/runs/52407528870/job/162111909628)
+  ran `pnpm audit --prod --audit-level=high --ignore-registry-errors` and
+  reported high advisory [GHSA-q5xr-2c22-5qfr](https://github.com/advisories/GHSA-q5xr-2c22-5qfr)
+  against node-forge 1.4.2. The first patched release is 1.4.6. The first fatal
+  job line was `Process completed with exit code 1.` The observed impact was a
+  failed CI check. This job does not measure production exposure.
+- **Cause and fix.** The workspace override resolved node-forge to 1.4.2,
+  below the advisory's first patched release. Updated the override to 1.5.0
+  and regenerated the lockfile with pnpm. No audit exception or gate change
+  was introduced.
+- **Local validation and follow-up.** Frozen-lockfile install, all 168 tests
+  across the three dependency-pin test files, dependency-security checks,
+  strict production audit and the CI audit variant passed. Both audits found
+  31 lower-severity vulnerabilities and no High findings. The recursive pnpm
+  dependency graph reports one resolved node-forge version, 1.5.0. Workspace
+  typecheck and full lint passed. `git diff --check` passed. Hosted CI remains
+  the follow-up. Local audits reported no High findings.
+
+## 2026-12-28 (UTC) — [DOFEK-MOBILE-2Q](https://east-bay-software.sentry.io/issues/7852012407/) WHOOP daily queue-write report availability
+
+- **Evidence and impact.** A Dec 27 16:33 UTC iOS disk warning occurred while
+  SQLite committed a WHOOP queue append on build `e61eeda42`, containing
+  change #3907. In Sentry Logs for `dofek-mobile`, query the seven days ending
+  Dec 28, 2026 16:07 UTC for `operation:whoop_queue_write_summary`, group by
+  `period_end`, and select the greatest observed period end. That query's
+  latest summary period ended Dec 26 at 08:00 UTC. One report can produce
+  multiple log records; counts are log records by operation, stage, and reason
+  over complete periods, not distinct reports or devices. No linked device
+  snapshot establishes impact or joins the warning to that summary period.
+- **Cause.** Unresolved. The evidence does not establish why the warning
+  occurred. A later recurrence alone would not establish that the queue-write
+  optimization failed.
+- **Change and follow-up.** The iOS MetricKit subscriber now emits anonymous
+  fixed-reason availability logs for unusable daily inputs while preserving
+  valid summaries. After release, compare aggregate summary and unavailable
+  operation counts and reasons across complete reporting periods. No device
+  validation or production impact is established here.

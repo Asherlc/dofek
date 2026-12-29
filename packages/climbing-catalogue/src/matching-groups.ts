@@ -17,6 +17,7 @@ export type LocatedArea = {
     name: string;
     coordinates: GpsCoordinates | null;
     childAreasCount?: number;
+    parentExternalId?: string;
   };
   childNames?: ReadonlySet<string>;
   parents: readonly { name: string }[];
@@ -367,19 +368,57 @@ function childMatches(items: readonly LocatedArea[]) {
   };
 }
 
+// A guide may split climbs at one place across several IDs. A shared default
+// pin or two different ancestor paths cannot establish that they are one place.
+function displayPins(items: readonly LocatedArea[]) {
+  const labels = new Map<string, Set<string>>();
+  const pins = new Map<LocatedArea, { labels: Set<string>; key: string }>();
+  for (const item of items) {
+    const { coordinates, name, providerId, parentExternalId } = item.area;
+    if (!coordinates) continue;
+    const pin = JSON.stringify([
+      item.owner,
+      providerId,
+      coordinates.latitude,
+      coordinates.longitude,
+    ]);
+    const label = normalizeCatalogueName(name);
+    const names = labels.get(pin) ?? new Set<string>();
+    names.add(label);
+    labels.set(pin, names);
+    if (
+      !parentExternalId ||
+      !label ||
+      item.setting === "indoor" ||
+      item.regionKind ||
+      isGenericRegionalLabel(label)
+    )
+      continue;
+    const parents = item.parents.map((parent) => normalizeCatalogueName(parent.name));
+    if (parents.length && parents.every(Boolean))
+      pins.set(item, { labels: names, key: JSON.stringify([pin, parentExternalId, parents]) });
+  }
+  return (left: LocatedArea, right: LocatedArea) => {
+    const pin = pins.get(left);
+    return pin?.labels.size === 1 && pin.key === pins.get(right)?.key;
+  };
+}
+
 function areasAgree(
   children: ReturnType<typeof childMatches> | undefined,
+  sameListing: ReturnType<typeof displayPins> | undefined,
   firstArea: LocatedArea,
   secondArea: LocatedArea,
   context?: "search" | "nearby" | "children",
 ): boolean {
   if (
     firstArea.owner !== secondArea.owner ||
-    firstArea.area.providerId === secondArea.area.providerId ||
     firstArea.conflictingSettings ||
     secondArea.conflictingSettings
   )
     return false;
+  if (firstArea.area.providerId === secondArea.area.providerId)
+    return sameListing?.(firstArea, secondArea) ?? false;
   const firstIsIndoor = firstArea.setting === "indoor";
   if (firstIsIndoor !== (secondArea.setting === "indoor")) return false;
   return firstIsIndoor
@@ -395,11 +434,15 @@ export function groupCatalogueAreas(
   const nodes = [...areas].map(
     ([key, value]) => [key, Array.isArray(value) ? value : ([value] as const)] as const,
   );
-  const children =
-    context === "children" ? childMatches(nodes.flatMap(([, items]) => items)) : undefined;
+  const items = nodes.flatMap(([, observations]) => observations);
+  const children = context === "children" ? childMatches(items) : undefined;
+  const sameListing =
+    context === "children" || context === "search" ? displayPins(items) : undefined;
   const groups = new Map<string, string>();
   for (const members of unambiguousGroups(nodes, ([, left], [, right]) =>
-    left.every((first) => right.every((second) => areasAgree(children, first, second, context))),
+    left.every((first) =>
+      right.every((second) => areasAgree(children, sameListing, first, second, context)),
+    ),
   )) {
     const anchorId = members.map(([, node]) => node[0].area.id).sort()[0];
     if (anchorId) for (const [key] of members) groups.set(key, anchorId);

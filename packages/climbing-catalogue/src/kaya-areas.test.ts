@@ -291,6 +291,7 @@ describe("Kaya catalogue areas", () => {
         scope: "area",
         coordinates: { latitude: 37.9, longitude: -122.3 },
         url: "https://kaya-app.kayaclimb.com/location/Cragmont%20Park",
+        parentExternalId: "90",
         ancestors: ["Berkeley"],
       },
       {
@@ -299,6 +300,7 @@ describe("Kaya catalogue areas", () => {
         scope: "area",
         coordinates: { latitude: 37.89, longitude: -122.27 },
         url: "https://kaya-app.kayaclimb.com/location/area-11",
+        parentExternalId: "90",
         ancestors: ["Berkeley"],
       },
     ]);
@@ -748,6 +750,7 @@ describe("Kaya catalogue areas", () => {
     expect(body).toMatchObject({ variables: { location_id: "100", offset: 0, count: 25 } });
     expect(body).toHaveProperty("query");
     expect(result.candidates.map((candidate) => candidate.externalId)).toEqual([kayaClimb.id]);
+    const parent = { parentExternalId: "100", ancestors: ["Parent"] };
     expect(result.childAreas?.areas).toEqual([
       {
         externalId: "200",
@@ -755,7 +758,7 @@ describe("Kaya catalogue areas", () => {
         scope: "area",
         coordinates: { latitude: 37.89, longitude: -122.27 },
         url: "https://kaya-app.kayaclimb.com/location/area-200",
-        ancestors: ["Parent"],
+        ...parent,
       },
       {
         externalId: "203",
@@ -763,7 +766,7 @@ describe("Kaya catalogue areas", () => {
         scope: "area",
         coordinates: null,
         url: "https://kaya-app.kayaclimb.com/location/area-203",
-        ancestors: ["Parent"],
+        ...parent,
       },
       {
         externalId: "204",
@@ -771,7 +774,7 @@ describe("Kaya catalogue areas", () => {
         scope: "area",
         coordinates: null,
         url: "https://kaya-app.kayaclimb.com/location/area-204",
-        ancestors: ["Parent"],
+        ...parent,
       },
     ]);
   });

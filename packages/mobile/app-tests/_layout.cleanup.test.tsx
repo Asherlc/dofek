@@ -25,7 +25,10 @@ vi.mock("../lib/mobile-query-lifecycle", () => ({
 }));
 
 const mockHttpBatchLink = vi.fn((options: unknown) => ({ type: "batch", options }));
-const mockHttpLink = vi.fn((options: unknown) => ({ type: "single", options }));
+const mockHttpLink = vi.fn((options: unknown) => (_runtime: unknown) => (_operation: unknown) => ({
+  type: "single",
+  options,
+}));
 const mockSplitLink = vi.fn((options: unknown) => ({ type: "split", options }));
 const mockCreateClient = vi.fn();
 const mockInitBackgroundHealthKitSync = vi.fn().mockResolvedValue(undefined);
@@ -1257,7 +1260,19 @@ describe("RootLayout background cleanup", () => {
       type: "batch",
       options: expect.anything(),
     });
-    expect(Reflect.get(splitOptions, "true")).toEqual({
+    const singleLink = Reflect.get(splitOptions, "true");
+    expect(typeof singleLink).toBe("function");
+    if (typeof singleLink !== "function") throw new Error("Expected individual link");
+    expect(
+      singleLink({})({
+        op: {
+          type: "query",
+          path: "mobileDashboard.dashboardV2",
+          context: {},
+        },
+        next: vi.fn(),
+      }),
+    ).toEqual({
       type: "single",
       options: expect.anything(),
     });

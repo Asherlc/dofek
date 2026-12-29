@@ -740,6 +740,17 @@ The 5 MiB cap measures `TextEncoder` UTF-8 output, matching the
 
 ## Mobile Telemetry
 
+For a cold Overview load, `client_display_wait` may include the coarse
+`fetch_duration` and `post_fetch_duration` buckets for `overview` and
+`overview-findings`. `fetch_duration` measures the individual tRPC `fetch` call
+through response availability. It combines client transport and server response
+time. `post_fetch_duration` covers response reading and scheduling through the
+committed ready query state. A `ready` outcome marks usable query data as
+settled. It does not mark finished screen painting. These fields are emitted
+only for one successful fetch during the focused cold wait. See
+[`useDisplayWait`](lib/useDisplayWait.ts),
+[`trpc-links`](lib/trpc-links.ts), and [`telemetry`](lib/telemetry.ts).
+
 For an apple-health-sync-log alert, check syncLogOutcome to see which
 result the app tried to save (success, degraded or error). The observer
 path sets origin to unknown. The [Expo patch](../../patches/expo@58.1.0.patch)
