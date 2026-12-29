@@ -1,5 +1,4 @@
 import type { DeveloperClientSecret } from "@dofek/auth/developer-clients";
-import { userFacingErrorMessage } from "@dofek/format/user-facing-error";
 import { useEffect, useRef, useState } from "react";
 import { captureException } from "../lib/telemetry.ts";
 import { ModalDialog, ModalDialogDescription, ModalDialogTitle } from "./ModalDialog.tsx";
@@ -21,7 +20,6 @@ export function DeveloperClientSecretDialog({
   const [copyError, setCopyError] = useState<{
     credentialContext: string | null;
     generation: number;
-    message: string;
   } | null>(null);
 
   useEffect(() => {
@@ -43,7 +41,6 @@ export function DeveloperClientSecretDialog({
       setCopyError({
         credentialContext,
         generation,
-        message: "Copy failed. Select and copy the value manually.",
       });
     }
   }
@@ -110,10 +107,7 @@ export function DeveloperClientSecretDialog({
           {copyError?.generation === copyGeneration.current &&
           copyError.credentialContext === credentialContext ? (
             <p role="alert" className="text-sm text-red-400">
-              {userFacingErrorMessage(
-                copyError,
-                "The client secret could not be copied. Please try again.",
-              )}
+              Copy failed. Select and copy the value manually.
             </p>
           ) : null}
           <div className="flex justify-end">

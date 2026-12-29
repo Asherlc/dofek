@@ -324,9 +324,21 @@ describe("MCP oidc-provider authorization server", () => {
           "health:read",
         ]),
       ).toBe(false);
+      const remainingCredentials = () =>
+        executeWithSchema(
+          context.db,
+          z.object({ model: z.string() }),
+          sql`SELECT model FROM fitness.mcp_oidc_adapter
+            WHERE payload->>'clientId' = ${clientId}
+              AND model IN ('Grant', 'AccessToken', 'RefreshToken', 'AuthorizationCode')`,
+        );
+      expect((await remainingCredentials()).map((row) => row.model)).toEqual(
+        expect.arrayContaining(["Grant", "AccessToken", "RefreshToken"]),
+      );
       if (scenario === "disconnect") {
         expect(await revokeMcpConnectedApp(context.db, owner.id, clientId, resource)).toBe(true);
       } else await repository.revokeOwned(owner.id, clientId);
+      expect(await remainingCredentials()).toEqual([]);
       expect((await post(rotated.access_token)).status).toBe(401);
       expect((await refresh(rotated.refresh_token)).status).toBeGreaterThanOrEqual(400);
     },

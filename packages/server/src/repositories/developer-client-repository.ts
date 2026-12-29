@@ -133,6 +133,11 @@ async function revokeLockedClient(
     .update(externalGrant)
     .set({ revokedAt: sql`now()` })
     .where(and(eq(externalGrant.clientId, clientId), isNull(externalGrant.revokedAt)));
+  await transaction.execute(
+    sql`DELETE FROM fitness.mcp_oidc_adapter
+        WHERE payload->>'clientId' = ${clientId}
+          AND model IN ('Grant', 'AccessToken', 'RefreshToken', 'AuthorizationCode')`,
+  );
   await appendAudit(transaction, { action: "revoke", actorUserId, clientId });
 }
 

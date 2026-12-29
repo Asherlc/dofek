@@ -49,7 +49,8 @@ describe("DeveloperClientSecretDialog", () => {
     });
   });
 
-  it("provides only a client ID for a public activity app", () => {
+  it("provides only a client ID for a public activity app", async () => {
+    mocks.writeText.mockRejectedValueOnce(new Error("Clipboard unavailable"));
     render(
       <DeveloperClientSecretDialog
         secret={{ ...credential, client: { ...credential.client, scopes: ["activity:write"] } }}
@@ -59,6 +60,10 @@ describe("DeveloperClientSecretDialog", () => {
     expect(screen.getByText(credential.client.clientId)).toBeTruthy();
     expect(screen.queryByText(credential.clientSecret)).toBeNull();
     expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Copy client ID" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Copy failed. Select and copy the value manually.",
+    );
   });
   it("shows the client ID and unrecoverable raw secret once", () => {
     render(<Harness />);
