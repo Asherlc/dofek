@@ -45950,3 +45950,23 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
   dependency graph reports one resolved node-forge version, 1.5.0. Workspace
   typecheck and full lint passed. `git diff --check` passed. Hosted CI remains
   the follow-up. Local audits reported no High findings.
+
+## 2026-12-28 (UTC) — [DOFEK-MOBILE-2Q](https://east-bay-software.sentry.io/issues/7852012407/) WHOOP daily queue-write report availability
+
+- **Evidence and impact.** A Dec 27 16:33 UTC iOS disk warning occurred while
+  SQLite committed a WHOOP queue append on build `e61eeda42`, containing
+  change #3907. In Sentry Logs for `dofek-mobile`, query the seven days ending
+  Dec 28, 2026 16:07 UTC for `operation:whoop_queue_write_summary`, group by
+  `period_end`, and select the greatest observed period end. That query's
+  latest summary period ended Dec 26 at 08:00 UTC. One report can produce
+  multiple log records; counts are log records by operation, stage, and reason
+  over complete periods, not distinct reports or devices. No linked device
+  snapshot establishes impact or joins the warning to that summary period.
+- **Cause.** Unresolved. The evidence does not establish why the warning
+  occurred. A later recurrence alone would not establish that the queue-write
+  optimization failed.
+- **Change and follow-up.** The iOS MetricKit subscriber now emits anonymous
+  fixed-reason availability logs for unusable daily inputs while preserving
+  valid summaries. After release, compare aggregate summary and unavailable
+  operation counts and reasons across complete reporting periods. No device
+  validation or production impact is established here.
