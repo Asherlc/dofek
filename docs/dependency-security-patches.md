@@ -76,7 +76,8 @@ retained for this accepted risk.
 
 ## Published node-forge security release
 
-The workspace pins node-forge to 1.4.2. Its [upstream changelog](https://github.com/digitalbazaar/forge/blob/v1.4.2/CHANGELOG.md)
+The workspace pins node-forge to 1.5.0. The [GHSA-q5xr-2c22-5qfr advisory](https://github.com/advisories/GHSA-q5xr-2c22-5qfr)
+lists 1.4.6 as the first patched release. The [upstream 1.4.2 changelog](https://github.com/digitalbazaar/forge/blob/v1.4.2/CHANGELOG.md)
 documents the RSA DigestAlgorithm correction previously backported here, plus
 the PEM, TLS, PKCS#12 and certificate-validation security fixes. Version 1.4.2
 also restores PEM Buffer-input compatibility after the 1.4.1 security correction.

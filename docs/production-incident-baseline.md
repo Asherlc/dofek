@@ -45931,6 +45931,26 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
   establish a production latency saving. After release, compare sanitized
   Overview section-wait aggregates with server timing windows in Axiom.
 
+## 2026-12-28 (UTC) — node-forge production dependency audit
+
+- **Failure and impact.** The [Dependency Audit job](https://github.com/Asherlc/dofek/actions/runs/52407528870/job/162111909628)
+  ran `pnpm audit --prod --audit-level=high --ignore-registry-errors` and
+  reported high advisory [GHSA-q5xr-2c22-5qfr](https://github.com/advisories/GHSA-q5xr-2c22-5qfr)
+  against node-forge 1.4.2. The first patched release is 1.4.6. The first fatal
+  job line was `Process completed with exit code 1.` The observed impact was a
+  failed CI check. This job does not measure production exposure.
+- **Cause and fix.** The workspace override resolved node-forge to 1.4.2,
+  below the advisory's first patched release. Updated the override to 1.5.0
+  and regenerated the lockfile with pnpm. No audit exception or gate change
+  was introduced.
+- **Local validation and follow-up.** Frozen-lockfile install, all 168 tests
+  across the three dependency-pin test files, dependency-security checks,
+  strict production audit and the CI audit variant passed. Both audits found
+  31 lower-severity vulnerabilities and no High findings. The recursive pnpm
+  dependency graph reports one resolved node-forge version, 1.5.0. Workspace
+  typecheck and full lint passed. `git diff --check` passed. Hosted CI remains
+  the follow-up. Local audits reported no High findings.
+
 ## 2026-12-28 (UTC) — [DOFEK-MOBILE-2Q](https://east-bay-software.sentry.io/issues/7852012407/) WHOOP daily queue-write report availability
 
 - **Evidence and impact.** A Dec 27 16:33 UTC iOS disk warning occurred while
