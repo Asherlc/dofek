@@ -46035,3 +46035,27 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
   [launch responsiveness probe notes](../packages/mobile/modules/app-hang-telemetry/README.md#launch-responsiveness-probes).
   Verify physical-device delivery after a new native build, then reassess on
   recurrence. The cause remains unresolved.
+
+## 2026-12-29 (UTC) — CDC deployment canary processing work
+
+- **Evidence and impact.** Sanitized aggregate evidence covered 183 checks.
+  All 116 stalled checks, 58 inventory and 58 priority, and all nine pending
+  checks had exact live destination matches and no pending user outbox at
+  observation. The worst delay among stalled checks was 61 seconds. No user
+  outage has been established.
+- **Cause and fix.** Deployment canaries used the normal canonical-commit path,
+  adding two stage events, one output row, and one reconciliation outbox row per
+  single-flow probe. A single-flow canary emits only its marker and cannot
+  satisfy the normal multi-flow processing contract. Missing ingest evidence
+  also leaves that contract unproven even when a CDC marker is present. The
+  canary now writes only its idempotent null-user parent and exact marker in one
+  transaction. Normal provider and import processing retains its existing path.
+- **Validation and follow-up.** The real-Postgres regression passed its marker
+  and parent checks on the old path and failed the expected-zero-work assertion
+  with two events, one output row, and one outbox row. After release, check the
+  automatic verify result and confirm zero new output, stage-event, and outbox
+  rows for canaries since that release. The deploy artifact is temporary, so
+  exclude historical canaries. See the [marker writer](../src/db/run-clickhouse-cdc-contract.ts),
+  [destination verification](../src/db/peerdb/mirror-deployment.ts),
+  [dataset flow contract](../src/processing/dataset-contracts.ts), and
+  [processing reconciler](../src/processing/processing-reconciler.ts).

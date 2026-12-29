@@ -12,13 +12,13 @@ import {
   createProcessingOperation,
   getLatestProcessingEvents,
   listProcessingDatasetsAwaitingAnalytics,
-  recordCanonicalCommit,
   recordMetricStreamBatchPublished,
 } from "./processing-event-store.ts";
 import {
   reconcilePendingProcessingOperations,
   wakePendingProcessingBatch,
 } from "./processing-reconciler.ts";
+import { recordCanonicalCommit } from "./test-helpers.ts";
 
 describe("processing reconciler (integration)", () => {
   let testContext: TestContext;
