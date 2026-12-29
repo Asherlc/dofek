@@ -1,5 +1,38 @@
 # Production Incident Baseline
 
+## 2026-12-29 (UTC) — Signed iOS archive exceeded its 30-minute limit
+
+- **Evidence and impact.** In main CI [run 52577059051, Archive (Release, signed), job
+  162684292272](https://github.com/Asherlc/dofek/actions/runs/52577059051/job/162684292272),
+  `xcodebuild archive` failed with the first fatal annotation:
+  `The job has exceeded the maximum execution time of 30m0s`. No signed artifact
+  was produced. [Run 52583251782](https://github.com/Asherlc/dofek/actions/runs/52583251782)
+  shows Publish Matching iOS skipped for [#3945](https://github.com/Asherlc/dofek/pull/3945).
+  Setup took 375 seconds, versus 325 seconds in [successful run 52477153275,
+  job 162342856656](https://github.com/Asherlc/dofek/actions/runs/52477153275/job/162342856656).
+  GatherProvisioningInputs through CreateBuildDescription took 325 seconds,
+  versus 75 seconds previously. Its internal cause is unknown. Both signed runs
+  had zero ccache hits and 1,074 and 1,076 misses. Concurrent [unsigned job
+  162684883091](https://github.com/Asherlc/dofek/actions/runs/52577059051/job/162684883091)
+  had 537 hits across archive and simulator work.
+- **Cause and fix.** The jobs shared a ccache key but used different DerivedData
+  compiler paths. With the workspace layout primed locally, changing to the
+  default layout missed. Returning to the workspace layout hit and produced
+  identical output. A sanitized comparison found 70 of 70 RNScreens C-family
+  commands matched between signed and unsigned archives after normalizing only
+  DerivedData roots, including SDK and module caches. The signed archive now
+  uses the unsigned job's workspace `DERIVED_DATA_PATH` and requests the timing
+  summary. It still starts with fresh build products and does not restore or
+  save DerivedData. On Xcode 27.3, local `xcodebuild -help` documents
+  `-derivedDataPath` for the Derived Data location and `-showBuildTimingSummary`
+  for build timing output. The local compiler experiment is recorded in
+  [PR #3946](https://github.com/Asherlc/dofek/pull/3946). The cache-path
+  mismatch is established. The
+  provisioning/build-description delay remains unexplained, and no total-time
+  improvement is claimed.
+- **Follow-up.** Compare automatic main timing summaries, ccache counts, signing
+  duration, archive completion, and publishing separately.
+
 ## 2026-12-27 (UTC) — Connected provider and processing resolver waits unexplained
 
 **Symptoms and impact:** Sampled `dofek-web` `trpc.slow_request` records showed
@@ -46026,3 +46059,27 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
   on the next matching slow request. The exact serving build for the observed
   windows is unknown; release workflow `d548f166d` succeeded before them. No
   Sentry mapping or cross-record identity link is available.
+
+## 2026-12-29 (UTC) — CDC deployment canary processing work
+
+- **Evidence and impact.** Sanitized aggregate evidence covered 183 checks.
+  All 116 stalled checks, 58 inventory and 58 priority, and all nine pending
+  checks had exact live destination matches and no pending user outbox at
+  observation. The worst delay among stalled checks was 61 seconds. No user
+  outage has been established.
+- **Cause and fix.** Deployment canaries used the normal canonical-commit path,
+  adding two stage events, one output row, and one reconciliation outbox row per
+  single-flow probe. A single-flow canary emits only its marker and cannot
+  satisfy the normal multi-flow processing contract. Missing ingest evidence
+  also leaves that contract unproven even when a CDC marker is present. The
+  canary now writes only its idempotent null-user parent and exact marker in one
+  transaction. Normal provider and import processing retains its existing path.
+- **Validation and follow-up.** The real-Postgres regression passed its marker
+  and parent checks on the old path and failed the expected-zero-work assertion
+  with two events, one output row, and one outbox row. After release, check the
+  automatic verify result and confirm zero new output, stage-event, and outbox
+  rows for canaries since that release. The deploy artifact is temporary, so
+  exclude historical canaries. See the [marker writer](../src/db/run-clickhouse-cdc-contract.ts),
+  [destination verification](../src/db/peerdb/mirror-deployment.ts),
+  [dataset flow contract](../src/processing/dataset-contracts.ts), and
+  [processing reconciler](../src/processing/processing-reconciler.ts).
