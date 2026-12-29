@@ -358,6 +358,20 @@ Find the enclosing span in `dofek-traces` and compare it with the
 [session timings](../packages/server/src/auth/session.ts) are milliseconds.
 Use the custom trace attribute syntax above.
 
+When available, `session.pool.checkout_ms` measures the explicit checkout
+through continuation resumption, including a rejected checkout.
+`session.pool.handoff_scheduling_ms` measures from the pool's `acquire` event
+through that same continuation and is already included in checkout.
+`session.pool.fresh_connection` is numeric 1 for a new client and 0 for a
+reused client. Checkout minus handoff is the interval until acquire and may
+include connection setup. The pre-acquire interval, handoff interval, and
+post-checkout remainder (`lookup duration - checkout`) are disjoint portions
+of lookup time. The remainder includes query execution and result projection.
+Event-loop activity can overlap any of these intervals, and database time can
+overlap the lookup intervals. After checkout rejection,
+handoff and fresh-connection values are unavailable and are omitted. Missing
+measurements are not emitted; measured zero remains numeric zero.
+
 - `session.lookup.duration_ms` covers the application lookup, including pool checkout.
 - For a matching row, add `session.db.before_statement_ms` and
   `session.db.statement_elapsed_ms` to estimate the database time through row

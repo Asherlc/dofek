@@ -50,13 +50,22 @@ const sessionRowSchema = z.object({
   user_id: z.string(),
 });
 
-function startSessionTiming(span: Span): () => void {
+function startSessionTiming(span: Span, poolTiming: PoolLookupTiming): () => void {
   const stop = startEventLoopTiming();
   return () => {
     const timing = stop();
     span.setAttribute("session.lookup.duration_ms", timing.durationMs);
     span.setAttribute("session.event_loop.active_ms", timing.activeMs);
     span.setAttribute("session.event_loop.max_tick_lateness_ms", timing.maxTickLatenessMs);
+    if (poolTiming.checkoutMs !== undefined) {
+      span.setAttribute("session.pool.checkout_ms", poolTiming.checkoutMs);
+    }
+    if (poolTiming.handoffSchedulingMs !== undefined) {
+      span.setAttribute("session.pool.handoff_scheduling_ms", poolTiming.handoffSchedulingMs);
+    }
+    if (poolTiming.freshConnection !== undefined) {
+      span.setAttribute("session.pool.fresh_connection", poolTiming.freshConnection);
+    }
   };
 }
 
@@ -165,10 +174,10 @@ export async function lookupSession(
 ): Promise<SessionLookup> {
   const span = trace.getActiveSpan();
   const recordingSpan = span?.isRecording() ? span : undefined;
-  const pool = recordingSpan === undefined ? db.$client : undefined;
+  const pool = db.$client;
   const poolTiming: PoolLookupTiming = {};
   const recordTiming = recordingSpan
-    ? startSessionTiming(recordingSpan)
+    ? startSessionTiming(recordingSpan, poolTiming)
     : startUnsampledTiming(pool);
 
   let row: z.infer<typeof sessionRowSchema> | undefined;

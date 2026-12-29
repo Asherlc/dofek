@@ -1,5 +1,26 @@
 # Production Incident Baseline
 
+## 2026-12-29 (UTC) — Session lookup wait attribution incomplete
+
+**Symptoms and evidence:** A mobile Overview wait coincided with a 1,492 ms
+`dofek-web` request at 19:04:33.430 UTC. Its Axiom trace measured 696.30 ms
+session lookup, PostgreSQL intervals of 107.528 ms and 0.039 ms, and 695.73 ms
+event-loop activity with 204.54 ms maximum tick lateness. The deployed server
+release was verified at [`f01c84d63`](https://github.com/Asherlc/dofek/actions/runs/52481870091/job/162378814090)
+and its session source matched `d548f166d`. No broader user impact is
+established.
+
+**Root cause:** Unknown. The sampled release omitted per-lookup pool timings.
+The measured intervals overlap and do not establish a latency cause.
+
+**Change and follow-up:** Recording spans now use the existing pooled lookup
+and report available numeric checkout, handoff-scheduling, and fresh-connection
+timings. Regression tests cover successful lookup, failures, cleanup, numeric
+zero for reused connections, and attribute allowlisting. This instrumentation
+does not claim a latency fix. After release, inspect the attributes alongside
+query and event-loop intervals. Pre-acquire, handoff, and post-checkout
+remainder are disjoint lookup intervals. Event-loop activity can overlap them.
+
 ## 2026-12-27 (UTC) — Connected provider and processing resolver waits unexplained
 
 **Symptoms and impact:** Sampled `dofek-web` `trpc.slow_request` records showed
