@@ -11,9 +11,9 @@ import {
   markFileUploadObjectUploaded,
   queueCompletedFileUpload,
 } from "dofek/db/file-upload";
-import { ensureProvider } from "dofek/db/tokens";
 import { createImportUploadStorageFromEnv } from "dofek/file-upload-storage";
 import { InvalidFitInputError, streamFitFile } from "../../../../src/fit/stream-decoder.ts";
+import { ensureActivitySource } from "../repositories/activity-submission.ts";
 
 async function validateActivity(body: Buffer): Promise<boolean> {
   const directory = await mkdtemp(join(tmpdir(), "dofek-activity-fit-"));
@@ -76,8 +76,7 @@ export async function queueActivityFit(
   return withAccountErasureUserWriteFence(database, userId, async (transaction) => {
     const recheck = await preflightActivityFit(transaction, userId, digest, source?.providerId);
     if (recheck !== null) return recheck;
-    if (source)
-      await ensureProvider(transaction, source.providerId, source.name, undefined, userId);
+    if (source) await ensureActivitySource(transaction, source);
     const uploadId = randomUUID();
     const objectKey = `imports/${userId}/${uploadId}/source`;
     await createFileUpload(transaction, {

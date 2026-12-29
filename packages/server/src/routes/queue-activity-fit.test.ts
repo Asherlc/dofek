@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   queueUpload: vi.fn(),
   putObject: vi.fn(),
   stream: vi.fn(),
+  ensureActivitySource: vi.fn(),
 }));
 vi.mock("dofek/db/file-upload", () => ({
   findActivityFitUploadForUser: mocks.findUpload,
@@ -25,6 +26,9 @@ vi.mock("dofek/db/file-upload", () => ({
   createFileUpload: mocks.createUpload,
   markFileUploadObjectUploaded: mocks.markUploaded,
   queueCompletedFileUpload: mocks.queueUpload,
+}));
+vi.mock("../repositories/activity-submission.ts", () => ({
+  ensureActivitySource: mocks.ensureActivitySource,
 }));
 vi.mock("dofek/file-upload-storage", () => ({
   createImportUploadStorageFromEnv: () => ({ putObject: mocks.putObject }),
@@ -89,7 +93,7 @@ describe("FIT upload admission", () => {
       state: existing.state,
     });
     expect(transaction).toHaveBeenCalledOnce();
-    expect(mocks.findUpload).toHaveBeenCalledExactlyOnceWith(database, owner, digest);
+    expect(mocks.findUpload).toHaveBeenCalledExactlyOnceWith(database, owner, digest, undefined);
     expect(mocks.rateAllowed).not.toHaveBeenCalled();
     expect(mocks.stream).not.toHaveBeenCalled();
     expect(mocks.createUpload).not.toHaveBeenCalled();
@@ -113,8 +117,8 @@ describe("FIT upload admission", () => {
     });
     expect(transaction).toHaveBeenCalledTimes(2);
     expect(mocks.findUpload.mock.calls).toEqual([
-      [database, owner, digest],
-      [database, owner, digest],
+      [database, owner, digest, undefined],
+      [database, owner, digest, undefined],
     ]);
     expect(mocks.rateAllowed).toHaveBeenCalledOnce();
     expect(mocks.stream).toHaveBeenCalledOnce();
@@ -173,6 +177,26 @@ describe("FIT upload admission", () => {
     const filePath = mocks.stream.mock.calls[0]?.[0];
     expect(typeof filePath).toBe("string");
     await expect(access(filePath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+  it("scopes app uploads to the source provider and records sourceProviderId", async () => {
+    const { database } = testDatabase();
+    decode(validMetadata);
+    const source = { providerId: "app-ext_runner", name: "Runner" };
+
+    const result = await queueActivityFit(database, owner, body, source);
+
+    expect(result).toMatchObject({ uploadId: expect.any(String), state: "queued" });
+    expect(mocks.findUpload.mock.calls).toEqual([
+      [database, owner, digest, "app-ext_runner"],
+      [database, owner, digest, "app-ext_runner"],
+    ]);
+    expect(mocks.ensureActivitySource).toHaveBeenCalledExactlyOnceWith(database, source);
+    const create = mocks.createUpload.mock.calls[0]?.[1];
+    expect(create).toMatchObject({
+      userId: owner,
+      sourceProviderId: "app-ext_runner",
+      importType: "fit-file",
+    });
   });
   it.each([
     { fileType: 9 },

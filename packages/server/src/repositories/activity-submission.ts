@@ -1,11 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
+import { offsetMinutesFromTimestamp } from "@dofek/format/record-local-time";
 import { CANONICAL_ACTIVITY_TYPES } from "@dofek/training/activity-types";
-import type { Database } from "dofek/db";
+import type { Database, TransactionDatabase } from "dofek/db";
 import { withAccountErasureUserWriteFence } from "dofek/db/account-erasure";
 import { activity } from "dofek/db/schema/activity";
-import { ensureProvider } from "dofek/db/tokens";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
+import { loadUserHomeTimezone } from "../../../../src/db/home-timezone.ts";
 import { upsertProviderActivity } from "../../../../src/db/provider-activity-sync.ts";
 
 const label = z
@@ -20,10 +21,23 @@ export const activitySubmissionSchema = z.strictObject({
   sport: z.enum(CANONICAL_ACTIVITY_TYPES),
   started_at: z.iso
     .datetime({ offset: true })
-    .refine((value) => Number.isFinite(Date.parse(value))),
+    .refine(
+      (value) => Number.isFinite(Date.parse(value)) && offsetMinutesFromTimestamp(value) !== null,
+    ),
   duration_seconds: z.number().int().positive().max(2147483647),
   distance_meters: z.number().nonnegative().optional(),
 });
+
+// Apps are upload sources. They have no remote provider account for Dofek to disconnect.
+export async function ensureActivitySource(
+  transaction: TransactionDatabase,
+  source: { providerId: string; name: string },
+) {
+  await transaction.execute(sql`INSERT INTO fitness.provider (id, name)
+    VALUES (${source.providerId}, ${source.name})
+    ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name
+    WHERE fitness.provider.name IS DISTINCT FROM EXCLUDED.name`);
+}
 
 export async function submitActivity(
   db: Pick<Database, "transaction">,
@@ -33,8 +47,7 @@ export async function submitActivity(
 ) {
   return withAccountErasureUserWriteFence(db, userId, async (transaction) => {
     const { providerId } = source;
-    // The provider upsert takes a row lock before checking the external identity.
-    await ensureProvider(transaction, providerId, source.name, undefined, userId);
+    await ensureActivitySource(transaction, source);
     const externalId = `json:${input.external_id}`;
     const [existing] = await transaction
       .select({ id: activity.id, raw: activity.raw })
@@ -51,6 +64,7 @@ export async function submitActivity(
         ? { created: false, activityId: existing.id }
         : null;
     const startedAt = new Date(input.started_at);
+    const offset = offsetMinutesFromTimestamp(input.started_at);
     const record = await upsertProviderActivity(
       transaction,
       {
@@ -61,6 +75,10 @@ export async function submitActivity(
         raw: input,
         name: input.name,
         startedAt,
+        homeTimezone: await loadUserHomeTimezone(transaction, userId),
+        localTimeSource: "provider_offset",
+        startUtcOffsetMinutes: offset,
+        endUtcOffsetMinutes: offset,
         endedAt: new Date(startedAt.getTime() + input.duration_seconds * 1000),
         activityType: { canonicalType: input.sport, providerType: input.sport, modality: null },
       },

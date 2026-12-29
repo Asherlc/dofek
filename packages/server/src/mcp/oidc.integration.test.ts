@@ -5,6 +5,7 @@ import type express from "express";
 import { HttpResponse, http } from "msw";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { createEncryptedAccountErasureSnapshot } from "../../../../src/account-erasure/remote-snapshot.ts";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
 import { createIntegrationMswFixture } from "../../../../src/test/early-msw-lifecycle.ts";
 import { createSession } from "../auth/session.ts";
@@ -242,11 +243,13 @@ describe("MCP oidc-provider authorization server", () => {
       expect(sessionIndependent?.expiresWithSession).not.toBe(true);
       const rotated = tokenSchema.parse(await (await refresh(tokens.refresh_token)).json());
       expect(rotated.refresh_token).not.toBe(tokens.refresh_token);
+      await context.db.execute(sql`INSERT INTO fitness.user_settings (user_id, key, value)
+        VALUES (${owner.id}, 'homeTimezone', '"Asia/Kolkata"'::jsonb)`);
       const activity = {
         external_id: "run-42",
         name: "Morning run",
         sport: "running",
-        started_at: "2026-08-14T08:00:00Z",
+        started_at: "2026-08-14T00:30:00+05:30",
         duration_seconds: 1800,
         distance_meters: 5200,
       };
@@ -256,6 +259,17 @@ describe("MCP oidc-provider authorization server", () => {
           headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
           body: JSON.stringify(body),
         });
+      const submitRaw = (body: string, contentType: string) =>
+        fetch(`${baseUrl}/api/v1/activities`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${rotated.access_token}`, "content-type": contentType },
+          body,
+        });
+      expect((await submitRaw("{", "application/json")).status).toBe(400);
+      expect((await submitRaw(JSON.stringify(activity), "text/plain")).status).toBe(415);
+      expect(
+        (await submitRaw(JSON.stringify({ name: "x".repeat(32768) }), "application/json")).status,
+      ).toBe(413);
       const firstWrite = await post(rotated.access_token);
       expect(firstWrite.status).toBe(201);
       const result = z.object({ activityId: z.uuid() }).parse(await firstWrite.json());
@@ -269,13 +283,30 @@ describe("MCP oidc-provider authorization server", () => {
         422,
       );
       expect((await post(sessionId)).status).toBe(401);
+      const anonymous = await fetch(`${baseUrl}/api/v1/activities`, { method: "POST" });
+      expect(anonymous.status).toBe(401);
+      expect(anonymous.headers.get("www-authenticate")).toContain("Bearer");
       const rows = await executeWithSchema(
         context.db,
-        z.object({ source_name: z.string(), canonical_type: z.string(), raw: z.unknown() }),
-        sql`SELECT source_name,canonical_type,raw FROM fitness.activity WHERE id=${result.activityId} AND user_id=${owner.id}`,
+        z.object({
+          source_name: z.string(),
+          canonical_type: z.string(),
+          raw: z.unknown(),
+          start_offset: z.number().nullable(),
+          end_offset: z.number().nullable(),
+          local_time_source: z.string(),
+        }),
+        sql`SELECT source_name,canonical_type,raw,start_utc_offset_minutes::int AS start_offset,end_utc_offset_minutes::int AS end_offset,local_time_source FROM fitness.activity WHERE id=${result.activityId} AND user_id=${owner.id}`,
       );
       expect(rows).toEqual([
-        { source_name: "Run & Ride", canonical_type: "running", raw: activity },
+        {
+          source_name: "Run & Ride",
+          canonical_type: "running",
+          raw: activity,
+          start_offset: 330,
+          end_offset: 330,
+          local_time_source: "provider_offset",
+        },
       ]);
       const storage = createIntegrationMswFixture(
         http.put(
@@ -315,6 +346,12 @@ describe("MCP oidc-provider authorization server", () => {
         storage.deactivate();
         vi.unstubAllEnvs();
       }
+      // Upload sources must not require a remote-provider disconnect during deletion.
+      await expect(
+        context.db.transaction((transaction) =>
+          createEncryptedAccountErasureSnapshot(transaction, owner.id, []),
+        ),
+      ).resolves.toBeTruthy();
       const apps = await listMcpConnectedApps(context.db, owner.id);
       expect(apps.items).toMatchObject([
         { name: "Run & Ride", scopes: ["activity:write"], isActive: true },

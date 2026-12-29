@@ -69,7 +69,7 @@ export async function verifyMcpAccessToken(
     };
   }
 
-  const accessToken = await findOAuthToken(token, options);
+  const accessToken = await findAccessClaims(token, options);
   if (!accessToken) return null;
   const scopes = mcpScopeSchema.array().safeParse(accessToken.scope.split(" ").filter(Boolean));
   if (!scopes.success) return null;
@@ -87,7 +87,7 @@ export async function verifyMcpAccessToken(
   };
 }
 
-async function findOAuthToken(token: string, options: VerifyMcpAccessTokenOptions) {
+async function findAccessClaims(token: string, options: VerifyMcpAccessTokenOptions) {
   let artifact: unknown;
   try {
     artifact = await options.provider.AccessToken.find(token);
@@ -105,7 +105,7 @@ export async function verifyActivityAccessToken(
   options: VerifyMcpAccessTokenOptions,
 ) {
   if (isPersonalAccessToken(token)) return null;
-  const access = await findOAuthToken(token, options);
+  const access = await findAccessClaims(token, options);
   if (access?.scope !== "activity:write") return null;
   const tokenHash = createHash("sha256").update(access.jti).digest("hex");
   const [app] = await executeWithSchema(

@@ -55,11 +55,12 @@ const { processFileUploadImportJob } = await import("./process-file-upload-impor
 const body = Buffer.from("verified upload body");
 const digest = createHash("sha256").update(body).digest("hex");
 const uploadId = "00000000-0000-4000-8000-0000000000f4";
+const select = vi.fn();
 const database: SyncDatabase = makeTransactionalTestDatabase({
   delete: vi.fn(),
   execute: vi.fn(),
   insert: vi.fn(),
-  select: vi.fn(),
+  select,
 });
 
 function upload(overrides: Partial<FileUpload> = {}): FileUpload {
@@ -140,6 +141,36 @@ describe("processFileUploadImportJob", () => {
     delete process.env.JOB_FILES_DIR;
     await rm(jobFilesDirectory, { recursive: true, force: true });
   });
+
+  it.each([true, false])(
+    "requires a registered provider before attributing an app FIT upload (exists=%s)",
+    async (exists) => {
+      const source = { providerId: "app-ext_runner", name: "Runner" };
+      mocks.claim.mockResolvedValue(
+        upload({
+          importType: "fit-file",
+          originalFilename: "run.fit",
+          sourceProviderId: source.providerId,
+        }),
+      );
+      select.mockReturnValueOnce({ from: () => ({ where: async () => (exists ? [source] : []) }) });
+      const work = processFileUploadImportJob(job("fit-file"), database, storageWithBody());
+      if (exists) {
+        await work;
+        expect(mocks.processImport).toHaveBeenCalledWith(
+          expect.objectContaining({ data: expect.objectContaining({ source }) }),
+          database,
+        );
+      } else {
+        await expect(work).rejects.toThrow("Missing FIT upload source provider");
+        expect(mocks.processImport).not.toHaveBeenCalled();
+      }
+      expect(select).toHaveBeenCalledWith({
+        providerId: expect.anything(),
+        name: expect.anything(),
+      });
+    },
+  );
 
   it("verifies the full object before importing and records the digest", async () => {
     const storage = storageWithBody();

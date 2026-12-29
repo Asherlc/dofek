@@ -60,7 +60,7 @@ authorize.search = new URLSearchParams({
 </section>
 <section id="json">
 <h2>2. Post a workout</h2>
-<p>Choose one format per workout. Use JSON for a summary. Supply a stable ID from your app, a name, a <a href="/activity-api.openapi.yaml">supported sport</a>, a timestamp with UTC offset and elapsed seconds. Distance in meters is optional. Dofek retains the submitted distance with the source record. Use FIT for sensor and location analytics.</p>
+<p>Choose one format per workout. Use JSON for a summary. Supply a stable ID from your app, a name, a <a href="/activity-api.openapi.yaml">supported sport</a>, a timestamp with UTC offset and elapsed seconds. Send the offset at the workout location. Dofek checks it against the athlete’s home timezone. Without a configured home timezone, calendar displays can use the viewer’s timezone. Distance in meters is optional. Dofek retains the submitted distance with the source record. Use FIT for sensor and location analytics.</p>
 <pre><code>curl https://dofek.fit/api/v1/activities \
   -H "Authorization: Bearer $ACCESS_TOKEN" \
   -H "Content-Type: application/json" \

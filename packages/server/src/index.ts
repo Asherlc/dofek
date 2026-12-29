@@ -52,7 +52,7 @@ import { checkReadiness } from "./lib/readiness.ts";
 import { requestTimezoneSchema } from "./lib/request-timezone.ts";
 import { initSentry, sentryErrorHandler } from "./lib/sentry.ts";
 import { logger } from "./logger.ts";
-import { createMcpOAuthRouter, type McpAuthRateLimitOptions } from "./mcp/oauth-route.ts";
+import { createOidcRouter, type McpAuthRateLimitOptions } from "./mcp/oauth-route.ts";
 import { classifyOidcTimingPath } from "./mcp/oidc/timing.ts";
 import { createMcpRouter } from "./mcp/route.ts";
 import { BillingProfileNotFoundError } from "./repositories/billing-repository.ts";
@@ -435,14 +435,14 @@ function setupRoutes(
   app.use("/api/external/v1", createExternalWriteApiRouter({ db }));
   app.use("/api/activities", createActivityFitRouter({ db }));
   app.use("/api/activity", createActivityExportRouter({ db, sensorStore }));
-  const mcpOAuth = createMcpOAuthRouter(db, options.mcpAuthRateLimit);
-  app.use("/api/v1", createActivityApiRouter({ db, provider: mcpOAuth.provider }));
-  app.use(mcpOAuth.router);
+  const issuer = createOidcRouter(db, options.mcpAuthRateLimit);
+  app.use("/api/v1", createActivityApiRouter({ db, provider: issuer.provider }));
+  app.use(issuer.router);
   app.use(
     "/api/mcp",
     createMcpRouter({
       db,
-      provider: mcpOAuth.provider,
+      provider: issuer.provider,
       rateLimit: options.mcpAuthRateLimit,
       sensorStore,
     }),

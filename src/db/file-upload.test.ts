@@ -206,6 +206,35 @@ describe("file upload repository", () => {
     expect(mocks.executeWithSchema).toHaveBeenCalledOnce();
   });
 
+  it("persists optional import settings and accepts retries from the original app", async () => {
+    const metadata = {
+      ...input(),
+      importType: "fit-file" as const,
+      sourceProviderId: "app-ext_run",
+      timezone: "America/Denver",
+      weightUnit: "kg" as const,
+    };
+    const saved = row({
+      import_type: metadata.importType,
+      source_provider_id: metadata.sourceProviderId,
+      weight_unit: metadata.weightUnit,
+      timezone: metadata.timezone,
+    });
+    mocks.executeWithSchema
+      .mockResolvedValueOnce([saved])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([saved]);
+    await expect(createFileUpload(database, metadata)).resolves.toMatchObject({
+      sourceProviderId: metadata.sourceProviderId,
+    });
+    const query = dialect.sqlToQuery(mocks.executeWithSchema.mock.calls[0]?.[2]);
+    expect(query.params.slice(-3)).toEqual(["kg", "America/Denver", "app-ext_run"]);
+    await expect(createFileUpload(database, metadata)).resolves.toMatchObject({
+      id: uploadId,
+      sourceProviderId: metadata.sourceProviderId,
+    });
+  });
+
   it("returns an idempotent initiation with identical metadata", async () => {
     mocks.executeWithSchema.mockResolvedValueOnce([]).mockResolvedValueOnce([row()]);
     await expect(createFileUpload(database, input())).resolves.toMatchObject({ id: uploadId });
@@ -226,6 +255,7 @@ describe("file upload repository", () => {
   it.each([
     ["importType", "fit-file"],
     ["objectKey", "different"],
+    ["sourceProviderId", "app-ext_run"],
     ["originalFilename", "different.zip"],
     ["contentType", "text/plain"],
     ["expectedSizeBytes", 101],
