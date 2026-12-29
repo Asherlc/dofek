@@ -1,5 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
-import { offsetMinutesFromTimestamp } from "@dofek/format/record-local-time";
+import {
+  offsetMinutesFromTimestamp,
+  resolveRecordLocalTimeContext,
+} from "@dofek/format/record-local-time";
 import { CANONICAL_ACTIVITY_TYPES } from "@dofek/training/activity-types";
 import type { Database, TransactionDatabase } from "dofek/db";
 import { withAccountErasureUserWriteFence } from "dofek/db/account-erasure";
@@ -64,7 +67,16 @@ export async function submitActivity(
         ? { created: false, activityId: existing.id }
         : null;
     const startedAt = new Date(input.started_at);
-    const offset = offsetMinutesFromTimestamp(input.started_at);
+    const endedAt = new Date(startedAt.getTime() + input.duration_seconds * 1000);
+    const homeTimezone = await loadUserHomeTimezone(transaction, userId);
+    const endUtcOffsetMinutes = homeTimezone
+      ? resolveRecordLocalTimeContext({
+          startedAt,
+          endedAt,
+          timezone: homeTimezone,
+          source: "user_home_timezone",
+        }).endUtcOffsetMinutes
+      : null;
     const record = await upsertProviderActivity(
       transaction,
       {
@@ -75,11 +87,11 @@ export async function submitActivity(
         raw: input,
         name: input.name,
         startedAt,
-        homeTimezone: await loadUserHomeTimezone(transaction, userId),
+        homeTimezone,
         localTimeSource: "provider_offset",
-        startUtcOffsetMinutes: offset,
-        endUtcOffsetMinutes: offset,
-        endedAt: new Date(startedAt.getTime() + input.duration_seconds * 1000),
+        startUtcOffsetMinutes: offsetMinutesFromTimestamp(input.started_at),
+        endUtcOffsetMinutes,
+        endedAt,
         activityType: { canonicalType: input.sport, providerType: input.sport, modality: null },
       },
       { name: input.name },

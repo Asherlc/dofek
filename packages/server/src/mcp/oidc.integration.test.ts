@@ -12,6 +12,7 @@ import { createSession } from "../auth/session.ts";
 import { createApp } from "../index.ts";
 import { executeWithSchema } from "../lib/typed-sql.ts";
 import { logger } from "../logger.ts";
+import { submitActivity } from "../repositories/activity-submission.ts";
 import { DeveloperClientRepository } from "../repositories/developer-client-repository.ts";
 import { makeMockSensorStore } from "../routers/test-helpers.ts";
 import { syntheticFit } from "../routes/activity-fit-test-helpers.ts";
@@ -138,6 +139,36 @@ describe("MCP oidc-provider authorization server", () => {
     });
   });
 
+  it("uses the finish instant to determine the offset across a daylight-saving transition", async () => {
+    const [owner] = await executeWithSchema(
+      context.db,
+      z.object({ id: z.string() }),
+      sql`INSERT INTO fitness.user_profile (name,email) VALUES ('Runner',gen_random_uuid()::text || '@example.test') RETURNING id`,
+    );
+    if (!owner) throw new Error("Missing owner");
+    await context.db.execute(sql`INSERT INTO fitness.user_settings (user_id,key,value)
+      VALUES (${owner.id},'homeTimezone','"America/New_York"'::jsonb)`);
+    const result = await submitActivity(
+      context.db,
+      owner.id,
+      { providerId: "app-ext_clock", name: "Clock" },
+      {
+        external_id: "transition",
+        name: "Night run",
+        sport: "running",
+        started_at: "2026-03-08T01:30:00-05:00",
+        duration_seconds: 7200,
+      },
+    );
+    const rows = await executeWithSchema(
+      context.db,
+      z.object({ start_offset: z.number(), end_offset: z.number() }),
+      sql`SELECT start_utc_offset_minutes::int AS start_offset, end_utc_offset_minutes::int AS end_offset
+          FROM fitness.activity WHERE id=${result?.activityId}`,
+    );
+    expect(rows).toEqual([{ start_offset: -300, end_offset: -240 }]);
+  });
+
   it.each(["disconnect", "registration revocation"])(
     "authorizes activities and blocks writes and renewal after %s",
     async (scenario) => {
@@ -244,7 +275,7 @@ describe("MCP oidc-provider authorization server", () => {
       const rotated = tokenSchema.parse(await (await refresh(tokens.refresh_token)).json());
       expect(rotated.refresh_token).not.toBe(tokens.refresh_token);
       await context.db.execute(sql`INSERT INTO fitness.user_settings (user_id, key, value)
-        VALUES (${owner.id}, 'homeTimezone', '"Asia/Kolkata"'::jsonb)`);
+        VALUES (${owner.id}, 'homeTimezone', '"Asia/Colombo"'::jsonb)`);
       const activity = {
         external_id: "run-42",
         name: "Morning run",

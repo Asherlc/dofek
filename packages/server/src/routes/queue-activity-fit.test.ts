@@ -143,6 +143,7 @@ describe("FIT upload admission", () => {
     expect(result).toMatchObject({ uploadId: expect.any(String), state: "queued" });
     expect(transaction).toHaveBeenCalledTimes(2);
     expect(mocks.findUpload).toHaveBeenCalledTimes(2);
+    expect(mocks.ensureActivitySource).not.toHaveBeenCalled();
     expect(mocks.rateAllowed).toHaveBeenCalledTimes(2);
     const create = mocks.createUpload.mock.calls[0]?.[1];
     expect(result).toEqual({ uploadId: create.id, state: "queued" });
