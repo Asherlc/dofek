@@ -266,7 +266,7 @@ describe("canonical sleep episode range and access stability", () => {
       expect(night?.timing.source_session_ids).toContain(alternateId);
 
       expect(joinCount).toBeGreaterThan(0);
-      expect(joinCount).toBeLessThanOrEqual(5);
+      expect(joinCount).toBeLessThanOrEqual(4);
     },
   );
 });

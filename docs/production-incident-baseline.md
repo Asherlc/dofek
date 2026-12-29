@@ -421,6 +421,14 @@ and event-loop timing. Do not infer user impact from adjacent anonymous events.
 - **Validation and SQL assessment.** The focused unit command passed 62 tests. A disposable local ClickHouse comparison ran ten alternating queries. Reference and candidate rows matched, while the candidate was slower in median wall time and `QueryAnalysisMicroseconds`. No SQL change was made. Production timing after the code change is not yet verified.
 - **Follow-up.** On the next slow Overview report, inspect the route-local phase timings in `trpc.slow_request` and compare `trendsMs` with the existing ClickHouse read timing and query-log analysis. Preserve the distinction between application elapsed time and ClickHouse analysis. Do not attribute the residual gap without matching evidence. See [daily metrics trends](../packages/server/src/routers/daily-metrics.ts) and [tRPC slow-request timing](../packages/server/src/trpc-timing.ts).
 
+## 2026-12-28 (UTC) — Sleep episode pair grouping
+
+On Dec 27 at 18:09:06–07 UTC, Axiom recorded independent request timings of 1,114 ms for stages, 744 ms for trend, and 548 ms for consistency. Four exact matches showed database and analysis timings of 792/670 ms and 217/143 ms for stages, 729/391 ms for trend, and 535/281 ms for consistency. Admission wait was under 1 ms. Adjacent mobile waits were not linked to these requests.
+
+The episode query had an avoidable extra join between the session list and matched pairs. Grouping from the left join retained sessions without a match. In 48 alternating local synthetic pairs, outputs were equal. Chart median was 127 to 112 ms, with analysis at 67.693 to 55.806 ms over 32 pairs. Sixteen access-limited wake pairs had a median of 99 to 98 ms. These local results do not establish a production improvement or address CPU contention. The [aggregate benchmark evidence](performance/sleep-chart-2026-12-28.md) records the measurements.
+
+After release, recheck matched timings and investigate visible waits separately. See the [sleep episode SQL](../src/db/clickhouse-sleep-episodes.ts) and [sleep range integration test](../packages/server/src/repositories/sleep-episode-range.integration.test.ts).
+
 ## 2026-12-28 (UTC) — Overview trends duration read needs exact correlation
 
 - **Evidence and impact.** One Dec 27 `dailyMetrics.trends` slow-request sample took 206 ms, with a 195 ms procedure and a 171 ms optional duration read (`dailyMetricsTrends.sleepDurationMs`) concurrent with other route work. Approximate timestamp and duration-only query-log matching found one 148 ms candidate with 97.56 ms of analysis and 0.17 ms of synchronous read wait. The match is not exact. Time outside analysis remains unclassified, and nearby interrupted mobile loads are unlinked. Axiom host release metadata and deployed source verify affected release `5e5873b58`. User-visible wait and cause are unverified.
