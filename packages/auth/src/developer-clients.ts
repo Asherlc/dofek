@@ -69,15 +69,7 @@ const redirectUriSetSchema = z
 
 const nameSchema = z.string().trim().min(1, "Enter an integration name.");
 export const developerClientScopeSchema = z.enum(DEVELOPER_CLIENT_SCOPES);
-const scopesSchema = z
-  .array(developerClientScopeSchema)
-  .min(1)
-  .max(DEVELOPER_CLIENT_SCOPES.length)
-  .superRefine((scopes, context) => {
-    if (new Set(scopes).size !== scopes.length) {
-      context.addIssue({ code: "custom", message: "Scopes must be unique." });
-    }
-  });
+const scopesSchema = z.tuple([developerClientScopeSchema]);
 const timestampSchema = z.iso.datetime({ offset: true });
 
 export const DeveloperClientInputSchema = z
@@ -102,7 +94,7 @@ export const DeveloperClientSummarySchema: z.ZodType<DeveloperClientSummary> = z
   .object({
     clientId: z.string().min(1),
     name: z.string().min(1),
-    scopes: z.array(developerClientScopeSchema).min(1).max(DEVELOPER_CLIENT_SCOPES.length),
+    scopes: scopesSchema,
     status: z.enum(["active", "revoked"]),
     createdAt: timestampSchema,
     lastRotatedAt: timestampSchema,

@@ -185,7 +185,7 @@ export function createOidcProvider(
   const activityResourceUrl = getActivityResourceUrl().href;
 
   const provider = new Provider(issuer, {
-    scopes: [...MCP_OAUTH_SCOPES, MCP_OAUTH_OFFLINE_ACCESS_SCOPE],
+    scopes: [...MCP_OAUTH_SCOPES, MCP_OAUTH_OFFLINE_ACCESS_SCOPE, "activity:write"],
     clientAuthMethods: ["none"],
     issueRefreshToken: (_ctx, client) => client.grantTypeAllowed("refresh_token"),
     fetch: oidcTimingFetch,
@@ -211,29 +211,22 @@ export function createOidcProvider(
         async getResourceServerInfo(
           _ctx: unknown,
           resourceIndicator: string,
+          client: { clientId: string },
         ): Promise<{
           audience: string;
           scope: string;
           accessTokenFormat: string;
           accessTokenTTL: number;
         }> {
-          if (resourceIndicator === activityResourceUrl) {
-            return {
-              audience: activityResourceUrl,
-              scope: "activity:write",
-              accessTokenFormat: "opaque",
-              accessTokenTTL: 60 * 60,
-            };
-          }
-          if (resourceIndicator === mcpResourceUrl) {
-            return {
-              audience: mcpResourceUrl,
-              scope: MCP_OAUTH_SCOPES.join(" "),
-              accessTokenFormat: "opaque",
-              accessTokenTTL: 60 * 60,
-            };
-          }
-          throw new errors.InvalidTarget();
+          const activityClient = client.clientId.startsWith("ext_");
+          const audience = activityClient ? activityResourceUrl : mcpResourceUrl;
+          if (resourceIndicator !== audience) throw new errors.InvalidTarget();
+          return {
+            audience,
+            scope: activityClient ? "activity:write" : MCP_OAUTH_SCOPES.join(" "),
+            accessTokenFormat: "opaque",
+            accessTokenTTL: 60 * 60,
+          };
         },
       },
       revocation: { enabled: true },

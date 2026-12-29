@@ -26,7 +26,7 @@ vi.mock("oidc-provider", async (importOriginal) => {
         const callback = args[1].features?.resourceIndicators?.getResourceServerInfo;
         if (typeof callback === "function") {
           callbacks.resourceServerInfo = (ctx, resource) =>
-            Promise.resolve(callback(ctx, resource));
+            Promise.resolve(callback(ctx, resource, { clientId: metadataUrl }));
         }
       }
     },

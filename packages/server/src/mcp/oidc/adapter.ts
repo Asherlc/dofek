@@ -133,7 +133,7 @@ export class McpOidcAdapter {
             JOIN fitness.external_client_redirect_uri AS redirect
               ON redirect.client_id = client.client_id
             WHERE client.client_id = ${id}
-              AND client.revoked_at IS NULL
+              AND client.scopes = ARRAY['activity:write']::text[] AND client.revoked_at IS NULL
             GROUP BY client.client_id
             LIMIT 1`,
       ),
@@ -143,6 +143,7 @@ export class McpOidcAdapter {
     return {
       client_id: row.client_id,
       client_name: row.name,
+      scope: "activity:write",
       redirect_uris: row.redirect_uris,
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],

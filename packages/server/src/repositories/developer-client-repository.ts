@@ -33,7 +33,7 @@ const clientIdRowSchema = z.object({ client_id: z.string().min(1) });
 const clientSummaryRowSchema = z.object({
   client_id: z.string().min(1),
   name: z.string().min(1),
-  scopes: z.array(developerClientScopeSchema).min(1).max(2),
+  scopes: z.array(developerClientScopeSchema).length(1),
   status: statusSchema,
   created_at: timestampStringSchema,
   last_rotated_at: timestampStringSchema,

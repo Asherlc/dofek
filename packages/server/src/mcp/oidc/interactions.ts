@@ -106,6 +106,7 @@ function requestedScopes(interaction: InteractionDetails): string[] {
 }
 
 function scopeLabel(scope: string): string {
+  if (scope === "activity:write") return "Upload activities to your account";
   if (scope === MCP_OAUTH_OFFLINE_ACCESS_SCOPE) {
     return "Continue access with refresh tokens when you are offline";
   }
@@ -115,16 +116,22 @@ function scopeLabel(scope: string): string {
   return scope;
 }
 
-function consentHtml(interaction: InteractionDetails): string {
-  const clientId = interaction.params.client_id ?? "the MCP client";
+function consentHtml(
+  interaction: InteractionDetails,
+  appName: string,
+  callbackOrigin: string | null,
+): string {
   const scopes = requestedScopes(interaction);
   const scopeItems = scopes.map((scope) => `<li>${escapeHtml(scopeLabel(scope))}</li>`).join("");
+  const originLine = callbackOrigin
+    ? `<p>It will redirect back to <strong>${escapeHtml(callbackOrigin)}</strong>.</p>`
+    : "";
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Authorize ${escapeHtml(clientId)}</title>
+  <title>Authorize ${escapeHtml(appName)}</title>
   <style>
     body { font-family: system-ui, sans-serif; max-width: 36rem; margin: 4rem auto; padding: 0 1.5rem; color: #17202a; }
     .card { border: 1px solid #d5d8dc; border-radius: 0.75rem; padding: 1.5rem; }
@@ -136,9 +143,10 @@ function consentHtml(interaction: InteractionDetails): string {
 </head>
 <body>
   <main class="card">
-    <h1>Allow ${escapeHtml(clientId)} to access Dofek?</h1>
-    <p>${escapeHtml(clientId)} is requesting these permissions:</p>
+    <h1>Allow ${escapeHtml(appName)} to access Dofek?</h1>
+    <p>${escapeHtml(appName)} is requesting these permissions:</p>
     <ul>${scopeItems}</ul>
+    ${originLine}
     <form method="post" action="/interaction/${escapeHtml(interaction.uid)}">
       <div class="actions">
         <button class="approve" type="submit" name="approval" value="approve">Allow</button>
@@ -182,6 +190,18 @@ export function createInteractionHandler(
       }
       await provider.interactionFinished(request, response, {
         login: { accountId: session.userId },
+      });
+      return;
+    }
+
+    if (
+      session &&
+      interaction.session?.accountId !== undefined &&
+      interaction.session.accountId !== session.userId
+    ) {
+      await provider.interactionFinished(request, response, {
+        error: "access_denied",
+        error_description: "Session account does not match the authorization request",
       });
       return;
     }
@@ -242,6 +262,22 @@ export function createInteractionHandler(
       return;
     }
 
-    response.type("html").send(consentHtml(interaction));
+    const clientId = interaction.params.client_id;
+    const activityClient = clientId?.startsWith("ext_")
+      ? await provider.Client.find(clientId)
+      : undefined;
+    const callbackOrigin =
+      activityClient && interaction.params.redirect_uri
+        ? new URL(interaction.params.redirect_uri).origin
+        : null;
+    response
+      .type("html")
+      .send(
+        consentHtml(
+          interaction,
+          activityClient?.clientName ?? clientId ?? "the MCP client",
+          callbackOrigin,
+        ),
+      );
   };
 }

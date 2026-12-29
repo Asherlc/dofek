@@ -14,8 +14,6 @@ import {
 
 export const PERSONAL_TOKEN_PREFIX = "dofek_mcp_";
 
-const activeClientRowSchema = z.object({ active: z.boolean() });
-
 export type VerifiedMcpPrincipal =
   | {
       kind: "oauth";
@@ -71,16 +69,8 @@ export async function verifyMcpAccessToken(
     };
   }
 
-  let artifact: unknown;
-  try {
-    artifact = await options.provider.AccessToken.find(token);
-  } catch (error) {
-    captureException(error, { tags: { source: "mcp-access-token-verification" } });
-    throw error;
-  }
-  const parsed = oauthTokenSchema.safeParse(artifact);
-  if (!parsed.success || parsed.data.aud !== options.resourceUrl) return null;
-  const accessToken = parsed.data;
+  const accessToken = await findOAuthToken(token, options);
+  if (!accessToken) return null;
   const scopes = mcpScopeSchema.array().safeParse(accessToken.scope.split(" ").filter(Boolean));
   if (!scopes.success) return null;
   const expiresAt = new Date(accessToken.exp * 1000);
@@ -97,30 +87,41 @@ export async function verifyMcpAccessToken(
   };
 }
 
-/**
- * Verify an OAuth 2.0 access token issued for the Dofek activity API.
- *
- * Like {@link verifyMcpAccessToken}, but requires the token's `aud` to match the
- * activity resource indicator and its scope to include `activity:write`. The
- * registration must remain active; a revoked client denies the token.
- */
+async function findOAuthToken(token: string, options: VerifyMcpAccessTokenOptions) {
+  let artifact: unknown;
+  try {
+    artifact = await options.provider.AccessToken.find(token);
+  } catch (error) {
+    captureException(error, { tags: { source: "mcp-access-token-verification" } });
+    throw error;
+  }
+  const parsed = oauthTokenSchema.safeParse(artifact);
+  if (!parsed.success || parsed.data.aud !== options.resourceUrl) return null;
+  return parsed.data;
+}
+
 export async function verifyActivityAccessToken(
   token: string,
   options: VerifyMcpAccessTokenOptions,
-): Promise<VerifiedMcpPrincipal | null> {
-  const principal = await verifyMcpAccessToken(token, options);
-  if (!principal) return null;
-  if (principal.kind !== "oauth" || !principal.scopes.includes("activity:write")) return null;
-
-  const activeRows = await executeWithSchema(
+) {
+  if (isPersonalAccessToken(token)) return null;
+  const access = await findOAuthToken(token, options);
+  if (access?.scope !== "activity:write") return null;
+  const tokenHash = createHash("sha256").update(access.jti).digest("hex");
+  const [app] = await executeWithSchema(
     options.db,
-    activeClientRowSchema,
-    sql`SELECT EXISTS (
-          SELECT 1 FROM fitness.external_client
-          WHERE client_id = ${principal.clientId} AND revoked_at IS NULL
-        ) AS active`,
+    z.object({ name: z.string() }),
+    sql`UPDATE fitness.mcp_oidc_adapter AS grant_row
+        SET last_used_at=now()
+        FROM fitness.mcp_oidc_adapter AS token, fitness.external_client AS client
+        WHERE token.model='AccessToken' AND token.id=${tokenHash} AND token.expires_at>now()
+        AND grant_row.model='Grant' AND grant_row.id=token.grant_id
+        AND grant_row.user_id=${access.accountId}::uuid AND grant_row.expires_at>now()
+        AND grant_row.payload->>'clientId'=client.client_id
+        AND grant_row.payload->'resources'->>${options.resourceUrl}::text='activity:write'
+        AND client.client_id=${access.clientId} AND client.revoked_at IS NULL
+        AND client.scopes=ARRAY['activity:write']::text[]
+        RETURNING client.name`,
   );
-  if (!activeRows[0]?.active) return null;
-
-  return principal;
+  return app ? { userId: access.accountId, clientId: access.clientId, appName: app.name } : null;
 }

@@ -101,6 +101,7 @@ describe("developer client schemas", () => {
 
   it.each([
     { scopes: [] },
+    { scopes: ["nutrition:write", "activity:write"] },
     { scopes: ["nutrition:write", "nutrition:write"] },
     { scopes: ["profile:read"] },
     { scopes: ["nutrition:write", "profile:read"] },
@@ -115,19 +116,18 @@ describe("developer client schemas", () => {
     ).toBe(false);
   });
 
-  it.each([
-    { scopes: ["nutrition:write"] },
-    { scopes: ["activity:write"] },
-    { scopes: ["nutrition:write", "activity:write"] },
-  ])("accepts allowed scope sets: $scopes", ({ scopes }) => {
-    expect(
-      DeveloperClientInputSchema.safeParse({
-        name: "Meal importer",
-        redirectUris: ["https://client.example/callback"],
-        scopes,
-      }).success,
-    ).toBe(true);
-  });
+  it.each([{ scopes: ["nutrition:write"] }, { scopes: ["activity:write"] }])(
+    "accepts allowed scope sets: $scopes",
+    ({ scopes }) => {
+      expect(
+        DeveloperClientInputSchema.safeParse({
+          name: "Meal importer",
+          redirectUris: ["https://client.example/callback"],
+          scopes,
+        }).success,
+      ).toBe(true);
+    },
+  );
 
   it("keeps raw secrets out of list and detail responses", () => {
     expect(

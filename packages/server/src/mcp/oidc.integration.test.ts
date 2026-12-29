@@ -5,10 +5,13 @@ import type express from "express";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
+import { createSession } from "../auth/session.ts";
 import { createApp } from "../index.ts";
 import { executeWithSchema } from "../lib/typed-sql.ts";
 import { logger } from "../logger.ts";
+import { DeveloperClientRepository } from "../repositories/developer-client-repository.ts";
 import { makeMockSensorStore } from "../routers/test-helpers.ts";
+import { hashSecret } from "../routes/external-write-api-primitives.ts";
 import { createMcpOidcAdapter } from "./oidc/adapter.ts";
 
 /**
@@ -124,6 +127,104 @@ describe("MCP oidc-provider authorization server", () => {
     expect(interactions[0]?.payload).toMatchObject({
       params: { resource: "https://app.example.test/api/mcp" },
     });
+  });
+
+  it("separates activity registrations from MCP and nutrition clients", async () => {
+    const [owner] = await executeWithSchema(
+      context.db,
+      z.object({ id: z.string() }),
+      sql`INSERT INTO fitness.user_profile (name,email) VALUES ('Developer',gen_random_uuid()::text || '@example.test') RETURNING id`,
+    );
+    if (!owner) throw new Error("Missing owner");
+    const repository = new DeveloperClientRepository(context.db);
+    const register = (scope: "activity:write" | "nutrition:write") =>
+      repository.createOwned(
+        owner.id,
+        { name: "Run & Ride", redirectUris: [redirectUri], scopes: [scope] },
+        hashSecret("client-secret"),
+      );
+    const { clientId } = await register("activity:write");
+    const mealClient = await register("nutrition:write");
+    const adapter = createMcpOidcAdapter(context.db);
+    expect(await adapter("Client").find(mealClient.clientId)).toBeUndefined();
+    const resource = "https://app.example.test/api/v1";
+    const verifier = "activity-api-verifier-with-at-least-43-characters";
+    const authorize = (target: string, scope: string) =>
+      "/authorize?" +
+      new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        response_type: "code",
+        scope,
+        resource: target,
+        state: "app-state",
+        code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+        code_challenge_method: "S256",
+      });
+    const cookies = new Map<string, string>();
+    async function visit(path: string, form?: Record<string, string>) {
+      const url = new URL(path, baseUrl);
+      const response = await fetch(baseUrl + url.pathname + url.search, {
+        method: form ? "POST" : "GET",
+        redirect: "manual",
+        headers: { "x-forwarded-proto": "https", cookie: Array.from(cookies.values()).join("; ") },
+        body: form ? new URLSearchParams(form) : undefined,
+      });
+      for (const value of response.headers.getSetCookie()) {
+        const pair = value.split(";")[0];
+        if (pair) cookies.set(pair.slice(0, pair.indexOf("=")), pair);
+      }
+      return response;
+    }
+    function location(response: Response) {
+      return z.string().parse(response.headers.get("location"));
+    }
+    const forbidden = await visit(authorize(resource, "health:read"));
+    expect(location(forbidden)).toContain("error=invalid_scope");
+    const wrong = await visit(authorize("https://app.example.test/api/mcp", "activity:write"));
+    expect(location(wrong)).toContain("error=invalid_target");
+    const first = await visit(authorize(resource, "activity:write"));
+    const login = await visit(location(first));
+    expect(location(login)).toContain("/login?returnTo=");
+    const { sessionId } = await createSession(context.db, owner.id);
+    cookies.set("session", `session=${sessionId}`);
+    const resume = await visit(location(first));
+    const consent = location(await visit(location(resume)));
+    const page = await (await visit(consent)).text();
+    expect(page).toContain("Run &amp; Ride");
+    expect(page).toContain("Upload activities");
+    expect(page).toContain(new URL(redirectUri).origin);
+    const approval = await visit(consent, { approval: "approve" });
+    const callback = new URL(location(await visit(location(approval))));
+    expect(callback.searchParams.get("state")).toBe("app-state");
+    const tokenSchema = z.object({
+      access_token: z.string(),
+      refresh_token: z.string(),
+      scope: z.literal("activity:write"),
+    });
+    const tokens = tokenSchema.parse(
+      await (
+        await visit("/token", {
+          grant_type: "authorization_code",
+          client_id: clientId,
+          resource,
+          redirect_uri: redirectUri,
+          code_verifier: verifier,
+          code: z.string().parse(callback.searchParams.get("code")),
+        })
+      ).json(),
+    );
+    const refresh = (token: string) =>
+      visit("/token", {
+        grant_type: "refresh_token",
+        client_id: clientId,
+        resource,
+        refresh_token: token,
+      });
+    const rotated = tokenSchema.parse(await (await refresh(tokens.refresh_token)).json());
+    expect(rotated.refresh_token).not.toBe(tokens.refresh_token);
+    await repository.revokeOwned(owner.id, clientId);
+    expect((await refresh(rotated.refresh_token)).status).toBeGreaterThanOrEqual(400);
   });
 
   it.each(["revocation", "refresh replay"])(
