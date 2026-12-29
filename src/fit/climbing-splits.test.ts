@@ -160,3 +160,17 @@ it.each([
     expect(normalize(raw, activityId, 1).reportedGrades).toStrictEqual(expected);
   },
 );
+
+it.each([
+  ["lead", "lead"],
+  ["top-rope", "top_rope"],
+  ["boulder", undefined],
+  ["unknown", undefined],
+])("maps Crux discipline %s to the recorded rope method", (discipline, expected) => {
+  const entry = normalizeFitClimbingSplit(
+    { split_type: 9, crux_discipline: discipline },
+    activityId,
+    1,
+  );
+  expect(entry.attempts[0]?.ropeMethod).toBe(expected);
+});

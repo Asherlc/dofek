@@ -219,3 +219,5 @@ Complete activity reimports reconcile only that activity's FIT-generated entries
 transaction, marking missing splits absent and restoring those observed again. Recoverable
 partial files upsert observed splits while retaining prior entries that may be beyond the
 damaged portion.
+
+When the discipline is known, [Crux](https://github.com/Asherlc/Crux/blob/main/common/fit.js) writes `crux_discipline` on the active split. Dofek maps `lead` and `top-rope` to the attempt's `lead` and `top_rope` rope methods. Other or missing values leave the rope method unset.
