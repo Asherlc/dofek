@@ -15,19 +15,12 @@ import {
   type SyncProvidersTiming,
 } from "./overview-provider-timing.ts";
 import type { PoolQueryTiming } from "./repositories/strength-progression-query-timing.ts";
-import { sensorReadTimingFields } from "./sensor-read-timing.ts";
+import { type SensorReadTiming, sensorReadTimingFields } from "./sensor-read-timing.ts";
 
-export interface SensorQueryTiming {
-  queryOffsetMs?: number;
-  queryMs?: number;
-  requestCreatedOffsetMs?: number;
-  socketAssignedOffsetMs?: number;
-  requestFinishedOffsetMs?: number;
-  responseOffsetMs?: number;
-  clickHouseElapsedMs?: number;
-  bodyAndJsonMs?: number;
-  mapRowsMs?: number;
-}
+export type {
+  ActivitySensorWindowTiming,
+  SensorQueryTiming,
+} from "./sensor-read-timing.ts";
 
 interface ClickHouseReadTiming {
   offsetMs: number;
@@ -94,29 +87,6 @@ interface ClimbingVolumeOverTimeTiming {
 
 const trainingScreenSchema = z.enum(["training", "activity-detail", "hidden", "other"]).optional();
 
-export interface ActivitySensorWindowTiming {
-  identityResolutionMs?: number;
-  sensorWindowMs?: number;
-  joinedWindow?: true;
-}
-
-interface ActivityMetricSourcesTiming extends ActivitySensorWindowTiming {
-  hardwareMs?: number;
-  ancestryMs?: number;
-  logSessionsMs?: number;
-  sourceTreeMs?: number;
-}
-
-interface DailyMetricsTrendsTiming {
-  dispatchOffsetMs?: number;
-  restingHeartRateMs?: number;
-  baselineMs?: number;
-  processingStatusMs?: number;
-  sleepDurationMs?: number;
-  trendsMs?: number;
-  sleepDurationRead?: SensorQueryTiming;
-}
-
 export interface CorrelationTiming {
   sharedLoad?: true;
   loadMs?: number;
@@ -127,7 +97,7 @@ export interface CorrelationTiming {
 
 type ActivityMetricSourcesStage = "hardwareMs" | "ancestryMs" | "logSessionsMs";
 
-export interface ProcedureTiming extends PostgresResolverTiming {
+export interface ProcedureTiming extends PostgresResolverTiming, SensorReadTiming {
   path: string;
   startedAt: number;
   isQuery: boolean;
@@ -142,12 +112,8 @@ export interface ProcedureTiming extends PostgresResolverTiming {
   foodByDate?: { settingsMs?: number; entriesMs?: number; nutritionMs?: number };
   weekListV2?: WeekListV2Timing;
   pmcChart?: PmcChartTiming;
-  activityRoute?: ActivitySensorWindowTiming;
-  activityMetricSources?: ActivityMetricSourcesTiming;
   climbingVolumeOverTime?: ClimbingVolumeOverTimeTiming;
   activityPowerZones?: ActivityPowerZonesTiming;
-  dashboardV2Read?: SensorQueryTiming;
-  dailyMetricsTrends?: DailyMetricsTrendsTiming;
   correlation?: CorrelationTiming;
 }
 

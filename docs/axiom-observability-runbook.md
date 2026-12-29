@@ -504,8 +504,11 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   estimates driver continuation between the response event and query promise
   completion. The fields contain numbers only, with no SQL, parameters,
   headers, or rows.
-  These timings distinguish stages but do not establish a visible client wait
-  or a latency improvement.
+  These are ongoing slow-request indicators for regressions in driver
+  scheduling, connection, and response phases, independent of this incident.
+  They remain fields in existing slow-request summaries emitted by the slow
+  threshold; they add no logs and do not depend on sampling. They do not
+  establish a visible client wait or a latency improvement.
 - A coarse allowlisted `trainingScreen` request field can identify `training`,
   `activity-detail`, `hidden`, or `other` dispatch context for a streamed batch
   containing `activity.byId` and `pmc.chart` or `training.weeklyVolume`.

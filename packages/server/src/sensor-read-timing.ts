@@ -1,4 +1,44 @@
-import type { ProcedureTiming, SensorQueryTiming } from "./trpc-timing.ts";
+export interface SensorQueryTiming {
+  queryOffsetMs?: number;
+  queryMs?: number;
+  requestCreatedOffsetMs?: number;
+  socketAssignedOffsetMs?: number;
+  requestFinishedOffsetMs?: number;
+  responseOffsetMs?: number;
+  clickHouseElapsedMs?: number;
+  bodyAndJsonMs?: number;
+  mapRowsMs?: number;
+}
+
+export interface ActivitySensorWindowTiming {
+  identityResolutionMs?: number;
+  sensorWindowMs?: number;
+  joinedWindow?: true;
+}
+
+interface ActivityMetricSourcesTiming extends ActivitySensorWindowTiming {
+  hardwareMs?: number;
+  ancestryMs?: number;
+  logSessionsMs?: number;
+  sourceTreeMs?: number;
+}
+
+interface DailyMetricsTrendsTiming {
+  dispatchOffsetMs?: number;
+  restingHeartRateMs?: number;
+  baselineMs?: number;
+  processingStatusMs?: number;
+  sleepDurationMs?: number;
+  trendsMs?: number;
+  sleepDurationRead?: SensorQueryTiming;
+}
+
+export interface SensorReadTiming {
+  activityRoute?: ActivitySensorWindowTiming;
+  activityMetricSources?: ActivityMetricSourcesTiming;
+  dashboardV2Read?: SensorQueryTiming;
+  dailyMetricsTrends?: DailyMetricsTrendsTiming;
+}
 
 function projectSensorQueryTiming(
   timing: SensorQueryTiming | undefined,
@@ -29,7 +69,7 @@ function projectDashboardSensorQueryTiming(
     : undefined;
 }
 
-export function sensorReadTimingFields(state: ProcedureTiming) {
+export function sensorReadTimingFields(state: SensorReadTiming & { path: string }) {
   return {
     activityRoute: state.path === "activity.route" ? state.activityRoute : undefined,
     activityMetricSources:
