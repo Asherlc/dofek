@@ -63,6 +63,12 @@ export function normalizeFitClimbingSplit(
     statusCompleted !== sendCompleted
       ? null
       : (statusCompleted ?? sendCompleted ?? null);
+  const ropeMethod =
+    raw.crux_discipline === "lead"
+      ? "lead"
+      : raw.crux_discipline === "top-rope"
+        ? "top_rope"
+        : undefined;
   return {
     externalId: `fit:climb:${activityId}:${activeOrdinal}`,
     activityId,
@@ -80,6 +86,7 @@ export function normalizeFitClimbingSplit(
           typeof raw.num_falls === "number" && Number.isInteger(raw.num_falls) && raw.num_falls > 0
             ? true
             : null,
+        ...(ropeMethod === undefined ? {} : { ropeMethod }),
       },
     ],
   };
