@@ -826,6 +826,22 @@ validated deployment workflow. Swarm config objects are immutable:
 
 ## Slow Overview nutrition reads
 
+Filter `dofek-logs` for `insights.nutrition_read`. The flat numeric fields
+`dispatchOffsetMs`, `checkoutMs`, `heldMs`, `idleCount`, and `waitingCount`
+describe the main nutrition read. `dispatchOffsetMs` runs from read entry until
+pool checkout dispatch. `checkoutMs` runs from dispatch until the pool callback,
+including a failed checkout. `heldMs` runs from client assignment through
+release and can include driver and server work. It can be absent when checkout
+fails or release has not completed. `idleCount` and `waitingCount` are pool
+snapshots at dispatch.
+
+`databaseDurationMs` is the query's server-reported elapsed time from
+transaction start to `clock_timestamp()` and overlaps `heldMs`. Do not add the
+two. Subtract `dispatchOffsetMs`, `checkoutMs`, and `heldMs` from `durationMs`
+for an approximate remainder that can include scheduling and validation.
+`heldMs` minus `databaseDurationMs` includes driver, transfer, and server tail.
+Neither remainder proves a particular cause.
+
 After a read remains pending for 750 ms, the repository attempts one
 nonblocking snapshot only when the pool has an idle connection and no queued
 requests ([pool counters](https://node-postgres.com/apis/pool)). The bounded
