@@ -48,8 +48,14 @@ const interactionDetailsSchema = z.object({
     .object({
       client_id: z.string().optional(),
       scope: z.string().optional(),
+      redirect_uri: z.string().optional(),
     })
     .default({}),
+  session: z
+    .object({
+      accountId: z.string(),
+    })
+    .optional(),
   grantId: z.string().optional(),
 });
 
