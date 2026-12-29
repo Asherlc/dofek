@@ -45477,6 +45477,31 @@ for details on reading a single snapshot.
 - **Synthetic validation.** With 240 owned entries and 72 nutrient decisions, the 20-day full query fell from 174.943 to 90.708 ms. The 160-day query fell from 206.871 to 94.826 ms. Recursive rows×loops fell from 8,400 to 6,960 in both windows. The explicit-grain projection went from 14 `food_entry_nutrient` scan loops to zero. These are local synthetic measurements, not production timings.
 - **Follow-up.** After release, compare `insights.nutrition_read` database and total durations. Production improvement remains pending.
 
+## 2026-12-29 (UTC) — Nutrition read checkout and hold time were not separated
+
+**Evidence and impact.** On Dec 29 UTC, Axiom recorded
+`insights.nutrition_read` total/database durations of 1,918/1,282 ms at
+19:04:33.814, 557/545 ms at 19:04:34.155, and 1,181/966 ms at 19:06:49.116.
+The first and third had wait category unavailable. In the same order, the
+reported `trpc.slow_request` total/procedure durations were 2,251/2,210,
+691/676, and 1,689/1,378 ms. The first two server traces were mixed calls.
+Concurrent anonymous mobile Overview waits of about 1–2 seconds were
+interrupted during the first window. No identity or exact request match is
+available. No exact match or confirmed impact was established for the second
+burst. No matching unresolved Sentry issue was identified by event name.
+
+**Cause and change.** Root cause remains unresolved. Non-database time is not
+isolated by the existing event. The nutrition completion event now includes
+numeric pool dispatch, checkout, held, idle, and waiting values for its main
+read. The snapshot query and sibling reads are excluded. SQL, eligibility, and
+pool behavior are unchanged. See the [nutrition read instrumentation](../packages/server/src/repositories/insights-repository.ts).
+
+**Validation and follow-up.** Local real-Postgres regressions exercise a table
+lock and a fully queued pool, along with populated and empty reads. All 57
+focused tests passed, including local PostgreSQL coverage. After release,
+compare the flat checkout and held fields with database duration. The remaining
+interval and production cause are still unproven.
+
 ## 2026-12-26 (UTC) — Overview nutrition read wait attribution
 
 - **Evidence and impact.** In Axiom's Dec 25 03:21:50–03:22:20 UTC window,
