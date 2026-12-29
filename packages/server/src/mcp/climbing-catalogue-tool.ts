@@ -26,7 +26,7 @@ export function registerClimbingCatalogueTool(server: McpServer, context: DofekM
         context.db,
         context.userId,
         context.timezone,
-        { kind: "full", paid: true, reason: "paid_grant" },
+        context.accessWindow,
       );
       return jsonToolResult(await repository.read(climbing_log_entry_id));
     },

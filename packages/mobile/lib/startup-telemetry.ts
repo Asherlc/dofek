@@ -1,5 +1,6 @@
 import * as Sentry from "@sentry/react-native";
 import * as Updates from "expo-updates";
+import { recordHangTelemetryPhase } from "../modules/app-hang-telemetry";
 import { logger } from "./telemetry";
 
 type StartupPhase = "javascript" | "authentication" | "splash-hide" | "service-bootstrap";
@@ -57,7 +58,7 @@ function expoLaunchDurationMs(): number {
     : 0;
 }
 
-function startPhaseAt(phase: StartupPhase, startedAtMs: number): PhaseRecord {
+function startPhaseAt(phase: StartupPhase, startedAtMs: number, emitMarker = true): PhaseRecord {
   const existing = phases.get(phase);
   if (existing && (!existing.finished || phase !== "authentication")) {
     return existing;
@@ -76,6 +77,13 @@ function startPhaseAt(phase: StartupPhase, startedAtMs: number): PhaseRecord {
     finished: false,
   };
   phases.set(phase, record);
+  // Only the phase boundary is forwarded; the startup outcome never
+  // reaches native code. Startup phase names are the hang phases.
+  // Service bootstrap markers are emitted by the root layout at its
+  // actual deferred work, not by this generic startup span transition.
+  if (emitMarker && phase !== "service-bootstrap") {
+    recordHangTelemetryPhase(phase, "start");
+  }
   return record;
 }
 
@@ -171,7 +179,8 @@ export function startStartupPhase(phase: StartupPhase): void {
 }
 
 export function finishStartupPhase(phase: StartupPhase, outcome: StartupOutcome): void {
-  const record = phases.get(phase) ?? startPhaseAt(phase, Date.now());
+  const existing = phases.get(phase);
+  const record = existing ?? startPhaseAt(phase, Date.now(), false);
   if (record.finished) {
     return;
   }
@@ -188,6 +197,9 @@ export function finishStartupPhase(phase: StartupPhase, outcome: StartupOutcome)
   }
   record.span.end(new Date(finishedAtMs));
   record.finished = true;
+  if (existing && phase !== "service-bootstrap") {
+    recordHangTelemetryPhase(phase, "end");
+  }
 
   logger.info(
     "app-startup",

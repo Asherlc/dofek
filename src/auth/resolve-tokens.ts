@@ -73,7 +73,11 @@ export async function resolveOAuthTokens(options: {
 
   reportProviderAuthDiagnostic(providerId, "refresh_started", undefined, tokens);
   try {
-    const refreshed = await refreshAccessToken(config, tokens.refreshToken, fetchFn);
+    const refreshed = await refreshAccessToken(
+      { ...config, providerId },
+      tokens.refreshToken,
+      fetchFn,
+    );
     await validateRefreshedTokens?.(tokens, refreshed);
     const resolvedTokens: TokenSet = {
       ...refreshed,

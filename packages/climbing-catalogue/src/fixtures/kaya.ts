@@ -1,0 +1,15 @@
+export const kayaClimb = {
+  id: "1062267",
+  slug: "Cragmont-Crack",
+  name: "Cragmont Crack",
+  climb_type: { name: "Routes" },
+  grade: { name: "5.6" },
+  gym: null,
+  board: null,
+  destination: { id: "1720", name: "Berkeley", latitude: "37.89", longitude: "-122.27" },
+  area: { id: "46806", name: "Cragmont Park" },
+  subarea: null,
+  angle: -20,
+  description: "crimps",
+  tags: [],
+};

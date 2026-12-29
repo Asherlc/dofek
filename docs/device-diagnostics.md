@@ -1,0 +1,11 @@
+# Device Diagnostics
+
+Open **Settings → Data Sources → Device Diagnostics** on web or iOS. Select a day to compare when devices and providers supplied heart-rate and motion (IMU) samples. The timeline uses the time zone reported by the client. Days with a daylight saving time transition have the actual elapsed duration.
+
+A filled minute contains at least one sample. **No samples in Dofek** means the available streams have no qualifying sample for that elapsed minute. **Coverage unavailable** identifies motion gaps that may still have evidence in the six-axis archive. Future time has its own state. Select an interval to see its recording times and, when available, the earliest and latest times at which Dofek processed its samples. Processing can follow recording by minutes or days and can change on replay.
+
+Devices appear under their known source labels. WHOOP Bluetooth heart rate and motion share a device heading only when their verified Bluetooth peripheral UUIDs match. Daily Heart Rate remains the body measurement view for comparing heart-rate values. [Daily Heart Rate](daily-heart-rate.md)
+
+The signed-in daily endpoint reads current samples for one local day. A separate incremental source inventory lists devices previously seen in the account's accessible history, including devices with a silent selected day. It uses existing metric-stream day markers and new six-axis evidence markers. Retained historical marker dates are processed in bounded batches. The screen shows when earlier source history is still updating. [Daily endpoint](../packages/server/src/routers/device-diagnostics.ts) · [Source inventory model](../analytics/models/read_models/sensor_coverage_source_day.sql)
+
+The metric-stream sink stores six-axis sample identity and timing in `ingest.motion_sample_evidence` as new events arrive. Six-axis vectors stay in the archive. The evidence participates in the stream's scoped deletion and provider generation checks, and ClickHouse account erasure includes the table through its owner column. Older archive-only minutes can remain unknown. [Evidence migration](../src/db/clickhouse-migrations/0133_motion_sample_evidence.ts) · [Provider data deletion](provider-data-deletion-runbook.md) · [Account erasure](account-erasure-runbook.md)

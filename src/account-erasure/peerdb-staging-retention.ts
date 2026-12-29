@@ -505,7 +505,7 @@ export function createPeerDbStagingStorageFromEnv(): {
   const client = new S3Client({
     credentials: {
       accessKeyId: process.env.PEERDB_STAGE_S3_ACCESS_KEY_ID ?? "peerdb",
-      secretAccessKey: requiredEnvironmentVariable("POSTGRES_PASSWORD"),
+      secretAccessKey: requiredEnvironmentVariable("PEERDB_STAGE_S3_SECRET_ACCESS_KEY"),
     },
     endpoint: process.env.PEERDB_STAGE_S3_ENDPOINT ?? "http://peerdb-minio:9000",
     forcePathStyle: true,

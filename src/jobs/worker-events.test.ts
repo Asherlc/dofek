@@ -4,12 +4,20 @@ import {
   ProviderRequestTimeoutError,
   ProviderServiceUnavailableError,
 } from "@dofek/provider-http/rate-limit";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { WHOOP_ALARM_QUEUE } from "./enqueue-whoop-alarm.ts";
 import {
   APPLE_HEALTH_IMPORT_VALIDATION_ERROR_NAME,
   STRONG_CSV_IMPORT_VALIDATION_ERROR_NAME,
 } from "./import-validation-error.ts";
-import { EXPORT_QUEUE, POST_SYNC_QUEUE, providerSyncQueueName, SYNC_QUEUE } from "./queues.ts";
+import { WhoopAlarmNetworkFailure } from "./process-whoop-alarm-job.ts";
+import {
+  ACTIVITY_DELETE_ANALYTICS_QUEUE,
+  EXPORT_QUEUE,
+  POST_SYNC_QUEUE,
+  providerSyncQueueName,
+  SYNC_QUEUE,
+} from "./queues.ts";
 import { attachWorkerEvents } from "./worker-events.ts";
 import { createWorkerQueues } from "./worker-queues.ts";
 import {
@@ -138,6 +146,41 @@ describe("worker events", () => {
     const loggedMessages = vi.mocked(logger.error).mock.calls.flat().map(String).join("\n");
     expect(`${capturedMessages}\n${loggedMessages}`).not.toContain(privateRequestId);
     expect(`${capturedMessages}\n${loggedMessages}`).not.toContain("private@example.com");
+  });
+
+  it("skips Sentry and BullMQ failure log for the typed WHOOP alarm network wrapper only on the WHOOP queue", async () => {
+    const Sentry = await import("@sentry/node");
+    const { logger } = await import("../logger.ts");
+    vi.mocked(Sentry.captureException).mockClear();
+    vi.mocked(logger.error).mockClear();
+    mockAddJobLog.mockClear();
+
+    getQueueWorkerHandler(WHOOP_ALARM_QUEUE, "failed")(
+      { id: "whoop-alarm-1", attemptsMade: 1, opts: {} },
+      new WhoopAlarmNetworkFailure(),
+    );
+
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(mockAddJobLog).not.toHaveBeenCalled();
+  });
+
+  it("reports a non-wrapper WHOOP queue failure normally", async () => {
+    const Sentry = await import("@sentry/node");
+    const { logger } = await import("../logger.ts");
+    vi.mocked(Sentry.captureException).mockClear();
+    vi.mocked(logger.error).mockClear();
+
+    const error = new Error("WHOOP alarm failed unexpectedly");
+    getQueueWorkerHandler(WHOOP_ALARM_QUEUE, "failed")(
+      { id: "whoop-alarm-2", attemptsMade: 1, opts: {} },
+      error,
+    );
+
+    expect(Sentry.captureException).toHaveBeenCalledWith(error);
+    expect(logger.error).toHaveBeenCalledWith(
+      "[worker] Job failed: WHOOP alarm failed unexpectedly",
+    );
   });
 
   it("sanitizes account erasure stalled, lock, and worker errors", async () => {
@@ -299,7 +342,7 @@ describe("worker events", () => {
     },
   );
 
-  it("reports unrelated provider service-unavailable errors on a non-sync worker", async () => {
+  it("reports locally constructed provider service-unavailable errors on a non-sync worker", async () => {
     const Sentry = await import("@sentry/node");
     const { logger } = await import("../logger.ts");
     const error = new ProviderServiceUnavailableError({
@@ -759,5 +802,170 @@ describe("worker events", () => {
     expect(logger.error).toHaveBeenCalledWith(
       "[worker] Failed to append lock renewal failure job log: queue=sync-strava jobId=locked-job-1: Error: Redis job log unavailable",
     );
+  });
+});
+
+describe("activity analytics follow-up worker events", () => {
+  const ABORT = "Analytics refresh aborted before completion";
+  const HEADER = `Error: ${ABORT}`;
+  const SIGNAL = "Activity analytics follow-up queue outcome";
+  const activityDeleteRefresh = "activity-delete-analytics-refresh";
+  const activityRestoreRefresh = "activity-restore-analytics-refresh";
+  const activityRecomputeRefresh = "activity-recompute-analytics-refresh";
+  const providerDeleteRefresh = "provider-delete-analytics-refresh";
+
+  beforeEach(async () => {
+    const { logger } = await import("../logger.ts");
+    const Sentry = await import("@sentry/node");
+    vi.mocked(Sentry.captureException).mockClear();
+    vi.mocked(logger.warn).mockClear();
+    vi.mocked(logger.error).mockClear();
+    vi.mocked(logger.info).mockClear();
+    mockAddJobLog.mockClear();
+  });
+
+  const handler = (event: string) => getQueueWorkerHandler(ACTIVITY_DELETE_ANALYTICS_QUEUE, event);
+  const sig = (name: string, outcome: string) =>
+    `[worker] Activity analytics follow-up: type=${name} outcome=${outcome}`;
+
+  it("registers exactly one completed handler when attaching worker events", () => {
+    const start = hoisted.mockOn.mock.calls.length;
+    attachWorkerEvents(queues.allWorkers, dependencies.db, queues.providerDataDeletionWorker);
+    const completed = hoisted.mockOn.mock.calls
+      .slice(start)
+      .filter(([event]) => event === "completed");
+    expect(completed).toHaveLength(1);
+    expect(completed[0]?.[1]).toBeTypeOf("function");
+  });
+
+  it.each([
+    [activityDeleteRefresh, null, "aborted_retrying", activityDeleteRefresh],
+    [activityRestoreRefresh, null, "aborted_retrying", activityRestoreRefresh],
+    [activityRecomputeRefresh, null, "aborted_retrying", activityRecomputeRefresh],
+    [providerDeleteRefresh, null, "aborted_retrying", providerDeleteRefresh],
+    [activityDeleteRefresh, 1, "aborted_terminal", activityDeleteRefresh],
+    ["hostile-name-secret", null, "aborted_retrying", "unknown"],
+  ])(
+    "reports abort %s finishedOn=%s as %s (type %s)",
+    async (name, finishedOn, outcome, expectedType) => {
+      const Sentry = await import("@sentry/node");
+      const { logger } = await import("../logger.ts");
+      handler("failed")(
+        {
+          name,
+          id: "secret-id",
+          data: { userId: "secret-user", activityIds: ["secret-activity"] },
+          finishedOn,
+          attemptsMade: 1,
+          opts: { attempts: 5 },
+        },
+        new Error(ABORT),
+      );
+      expect(Sentry.captureException).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ message: SIGNAL }),
+        {
+          tags: {
+            bullmqEvent: "failed",
+            queue: ACTIVITY_DELETE_ANALYTICS_QUEUE,
+            jobType: expectedType,
+            outcome,
+          },
+        },
+      );
+      expect(logger.warn).toHaveBeenCalledExactlyOnceWith(sig(expectedType, outcome));
+      expect(logger.error).not.toHaveBeenCalled();
+      expect(mockAddJobLog).not.toHaveBeenCalled();
+    },
+  );
+
+  it("logs queue_completed after prior abort in history", async () => {
+    const Sentry = await import("@sentry/node");
+    const { logger } = await import("../logger.ts");
+    handler("completed")({
+      name: "activity-restore-analytics-refresh",
+      stacktrace: ["Error: other\n    at x", `${HEADER}\n    at y`],
+    });
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+    expect(logger.info).toHaveBeenCalledExactlyOnceWith(
+      sig("activity-restore-analytics-refresh", "queue_completed"),
+    );
+  });
+
+  it.each([
+    ["null stacktrace", null],
+    ["unrelated history", ["Error: other\n    at x"]],
+    ["near-miss abort header", [`${HEADER} during cleanup\n    at x`]],
+  ])("emits nothing on completion with %s", async (_label, stacktrace) => {
+    const Sentry = await import("@sentry/node");
+    const { logger } = await import("../logger.ts");
+    handler("completed")({ name: activityDeleteRefresh, stacktrace });
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+    expect(logger.info).not.toHaveBeenCalled();
+  });
+
+  it("emits only sanitized terminal_after_abort for terminal error after abort", async () => {
+    const Sentry = await import("@sentry/node");
+    const { logger } = await import("../logger.ts");
+    const other = new Error("secret-other-error");
+    handler("failed")(
+      {
+        name: "activity-recompute-analytics-refresh",
+        finishedOn: 1,
+        attemptsMade: 5,
+        opts: { attempts: 5 },
+        stacktrace: [`${HEADER}\n    at y`],
+      },
+      other,
+    );
+    expect(Sentry.captureException).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: SIGNAL }),
+      {
+        tags: {
+          bullmqEvent: "failed",
+          queue: ACTIVITY_DELETE_ANALYTICS_QUEUE,
+          jobType: "activity-recompute-analytics-refresh",
+          outcome: "terminal_after_abort",
+        },
+      },
+    );
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith(
+      sig("activity-recompute-analytics-refresh", "terminal_after_abort"),
+    );
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(mockAddJobLog).not.toHaveBeenCalled();
+  });
+
+  it("keeps non-exact abort on ordinary path", async () => {
+    const Sentry = await import("@sentry/node");
+    const { logger } = await import("../logger.ts");
+    const fail = new Error(`${ABORT}: detail-secret`);
+    handler("failed")(
+      {
+        name: "activity-delete-analytics-refresh",
+        id: "j1",
+        finishedOn: 1,
+        stacktrace: ["Error: other\n    at x"],
+        attemptsMade: 1,
+        opts: { attempts: 5 },
+      },
+      fail,
+    );
+    expect(Sentry.captureException).toHaveBeenCalledExactlyOnceWith(fail);
+    expect(logger.error).toHaveBeenCalledWith(`[worker] Job failed: ${fail.message}`);
+    expect(logger.warn).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(mockAddJobLog).toHaveBeenCalled());
+  });
+
+  it("keeps exact abort on unrelated queue ordinary", async () => {
+    const Sentry = await import("@sentry/node");
+    const { logger } = await import("../logger.ts");
+    const fail = new Error(ABORT);
+    getWorkerHandler("failed")(
+      { name: "sync", finishedOn: null, attemptsMade: 1, opts: { attempts: 5 } },
+      fail,
+    );
+    expect(Sentry.captureException).toHaveBeenCalledExactlyOnceWith(fail);
+    expect(logger.error).toHaveBeenCalledWith(`[worker] Job failed: ${ABORT}`);
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 });

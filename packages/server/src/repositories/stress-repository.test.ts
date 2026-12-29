@@ -27,6 +27,29 @@ function makeSensorStore(rows: Record<string, unknown>[] = latestRowsForSensorSt
 
 describe("StressRepository", () => {
   describe("getStressScores", () => {
+    it("uses free-account measurements without reading long-baseline scores or learned thresholds", async () => {
+      const db = makeDb([]);
+      const store = makeSensorStore([makeRow({ efficiency_pct: 75 })]);
+      const repo = new StressRepository(db, "user-1", "UTC", store, {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2024-01-09",
+        endDateExclusive: "2024-01-16",
+      });
+      const result = await repo.getStressScores(90, "2024-01-15");
+      expect(db.execute).not.toHaveBeenCalled();
+      const query = store.query.mock.calls[0]?.[1];
+      expect(query).toContain("NULL AS hrv_z_score");
+      expect(query).toContain("NULL AS resting_hr_z_score");
+      expect(result.daily[0]).toMatchObject({
+        stressScore: 0.3,
+        hrvDeviation: null,
+        restingHrDeviation: null,
+        sleepEfficiency: 75,
+      });
+    });
+
     // ── Empty data ────────────────────────────────────────────────
     it("returns empty result when no data", async () => {
       const db = makeDb([]);
@@ -366,6 +389,7 @@ describe("StressRepository", () => {
       const repo = new StressRepository(db, "user-1", "UTC", sensorStore);
       await repo.getStressScores(90, "2024-01-15");
       expect(sensorStore.query).toHaveBeenCalledTimes(1);
+      expect(sensorStore.query.mock.calls[0]?.[1]).toContain("hrv_z_score, resting_hr_z_score");
       expect(db.execute).toHaveBeenCalledTimes(1);
     });
 

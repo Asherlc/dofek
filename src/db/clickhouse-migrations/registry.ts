@@ -125,6 +125,16 @@ import { createMigration as createMigration0128 } from "./0128_active_member_act
 import { createMigration as createMigration0129 } from "./0129_activity_location_summary_source_version.ts";
 import { createMigration as createMigration0130 } from "./0130_activity_sensor_summary_source_version.ts";
 import { createMigration as createMigration0131 } from "./0131_activity_summary_source_version.ts";
+import { createMigration as createMigration0132 } from "./0132_activity_measured_workout_view.ts";
+import { createMigration as createMigration0133 } from "./0133_motion_sample_evidence.ts";
+import { createMigration as createMigration0134 } from "./0134_sensor_coverage_source_day.ts";
+import { createMigration as createMigration0135 } from "./0135_sensor_motion_sample.ts";
+import { createMigration as createMigration0136 } from "./0136_motion_sample_evidence_transport_coordinates.ts";
+import { createMigration as createMigration0137 } from "./0137_activity_group_type.ts";
+import { createMigration as createMigration0138 } from "./0138_activity_sensor_replay_at.ts";
+import { createMigration as createMigration0139 } from "./0139_confirmed_recording_activity_id.ts";
+import { createMigration as createMigration0140 } from "./0140_daily_health_measurement.ts";
+import { createMigration as createMigration0141 } from "./0141_inventory_provider_changes.ts";
 import type { ClickHouseMigration, ClickHouseMigrationFactory } from "./types.ts";
 
 const migrationFactories: ClickHouseMigrationFactory[] = [
@@ -255,6 +265,16 @@ const migrationFactories: ClickHouseMigrationFactory[] = [
   createMigration0129,
   createMigration0130,
   createMigration0131,
+  createMigration0132,
+  createMigration0133,
+  createMigration0134,
+  createMigration0135,
+  createMigration0136,
+  createMigration0137,
+  createMigration0138,
+  createMigration0139,
+  createMigration0140,
+  createMigration0141,
 ];
 
 export function clickHouseMigrations(postgresConnectionString: string): ClickHouseMigration[] {

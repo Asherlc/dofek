@@ -1,0 +1,29 @@
+# Device Diagnostics
+
+## Purpose
+
+Help a person see when Dofek has heart-rate and motion (IMU) data from each source during a local calendar day. A person troubleshooting a device can compare gaps across sources and see whether recorded samples appeared in Dofek later.
+
+## Screen
+
+- Open Device Diagnostics from Settings → Data Sources on web and iOS. Show today by default and allow selecting earlier dates. Use one clock axis for all tracks and account for local days with 23 or 25 hours.
+- Group tracks by verified device, with separate Heart rate and Motion rows and provider attribution on each track. Group by provider when the device is unknown. Keep distinct sources visible when they overlap. Show a track when the source supplied that signal on or before the selected day, within the user's accessible history. This includes known sources with a fully silent day and sources that have since disconnected. Dates before a source first supplied a signal omit that track.
+- Mark a minute as **Samples recorded** if it contains at least one qualifying sample. Mark an elapsed minute as **No samples in Dofek** if the query succeeded, every applicable data path for the signal and device is covered for that minute, and none has a surviving sample. This describes the data available at query time. Show **Coverage unavailable** when any relevant path could have omitted samples from the evidence. Leave future time unclassified. One sample establishes presence in a minute. Time between samples is unknown.
+- Selecting an interval shows its local recording time, source, signal, and the earliest and latest known sink processing times among the surviving samples in the selection. Show a single time when they coincide and omit the field when neither is known. Label it **Processed by Dofek**. Replay can change these timestamps. Keep details accessible by keyboard, screen reader, and touch.
+
+## Data approach
+
+Use a shared, signed-in, single-day query over the current versions of the user's recorded sensor data. Heart-rate coverage requires a valid timestamped heart-rate sample. Motion coverage requires recorded accelerometer or gyroscope data. The existing ClickHouse sensor stream serves named accelerometer and gyroscope channels and the `accel` channel. Treat provider summaries and derived metrics as separate evidence. Preserve provider and device attribution throughout. The server returns the day bounds, intervals and availability for both clients. [Current heart-rate reader](../../../packages/server/src/repositories/heart-rate-repository.ts) · [Existing motion writer](../../../packages/server/src/repositories/inertial-measurement-unit-sync-repository.ts) · [Zepp motion writer](../../../packages/server/src/routes/ingest-zos-imu.ts)
+
+The shared motion uploader receives a device type from iPhone, Apple Watch, and WHOOP but currently assigns the same `apple_motion` storage provider. Capture the supplied type as diagnostic provenance for new uploads. Keep the storage identity used for deduplication and deletion. Show WHOOP motion and Bluetooth heart rate under the same device when the account and verified WHOOP device identifier match. Use an unknown device label when older data lacks that evidence. [WHOOP upload envelope](../../../packages/mobile/modules/whoop-ble/ios/WhoopBleSampleStore.swift) · [Shared motion writer](../../../packages/server/src/repositories/inertial-measurement-unit-sync-repository.ts)
+
+Raw six-axis `imu` vectors remain in the archive. The ClickHouse sink writes sample identity, recording and processing times, and allowed device provenance to `ingest.motion_sample_evidence`. This evidence participates in the sink's write-fence and generation checks, scoped deletion, and account erasure. The daily query uses surviving sample identities to determine coverage. A queryable accelerometer sample proves the minute has motion data. A blank minute remains unknown if that device's six-axis archive could contain samples for it. Late samples can establish coverage at their original recording time. [Evidence migration](../../../src/db/clickhouse-migrations/0133_motion_sample_evidence.ts) · [ClickHouse sink](../../../src/metric-stream/clickhouse-sink.ts) · [Account erasure runbook](../../account-erasure-runbook.md)
+
+The design considered a ClickHouse-only screen, which would leave six-axis gaps permanently unknown, and a bounded historical archive replay, which would require reading mixed-user objects and honoring corrections and deletions. The implementation covers six-axis motion from the new evidence flow. Historical archive replay remains separate work, and the page request reads only indexed evidence.
+
+## Acceptance checks
+
+- A day with overlapping sources shows corresponding tracks side by side and shows each source's gaps independently. Test a day before a source was first seen, a silent day after its last sample, and a day with both queryable motion samples and incomplete archive coverage. Test a verified WHOOP device across both storage providers.
+- Delayed batches appear at their original recording times. An interval spanning distinct batches shows the range from the earliest to the latest known processing timestamp. Validate midnight boundaries, daylight saving time transitions, and future time.
+- An archive-only minute prior to the coverage boundary shows unavailable unless positive evidence was indexed. Retries preserve presence, and replacements, deletions and account erasure remove the corresponding coverage. Test tenant isolation and version handling with the real data engine.
+- Both clients use the same server contract and show equivalent loading, error, empty and populated states. Validate the timeline in Storybook and exercise keyboard and touch inspection. Run the repository's required application checks.

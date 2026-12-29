@@ -1,4 +1,5 @@
 import type { SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it, vi } from "vitest";
 import {
   type FingerLoadingProgressionInput,
@@ -89,6 +90,51 @@ const baseInput: FingerLoadingProgressionInput = {
 };
 
 describe("FingerLoadingProgressionRepository", () => {
+  it.each([
+    { startDate: "2026-07-01", endDate: "2026-07-20", first: "2026-07-10", last: "2026-07-16" },
+    { startDate: "2026-07-11", endDate: "2026-07-12", first: "2026-07-11", last: "2026-07-12" },
+    { startDate: "2026-07-16", endDate: "2026-07-20", first: "2026-07-16", last: "2026-07-16" },
+  ])(
+    "limits a range from $startDate through $endDate",
+    async ({ startDate, endDate, first, last }) => {
+      const database = databaseFor([]);
+      const repository = new FingerLoadingProgressionRepository(database, USER_ID, "UTC", {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2026-07-10",
+        endDateExclusive: "2026-07-17",
+      });
+
+      const result = await repository.listRange({ ...baseInput, startDate, endDate });
+
+      expect(result.range).toEqual({ start_date: first, end_date: last, timezone: "UTC" });
+      expect(result.daily[0]?.date).toBe(first);
+      expect(result.daily.at(-1)?.date).toBe(last);
+      const dialect = new PgDialect();
+      for (const [query] of database.execute.mock.calls) {
+        const compiled = dialect.sqlToQuery(query);
+        expect(compiled.params).toEqual(expect.arrayContaining(["2026-07-10", "2026-07-17"]));
+        expect(compiled.sql).toContain("AND a.started_at >=");
+        expect(compiled.sql).toContain("AND a.started_at <");
+      }
+    },
+  );
+
+  it("does not read finger-loading evidence for a wholly inaccessible range", async () => {
+    const database = databaseFor([]);
+    const repository = new FingerLoadingProgressionRepository(database, USER_ID, "UTC", {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2026-07-12",
+      endDateExclusive: "2026-07-19",
+    });
+
+    await expect(repository.listRange(baseInput)).rejects.toThrow("outside your available history");
+    expect(database.execute).not.toHaveBeenCalled();
+  });
+
   it("returns a separate finger-load channel with exact exposure calculations and provenance", async () => {
     const database = databaseFor([row()]);
     const result = await new FingerLoadingProgressionRepository(database, USER_ID, "UTC").listRange(

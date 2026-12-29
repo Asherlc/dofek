@@ -257,6 +257,7 @@ export class DailyMetricsRepository extends BaseRepository {
               ON drhr.date = base_dates.date
             WHERE true
               ${dateWindowStartPredicate(sql`base_dates.date`, endDate, warmupDays)}
+              ${this.dateAccessPredicate(sql`base_dates.date`)}
           )
           SELECT date, hrv, resting_hr,
             AVG(hrv) OVER (ORDER BY date ROWS BETWEEN 59 PRECEDING AND CURRENT ROW) AS mean_60d,
@@ -278,12 +279,22 @@ export class DailyMetricsRepository extends BaseRepository {
   async getTrends(
     days: RangeDays,
     endDate: string,
-    restingHeartRateCte: SQL = restingHeartRateValuesCte([]),
+    restingHeartRateCte: SQL | Promise<SQL> = restingHeartRateValuesCte([]),
+    onTiming?: (sourceMs: number, queryMs: number) => void,
   ): Promise<TrendsRow | null> {
-    const source = await this.#source(
-      days === null ? null : Math.max(days, HEALTH_METRIC_EVIDENCE_WINDOW_DAYS),
-      endDate,
-    );
+    const sourceStart = performance.now();
+    let sourceMs = 0;
+    const [source, resolvedRestingHeartRateInput] = await Promise.all([
+      this.#source(
+        days === null ? null : Math.max(days, HEALTH_METRIC_EVIDENCE_WINDOW_DAYS),
+        endDate,
+      ).then((result) => {
+        sourceMs = Math.round(performance.now() - sourceStart);
+        return result;
+      }),
+      restingHeartRateCte,
+    ]);
+    const queryStart = performance.now();
     const evidenceWindowPredicate = dateWindowStartPredicate(
       sql`date`,
       endDate,
@@ -293,7 +304,7 @@ export class DailyMetricsRepository extends BaseRepository {
     );
     const rows = await this.query(
       trendsRowSchema,
-      sql`WITH ${source}, ${restingHeartRateCte},
+      sql`WITH ${source}, ${resolvedRestingHeartRateInput},
           base_dates AS (
             SELECT date
             FROM daily_metrics
@@ -422,6 +433,7 @@ export class DailyMetricsRepository extends BaseRepository {
             metric_evidence.evidence AS metric_evidence
           FROM stats LEFT JOIN latest ON true CROSS JOIN metric_evidence`,
     );
+    onTiming?.(sourceMs, Math.round(performance.now() - queryStart));
     return rows[0] ?? null;
   }
 }

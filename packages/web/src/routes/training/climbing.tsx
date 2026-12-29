@@ -14,6 +14,7 @@ import { ClimbingVolumeOverTimeChart } from "../../components/ClimbingVolumeOver
 import { HangboardingSummary } from "../../components/HangboardingSummary.tsx";
 import { InsightsFindingsFeed } from "../../components/InsightsFindingsFeed.tsx";
 import { QueryStatePanel } from "../../components/QueryStatePanel.tsx";
+import { useDisplayWait } from "../../hooks/useDisplayWait.ts";
 import { useTodayQueryDate } from "../../hooks/useTodayQueryDate.ts";
 import { useTrainingDays } from "../../lib/trainingDaysContext.ts";
 import { TRAINING_SLOW_QUERY_OPTIONS } from "../../lib/trainingQueryOptions.ts";
@@ -76,6 +77,7 @@ export function ClimbingTab() {
       refetchInterval: (query) => (query.state.data?.enrichmentPending ? 1500 : false),
     },
   );
+  useDisplayWait("climbing-strengths", strengths, strengths.data != null);
   const hangboardingSummary = trpc.climbing.hangboardingSummary.useQuery(
     climbingRangeInput(days),
     TRAINING_SLOW_QUERY_OPTIONS,

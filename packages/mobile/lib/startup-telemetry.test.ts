@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => {
     spans,
     mockAppLoaded,
     mockLoggerInfo,
+    mockRecordPhase: vi.fn(),
     mockStartInactiveSpan: vi.fn((options: Record<string, unknown>) => {
       const span = {
         options,
@@ -54,6 +55,10 @@ vi.mock("./telemetry", () => ({
   logger: {
     info: mocks.mockLoggerInfo,
   },
+}));
+
+vi.mock("../modules/app-hang-telemetry", () => ({
+  recordHangTelemetryPhase: mocks.mockRecordPhase,
 }));
 
 describe("startup telemetry", () => {
@@ -229,5 +234,85 @@ describe("startup telemetry", () => {
       message: "error",
     });
     expect(mocks.spans[0]?.end).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks hang-timeline boundaries for generic startup phase transitions without outcomes", async () => {
+    const { finishStartupPhase, startStartupPhase, startStartupTelemetry } = await import(
+      "./startup-telemetry"
+    );
+
+    startStartupTelemetry();
+    startStartupPhase("authentication");
+    finishStartupPhase("authentication", "authenticated");
+    finishStartupPhase("authentication", "error");
+    startStartupPhase("splash-hide");
+    finishStartupPhase("splash-hide", "ready");
+    startStartupPhase("service-bootstrap");
+    finishStartupPhase("service-bootstrap", "ready");
+
+    expect(mocks.mockRecordPhase.mock.calls).toEqual([
+      ["javascript", "start"],
+      ["authentication", "start"],
+      ["authentication", "end"],
+      ["splash-hide", "start"],
+      ["splash-hide", "end"],
+    ]);
+    expect(
+      mocks.mockRecordPhase.mock.calls.filter((call) => call[0] === "service-bootstrap"),
+    ).toEqual([]);
+    const forwarded = JSON.stringify(mocks.mockRecordPhase.mock.calls);
+    expect(forwarded).not.toContain("authenticated");
+    expect(forwarded).not.toContain("error");
+  });
+
+  it("does not emit hang markers when finishing a phase that was never started", async () => {
+    const { finishStartupPhase, startStartupTelemetry } = await import("./startup-telemetry");
+
+    startStartupTelemetry();
+    vi.clearAllMocks();
+    finishStartupPhase("splash-hide", "ready");
+
+    expect(mocks.mockRecordPhase.mock.calls).toEqual([]);
+  });
+
+  it("does not claim hang-timeline work for the synthetic skipped service bootstrap", async () => {
+    const { finishStartupPhase, markAppInteractive, startStartupPhase, startStartupTelemetry } =
+      await import("./startup-telemetry");
+
+    startStartupTelemetry();
+    finishStartupPhase("javascript", "ready");
+    startStartupPhase("authentication");
+    finishStartupPhase("authentication", "unauthenticated");
+    startStartupPhase("splash-hide");
+    vi.clearAllMocks();
+    markAppInteractive({ serviceBootstrapExpected: false });
+
+    expect(mocks.mockRecordPhase.mock.calls).toEqual([["splash-hide", "end"]]);
+    expect(
+      mocks.mockRecordPhase.mock.calls.filter((call) => call[0] === "service-bootstrap"),
+    ).toEqual([]);
+  });
+
+  it("marks a repeated authentication start after a deferred finish", async () => {
+    const { finishStartupPhase, startStartupPhase, startStartupTelemetry } = await import(
+      "./startup-telemetry"
+    );
+
+    startStartupTelemetry();
+    startStartupPhase("authentication");
+    finishStartupPhase("authentication", "deferred");
+    startStartupPhase("authentication");
+    finishStartupPhase("authentication", "authenticated");
+
+    const authCalls = mocks.mockRecordPhase.mock.calls.filter(
+      (call) => call[0] === "authentication",
+    );
+    expect(authCalls).toEqual([
+      ["authentication", "start"],
+      ["authentication", "end"],
+      ["authentication", "start"],
+      ["authentication", "end"],
+    ]);
+    expect(JSON.stringify(mocks.mockRecordPhase.mock.calls)).not.toContain("deferred");
   });
 });

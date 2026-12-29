@@ -54,6 +54,7 @@ export function fitbitOAuthConfig(host?: string): OAuthConfig | null {
   const clientSecret = process.env.FITBIT_CLIENT_SECRET;
   if (!clientId || !clientSecret) return null;
   return {
+    providerId: "fitbit",
     clientId,
     clientSecret,
     authorizeUrl: "https://www.fitbit.com/oauth2/authorize",

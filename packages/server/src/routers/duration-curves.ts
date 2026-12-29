@@ -43,7 +43,12 @@ export const durationCurvesRouter = router({
             "ClickHouse activity analytics store is required for duration curves. Set CLICKHOUSE_URL and retry.",
         });
       }
-      const repo = new DurationCurvesRepository(ctx.userId, ctx.timezone, ctx.sensorStore);
+      const repo = new DurationCurvesRepository(
+        ctx.userId,
+        ctx.timezone,
+        ctx.sensorStore,
+        ctx.accessWindow,
+      );
       return repo.getHrCurve(range);
     },
   ),
@@ -64,7 +69,12 @@ export const durationCurvesRouter = router({
             "ClickHouse activity analytics store is required for duration curves. Set CLICKHOUSE_URL and retry.",
         });
       }
-      const repo = new DurationCurvesRepository(ctx.userId, ctx.timezone, ctx.sensorStore);
+      const repo = new DurationCurvesRepository(
+        ctx.userId,
+        ctx.timezone,
+        ctx.sensorStore,
+        ctx.accessWindow,
+      );
       const result = await repo.getPaceCurve(range);
       return {
         ...result,

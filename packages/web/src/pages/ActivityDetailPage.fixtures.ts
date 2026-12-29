@@ -266,7 +266,7 @@ export const detailPageCachedHrZone = {
   percent: 100,
 };
 export const detailPageActivityTitleCases = [
-  { activityType: "walking", primaryActivityType: "running", title: "Running", occurrences: 2 },
+  { activityType: "walking", primaryActivityType: "running", title: "Walking", occurrences: 3 },
   { activityType: "hiking", primaryActivityType: null, title: "Hiking", occurrences: 3 },
 ] as const;
 export const detailPageClimbingRouteStates = [

@@ -1,0 +1,50 @@
+diff --git a/build/winter/fetch/FetchErrors.js b/build/winter/fetch/FetchErrors.js
+index d966e6675ce4b6eba2b303d14ff75e3c85c7976d..42317e2f93e6f3f56cccfc378c68b44cdee586f7 100644
+--- a/build/winter/fetch/FetchErrors.js
++++ b/build/winter/fetch/FetchErrors.js
+@@ -5,9 +5,13 @@ export class FetchError extends Error {
+         this.stack = stack;
+     }
+     static createFromError(error) {
+-        return new FetchError(error.message, {
++        const failure = new FetchError(error.message, {
+             cause: error.cause,
+             stack: error.stack
+         });
++        if ('code' in error && typeof error.code === 'string' && /^DOFEK_TLS_120[0-6]$/.test(error.code)) {
++            Object.assign(failure, { code: error.code });
++        }
++        return failure;
+     }
+ }
+diff --git a/ios/Expo/Fetch/ExpoFetchModule.swift b/ios/Expo/Fetch/ExpoFetchModule.swift
+index 137068cca23751bb49cde3f39c130ae904945e9c..92dfbe330184e43c6352ebaebaa029cfe30d3397 100644
+--- a/ios/Expo/Fetch/ExpoFetchModule.swift
++++ b/ios/Expo/Fetch/ExpoFetchModule.swift
+@@ -112,7 +112,11 @@ public final class ExpoFetchModule: Module {
+           if state == .responseReceived {
+             promise.resolve()
+           } else if state == .errorReceived {
+-            promise.reject(request.response.error ?? FetchUnknownException())
++            if let error = request.response.error as? URLError, (-1206 ... -1200).contains(error.code.rawValue) {
++              promise.reject("DOFEK_TLS_\(-error.code.rawValue)", "A secure connection could not be established.")
++            } else {
++              promise.reject(request.response.error ?? FetchUnknownException())
++            }
+           }
+         }
+       }.runOnQueue(fetchRequestQueue)
+diff --git a/src/winter/fetch/FetchErrors.ts b/src/winter/fetch/FetchErrors.ts
+index a44cdad284a94e9507daad326f15cb10560eeabc..d8178de3b39a3b9bc9bbc6ae42ed7dff7fd14fe9 100644
+--- a/src/winter/fetch/FetchErrors.ts
++++ b/src/winter/fetch/FetchErrors.ts
+@@ -8,4 +8,8 @@ export class FetchError extends Error {
+   static createFromError(error: Error): FetchError {
+-    return new FetchError(error.message, { cause: error.cause, stack: error.stack });
++    const failure = new FetchError(error.message, { cause: error.cause, stack: error.stack });
++    if ('code' in error && typeof error.code === 'string' && /^DOFEK_TLS_120[0-6]$/.test(error.code)) {
++      Object.assign(failure, { code: error.code });
++    }
++    return failure;
+   }
+ }

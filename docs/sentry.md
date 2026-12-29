@@ -102,26 +102,48 @@ remain reportable. For the production request error rate, use the Traefik
 request counter by response status. [Traefik request counts](axiom-observability-runbook.md#traefik-request-counts)
 · [tRPC error format](https://trpc.io/docs/server/error-formatting).
 
-Auth restore's exact `fetch failed: The network connection was lost.` outcome
-counts as `connection_lost` only with source `auth-state-restore`. Other sources
-retain their existing reporting policy; unknown underlying causes remain
-exceptions. This policy changes reporting only; it does not establish recovery.
-Verify session preservation and subsequent
-successful server authentication separately. Apple describes the underlying
-[connection-loss outcome](https://developer.apple.com/library/archive/qa/qa1941/_index.html).
+Known mobile fetch errors count across reporting sources. Expo connection loss
+counts as `connection_lost`, request timeouts as `network_timeout`, and failure
+to connect or find the host as `network_failure`. The same rules cover Expo's
+`UnexpectedException:` prefix. The React Native fetch polyfill's network error
+and timeout TypeErrors count as `network_failure` and `network_timeout`.
+Offline requests and cancellations keep their existing kinds. Callers still
+receive the failure. Structured tRPC server errors, unknown underlying causes,
+and ambiguous browser errors such as `TypeError: Failed to fetch` remain
+reportable. Verify query recovery with a subsequent successful request. For auth
+restore, verify session preservation and subsequent successful authentication.
+[Timeout issue](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-39)
+· [Apple URL errors](https://developer.apple.com/documentation/foundation/1448136-nserror-codes)
+· [Fetch polyfill](https://github.com/github/fetch/blob/v3.6.20/fetch.js#L559-L574).
 
 Automatic WHOOP Bluetooth connection attempts at startup and on foreground
-count a native `Error` with code `TIMEOUT` under source `whoop-ble-init-sync` or
-`whoop-ble-foreground-sync` as `bluetooth_timeout`. The mobile app writes an
-informational log for every classified timeout. For current sessions it also
-emits a PostHog `handled_failure` event with kind `bluetooth_timeout`. Other
-Bluetooth failures, unrelated sources, and unexpected underlying causes still
-reach exception reporting.
+count Dofek's `TIMEOUT` deadline as `bluetooth_timeout` and the native
+`WHOOP_BLE_CONNECTION_TIMEOUT` rejection as `bluetooth_link_timeout`. The
+native rejection identifies [Core Bluetooth's connection timeout](https://developer.apple.com/documentation/corebluetooth/cberror-swift.struct/code/connectiontimeout)
+and [Core Bluetooth's encryption timeout](https://developer.apple.com/documentation/corebluetooth/cberror-swift.struct/code/encryptiontimedout).
+The native handler maps both codes in the existing classification in
+[WhoopBleConnectionManager+CoreBluetooth.swift](../packages/mobile/modules/whoop-ble/ios/WhoopBleConnectionManager+CoreBluetooth.swift).
+Sources `whoop-ble-init-sync` and `whoop-ble-foreground-sync` emit an
+informational log for each classified timeout and a PostHog `handled_failure`
+event for current sessions. A typed `DISCONNECTED` error is handled as
+`bluetooth_disconnected` on WHOOP init, foreground, and manual connect through
+`whoop-ble-manual-connect`. Interrupted manual actions keep visible status.
+Other Bluetooth failures, unrelated sources, and
+unexpected underlying causes still reach exception reporting. The PostHog
+total counts rejected JavaScript connection calls. The public Swift client
+reports the OS timeout as `WhoopBleError.disconnected` with the native message.
 
-The existing background sync policy counts known timeouts and lost connections
-as `background_transport`;
-it includes WHOOP IMU/realtime uploads and Apple Health sync-status uploads
-(`apple-health-sync-log`). The [classifier](../packages/mobile/lib/health-kit-errors.ts)
+To count native link timeouts, including automatic reconnects with no pending
+JavaScript call, filter `native_connection_event` by `nativeEvent=disconnected`,
+`errorDomain=CBErrorDomain`, and count `errorCode=6` and `errorCode=15` separately in Axiom. Deduplicate by `eventId`
+and use `nativeOccurredAt` and `connectionState` for timing and phase. Check
+for a fresh `lastParsedImuAt` after the interruption to verify capture recovery.
+[WHOOP native connection journal](whoop-ble-protocol.md#diagnosing-capture-upload-and-visibility)
+
+The background sync policy also counts known failures reported in sync-specific
+formats as `background_transport`. It includes WHOOP IMU/realtime uploads and
+Apple Health sync-status uploads (`apple-health-sync-log`). The
+[classifier](../packages/mobile/lib/health-kit-errors.ts)
 keeps parsing, schema and storage failures reportable. This does not promise subsequent delivery.
 Inspect retained buffers and sync progress when investigating sustained failure.
 Query the existing log destination using its [map-field contract](axiom-observability-runbook.md):

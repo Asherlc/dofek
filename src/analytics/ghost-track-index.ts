@@ -52,9 +52,36 @@ function excludesErasedOwner(user: string): string {
   )`;
 }
 
-/** Defines gps and members CTEs. The optional internal keys CTE supplies user_id and activity_id. */
-export function ghostTrackInputVersionsSql(keys?: string): string {
+/**
+ * Defines gps and members CTEs. The optional internal keys CTE supplies user_id and activity_id.
+ *
+ * `narrowMemberDiscovery` is for scoped reads only: a FINAL metadata lookup finds the
+ * eligible member activity IDs without reading `raw`, the payload-bearing FINAL scan
+ * is keyed by those stable IDs, and `members` is materialized so its two consumers
+ * share one evaluation. Discovery omits the Apple Health copy exclusion, so it is a
+ * safe superset scoped to the owned groups; the final scan applies that exclusion.
+ */
+export function ghostTrackInputVersionsSql(
+  keys?: string,
+  options?: { narrowMemberDiscovery?: boolean },
+): string {
   const scopedKeys = keys ? `(SELECT user_id, activity_id FROM ${keys})` : null;
+  const narrowMemberDiscovery = options?.narrowMemberDiscovery === true && scopedKeys !== null;
+  const scopedMemberFilter = scopedKeys
+    ? `AND (assumeNotNull(user_id), assumeNotNull(group_id)) IN ${scopedKeys}`
+    : "";
+  const memberFilter = `is_deleted = 0 AND user_id IS NOT NULL AND group_id IS NOT NULL
+        -- Apply the same current-member eligibility as getGhostTrack.
+        AND provider_id != 'strava'
+        AND canonical_type IN ('running', 'cycling')
+        AND (modality IS NULL OR modality NOT IN ('indoor', 'virtual'))`;
+  const memberDiscovery = narrowMemberDiscovery
+    ? `member_discovery AS (
+      SELECT activity_id FROM analytics.activity_source_records FINAL
+      WHERE ${memberFilter}
+        ${scopedMemberFilter}
+    ), `
+    : "";
   // Include GPS tombstones. The aggregate projection's source timestamp can
   // stay unchanged when the model publishes a newer invalidation version.
   return `
@@ -65,7 +92,7 @@ export function ghostTrackInputVersionsSql(keys?: string): string {
       FROM analytics.activity_ghost_location_sample
       ${scopedKeys ? `WHERE (user_id, activity_id) IN ${scopedKeys}` : ""}
       GROUP BY user_id, activity_id
-    ), members AS (
+    ), ${memberDiscovery}members AS ${narrowMemberDiscovery ? "MATERIALIZED " : ""}(
       SELECT user_id, group_id AS activity_id,
         groupUniqArray(source.activity_id) AS eligible_member_ids,
         hex(SHA256(toJSONString(arraySort(groupArray(tuple(
@@ -73,11 +100,7 @@ export function ghostTrackInputVersionsSql(keys?: string): string {
           source_name, if(provider_id = 'apple_health', JSONExtractString(coalesce(raw, '{}'), 'sourceBundle'), '')
         )))))) AS member_signature
       FROM analytics.activity_source_records AS source FINAL
-      WHERE is_deleted = 0 AND user_id IS NOT NULL AND group_id IS NOT NULL
-        -- Apply the same current-member eligibility as getGhostTrack.
-        AND provider_id != 'strava'
-        AND canonical_type IN ('running', 'cycling')
-        AND (modality IS NULL OR modality NOT IN ('indoor', 'virtual'))
+      WHERE ${memberFilter}
         AND NOT (
           provider_id = 'apple_health'
           AND (
@@ -87,7 +110,8 @@ export function ghostTrackInputVersionsSql(keys?: string): string {
             ))) = 'com.strava.strava'
           )
         )
-        ${scopedKeys ? `AND (assumeNotNull(user_id), assumeNotNull(group_id)) IN ${scopedKeys}` : ""}
+        ${scopedMemberFilter}
+        ${narrowMemberDiscovery ? "AND source.activity_id IN (SELECT activity_id FROM member_discovery)" : ""}
       GROUP BY user_id, group_id
     )`;
 }

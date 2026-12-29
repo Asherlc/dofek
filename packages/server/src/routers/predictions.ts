@@ -39,7 +39,13 @@ export const predictionsRouter = router({
     )
     .query(async ({ ctx, input }) => {
       const sensorStore = requireSensorStore(ctx.sensorStore, "predictions.predict");
-      const repo = new PredictionsRepository(ctx.db, ctx.userId, ctx.timezone, sensorStore);
+      const repo = new PredictionsRepository(
+        ctx.db,
+        ctx.userId,
+        ctx.timezone,
+        sensorStore,
+        ctx.accessWindow,
+      );
       return repo.predict(input.target, input.days);
     }),
 });

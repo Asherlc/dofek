@@ -18,7 +18,11 @@ describe("native climbing log activity observations", () => {
     sourceName: "Kilter Board",
     climbedOn: null,
     board: { name: "Kilter Board", externalId: "board-one" },
-    activityObservation: { recordedAt: "2026-11-10T01:48:51.544Z", gymExternalId: "gym-one" },
+    activityObservation: {
+      recordedAt: "2026-11-10T01:48:51.544Z",
+      gymExternalId: "gym-one",
+      sourceSessionId: "source-session-one",
+    },
     raw: { logUuid: "one", createdAt: "2026-11-10T01:48:51.544Z", attempts: 1 },
     attempts: [{ scope: "climb", sourceCompleted: true }],
   };
@@ -53,7 +57,7 @@ describe("native climbing log activity observations", () => {
         providerType: "climbing_log",
         startedAt: new Date("2026-11-10T01:48:51.544Z"),
         endedAt: null,
-        raw: { gymExternalId: "gym-one" },
+        raw: { gymExternalId: "gym-one", sourceSessionId: "source-session-one" },
         sourceName: "Kilter Board",
       }),
     ]);

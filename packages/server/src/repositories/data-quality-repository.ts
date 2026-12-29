@@ -221,6 +221,7 @@ export class DataQualityRepository {
 
   async overview(endDate: string): Promise<DataQualityOverview> {
     const window = effectiveDataQualityWindow(endDate, this.#accessWindow);
+    const canCheckOutliers = this.#accessWindow?.kind !== "limited";
     const activityPromise = new ActivitiesCalendarRepository(
       this.#database,
       this.#userId,
@@ -241,12 +242,15 @@ export class DataQualityRepository {
         this.#accessWindow,
       ).getMicronutrientDataQuality(window.days),
       activityPromise,
-      new AnomalyDetectionRepository(
-        this.#database,
-        this.#userId,
-        this.#timezone,
-        this.#sensorStore,
-      ).getHistory(window.days, endDate),
+      canCheckOutliers
+        ? new AnomalyDetectionRepository(
+            this.#database,
+            this.#userId,
+            this.#timezone,
+            this.#sensorStore,
+            this.#accessWindow,
+          ).getHistory(window.days, endDate)
+        : [],
     ]);
 
     const activityOverlapDates = activityDays
@@ -261,7 +265,18 @@ export class DataQualityRepository {
       nutritionSourceOverlapCheck(nutrition.overlapDays, nutrition.conflictDays),
       activitySourceOverlapCheck(activityOverlapDates),
       syncFreshnessCheck(processing.overallStatus, processing.datasets),
-      outlierCheck(anomalies, window.days),
+      canCheckOutliers
+        ? outlierCheck(anomalies, window.days)
+        : check({
+            key: "outliers",
+            label: "Outliers",
+            status: "informational",
+            title: "Outlier detection unavailable",
+            message: "Outlier detection requires more than seven days of history.",
+            count: 0,
+            lastObservedDate: null,
+            details: [],
+          }),
     ];
     const hasAttention = checks.some((qualityCheck) => qualityCheck.status === "attention");
     const attentionCount = checks.filter(

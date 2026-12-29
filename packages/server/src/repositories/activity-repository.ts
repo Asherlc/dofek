@@ -6,61 +6,60 @@ import type { AccessWindow } from "../billing/entitlement.ts";
 import type { ActivityMetricSourceSelection } from "../contracts/activity-metric-sources.ts";
 import { BaseRepository } from "../lib/base-repository.ts";
 import type { RangeDays } from "../lib/date-window.ts";
-import { dateStringSchema, timestampStringSchema } from "../lib/typed-sql.ts";
+import { timestampStringSchema } from "../lib/typed-sql.ts";
 import { logger } from "../logger.ts";
 import type { ActivityRow } from "../models/activity.ts";
+import { measurePowerZonePhase } from "../trpc-timing.ts";
 import type {
   ActivityListItem,
   CountVisibleInWindowInput,
   ListInput,
-  SearchInput,
 } from "./activity-list-repository.ts";
 import { ActivityListRepository } from "./activity-list-repository.ts";
-import { postgresActivityCalendarDate } from "./activity-local-date.ts";
+import {
+  postgresActivityCalendarDate,
+  postgresActivityCalendarQueries,
+} from "./activity-local-date.ts";
 import {
   type ActivityIdResolution,
+  type ActivityMergeStage,
+  activityCalendarContextSchema,
   activityDetailRowSchema,
   activityIdResolutionSchema,
+  activityMergeStoredDecisionSchema,
   activitySensorWindowRowSchema,
+  groupedActivityDetailRowSchema,
+  mergePreviewRowSchema,
+  type normalizedPowerSampleSchema,
+  type powerCurveSampleSchema,
+  type vo2MaxEstimateSchema,
 } from "./activity-repository-schemas.ts";
 import type { StreamPoint } from "./activity-sensor-repository.ts";
 import { ActivitySensorRepository } from "./activity-sensor-repository.ts";
 import type { ActivitySensorReadStore, ActivitySensorWindow } from "./activity-sensor-types.ts";
+import {
+  type ActivitySensorWindowRequest,
+  findSharedActivitySensorWindow,
+} from "./activity-sensor-window-request.ts";
 import { withActivitySummaries } from "./activity-summary-enrichment.ts";
-
-export type { ActivitySensorQueryOptions, ActivitySensorWindow } from "./activity-sensor-types.ts";
-
 import { ActivityVisibilityRepository } from "./activity-visibility-repository.ts";
+
+export type { ActivityMergeStage } from "./activity-repository-schemas.ts";
+export type { ActivitySensorQueryOptions, ActivitySensorWindow } from "./activity-sensor-types.ts";
 
 function activityNotFoundError(): TRPCError {
   return new TRPCError({ code: "NOT_FOUND", message: "Activity not found" });
 }
 
-const powerCurveSampleSchema = z.object({
-  activity_id: z.string(),
-  activity_date: z.string(),
-  power: z.coerce.number(),
-  interval_s: z.coerce.number(),
-});
+export interface ActivityMergePreview {
+  readonly originalGroupId: string;
+  readonly originalActivityId: string;
+  readonly sourceName: string;
+  readonly activityType: string;
+}
 
-const normalizedPowerSampleSchema = z.object({
-  activity_id: z.string(),
-  activity_date: z.string(),
-  activity_name: z.string().nullable(),
-  power: z.coerce.number(),
-  interval_s: z.coerce.number(),
-});
-
-const vo2MaxEstimateSchema = z.object({
-  activity_id: z.string(),
-  activity_date: dateStringSchema,
-  method: z.string(),
-  vo2max: z.coerce.number(),
-});
-
-// ---------------------------------------------------------------------------
-// Domain models
-// ---------------------------------------------------------------------------
+/** In-flight activity lookups shared by identical reads within one request. */
+export type ActivitySensorWindowRequests = Map<string, ActivitySensorWindowRequest>;
 
 export interface ActivitySensorStore extends ActivitySensorReadStore {
   getPowerCurveSamples(
@@ -85,18 +84,16 @@ export interface ActivitySensorStore extends ActivitySensorReadStore {
     days: RangeDays,
     userId: string,
     timezone: string,
+    accessWindow?: AccessWindow,
   ): Promise<Array<{ duration_seconds: number; best_hr: number; activity_date: string }>>;
   getPaceCurveRows(
     days: RangeDays,
     userId: string,
     timezone: string,
+    accessWindow?: AccessWindow,
   ): Promise<Array<{ duration_seconds: number; best_pace: number; activity_date: string }>>;
   refreshBodyMeasurements(): Promise<void>;
 }
-
-// ---------------------------------------------------------------------------
-// Repository
-// ---------------------------------------------------------------------------
 
 /** Factory for repositories that need activity visibility helpers without a sensor store. */
 export function activityRepositoryFor(
@@ -115,6 +112,7 @@ export class ActivityRepository extends BaseRepository {
   readonly #listRepository: ActivityListRepository;
   readonly #sensorRepository: ActivitySensorRepository;
   readonly #activityIdResolutions = new Map<string, ActivityIdResolution | null>();
+  readonly #sensorWindowRequests?: ActivitySensorWindowRequests;
 
   constructor(
     db: Pick<import("dofek/db").Database, "execute">,
@@ -122,9 +120,11 @@ export class ActivityRepository extends BaseRepository {
     timezone = "UTC",
     accessWindow: AccessWindow = { kind: "full", paid: true, reason: "paid_grant" },
     sensorStore?: ActivitySensorStore,
+    sensorWindowRequests?: ActivitySensorWindowRequests,
   ) {
     super(db, userId, timezone, accessWindow);
     this.#sensorStore = sensorStore;
+    this.#sensorWindowRequests = sensorWindowRequests;
     this.#visibilityRepository = new ActivityVisibilityRepository(
       db,
       userId,
@@ -190,11 +190,6 @@ export class ActivityRepository extends BaseRepository {
   /** Paginated activity list with summary metrics. */
   async list(input: ListInput): Promise<{ items: ActivityListItem[]; totalCount: number }> {
     return this.#listRepository.list(input);
-  }
-
-  /** Activities inside an exact inclusive local-date range, optionally filtered before paging. */
-  async search(input: SearchInput) {
-    return this.#listRepository.search(input);
   }
 
   /** All activities inside an exact inclusive local-date range for server-side aggregation. */
@@ -295,7 +290,7 @@ export class ActivityRepository extends BaseRepository {
 
   async #findActiveByGroupId(groupId: string): Promise<ActivityRow | null> {
     const rows = await this.query(
-      activityDetailRowSchema,
+      groupedActivityDetailRowSchema,
       sql`SELECT
             a.id,
             (${postgresActivityCalendarDate(sql`a`, this.timezone)})::text AS displayed_date,
@@ -356,6 +351,21 @@ export class ActivityRepository extends BaseRepository {
     if (!firstRow) return null;
     const { member_activity_ids: _, ...activity } = firstRow;
     return activity;
+  }
+
+  async findCalendarContext(activityId: string) {
+    const resolution = await this.#resolveActivityId(activityId);
+    if (!resolution) return null;
+    const queries = postgresActivityCalendarQueries(
+      resolution.resolved_group_id,
+      this.userId,
+      this.timezone,
+      this.timestampAccessPredicate(sql`a.started_at`),
+    );
+    const [single] = await this.query(activityCalendarContextSchema, queries.single);
+    if (single) return single;
+    const [grouped] = await this.query(activityCalendarContextSchema, queries.grouped);
+    return grouped ?? this.#findProviderAbsentByGroupId(resolution.resolved_group_id);
   }
 
   async #findProviderAbsentByGroupId(groupId: string): Promise<ActivityRow | null> {
@@ -524,9 +534,13 @@ export class ActivityRepository extends BaseRepository {
     powerSourceId?: string,
   ): Promise<import("@dofek/zones/zones").ActivityPowerZone[]> {
     const sensorStore = this.#requireSensorStore("power zones");
-    const window = await this.findSensorWindow(activityId);
+    const window = await measurePowerZonePhase("activityWindowMs", () =>
+      this.findSensorWindow(activityId),
+    );
     if (!window) throw activityNotFoundError();
-    return this.#sensorRepository.getPowerZones(sensorStore, window, ftp, powerSourceId);
+    return measurePowerZonePhase("zoneReadMs", () =>
+      this.#sensorRepository.getPowerZones(sensorStore, window, ftp, powerSourceId),
+    );
   }
 
   #requireSensorStore(featureName: string): ActivitySensorStore {
@@ -538,8 +552,32 @@ export class ActivityRepository extends BaseRepository {
 
   /** Resolves any visible member ID to its owned canonical activity sensor window. */
   async findSensorWindow(activityId: string): Promise<ActivitySensorWindow | null> {
-    const resolution = await this.#resolveActivityId(activityId);
-    if (!resolution) return null;
+    const callerStartedAt = performance.now();
+    const { entry, cleanup } = this.#activityRequest(activityId);
+    return findSharedActivitySensorWindow(entry, cleanup, callerStartedAt, (resolution) =>
+      this.#findSensorWindow(resolution),
+    );
+  }
+
+  #activityRequest(activityId: string) {
+    const requests = this.#sensorWindowRequests;
+    const accessScope =
+      this.accessWindow.kind === "full"
+        ? "full"
+        : `limited:${this.accessWindow.startDate}:${this.accessWindow.endDateExclusive}`;
+    const key = `${this.userId}\n${this.timezone}\n${accessScope}\n${activityId}`;
+    const entry: ActivitySensorWindowRequest = requests?.get(key) ?? {
+      resolution: this.#resolveActivityId(activityId),
+    };
+    requests?.set(key, entry);
+    const cleanup = (kind: "window" | "members") => {
+      entry[kind] = undefined;
+      if (!entry.window && !entry.members) requests?.delete(key);
+    };
+    return { entry, cleanup };
+  }
+
+  async #findSensorWindow(resolution: ActivityIdResolution): Promise<ActivitySensorWindow | null> {
     const rows = await this.query(
       activitySensorWindowRowSchema,
       sql`SELECT
@@ -567,9 +605,19 @@ export class ActivityRepository extends BaseRepository {
   }
 
   async getActivityMemberIds(activityId: string): Promise<string[] | null> {
-    const window = await this.findSensorWindow(activityId);
-    if (!window) return null;
-    return window.memberActivityIds;
+    const { entry, cleanup } = this.#activityRequest(activityId);
+    entry.members ??= entry.resolution
+      .then(async (resolution) => {
+        if (!resolution) return null;
+        if (entry.window) return (await entry.window)?.memberActivityIds ?? null;
+        const simpleMembers = await this.#visibilityRepository.trySimpleMemberIds(
+          resolution.resolved_group_id,
+        );
+        if (simpleMembers) return simpleMembers;
+        return (await this.findSensorWindow(activityId))?.memberActivityIds ?? null;
+      })
+      .finally(() => cleanup("members"));
+    return entry.members;
   }
 
   /** Delete an activity by ID. */
@@ -680,14 +728,129 @@ export class ActivityRepository extends BaseRepository {
     return { deletedCount: uniqueActivityIds.length, memberActivityIds };
   }
 
+  /**
+   * Identify the recording to keep for a visible Yoga/Stretching pair. Uses the
+   * same recording-app evidence as reconciliation but only requires a positive
+   * overlap, so a manually merged pair with a small time shift still qualifies.
+   */
+  async findMergePreview(activityIds: string[]): Promise<ActivityMergePreview | null> {
+    const ids = [...new Set(activityIds.map((id) => id.toLowerCase()))];
+    if (ids.length !== 2) return null;
+    const rows = await this.query(
+      mergePreviewRowSchema,
+      sql`
+      WITH selected_groups AS (
+        SELECT id, canonical_type, member_activity_ids
+        FROM fitness.v_activity_group
+        WHERE user_id = ${this.userId}::uuid
+          AND id IN (${sql.join(
+            ids.map((id) => sql`${id}::uuid`),
+            sql`, `,
+          )})
+          ${this.timestampAccessPredicate(sql`started_at`)}
+      ), eligible_groups AS (
+        SELECT COUNT(*) = 2
+          AND COUNT(*) FILTER (WHERE canonical_type = 'yoga') = 1
+          AND COUNT(*) FILTER (WHERE canonical_type = 'stretching') = 1 AS ok
+        FROM selected_groups
+      ), active_members AS (
+        SELECT a.id, a.group_id, a.provider_id, a.provider_type, a.canonical_type,
+          a.started_at, a.ended_at, a.source_name, a.name, a.raw
+        FROM selected_groups AS sg
+        CROSS JOIN LATERAL unnest(sg.member_activity_ids) AS member(member_activity_id)
+        JOIN fitness.activity AS a ON a.id = member.member_activity_id
+          AND a.user_id = ${this.userId}::uuid
+          AND a.deleted_at IS NULL AND a.provider_absent_at IS NULL
+      ), selection_bounds AS (
+        SELECT
+          COALESCE(
+            MIN(started_at) FILTER (WHERE provider_type IS DISTINCT FROM 'climbing_log'),
+            MIN(started_at)
+          ) AS started_at,
+          GREATEST(
+            COALESCE(
+              MAX(started_at) FILTER (WHERE provider_type IS DISTINCT FROM 'climbing_log'),
+              MAX(started_at)
+            ),
+            MAX(ended_at) FILTER (WHERE provider_type IS DISTINCT FROM 'climbing_log')
+          ) AS ended_at
+        FROM active_members
+      ), pairs AS (
+        SELECT
+          recording.group_id AS original_group_id,
+          recording.id AS original_activity_id,
+          recording.started_at AS recording_started_at,
+          recording.ended_at AS recording_ended_at,
+          imported.started_at AS imported_started_at,
+          imported.ended_at AS imported_ended_at,
+          recording.canonical_type AS activity_type,
+          COALESCE(
+            NULLIF(BTRIM(recording.source_name), ''),
+            NULLIF(BTRIM(recording.raw ->> 'sourceName'), '')
+          ) AS source_name,
+          fitness.activity_recording_app_match(
+            recording.source_name, recording.raw,
+            imported.source_name, imported.name, imported.raw
+          ) AS app_match
+        FROM active_members AS recording
+        JOIN active_members AS imported
+          ON recording.group_id <> imported.group_id
+          AND recording.provider_id <> imported.provider_id
+          AND recording.provider_type <> 'climbing_log'
+          AND imported.provider_type <> 'climbing_log'
+          AND (
+            (recording.canonical_type = 'yoga' AND imported.canonical_type = 'stretching')
+            OR (recording.canonical_type = 'stretching' AND imported.canonical_type = 'yoga')
+          )
+          AND recording.ended_at IS NOT NULL AND imported.ended_at IS NOT NULL
+          AND EXTRACT(EPOCH FROM (recording.ended_at - recording.started_at)) > 0
+          AND EXTRACT(EPOCH FROM (recording.ended_at - recording.started_at))
+            = EXTRACT(EPOCH FROM (imported.ended_at - imported.started_at))
+          AND recording.started_at < imported.ended_at
+          AND recording.ended_at > imported.started_at
+        WHERE (SELECT ok FROM eligible_groups)
+      )
+      SELECT original_group_id::text AS original_group_id,
+        original_activity_id::text AS original_activity_id,
+        source_name, activity_type,
+        (
+          selection_bounds.started_at >= LEAST(pairs.recording_started_at, pairs.imported_started_at)
+          AND selection_bounds.ended_at <= GREATEST(pairs.recording_ended_at, pairs.imported_ended_at)
+        ) AS covers_selection
+      FROM pairs
+      CROSS JOIN selection_bounds
+      WHERE app_match IS NOT NULL AND source_name IS NOT NULL
+      LIMIT 2`,
+    );
+    if (rows.length !== 1) return null;
+    const row = rows[0];
+    if (!row?.covers_selection) return null;
+    return {
+      originalGroupId: row.original_group_id,
+      originalActivityId: row.original_activity_id,
+      sourceName: row.source_name,
+      activityType: row.activity_type,
+    };
+  }
+
   /** Merge visible activity groups while preserving their provider source rows. */
   async mergeActivities(
     activityIds: string[],
+    originalActivityId?: string,
+    mark?: (stage: ActivityMergeStage) => void,
   ): Promise<{ groupId: string; memberActivityIds: string[]; affectedGroupIds: string[] }> {
-    const ids = [...new Set(activityIds)];
+    const ids = [...new Set(activityIds.map((id) => id.toLowerCase()))];
+    if (ids.length < 2) {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: "Select at least two activities to merge.",
+      });
+    }
+    const confirmedOriginalActivityId = originalActivityId?.toLowerCase();
     await this.db.execute(
       sql`SELECT pg_advisory_xact_lock(hashtextextended(${`activity-groups:${this.userId}`}, 0))`,
     );
+    mark?.("groupLockMs");
     const selected = await this.query(
       z.object({ id: z.string(), canonical_type: z.string(), started_at: timestampStringSchema }),
       sql`SELECT id::text AS id, canonical_type::text AS canonical_type, started_at::text AS started_at
@@ -697,6 +860,7 @@ export class ActivityRepository extends BaseRepository {
             sql`, `,
           )}) ${this.timestampAccessPredicate(sql`started_at`)}`,
     );
+    mark?.("visibleSelectionMs");
     if (selected.length !== ids.length) {
       throw new TRPCError({
         code: "PRECONDITION_FAILED",
@@ -704,21 +868,83 @@ export class ActivityRepository extends BaseRepository {
           "Some selected activities are no longer visible. Refresh the activity list and try again.",
       });
     }
-    if (new Set(selected.map((row) => row.canonical_type)).size !== 1) {
+    const mixedTypes = new Set(selected.map((row) => row.canonical_type)).size !== 1;
+    if (!mixedTypes && confirmedOriginalActivityId) {
       throw new TRPCError({
         code: "PRECONDITION_FAILED",
-        message: "Selected activities must have the same type.",
+        message:
+          "The confirmed original no longer applies. Refresh the activity list and try again.",
       });
     }
-    const retained = [...selected].sort(
-      (a, b) => a.started_at.localeCompare(b.started_at) || a.id.localeCompare(b.id),
-    )[0];
+    let retained: { id: string; canonical_type: string; started_at: string } | undefined;
+    if (mixedTypes) {
+      const preview = await this.findMergePreview(ids);
+      if (!preview) {
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: confirmedOriginalActivityId
+            ? "The confirmed original no longer applies. Refresh the activity list and try again."
+            : "Selected activities must have the same type.",
+        });
+      }
+      if (
+        !confirmedOriginalActivityId ||
+        confirmedOriginalActivityId !== preview.originalActivityId
+      ) {
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: "Confirm the original activity before merging these types.",
+        });
+      }
+      retained = selected.find((row) => row.id === preview.originalGroupId);
+      if (!retained) {
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: "Confirm the original activity before merging these types.",
+        });
+      }
+    } else {
+      retained = [...selected].sort(
+        (a, b) => a.started_at.localeCompare(b.started_at) || a.id.localeCompare(b.id),
+      )[0];
+    }
     if (!retained)
       throw new TRPCError({
         code: "BAD_REQUEST",
         message: "Select at least two activities to merge.",
       });
     const groupIds = selected.map((row) => row.id);
+    // An ordinary same-type span merge clears the confirmed original, but a
+    // selected group carrying one (or a prior manual classification) has
+    // already had its classification chosen by the user: persist the common
+    // selected type so the span merge cannot silently retype the group to
+    // its representative's type.
+    let manualMergeCanonicalType: string | null = null;
+    if (!mixedTypes) {
+      const storedDecisions = await this.query(
+        activityMergeStoredDecisionSchema,
+        sql`SELECT effective_group.confirmed_recording_activity_id,
+          ag.manual_merge_canonical_type::text AS manual_merge_canonical_type
+        FROM fitness.activity_group AS ag
+        LEFT JOIN fitness.v_activity_group AS effective_group
+          ON effective_group.id = ag.id AND effective_group.user_id = ag.user_id
+        WHERE ag.user_id = ${this.userId}::uuid
+          AND ag.id IN (${sql.join(
+            groupIds.map((id) => sql`${id}::uuid`),
+            sql`, `,
+          )})`,
+      );
+      if (
+        storedDecisions.some(
+          (row) =>
+            row.confirmed_recording_activity_id !== null ||
+            row.manual_merge_canonical_type !== null,
+        )
+      ) {
+        manualMergeCanonicalType = retained.canonical_type;
+      }
+    }
+    mark?.("decisionMs");
     const members = await this.query(
       z.object({ id: z.string() }),
       sql`SELECT id::text AS id
@@ -729,6 +955,7 @@ export class ActivityRepository extends BaseRepository {
         )})`,
     );
     const memberActivityIds = members.map((row) => row.id);
+    mark?.("membersMs");
     await this.db.execute(sql`UPDATE fitness.activity SET group_id = ${retained.id}::uuid
       WHERE user_id = ${this.userId}::uuid
         AND group_id IN (${sql.join(
@@ -736,8 +963,18 @@ export class ActivityRepository extends BaseRepository {
           sql`, `,
         )})
         AND group_id <> ${retained.id}::uuid`);
-    await this.db.execute(sql`UPDATE fitness.activity_group SET manual_merge = true
-      WHERE user_id = ${this.userId}::uuid AND id = ${retained.id}::uuid`);
+    if (mixedTypes) {
+      await this.db.execute(
+        sql`UPDATE fitness.activity_group SET manual_merge = true, confirmed_recording_activity_id = ${confirmedOriginalActivityId}::uuid, manual_merge_canonical_type = NULL
+          WHERE user_id = ${this.userId}::uuid AND id = ${retained.id}::uuid`,
+      );
+    } else {
+      await this.db.execute(
+        sql`UPDATE fitness.activity_group SET manual_merge = true, confirmed_recording_activity_id = NULL, manual_merge_canonical_type = ${manualMergeCanonicalType}::fitness.canonical_activity_type
+          WHERE user_id = ${this.userId}::uuid AND id = ${retained.id}::uuid`,
+      );
+    }
+    mark?.("writesMs");
     for (const retiredId of groupIds.filter((id) => id !== retained.id)) {
       await this.db.execute(sql`UPDATE fitness.activity_group_alias SET group_id = ${retained.id}::uuid
         WHERE user_id = ${this.userId}::uuid AND group_id = ${retiredId}::uuid`);
@@ -745,6 +982,7 @@ export class ActivityRepository extends BaseRepository {
         VALUES (${retiredId}::uuid, ${retained.id}::uuid, ${this.userId}::uuid, 'merge')
         ON CONFLICT (alias_id) DO UPDATE SET group_id = excluded.group_id`);
     }
+    mark?.("aliasesMs");
     return { groupId: retained.id, memberActivityIds, affectedGroupIds: groupIds };
   }
 }

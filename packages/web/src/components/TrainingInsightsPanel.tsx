@@ -13,6 +13,7 @@ import {
 } from "@dofek/training/training";
 import { HEART_RATE_ZONE_COLORS } from "@dofek/zones/zones";
 import { z } from "zod";
+import { useDisplayWait } from "../hooks/useDisplayWait.ts";
 import {
   chartColors,
   chartThemeColors,
@@ -87,6 +88,7 @@ interface TrainingInsightsPanelProps {
 export function TrainingInsightsPanel({ days }: TrainingInsightsPanelProps) {
   const volume = trpc.training.weeklyVolume.useQuery(selectedRangeQueryInput(days));
   const hrZones = trpc.training.hrZones.useQuery(selectedRangeQueryInput(days));
+  useDisplayWait("training-weekly-volume", volume, volume.data != null);
 
   // tRPC infers raw SQL result types as Record<string, unknown>;
   // narrow to known row shapes via typed identity function

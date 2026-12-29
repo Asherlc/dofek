@@ -56,7 +56,7 @@ jobs:
       - uses: docker/setup-buildx-action@594f3bf4285d9ea8dc53c9a0c9c4092420091003 # v4.4.0
         with:
           driver-opts: |
-            image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+            image=docker.io/moby/buildkit:buildx-stable-1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           buildkitd-config-inline: |
             [registry."docker.io"]
               mirrors = ["mirror.gcr.io"]
@@ -136,7 +136,7 @@ jobs:
       - name: Setup Node and pnpm
         uses: ./.github/actions/setup-node-pnpm
       - name: Setup uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Check ClickHouse migration column order regression
         run: pnpm exec vitest run --project unit src/db/clickhouse-migrations/0067_repair_local_time_column_order.test.ts --retry=0
       - name: Check deduped activity read model regression
@@ -192,7 +192,7 @@ jobs:
           ref: ${{ inputs.commit_sha }}
           persist-credentials: false
           fetch-depth: 0
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Lint new migration SQL
         run: |
           # Migration 0099 was applied in production before this repository restored its lineage.
@@ -352,7 +352,13 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-node-pnpm
       - name: Setup uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          cache-dependency-glob: |
+            analytics/pyproject.toml
+            analytics/uv.lock
+            packages/ml/pyproject.toml
+            packages/ml/uv.lock
       - name: Download FIT decoder binary
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -360,11 +366,18 @@ jobs:
           path: .build/fit-decoder/bin
       - name: Make FIT decoder executable
         run: chmod +x .build/fit-decoder/bin/dofek-fit-decoder
+      - name: Capture runner pressure snapshot before integration tests
+        run: &runner-pressure-snapshot |
+          grep '^cpu ' /proc/stat
+          grep -H '^some ' /proc/pressure/cpu /proc/pressure/io /proc/pressure/memory
       - id: integration-tests
         run: pnpm exec vitest run --project integration --coverage --shard=${{ matrix.shard }}/5
         timeout-minutes: 12
         env:
           VITEST_COVERAGE_SKIP_THRESHOLDS: "true"
+      - name: Capture runner pressure snapshot after integration tests
+        if: ${{ !cancelled() && (steps.integration-tests.outcome == 'success' || steps.integration-tests.outcome == 'failure') }}
+        run: *runner-pressure-snapshot
       - name: Capture ClickHouse failure diagnostics
         if: ${{ failure() && steps.integration-tests.outcome == 'failure' }}
         run: pnpm tsx scripts/collect-clickhouse-ci-diagnostics.ts '${{ job.services.clickhouse.id }}' '${{ runner.temp }}/clickhouse-diagnostics-${{ matrix.shard }}'
@@ -551,7 +564,7 @@ jobs:
       - uses: docker/setup-buildx-action@594f3bf4285d9ea8dc53c9a0c9c4092420091003 # v4.4.0
         with:
           driver-opts: |
-            image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+            image=docker.io/moby/buildkit:buildx-stable-1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           buildkitd-config-inline: |
             [registry."docker.io"]
               mirrors = ["mirror.gcr.io"]

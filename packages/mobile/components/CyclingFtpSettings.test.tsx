@@ -95,6 +95,7 @@ const mocks = vi.hoisted(() => {
       history: vi.fn(),
       zones: vi.fn(),
       calendarWeekList: vi.fn(),
+      pmc: vi.fn(),
     },
   };
 });
@@ -140,6 +141,7 @@ vi.mock("../lib/trpc", () => ({
       activity: { powerZones: { invalidate: mocks.invalidations.zones } },
       calendar: { weekListV2: { invalidate: mocks.invalidations.calendarWeekList } },
       cycling: { powerProfile: { invalidate: vi.fn() } },
+      pmc: { chart: { invalidate: mocks.invalidations.pmc } },
     }),
     sportSettings: {
       getBySport: { useQuery: mocks.settingsQuery },
@@ -265,6 +267,7 @@ describe("CyclingFtpSettings", () => {
     expect(mocks.invalidations.history).not.toHaveBeenCalled();
     expect(mocks.invalidations.zones).not.toHaveBeenCalled();
     expect(mocks.invalidations.calendarWeekList).not.toHaveBeenCalled();
+    expect(mocks.invalidations.pmc).not.toHaveBeenCalled();
   });
 
   it("saves only positive whole watts and acknowledges cached input before refetch", async () => {
@@ -313,6 +316,7 @@ describe("CyclingFtpSettings", () => {
     expect(mocks.invalidations.history).toHaveBeenCalledOnce();
     expect(mocks.invalidations.zones).toHaveBeenCalledOnce();
     expect(mocks.invalidations.calendarWeekList).toHaveBeenCalledOnce();
+    expect(mocks.invalidations.pmc).toHaveBeenCalledOnce();
   });
 
   it("saves clear as null for the selected date and keeps loading/errors explicit", async () => {
@@ -356,6 +360,7 @@ describe("CyclingFtpSettings", () => {
     expect(mocks.invalidations.history).toHaveBeenCalledOnce();
     expect(mocks.invalidations.zones).toHaveBeenCalledOnce();
     expect(mocks.invalidations.calendarWeekList).toHaveBeenCalledOnce();
+    expect(mocks.invalidations.pmc).toHaveBeenCalledOnce();
     expect(inputValue()).toBe("");
     mocks.settings.error = new Error("Settings could not be refreshed");
     rerender(<CyclingFtpSettings />);
@@ -574,6 +579,9 @@ describe("CyclingFtpSettings", () => {
       refetchType: "all",
     });
     expect(mocks.invalidations.calendarWeekList).toHaveBeenCalledWith(undefined, {
+      refetchType: "all",
+    });
+    expect(mocks.invalidations.pmc).toHaveBeenCalledWith(undefined, {
       refetchType: "all",
     });
     queryClient.clear();

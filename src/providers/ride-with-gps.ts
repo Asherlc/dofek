@@ -186,6 +186,7 @@ export function rideWithGpsOAuthConfig(host?: string): OAuthConfig | null {
   if (!clientSecret) return null;
 
   return {
+    providerId: RIDE_WITH_GPS_PROVIDER_ID,
     clientId,
     clientSecret,
     authorizeUrl: RWGPS_OAUTH_AUTHORIZE_URL,

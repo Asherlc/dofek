@@ -22,6 +22,7 @@ import {
   scrubAccountErasureRequestPii,
 } from "../db/account-erasure-processing.ts";
 import type { Database } from "../db/index.ts";
+import { isMetricsOnlyUpstreamHttpFailure } from "../lib/upstream-http-metrics.ts";
 import {
   type AccountErasureJobResult,
   type AccountErasurePhase,
@@ -41,6 +42,7 @@ function reportAccountErasureFailure(
   phase: AccountErasurePhase | "coordination" | "lease_heartbeat" | "retry_state",
   error: unknown,
 ): void {
+  if (isMetricsOnlyUpstreamHttpFailure(error)) return;
   Sentry.captureException(new Error("Account erasure phase failed"), {
     tags: {
       accountErasurePhase: phase,

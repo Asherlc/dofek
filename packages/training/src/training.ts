@@ -30,6 +30,33 @@ export function strengthExerciseIdentityKey(identity: StrengthExerciseIdentity):
   return JSON.stringify([identity.exerciseName, identity.equipment]);
 }
 
+/** Match the exercise aliases used by the logged-set comparison. */
+export function loggedStrengthExerciseIdentity(identity: StrengthExerciseIdentity) {
+  const name = identity.exerciseName.trim().replace(/\s+/g, " ");
+  const equipment = identity.equipment?.trim().replace(/\s+/g, " ") || null;
+  const normalizedEquipment = equipment?.toLowerCase() ?? null;
+  const delimiter = " - ";
+  const suffixStart = name.lastIndexOf(delimiter);
+  const baseName =
+    suffixStart >= 0 &&
+    name.slice(suffixStart + delimiter.length).toLowerCase() === normalizedEquipment
+      ? name.slice(0, suffixStart)
+      : name;
+  const exerciseName =
+    normalizedEquipment === "dumbbell" && baseName.toLowerCase() === "bench fly"
+      ? "Chest Fly"
+      : baseName;
+  return {
+    key: strengthExerciseIdentityKey({
+      exerciseName: exerciseName.toLowerCase(),
+      equipment: normalizedEquipment,
+    }),
+    exerciseName,
+    equipment: normalizedEquipment === "dumbbell" ? "Dumbbell" : equipment,
+    plainName: exerciseName === name,
+  };
+}
+
 function ambiguousStrengthExerciseNames(
   identities: readonly StrengthExerciseIdentity[],
 ): ReadonlySet<string> {

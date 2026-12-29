@@ -62,7 +62,8 @@ resource "oci_core_instance" "dofek" {
   metadata = {
     ssh_authorized_keys = var.ssh_public_key
     user_data = base64encode(templatefile("${path.module}/cloud-init.yml", {
-      data_volume_enabled = var.data_volume_size_gb > 0
+      data_volume_enabled  = var.data_volume_size_gb > 0
+      data_filesystem_uuid = var.data_filesystem_uuid
     }))
   }
 }
@@ -78,6 +79,10 @@ resource "oci_core_volume" "data" {
   availability_domain = data.oci_identity_availability_domains.ads.availability_domains[var.availability_domain_index].name
   display_name        = "dofek-data"
   size_in_gbs         = var.data_volume_size_gb
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "oci_core_volume_attachment" "data" {

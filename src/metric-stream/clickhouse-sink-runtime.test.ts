@@ -1,35 +1,20 @@
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MetricStreamConsumerReadiness } from "./consumer-readiness.ts";
-import type { MetricStreamEventV1 } from "./events.ts";
+import { createMetricStreamBatchCompletedEvent, type MetricStreamEventV1 } from "./events.ts";
 import type { RunMetricStreamEventConsumerOptions } from "./redpanda-consumer.ts";
+import { heartRateEvent } from "./test-helpers.ts";
 
 const captureException = vi.hoisted(() => vi.fn());
 
 vi.mock("../lib/error-reporting.ts", () => ({ captureException }));
 
-const heartRateEvent = {
-  version: 1,
-  id: "10000000-0000-4000-8000-000000000001",
-  recordedAt: "2026-06-06T19:00:00.000Z",
-  userId: "00000000-0000-4000-8000-000000000001",
-  providerId: "apple_health",
-  generation: 0,
-  externalId: "hk:heart-rate-1",
-  deviceId: "Apple Watch",
-  sourceType: "api",
-  channel: "heart_rate",
-  activityId: null,
-  scalar: 72,
-  vector: null,
-  point: null,
-  metadata: null,
-} satisfies MetricStreamEventV1;
-
 const imuEvent = {
   ...heartRateEvent,
   id: "10000000-0000-4000-8000-000000000002",
   channel: "imu",
+  scalar: null,
+  vector: [0, 0, 1, 0, 0, 1],
 } satisfies MetricStreamEventV1;
 
 function makeEmptyGenerationQuery() {
@@ -209,8 +194,17 @@ describe("runMetricStreamClickHouseSinkFromEnv", () => {
       query: makeEmptyGenerationQuery(),
       close: vi.fn(async () => undefined),
     };
-    const owned = { insert: vi.fn(async () => undefined), query: makeEmptyGenerationQuery() };
-    const database = { $client: { end: vi.fn(async () => undefined) } };
+    const owned = {
+      insert: vi.fn(async () => undefined),
+      command: vi.fn(async () => undefined),
+      query: makeEmptyGenerationQuery(),
+    };
+    const database = {
+      $client: { end: vi.fn(async () => undefined) },
+      execute: vi.fn(async () => [{ position: 1 }]),
+    };
+    const released = vi.fn();
+
     const withOwner = vi.fn(
       async (
         _database: unknown,
@@ -219,7 +213,8 @@ describe("runMetricStreamClickHouseSinkFromEnv", () => {
         operation: (owner: { client: typeof owned }) => Promise<unknown>,
       ) => {
         await held;
-        return operation({ client: owned });
+        await operation({ client: owned });
+        released();
       },
     );
     const runConsumer = vi.fn(async (_options: RunMetricStreamEventConsumerOptions) => undefined);
@@ -274,8 +269,47 @@ describe("runMetricStreamClickHouseSinkFromEnv", () => {
     expect(withOwner.mock.calls[1]?.[2].intentId).toBe(withOwner.mock.calls[0]?.[2].intentId);
     await options.handleEvents([heartRateEvent], { ...context, eventOffsets: ["43"] });
     expect(withOwner.mock.calls[2]?.[2].intentId).not.toBe(withOwner.mock.calls[0]?.[2].intentId);
+    expect(database.execute).toHaveBeenCalledOnce();
+    const batchCompletedMarker = createMetricStreamBatchCompletedEvent(
+      {
+        operationId: "30000000-0000-4000-8000-000000000001",
+        batchId: "late-batch",
+        datasetKeys: ["recovery"],
+      },
+      2,
+    );
+    await options.handleEvents([batchCompletedMarker], {
+      ...context,
+      eventOffsets: ["44"],
+    });
+    expect(owned.command).toHaveBeenCalledOnce();
+    expect(database.execute).toHaveBeenCalledTimes(2);
+    expect(owned.command.mock.invocationCallOrder[0]).toBeLessThan(
+      released.mock.invocationCallOrder[3] ?? 0,
+    );
+    expect(released.mock.invocationCallOrder[3]).toBeLessThan(
+      database.execute.mock.invocationCallOrder[1] ?? 0,
+    );
+
+    const unavailable = new Error("Reconciliation unavailable");
+    database.execute.mockRejectedValueOnce(unavailable);
+    await expect(
+      options.handleEvents([batchCompletedMarker], { ...context, eventOffsets: ["45"] }),
+    ).rejects.toBe(unavailable);
+    expect(released.mock.invocationCallOrder[4]).toBeLessThan(
+      database.execute.mock.invocationCallOrder[2] ?? 0,
+    );
     process.emit("SIGTERM");
     await running;
+    expect(owned.insert).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        values: [
+          expect.objectContaining({ channel: "heart_rate" }),
+          expect.objectContaining({ channel: "imu", vector: [0, 0, 1, 0, 0, 1] }),
+        ],
+      }),
+    );
   });
   it("consumes Redpanda events and inserts them into ClickHouse", async () => {
     const client = {

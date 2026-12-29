@@ -6,6 +6,7 @@ import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildAuthorizationUrl, type TokenSet } from "../../auth/oauth.ts";
+import { isRecordedUpstreamHttpServerError } from "../../lib/upstream-http-metrics.ts";
 import { ProviderPartialGrantError } from "../auth-errors.ts";
 import type { ProviderAuthSetup } from "../types.ts";
 import { createIntervalsIcuAuthSetup, validateIntervalsIcuConfig } from "./oauth.ts";
@@ -509,6 +510,7 @@ describe("Intervals.icu OAuth exchangeCode", () => {
     }
     expect(error.retryAfterSeconds).toBe(45);
     expect(error.message).toBe("Intervals.icu token exchange failed (503)");
+    expect(isRecordedUpstreamHttpServerError(error)).toBe(true);
   });
 });
 
@@ -613,6 +615,7 @@ describe("Intervals.icu token revocation (disconnect & erasure)", () => {
       expect(error).toBeDefined();
       expect(error?.message).toBe(`Intervals.icu disconnect failed (${status})`);
       expect(error?.message).not.toContain("sensitive");
+      expect(isRecordedUpstreamHttpServerError(error)).toBe(status === 500);
     }
   });
 

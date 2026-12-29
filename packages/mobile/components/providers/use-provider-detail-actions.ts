@@ -15,6 +15,7 @@ import { useHealthKitManualSync } from "../../lib/health-kit-manual-sync-context
 import { ManualHealthKitSyncInterruptedError } from "../../lib/health-kit-sync-types";
 import { captureException } from "../../lib/telemetry";
 import { trpc } from "../../lib/trpc";
+import { useDisplayWait } from "../../lib/useDisplayWait";
 import {
   appleHealthManualSyncPresentation,
   isAppleHealthActionErrorPublished,
@@ -104,6 +105,7 @@ export function useProviderDetailActions(
   const { serverUrl, sessionToken } = useAuth();
   const trpcUtils = trpc.useUtils();
   const providers = trpc.sync.providers.useQuery();
+  useDisplayWait("provider-detail", providerId ? providers : undefined, providers.data != null);
   const syncMutation = trpc.sync.triggerSync.useMutation();
 
   const [localIsSyncing, setLocalIsSyncing] = useState(false);

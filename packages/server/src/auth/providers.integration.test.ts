@@ -1,8 +1,12 @@
+import {
+  isRecordedUpstreamHttpServerError,
+  preserveUpstreamHttpFailure,
+} from "dofek/lib/upstream-http-metrics";
 import { HttpResponse, http } from "msw";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createIntegrationMswFixture } from "../../../../src/test/early-msw-lifecycle.ts";
 import { failOnUnhandledExternalRequest } from "../../../../src/test/msw.ts";
-import { validateNativeAppleCallback } from "./providers.ts";
+import { getIdentityProvider, validateNativeAppleCallback } from "./providers.ts";
 
 // Generate a real ES256 (P-256) key pair for testing
 async function generateTestKeyPem(): Promise<{ pem: string; keyId: string }> {
@@ -57,6 +61,64 @@ describe("validateNativeAppleCallback (integration)", () => {
   afterAll(() => {
     mswServer.deactivate();
     process.env = originalEnv;
+  });
+
+  it("counts a confirmed 5xx from Apple's native token exchange", async () => {
+    mswServer.use(
+      http.post("https://appleid.apple.com/auth/token", () =>
+        HttpResponse.text("Unavailable", { status: 503 }),
+      ),
+    );
+    const error = await validateNativeAppleCallback("test-code").catch(
+      (failure: unknown) => failure,
+    );
+    expect(error).toMatchObject({ message: "Apple token exchange failed (503): Unavailable" });
+    expect(isRecordedUpstreamHttpServerError(error)).toBe(true);
+  });
+
+  it("counts Apple's token endpoint 503 when the body is truncated", async () => {
+    mswServer.use(
+      http.post("https://appleid.apple.com/auth/token", () =>
+        HttpResponse.text("partial body", { status: 503 }),
+      ),
+    );
+    const bodyFailure = new TypeError("response body truncated");
+    const interceptedFetch = globalThis.fetch;
+    let observedResponse: Response | undefined;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async (...args) => {
+      const response = await interceptedFetch(...args);
+      observedResponse = response;
+      vi.spyOn(response, "text").mockRejectedValueOnce(bodyFailure);
+      return response;
+    });
+    try {
+      await expect(validateNativeAppleCallback("test-code")).rejects.toBe(bodyFailure);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+    expect(isRecordedUpstreamHttpServerError(bodyFailure)).toBe(false);
+    if (!observedResponse) throw new Error("Expected an HTTP response");
+    const recordedFailure = preserveUpstreamHttpFailure(
+      observedResponse,
+      new Error("Upstream failed"),
+    );
+    expect(isRecordedUpstreamHttpServerError(recordedFailure)).toBe(true);
+  });
+
+  it("counts a confirmed 5xx surfaced by the Google authorization SDK", async () => {
+    process.env.GOOGLE_CLIENT_ID = "test-google-client";
+    process.env.GOOGLE_CLIENT_SECRET = "test-google-secret";
+    process.env.GOOGLE_REDIRECT_URI = "https://example.test/callback";
+    mswServer.use(
+      http.post("https://oauth2.googleapis.com/token", () =>
+        HttpResponse.text("Unavailable", { status: 503 }),
+      ),
+    );
+    const error = await getIdentityProvider("google")
+      .validateCallback("test-code", "test-verifier")
+      .catch((failure: unknown) => failure);
+    expect(error).toMatchObject({ status: 503 });
+    expect(isRecordedUpstreamHttpServerError(error)).toBe(true);
   });
 
   it("exchanges auth code for user info via Apple token endpoint", async () => {

@@ -5,6 +5,7 @@ import {
   providerSyncFailureKind,
   shouldReportProviderError,
 } from "../lib/provider-error-reporting.ts";
+import { isMetricsOnlyUpstreamHttpFailure } from "../lib/upstream-http-metrics.ts";
 import { logger } from "../logger.ts";
 import {
   authFailureReasonFromError,
@@ -222,6 +223,7 @@ export async function withSyncLog<T>(
     });
     return result;
   } catch (err) {
+    isMetricsOnlyUpstreamHttpFailure(err);
     const authFailureSource = err instanceof PartialSyncError ? err.cause : err;
     await logSync(db, {
       providerId,

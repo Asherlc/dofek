@@ -14,7 +14,18 @@ import {
 
 export interface MetricStreamKafkaMessage {
   offset: string;
+  timestamp?: string;
   value: Buffer | null;
+}
+
+/**
+ * Per-event Kafka provenance aligned by index with `events` and
+ * `eventOffsets` in a consumer batch. `timestamp` is the record's Kafka
+ * timestamp (milliseconds since epoch as reported by kafkajs), or null when
+ * the broker did not supply one.
+ */
+export interface MetricStreamEventTransport {
+  timestamp: string | null;
 }
 
 export interface MetricStreamEachBatchPayload {
@@ -59,6 +70,7 @@ export interface MetricStreamConsumerBatchContext {
   topic: string;
   partition: number;
   eventOffsets: readonly string[];
+  eventTransports?: readonly MetricStreamEventTransport[];
   heartbeat(): Promise<void>;
 }
 
@@ -102,7 +114,19 @@ export async function runMetricStreamEventConsumer(
     eachBatch: async (payload) => {
       const events: MetricStreamRedpandaEvent[] = [];
       const eventOffsets: string[] = [];
+      const eventTransports: MetricStreamEventTransport[] = [];
+      let oldestTimestampMs: number | null = null;
       for (const message of payload.batch.messages) {
+        if (message.timestamp !== undefined && message.timestamp.trim() !== "") {
+          const timestampMs = Number(message.timestamp);
+          if (
+            Number.isFinite(timestampMs) &&
+            timestampMs >= 0 &&
+            (oldestTimestampMs === null || timestampMs < oldestTimestampMs)
+          ) {
+            oldestTimestampMs = timestampMs;
+          }
+        }
         if (!message.value) {
           continue;
         }
@@ -113,6 +137,7 @@ export async function runMetricStreamEventConsumer(
           });
           events.push(event);
           eventOffsets.push(message.offset);
+          eventTransports.push({ timestamp: message.timestamp ?? null });
         } catch (error) {
           try {
             await options.quarantine.write({
@@ -151,6 +176,7 @@ export async function runMetricStreamEventConsumer(
           topic: payload.batch.topic,
           partition: payload.batch.partition,
           eventOffsets,
+          eventTransports,
           heartbeat: payload.heartbeat,
         });
       }
@@ -176,6 +202,8 @@ export async function runMetricStreamEventConsumer(
       if (lag != null) {
         lagSamplesByPartition.set(payload.batch.partition, { observedAt, lag });
       }
+      const oldestRecordAgeMs =
+        oldestTimestampMs === null ? null : Math.max(0, Date.now() - oldestTimestampMs);
       logger.info("metric_stream.consumer_batch", {
         topic: payload.batch.topic,
         partition: payload.batch.partition,
@@ -187,6 +215,7 @@ export async function runMetricStreamEventConsumer(
         event_count: events.length,
         deletion_event_count: deletionEventCount,
         sink_duration_ms: sinkDurationMs,
+        oldest_record_age_ms: oldestRecordAgeMs,
         average_batch_event_cost_ms:
           sinkDurationMs === null ? null : sinkDurationMs / events.length,
         deletion_events_per_second:

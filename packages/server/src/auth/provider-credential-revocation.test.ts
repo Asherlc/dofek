@@ -91,6 +91,11 @@ describe("revokeProviderCredentials", () => {
     ).rejects.toThrow("Failed to revoke strava credentials");
 
     expect(mocks.revokeToken).toHaveBeenCalledTimes(2);
+    expect(mocks.revokeToken).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ providerId: "strava" }),
+      tokens.accessToken,
+    );
     expect(mocks.captureException).toHaveBeenCalledWith(
       accessError,
       expect.objectContaining({

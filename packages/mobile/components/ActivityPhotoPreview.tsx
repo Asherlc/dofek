@@ -5,8 +5,17 @@ import { colors, spacing } from "../theme";
 import { ActivityPhoto } from "./ActivityImages";
 import { QueryStatePanel } from "./QueryStatePanel";
 
-export function ActivityPhotoPreview({ activityId }: { activityId: string }) {
-  const query = trpc.activity.images.useQuery({ id: activityId }, ACTIVITY_IMAGES_QUERY_OPTIONS);
+export function ActivityPhotoPreview({
+  activityId,
+  enabled = true,
+}: {
+  activityId: string;
+  enabled?: boolean;
+}) {
+  const query = trpc.activity.images.useQuery(
+    { id: activityId },
+    { ...ACTIVITY_IMAGES_QUERY_OPTIONS, enabled },
+  );
   const image = query.data?.images[0];
   if (!image && !query.error && !query.isLoading) return null;
   return (

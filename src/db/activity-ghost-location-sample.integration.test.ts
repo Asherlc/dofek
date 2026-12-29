@@ -102,6 +102,9 @@ async function setGroupSport(
 ): Promise<void> {
   await client.command({
     query: `INSERT INTO ${database}.deduped_activities
+      (activity_id, user_id, started_at, ended_at, source_synced_at, member_activity_ids,
+       active_member_activity_ids, refresh_version, is_deleted, refreshed_at, provider_type,
+       canonical_type, modality)
       SELECT activity_id, user_id, started_at, ended_at, source_synced_at, member_activity_ids,
         active_member_activity_ids, refresh_version + 1, is_deleted,
         refreshed_at + INTERVAL 1 MICROSECOND, provider_type,

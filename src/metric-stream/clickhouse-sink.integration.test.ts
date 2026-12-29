@@ -6,7 +6,6 @@ import { buildClickHouseBootstrapStatementsForNativeMetricStream } from "../db/c
 import {
   applyMetricStreamEventsToClickHouse,
   type ClickHouseMetricStreamInsertClient,
-  insertMetricStreamEventsIntoClickHouse,
   mapMetricStreamEventToClickHouseRow,
   markMetricStreamScopeDeletedInClickHouse,
   markMetricStreamScopesDeletedInClickHouse,
@@ -181,7 +180,7 @@ describe("metric stream ClickHouse sink (integration)", () => {
       scalar: 84.862,
     });
 
-    await insertMetricStreamEventsIntoClickHouse(client, [event]);
+    await applyMetricStreamEventsToClickHouse(client, [event]);
 
     const result = await client.query<{ count: string }>({
       query: `SELECT count() AS count FROM ${METRIC_STREAM_TABLE} WHERE id = {id:UUID}`,
@@ -214,7 +213,7 @@ describe("metric stream ClickHouse sink (integration)", () => {
     expect(clamped[0]?.id).toBe(clamped[1]?.id);
     expect(raw[0]?.id).not.toBe(raw[1]?.id);
     try {
-      await insertMetricStreamEventsIntoClickHouse(client, [...clamped, ...raw]);
+      await applyMetricStreamEventsToClickHouse(client, [...clamped, ...raw]);
       const counts = await client.query({
         query: `SELECT device_id, count() AS count FROM ${METRIC_STREAM_TABLE} FINAL
           WHERE user_id = {userId:UUID} GROUP BY device_id ORDER BY device_id`,
@@ -258,7 +257,7 @@ describe("metric stream ClickHouse sink (integration)", () => {
       channel: "body_weight",
       scalar: 84.862,
     });
-    await insertMetricStreamEventsIntoClickHouse(client, [event, event, event, event]);
+    await applyMetricStreamEventsToClickHouse(client, [event, event, event, event]);
 
     await markMetricStreamScopeDeletedInClickHouse(client, {
       userId: testUserId,
@@ -377,7 +376,7 @@ describe("metric stream ClickHouse sink (integration)", () => {
       channel: "body_weight",
       scalar: 84.862,
     });
-    await insertMetricStreamEventsIntoClickHouse(client, [event]);
+    await applyMetricStreamEventsToClickHouse(client, [event]);
 
     await markMetricStreamScopeDeletedInClickHouse(client, {
       userId: testUserId,
@@ -404,7 +403,7 @@ describe("metric stream ClickHouse sink (integration)", () => {
       channel: "heart_rate",
       scalar: 72,
     } satisfies Omit<MetricStreamRowInput, "externalId" | "id">;
-    await insertMetricStreamEventsIntoClickHouse(client, [
+    await applyMetricStreamEventsToClickHouse(client, [
       createCurrentMetricStreamEvent(
         {
           ...baseRow,
@@ -769,7 +768,7 @@ describe("metric stream ClickHouse sink (integration)", () => {
         scalar: 94,
       }),
     );
-    await insertMetricStreamEventsIntoClickHouse(client, rows);
+    await applyMetricStreamEventsToClickHouse(client, rows);
     const revision = "1000000000000003";
     const deletes = Array.from({ length: deleteCount }, (_, index) =>
       createCurrentMetricStreamDeletedEvent(

@@ -16,6 +16,10 @@ The WHOOP BLE provider detail screen shows uploaded temperature and raw records
 on both clients. This does not start ECG capture or change persistent strap
 configuration.
 
+Dofek also archives complete, CRC-valid live `0x33`, historical `0x34`, and R21
+IMU packets with their exact bytes and phone receipt time. See the
+[retention and rollout details](../../../../docs/whoop-ble-protocol.md#background-thermal-and-optical-records).
+
 ## Install
 
 ```sh
@@ -211,24 +215,44 @@ validation, and whether the reservation remains pending or was retired. This let
 statusless URLSession errors be correlated with their batch and later outcome.
 Breadcrumbs omit credentials, account identifiers, and sample bodies. Validated
 HTTP 5xx outcomes remain in the existing operational counter and are omitted
-from these breadcrumbs. Transport and origin-validation errors remain reportable
-even if the task exposes a raw 5xx status.
+from these breadcrumbs. Transport and origin-validation errors remain
+reportable even if the task exposes a raw 5xx status, unless they are expected
+interruptions such as connection loss, an offline transfer, or a timeout.
 
 All streams decoded from one BLE notification commit to
 [SQLite](ios/WhoopBleSampleStore.swift) in a single FULL synchronous
 transaction before the capture callback returns. The transaction writes one
-unindexed inbox row per retained stream. Each row holds timestamps and validated
+compressed chunk per retained stream. Each row holds timestamps and validated
 sample payloads in a binary property list compressed with Foundation's
 [LZFSE](https://developer.apple.com/documentation/foundation/nsdata/compressionalgorithm).
 An invalid stream rolls back the entire notification.
 
-Startup, configuration, explicit flush, and the existing five-second capture
-schedule move inbox rows into the indexed upload queue. The move inserts
-samples in capture order, updates received totals, and deletes the inbox rows
-in one transaction. Upload acknowledgments work on the indexed queue.
-Diagnostics include committed inbox rows immediately, including their oldest
-and newest timestamps. Grouping index updates follows Apple's
-[disk-write guidance](https://developer.apple.com/documentation/xcode/reducing-disk-writes).
+Legacy indexed rows drain first within their stream. The uploader then selects
+the first queued device and reserves whole chunks for that device within the
+request limits. A batch can have room left when the next chunk would exceed a
+limit. If the head chunk alone is too large, the store expands it to indexed
+rows so it can upload in parts. Capture order is preserved within each device
+and stream. The chunk queue keeps its `(stream, device, id)` index for ordered
+head and per-device erasure scans; a redundant `(stream, id)` index is removed
+because those scans use device-keyed seeks, following SQLite's
+[query planner guidance](https://www.sqlite.org/queryplanner.html). Indexed
+rows and split chunks can change how devices interleave.
+A new reservation tags its source rows and stores a zero-length BLOB in
+`batches.body` in the same transaction. It returns the generated JSON for the
+initial send. On retry, the store validates the references and rebuilds the body
+from those same rows in capture order. Invalid references leave the reservation
+pending. Acknowledgment retires the reserved rows and advances the confirmed
+count atomically. Diagnostics include reserved and unreserved samples and their
+time bounds.
+[Reservation source](https://github.com/Asherlc/dofek/blob/main/packages/mobile/modules/whoop-ble/ios/WhoopBleSampleStore.swift)
+· [SQLite zero-length BLOBs](https://www.sqlite.org/lang_corefunc.html#zeroblob).
+
+A forward upgrade keeps existing reservations and retries their stored JSON
+byte for byte. On downgrade, an older build retries a reservation created by
+this build with an empty request body. Finish pending uploads before
+downgrading. An overlapping cutoff invalidates a chunk reservation and
+releases its chunks in capture order.
+[SQLite triggers](https://www.sqlite.org/lang_createtrigger.html).
 
 The queue uses 1 KiB SQLite pages to reduce bytes written per notification.
 Automatic checkpoints start at 4,000 pages, preserving the approximately
@@ -242,10 +266,10 @@ space and preserves pending batches, account ownership, and the erasure cutoff.
 [SQLite WAL format](https://www.sqlite.org/fileformat2.html#wal_file_format) and
 [SQLite database rebuilds](https://www.sqlite.org/lang_vacuum.html).
 Rows survive app recreation and can wait offline. Account changes and sign-out
-purge both the inbox and indexed queue and cancel their tasks. The SQLite
-ownership trigger also clears inbox rows when an older build rotates the queue
-generation. The store reapplies the retained device cutoff to staged rows on
-reopen. Whole-account cleanup can delete unreadable inbox contents without
+purge compressed chunks and indexed rows and cancel their tasks. The SQLite
+ownership trigger also clears chunks when an older build rotates the queue
+generation. The store reapplies the retained device cutoff to unreserved
+chunks on reopen. Whole-account cleanup can delete unreadable chunks without
 decoding them, including on a cold launch.
 
 Queue files and transport bodies are excluded from backups and use locked-device-accessible
@@ -335,28 +359,32 @@ at most 16 records and 262,144 encoded bytes, following the
 Each stream uses its existing authenticated ingestion route.
 Actual BLE arrivals coalesce scheduling checks to five seconds, and partial
 batches become eligible after 30 seconds or a lifecycle flush. Each reservation
-uses one file-backed
-[background URLSession transfer](https://developer.apple.com/documentation/foundation/downloading-files-in-the-background)
-for process-independent delivery. Foreground-started tasks are eligible for
-immediate transfer. iOS [schedules background-started tasks at its discretion](https://developer.apple.com/documentation/foundation/urlsessionconfiguration/isdiscretionary),
-including history captured while the phone is locked. Capture retains the same
-immutable SQLite reservation and retries a terminal network failure after the
-existing 30-second backoff. Responses are bounded to 64 KiB per
+uses one file-backed upload on an ordinary URLSession. Before starting the
+request, the adapter asks UIKit for a [finite execution window](https://developer.apple.com/documentation/uikit/extending-your-app-s-background-execution-time).
+Denial, expiration before transfer completion, or a terminal network failure
+leaves the same reservation in SQLite. Later BLE arrivals or a lifecycle flush
+trigger retries. The 30-second backoff limits capture-triggered retries, and
+the reservation stays queued while the app has no execution opportunity.
+Upload diagnostics distinguish `execution_window_denied` and
+`execution_window_expired` from network errors. Responses are bounded to 64 KiB per
 [task identifier](https://developer.apple.com/documentation/foundation/urlsessiontask/taskidentifier).
-The session disables shared cookies, credentials and caching. Tokens remain in
-application memory and iOS owns submitted request headers.
+Both sessions disable shared cookies, credentials and caching. The uploader
+keeps its token in application memory. iOS owns the submitted headers of
+existing background transfers.
 
-Native callbacks can acknowledge restored batches before React loads.
-Credential changes cancel the old task and wait for its terminal callback
-before starting a replacement. A refresh with matching credentials keeps the
-active task, including a gzip transfer restored after relaunch. A completed
-task holds its reservation until the uploader handles the result. Queued
-callbacks carry an in-memory attempt number so retired results cannot block
-a newer submission. Account retirement cancels its tasks.
-The uploader submits the next eligible reservation before releasing the
-background-session completion callback. Canonical mutation endpoints must
-serve directly because the background service follows redirects. An
-acknowledgment requires a response from the configured server origin.
+The previous [background URLSession](https://developer.apple.com/documentation/foundation/downloading-files-in-the-background)
+remains attached so native callbacks can acknowledge pre-upgrade batches before
+React loads. Replacing a restored task or changing credentials cancels the old
+task and waits for its terminal callback. A refresh with matching credentials
+keeps the active ordinary task. A completed task holds its reservation until
+the uploader handles the result. Queued callbacks carry an in-memory attempt
+number. Account retirement cancels its tasks. Canonical mutation endpoints must
+serve directly, and acknowledgment requires a response from the configured
+server origin.
+
+Before approving a native release, confirm that the server acknowledges a
+WHOOP IMU batch while a paired test iPhone stays locked. Follow the
+[iOS physical-device release audit](../../../../docs/ios-physical-device-release-audit.md).
 
 Each upload route starts with JSON. After a direct acknowledgment advertises
 `Accept-Encoding: gzip`, later requests on that route use gzip when the body
@@ -378,11 +406,32 @@ file I/O: [file-system performance](https://developer.apple.com/documentation/fo
 connection events and a cumulative `overflowCount` for older events removed
 from that bounded history. The [native connection journal](ios/WhoopBleConnectionDiagnostics.swift)
 retains metadata in UserDefaults before JavaScript reporting: stable event IDs,
-native occurrence times, native session and process identity, connection and
-central-manager states, reconnect intent, and Bluetooth error domain/code/description.
+native occurrence times, native session and process identity, `receiver`
+(`iphone` or `apple_watch`), connection and central-manager states, reconnect
+intent, and Bluetooth error domain/code/description.
 It also records restoration and application handshake failures, distinguishing
-those failures from an upstream Bluetooth disconnect. The history contains no
-sensor samples, reads do not consume events, and account erasure clears it.
+those failures from an upstream Bluetooth disconnect. A previously streaming
+reconnect adds one `history_reconnect_summary` event with an optional nested
+metadata summary: the bounded two-minute window, history capability and
+preference on that link, whether the existing request was sent, the replay's
+terminal status, and separate validated R18, `0x34`, decoded, and queued counts
+with exact source-time bounds. Historical activity outside that window opens
+an observation of up to 120 seconds. The summary counts validated history
+markers and reports separate R18 and `0x34` recorded-time bounds after the
+device erasure cutoff. R18 bounds also require an eligible receipt time. An
+active window counts all parsed `0x34` frames, including frames that yield zero
+samples. A `0x34` frame needs a full stream header to open a window. A
+reconnect window still produces a summary when it observes zero history. An
+unresolved replay leaves retained motion coverage inconclusive. See the
+[protocol runbook](https://github.com/Asherlc/dofek/blob/main/docs/whoop-ble-protocol.md#reconnect-history-telemetry)
+for the flattened Axiom fields and query. Disconnects also record one
+`capture_kind_summary` with live and historical IMU packet/sample counts plus
+source-time and receipt-time bounds from the verified packet types. Running
+totals and `receiver` appear on `getDataPathStats()` during ordinary streaming.
+Missing bounds are omitted. Account changes and erasure discard the running
+capture-kind totals so a later disconnect cannot restore the previous summary.
+The history contains no sensor samples, reads do not consume events, and
+account erasure clears it.
 The [app diagnostics reporter](../../lib/whoop-ble-diagnostics.ts) sends each
 unseen event through the existing logger when JavaScript takes a snapshot;
 replays after restart retain the same event IDs and mark account provenance
@@ -398,6 +447,16 @@ describes correlation with upload and server events.
 
 ### Automatic recovery and queue diagnostics
 
+While the iOS app or standalone Swift client requests live motion, the watchdog
+checks for parsed live motion every 15 seconds. Heart-rate traffic, malformed
+notifications and historical motion records leave the live motion deadline in
+place. The next scheduled check after a 15-second motion gap resends the existing
+IMU enable command, so recovery can start up to 30 seconds after the last live
+sample while the timer runs. Starting or restoring motion starts a fresh grace
+period. Stop clears the motion deadline. Confirm recovery on a physical strap
+with a matching native build.
+[Captured enable command](https://github.com/Asherlc/dofek/blob/main/docs/whoop-ble-protocol.md#command-payload-format)
+
 Automatic collection retains reconnect intent after transient setup timeouts,
 discovery errors, and notification subscription errors. It waits for the
 cancelled peripheral's disconnect callback before reconnecting, following
@@ -411,8 +470,9 @@ shows **Unsupported device** after an automatic or manual connection attempt.
 The app handles the native `NO_SERVICE` result without a Sentry exception.
 The native connection journal retains the abort reason for diagnosis.
 
-Queue counts use the sample store's existing transactional lifecycle counters.
-Oldest and newest sample times use separate lookups through the stream/time
+Exact queue counts read transactional lifecycle counters, including the
+unreserved chunk count maintained by SQLite triggers. Timestamp bounds also
+read compressed chunk summaries. Indexed sample times use the stream/time
 covering index, following SQLite's [covering-index](https://sqlite.org/queryplanner.html#covering_indexes)
 and [MIN/MAX optimizations](https://sqlite.org/optoverview.html#the_min_max_optimization).
 The index is created on the first open after a native upgrade. On the copied
@@ -446,8 +506,12 @@ may omit both fields, and a process restart resets recovery attribution.
 
 The native uploader records `whoop.upload.connection_loss` for each accepted
 URLSession path callback with `NSURLErrorNetworkConnectionLost`. A drop with a
-pending sibling keeps its diagnostic outcome and breadcrumb. Terminal drops
-and unexpected transport errors also report an exception. When the affected
+pending sibling keeps its diagnostic outcome and breadcrumb. The uploader
+keeps diagnostics for lost connections (`-1005`) and offline transfers
+(`-1009`) without sending Sentry errors. Only pending batches retry. Only a
+matching complete sensor receipt under `-1005` can retire the reservation.
+Unexpected transport errors and cleanup failures still report an exception.
+When the affected
 reservation's acknowledgment commits, the uploader emits
 `whoop.upload.connection_loss.recovered` once and
 records `whoop.upload.connection_loss.recovery_duration` in seconds from its
@@ -458,32 +522,130 @@ so a restored reservation can be measured from a newly observed drop. The
 metrics use the
 [Sentry Cocoa metrics API](https://github.com/getsentry/sentry-cocoa/blob/9.34.0/Sources/Swift/Integrations/Metrics/SentryMetricsApiProtocol.swift).
 
-Upload acknowledgments find their reserved sample rows through a partial index
-on non-null batch identities, rather than scanning the entire queued backlog.
-Unreserved rows are excluded from this index, following SQLite's
-[partial-index rules](https://www.sqlite.org/partialindex.html#queries_using_partial_indexes).
-The [store](ios/WhoopBleSampleStore.swift) creates the index on the first open
-after upgrading; that initial creation still scans existing rows once. The
-[store regression tests](Tests/WhoopBleSampleStoreTests.swift) exercise an
-acknowledgment with unrelated queued samples under a SQLite instruction budget.
+A `transport_error` outcome in `NSURLErrorDomain` with
+[`NSURLErrorTimedOut`](https://developer.apple.com/documentation/foundation/NSURLErrorTimedOut)
+(-1001) increments `whoop.upload.timeout` once, sends no Sentry exception, and
+keeps the reservation pending for the existing retry. The metric has only
+`stream` and, when known, `live` or `background` `transport_path` labels, so
+it cannot identify a specific batch. Join a timeout to its batch by attempt
+ID in the `whoop_upload_attempt` log instead, as described under
+[Correlating an interrupted upload](../../../../docs/whoop-ble-protocol.md#correlating-an-interrupted-upload).
+Recovery is proven only when that batch is acknowledged and retired.
+
+Upload acknowledgments use partial indexes on the chunk and legacy sample
+batch identities to retire the data for one reservation. Unreserved rows are
+excluded from these indexes under [SQLite's partial-index rules](https://www.sqlite.org/partialindex.html#queries_using_partial_indexes).
+The tests check acknowledgment within a SQLite instruction budget with
+unrelated queued samples.
+[Indexed queue tests](https://github.com/Asherlc/dofek/blob/3bb31591f1880397c958caaa9b376e07b4738d97/packages/mobile/modules/whoop-ble/Tests/WhoopBleSampleStoreTests.swift)
+· [Chunk queue tests](https://github.com/Asherlc/dofek/blob/3bb31591f1880397c958caaa9b376e07b4738d97/packages/mobile/modules/whoop-ble/Tests/WhoopBleSampleStore%2BChunkTests.swift).
 
 ### TestFlight queue write diagnostics
 
-In Sentry Logs, search for `WHOOP queue write summary`. The `stage` values are
-`stage_samples`, `drain_inbox`, `reserve_batch`, `write_upload_body`, and
-`acknowledge_batch`. Compare `logical_write_bytes` and `signpost_count` by
-`period_start`, `period_end`, and `report_build` when MetricKit supplies a build.
-Compare stage totals across devices by build and report window. For
-`capture_snapshot`, calculate reservation WAL page deltas within each uploader
-instance (`bufferCreatedAt`). Calculate received and confirmed sample deltas
-within each queue generation (`bufferInstanceId`), including across uploader
-restarts. Aggregate each set of deltas by build and report window.
-MetricKit reports daily logical writes during signpost intervals. It provides
-no per-file or per-checkpoint physical byte counts.
-[Apple MetricKit signpost measurements](https://developer.apple.com/documentation/metrickit/mxsignpostintervaldata/cumulativelogicalwrites) ·
-[Sentry Cocoa structured logging](https://github.com/getsentry/sentry-cocoa/blob/9.34.0/Sources/Swift/Tools/SentryLogger.swift)
+Daily Sentry Logs carry the native signpost summary (`WHOOP queue write
+summary` with stages `stage_samples`, `reserve_batch`, `write_upload_body`
+and `acknowledge_batch`) and align with MetricKit windows by `period_start`,
+`period_end` and `report_build`. The anonymous Axiom mobile log `whoop_queue_write_window`
+travels beside `capture_snapshot` and gives matched totals for one uploader
+lifetime.
+[Apple MetricKit signpost measurements](https://developer.apple.com/documentation/metrickit/mxsignpostintervaldata/cumulativelogicalwrites)
+
+After a transaction or prepared upload, the mobile logger emits an anonymous
+report at the existing snapshot cadence. It skips reports without a native
+build or a valid nonnegative duration. The `nativeBuild`
+comes from `CFBundleVersion`. The `windowDurationMs` is `checkpointAt`
+minus `bufferCreatedAt` from the same snapshot. Every total is cumulative
+for that uploader lifetime and a restart resets it.
+
+- `appendSampleCount` counts samples in committed append transactions
+  across all streams plus `sensorRecords` including immediately erased
+  rows whether or not the page measurement succeeded.
+  `acknowledgeSampleCount` counts samples in retired batches. Reservation
+  carries no sample count in this log.
+- `appendCompressedInboxBytes` counts LZFSE payload bytes inserted into
+  `sample_chunks` by measured append transactions. It is zero when every input
+  was erased. It is optional on older builds. Compare
+  `appendCompressedInboxBytes / appendTransactionCount` with
+  `appendWalPagesWritten / appendTransactionCount` within one report when the
+  transaction count is positive. Do not sum or join reports. Sample count
+  includes transactions whose page measurement failed, so it is not a matched
+  denominator. Compressed column payload bytes are not WAL bytes, checkpoint
+  writes, database growth, or physical device writes.
+- The measured append shape counters separate committed transactions with one
+  inserted chunk of at most 512 compressed bytes, one chunk above 512 bytes,
+  or multiple inserted chunks. Each group reports transaction count, measured
+  WAL pages written, and compressed payload bytes. Transactions with no
+  inserted chunk (including fully erased input) are implicit in the existing
+  append totals and have no shape counter. Failed page measurements contribute
+  to none of these groups. The split describes correlation with SQLite cache
+  writes; it does not identify a device, establish physical writes, or explain
+  the storage warning.
+- `append`, `acknowledge` and `reservation` each carry
+  `TransactionCount`, `WalPagesWritten`, `WalPagesSpilled`,
+  `MeasurementFailureCount`, `CheckpointFullObservations`,
+  `CheckpointNotFullObservations`, the preserved aggregate
+  `CheckpointUnavailableReads`, and the four reason counts
+  `CheckpointUnsupportedReads`, `CheckpointEmptyReads`,
+  `CheckpointErrorReads` and `CheckpointInvalidReads`. Every unavailable
+  read also increments the aggregate, so the four reason counts sum to it.
+  Older builds omit the reason counts.
+  Transaction and page totals cover measured transactions only.
+  `MeasurementFailureCount` counts committed transactions without a page
+  measurement so zero pages beside failures means unmeasured rather than
+  a measured zero.
+- `newReservationBodyWriteCount` and `newReservationBodyBytes` count prepared
+  request bodies whose reservation was created by that preparation's reserve
+  call. `existingReservationBodyWriteCount` and
+  `existingReservationBodyBytes` count bodies prepared for reservations that
+  already existed before that preparation, including earlier in the same
+  uploader lifetime. Existing can include retries but does not prove a retry.
+  Byte counts use the actual written body size after optional
+  compression. Preparation is counted before transport starts, including when
+  transport declines to start. Failed body writes are not counted. These
+  values are cumulative and may be absent on older native builds.
+- Checkpoint reads run only for measured transactions with
+  `walPagesWritten > 0` immediately after commit for all three stages.
+  A NOOP checkpoint copies nothing and only reports frame counts through
+  [`sqlite3_wal_checkpoint_v2`](https://sqlite.org/c3ref/wal_checkpoint_v2.html)
+  with mode `-1`. Early C-API builds rejected NOOP despite the documentation
+  ([forum report](https://sqlite.org/forum/forumpost/905476c1cc)) so reads run
+  only on runtime 3.53 or newer and older runtimes record unavailable.
+  A successful read with log above zero is known. Full means log equals
+  checkpointed frames. Not-full means log is above checkpointed frames
+  with checkpointed at zero or more. Every other outcome is unavailable
+  and lands in exactly one reason count. Unsupported covers the runtime
+  below the 3.53 floor. Empty covers a successful 0/0 pair. Error covers
+  a non-OK checkpoint result. Invalid covers any other frame pair
+  (negative counts or checkpointed above log) or a missing database handle.
+  Zero-page transactions record none of these fields. These fields count
+  observations and not bytes copied.
+
+Take a single `whoop_queue_write_window` record and confirm the relevant
+measurement failure counts are zero. Treat the SQLite checkpoint fields
+in that record as the primary source for checkpoint state. MetricKit
+signpost totals carry no checkpoint outcome. When all stages show page
+measurements but no known checkpoint reads, attribute the unavailable
+reads by confirming each stage's four reason counts sum to its
+`CheckpointUnavailableReads` aggregate. Divide the append WAL pages in
+that record by `appendSampleCount` only when `appendSampleCount` is
+positive.
+Compare reservation and acknowledgement totals in the same report. No
+reservation sample count is available. Do not sum
+successive cumulative records because later records supersede earlier
+totals for the same lifetime. Do not join records across different
+`bufferCreatedAt` values. Do not treat `signpost_count` or
+`logical_write_bytes` as sample counts. WAL pages are SQLite cache-write
+counts and not physical bytes so do not convert them into bytes.
+Compare the new and existing reservation body-byte totals within one snapshot
+only. They describe written upload-body sizes, not physical disk bytes or the
+cause of an individual warning.
 
 ## Native bridge tests
+
+Expo Modules Core 58.2.0's iOS `sendEvent` dispatches by event name across
+registered modules. Use module-specific names for events declared by multiple
+Bluetooth integrations and verify delivery with both modules registered.
+[Expo dispatch source](https://github.com/expo/expo/blob/expo-modules-core%4058.2.0/packages/expo-modules-core/ios/Core/Events/LegacyEventEmitterCompat.swift#L19-L35)
 
 On macOS with Xcode and an installed iPhone Simulator runtime, run from
 `packages/mobile`:

@@ -44,6 +44,7 @@ the exact section.
 | [schema.md](schema.md) | Database layout, raw-data-only rules, and view/dedup behavior. |
 | [climbing-context.md](climbing-context.md) | Canonical climbing graph, grade ownership, scoped attempts, execution facts and server projections. |
 | [cross-source-matching-evaluation.md](cross-source-matching-evaluation.md) | Fixture-backed matching cases, cross-domain research, and an evaluation procedure for source identity and ambiguity. |
+| [wearable-workout-model-evaluation.md](wearable-workout-model-evaluation.md) | Workout collection targets, WHOOP motion checks, and evaluation criteria for the personal model. |
 | [climbing-trait-coverage.md](climbing-trait-coverage.md) | Observed climbing source fields, verified Kaya metadata, intentional exclusions, and hold/angle interpretation. |
 | [climbing-log-model-cutover.md](climbing-log-model-cutover.md) | Tested preparation, bounded conversion, validation and finalization for populated upgrades. |
 | [altitude-provenance.md](altitude-provenance.md) | Provider-by-provider altitude source confidence and modeling implications. |
@@ -57,6 +58,7 @@ the exact section.
 | [chart-range-framework.md](chart-range-framework.md) | Backend framework for selected chart ranges, endpoint defaults, and All-history semantics. |
 | [data-exploration.md](data-exploration.md) | Research-backed chart choices, filter scope, comparisons, missing data and climbing navigation. |
 | [daily-heart-rate.md](daily-heart-rate.md) | Daily Heart Rate navigation and local calendar-day semantics across web and mobile. |
+| [device-diagnostics.md](device-diagnostics.md) | Daily heart-rate and motion coverage by source, processing times, and historical availability. |
 | [mcp.md](mcp.md) | Remote MCP endpoint setup, scopes, and tools. |
 | [file-upload-architecture.md](file-upload-architecture.md) | Durable browser import uploads, R2 object verification, transactional outbox delivery, and recovery. |
 | [app-password-auth.md](app-password-auth.md) | Email/password login, password reset, and Settings password management. |

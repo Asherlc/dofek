@@ -91,6 +91,12 @@
               "enableWatchdogTerminationsV2": true
             },
             "metrickit": {
+              "enabledDiagnosticReports": [
+                "cpuException",
+                "diskWriteException",
+                "hang",
+                "memoryException"
+              ],
               "enabledMetricReports": [
                 "exitForegroundMemoryResourceLimit",
                 "exitForegroundWatchdog"
@@ -107,7 +113,7 @@
             "extraPods": [
               {
                 "name": "Sentry",
-                "podspec": "../plugins/Sentry.podspec.json"
+                "podspec": "../plugins/Sentry.podspec"
               },
               {
                 "name": "ExpoHealthKit",
@@ -136,6 +142,10 @@
               {
                 "name": "ExpoSleepWidget",
                 "path": "../modules/sleep-widget/ios"
+              },
+              {
+                "name": "ReachabilitySwift",
+                "podspec": "../plugins/ReachabilitySwift.podspec"
               }
             ]
           }

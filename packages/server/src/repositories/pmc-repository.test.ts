@@ -1,9 +1,11 @@
 import { CYCLING_ACTIVITY_TYPES } from "@dofek/training/training";
+import { loadPersonalizedParams } from "dofek/personalization/storage";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChartRange } from "../lib/chart-range.ts";
+import { activeProcedure, type ProcedureTiming, TrpcTiming } from "../trpc-timing.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
 import { CyclingThresholdRepository } from "./cycling-threshold-repository.ts";
-import { PmcRepository } from "./pmc-repository.ts";
+import { loadPmcChartParameters, PmcRepository } from "./pmc-repository.ts";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -19,6 +21,27 @@ vi.mock("dofek/personalization/params", () => ({
     },
   }),
 }));
+
+it("uses historical personalized settings only for accounts with full access", async () => {
+  const db = { execute: vi.fn() };
+  const range = ChartRange.fromDays(30);
+  const load = vi.mocked(loadPersonalizedParams);
+  load.mockClear();
+  await loadPmcChartParameters(db, "user-1", range, {
+    kind: "limited",
+    paid: false,
+    reason: "free_recent_week",
+    startDate: "2026-04-13",
+    endDateExclusive: "2026-04-20",
+  });
+  expect(load).not.toHaveBeenCalled();
+  await loadPmcChartParameters(db, "user-1", range, {
+    kind: "full",
+    paid: true,
+    reason: "paid_grant",
+  });
+  expect(load).toHaveBeenCalledWith(db, "user-1");
+});
 
 function dateStringDaysAgo(daysAgo: number): string {
   const date = new Date();
@@ -96,7 +119,8 @@ function makeRepoHarness(
             ended_at: "2026-06-15T11:00:00.000Z",
             activity_date: "2026-06-15",
             canonical_type: "cycling",
-            normalized_power: null,
+            normalized_power:
+              typeof row.normalized_power === "number" ? row.normalized_power : null,
             power_sample_count: null,
             ftp: typeof row.ftp === "number" ? row.ftp : null,
             power_tss: typeof row.power_tss === "number" ? row.power_tss : null,
@@ -162,6 +186,101 @@ describe("PmcRepository", () => {
   }
 
   describe("getChart", () => {
+    it("records numeric stage timings when no raw activities exist", async () => {
+      const { repo } = makeRepoHarness([], [], "UTC", 0);
+      const state: ProcedureTiming = {
+        path: "pmc.chart",
+        startedAt: Date.now(),
+        isQuery: true,
+        timing: new TrpcTiming(),
+      };
+
+      await activeProcedure.run(state, () => repo.getChart(ChartRange.fromDays(180)));
+
+      expect(state.pmcChart).toMatchObject({
+        parametersMs: expect.any(Number),
+        countMs: expect.any(Number),
+      });
+      expect(Object.keys(state.pmcChart ?? {}).sort()).toEqual(["countMs", "parametersMs"]);
+    });
+
+    it("records each chart stage, including both activity-power reads and build time", async () => {
+      const { repo, getForActivities } = makeRepoHarness(
+        [makeActivityRow()],
+        [{ activity_id: "activity-1", power_tss: 80, normalized_power: 220, ftp: 250 }],
+      );
+      getForActivities.mockImplementationOnce(async () => {
+        vi.advanceTimersByTime(4019);
+        return new Map();
+      });
+      const state: ProcedureTiming = {
+        path: "pmc.chart",
+        startedAt: Date.now(),
+        isQuery: true,
+        timing: new TrpcTiming(),
+      };
+
+      await activeProcedure.run(state, () => repo.getChart(ChartRange.fromDays(90)));
+
+      expect(state.pmcChart).toEqual({
+        parametersMs: expect.any(Number),
+        countMs: expect.any(Number),
+        activitiesMs: expect.any(Number),
+        visibilityMs: expect.any(Number),
+        powerMs: 4019,
+        currentThresholdMs: expect.any(Number),
+        buildMs: expect.any(Number),
+      });
+    });
+
+    it("keeps chart timing private to the active procedure", async () => {
+      const { repo } = makeRepoHarness([], [], "UTC", 0);
+      const hiddenState: ProcedureTiming = {
+        path: "pmc.chart",
+        startedAt: Date.now(),
+        isQuery: true,
+        timing: new TrpcTiming(),
+      };
+      const siblingState: ProcedureTiming = {
+        path: "training.weeklyVolume",
+        startedAt: Date.now(),
+        isQuery: true,
+        timing: new TrpcTiming(),
+      };
+
+      const siblingRepo = makeRepoHarness([], [], "UTC", 0).repo;
+      await Promise.all([
+        activeProcedure.run(hiddenState, () => repo.getChart(ChartRange.fromDays(30))),
+        activeProcedure.run(siblingState, () => siblingRepo.getChart(ChartRange.fromDays(30))),
+      ]);
+
+      expect(hiddenState.pmcChart).toMatchObject({
+        parametersMs: expect.any(Number),
+        countMs: expect.any(Number),
+      });
+      expect(siblingState.pmcChart).toBeUndefined();
+    });
+
+    it("retains completed chart stage timings when a later stage fails", async () => {
+      const { repo, execute } = makeRepoHarness([], [], "UTC", 1);
+      execute.mockReset().mockRejectedValueOnce(new Error("synthetic PMC failure"));
+      const state: ProcedureTiming = {
+        path: "pmc.chart",
+        startedAt: Date.now(),
+        isQuery: true,
+        timing: new TrpcTiming(),
+      };
+
+      await expect(
+        activeProcedure.run(state, () => repo.getChart(ChartRange.fromDays(180))),
+      ).rejects.toThrow("synthetic PMC failure");
+
+      expect(state.pmcChart).toMatchObject({
+        parametersMs: expect.any(Number),
+      });
+      expect(state.pmcChart?.countMs).toEqual(expect.any(Number));
+    });
+
     it("returns empty data with threshold metadata when no raw activities exist", async () => {
       const { repo } = makeRepoHarness([], [], "UTC", 0);
 
@@ -312,6 +431,77 @@ describe("PmcRepository", () => {
       expect(result.unavailableReason).toBeNull();
       expect(getForActivities).toHaveBeenCalledWith(["power-activity"]);
     });
+    it.each([
+      {
+        label: "a missing metric row",
+        normalizedPowerRows: [],
+        expectedWarning: {
+          totalCount: 1,
+          missingPowerCount: 0,
+          missingFtpCount: 0,
+          otherCount: 1,
+        },
+      },
+      {
+        label: "known missing power",
+        normalizedPowerRows: [
+          { activity_id: "activity-1", power_tss: null, normalized_power: null, ftp: 250 },
+        ],
+        expectedWarning: {
+          totalCount: 1,
+          missingPowerCount: 1,
+          missingFtpCount: 0,
+          otherCount: 0,
+        },
+      },
+      {
+        label: "known power with no dated FTP",
+        normalizedPowerRows: [
+          { activity_id: "activity-1", power_tss: null, normalized_power: 220, ftp: null },
+        ],
+        expectedWarning: {
+          totalCount: 1,
+          missingPowerCount: 0,
+          missingFtpCount: 1,
+          otherCount: 0,
+        },
+      },
+      {
+        label: "present power and FTP evidence without power TSS",
+        normalizedPowerRows: [
+          { activity_id: "activity-1", power_tss: null, normalized_power: 220, ftp: 250 },
+        ],
+        expectedWarning: {
+          totalCount: 1,
+          missingPowerCount: 0,
+          missingFtpCount: 0,
+          otherCount: 1,
+        },
+      },
+    ])(
+      "classifies the training-load warning for $label",
+      async ({ normalizedPowerRows, expectedWarning }) => {
+        const { repo } = makeRepoHarness([makeActivityRow()], normalizedPowerRows);
+
+        const result = await repo.getChart(ChartRange.fromDays(90));
+
+        expect(result.data).toEqual([]);
+        expect(result.trainingLoadWarning).toEqual(expectedWarning);
+      },
+    );
+
+    it("leaves the training-load warning null when power TSS is available", async () => {
+      const { repo } = makeRepoHarness(
+        [makeActivityRow()],
+        [{ activity_id: "activity-1", power_tss: 80, normalized_power: 220, ftp: 250 }],
+      );
+
+      const result = await repo.getChart(ChartRange.fromDays(90));
+
+      expect(result.trainingLoadWarning).toBeNull();
+      expect(result.data.length).toBeGreaterThan(0);
+    });
+
     it("keeps the current threshold unavailable when no current history exists", async () => {
       const { repo } = makeRepoHarness(
         [makeActivityRow()],

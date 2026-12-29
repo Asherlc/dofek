@@ -22,6 +22,7 @@ import {
   serializeClimbingLogEntryDetailResponse,
 } from "../contracts/climbing-log-contracts.ts";
 import { dateWindowStartString } from "../lib/date-window.ts";
+import { logger } from "../logger.ts";
 import { activityImagesOutputSchema } from "../repositories/activity-images-repository.ts";
 import { ActivityRepository } from "../repositories/activity-repository.ts";
 import { climbingAttemptIncreaseSchema } from "../repositories/climbing-attempt-increase.ts";
@@ -58,6 +59,7 @@ import {
   protectedProcedure,
   router,
 } from "../trpc.ts";
+import { measureClimbingVolumeOverTimePhase } from "../trpc-timing.ts";
 
 const daysInputSchema = z.object({ days: z.number().int().min(1).max(365).default(90) });
 const climbingInputSchema = daysInputSchema.extend(climbingFiltersSchema.shape);
@@ -252,20 +254,32 @@ export const climbingRouter = router({
     .output(climbingLogEntriesSchema)
     .query(async ({ ctx, input }) => {
       return runClimbingQuery(async () => {
+        const validationStartedAt = performance.now();
         const activity = await new ActivityRepository(
           ctx.db,
           ctx.userId,
           ctx.timezone,
           ctx.accessWindow,
-          ctx.sensorStore,
-        ).findById(input.activityId);
+        ).findCalendarContext(input.activityId);
+        const preferenceStartedAt = performance.now();
         if (!activity) {
           throw new TRPCError({ code: "NOT_FOUND", message: "Activity not found" });
         }
         const repository = await createClimbingRepository(ctx);
-        return (await repository.getActivityLogEntries(activity.id)).map((row) =>
+        const entriesStartedAt = performance.now();
+        const rows = await repository.getActivityLogEntries(activity.id);
+        const serializationStartedAt = performance.now();
+        const result = rows.map((row) =>
           serializeClimbingLogEntryDetailResponse(row.toDetail(), input.responseVersion),
         );
+        const completedAt = performance.now();
+        logger.info("climbing.activityLogEntries.timing", {
+          validationMs: Math.round(preferenceStartedAt - validationStartedAt),
+          preferenceMs: Math.round(entriesStartedAt - preferenceStartedAt),
+          entriesMs: Math.round(serializationStartedAt - entriesStartedAt),
+          serializationMs: Math.round(completedAt - serializationStartedAt),
+        });
+        return result;
       });
     }),
 
@@ -308,12 +322,14 @@ export const climbingRouter = router({
     .input(z.object({ activityId: z.guid(), climbingLogEntryId: z.guid() }))
     .mutation(async ({ ctx, input }) =>
       runClimbingQuery(async () => {
+        const associationStart = performance.now();
         await new ClimbingLogEntryAssociator(
           ctx.db,
           ctx.userId,
           ctx.timezone,
           ctx.accessWindow,
         ).attachLogEntry(input);
+        const invalidationStart = performance.now();
         await Promise.all([
           queryCache.invalidateByPrefix(`${ctx.userId}:climbing.activityLogEntries:`),
           queryCache.invalidateByPrefix(`${ctx.userId}:climbing.sessionSummary:`),
@@ -330,6 +346,10 @@ export const climbingRouter = router({
           queryCache.invalidateByPrefix(`${ctx.userId}:calendar.weekList:`),
           queryCache.invalidateByPrefix(`${ctx.userId}:calendar.weekListV2:`),
         ]);
+        logger.info("climbing.attachClimbingLogEntry.timing", {
+          associationMs: Math.round(invalidationStart - associationStart),
+          invalidationMs: Math.round(performance.now() - invalidationStart),
+        });
         return { attached: true as const };
       }),
     ),
@@ -459,9 +479,13 @@ export const climbingRouter = router({
     )
     .query(async ({ ctx, input }) =>
       runClimbingQuery(async () => {
-        const repository = await createClimbingRepository(ctx);
+        const repository = await measureClimbingVolumeOverTimePhase("repositorySetupMs", () =>
+          createClimbingRepository(ctx),
+        );
         const { days, ...filters } = input;
-        return repository.getVolumeOverTime(days, filters);
+        return measureClimbingVolumeOverTimePhase("weeklyReadMs", () =>
+          repository.getVolumeOverTime(days, filters),
+        );
       }),
     ),
 

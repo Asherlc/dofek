@@ -18,7 +18,7 @@ import { isIndoorCyclingModality } from "@dofek/training/endurance-types";
 import type { MuscleGroupInput } from "@dofek/training/muscle-groups";
 import { cadenceUnit, isActivityDetailType, isCyclingActivity } from "@dofek/training/training";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { type ComponentProps, useCallback, useState } from "react";
+import { type ComponentProps, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -38,10 +38,12 @@ import {
   ActivityExportMenu,
   type ActivityExportOption,
 } from "../../components/activity/ActivityExportMenu";
+import { ActivitySensorRotation } from "../../components/activity/ActivitySensorRotation";
 import { PlannedIntervalComparison } from "../../components/activity/PlannedIntervalComparison";
 import { RecomputeActivityButton } from "../../components/activity/RecomputeActivityButton";
 import { RunningFormStats } from "../../components/activity/RunningFormStats";
 import { exerciseStyles, statsStyles, styles } from "../../components/activity/styles";
+import { useActivityChartInteraction } from "../../components/activity/useActivityChartInteraction";
 import { useActivityClimbing } from "../../components/activity/useActivityClimbing";
 import { useActivityMapHover } from "../../components/activity/useActivityMapHover";
 import { useActivityMetrics } from "../../components/activity/useActivityMetrics";
@@ -63,6 +65,7 @@ import { useAuth } from "../../lib/auth-context";
 import { captureException } from "../../lib/telemetry";
 import { trpc } from "../../lib/trpc";
 import { useUnitConverter } from "../../lib/units";
+import { useDisplayWait } from "../../lib/useDisplayWait";
 import { colors } from "../../theme";
 
 const EMPTY_ROUTE_POINTS: ComponentProps<typeof RouteMap>["points"] = [];
@@ -72,8 +75,6 @@ const activitySections = [
   { id: "details", title: "Details" },
 ] as const;
 type ActivitySection = (typeof activitySections)[number]["id"];
-
-// ── Stats Grid ──
 
 type StatItem =
   | ActivityMetric
@@ -138,8 +139,6 @@ function StatsGrid({ stats }: { stats: StatItem[] }) {
     </View>
   );
 }
-
-// ── Strength Exercise Breakdown ──
 
 interface StrengthExercise {
   activityId: string;
@@ -243,8 +242,6 @@ const climbingStyles = StyleSheet.create({
   container: { backgroundColor: colors.surface, borderRadius: 16, padding: 16, gap: 12 },
 });
 
-// ── Main Screen ──
-
 export default function ActivityDetailRoute() {
   const { id } = useLocalSearchParams<{ id: string }>();
   return <ActivityDetailScreen key={id} id={id} />;
@@ -294,7 +291,6 @@ function ActivityDetailScreen({ id }: { id: string }) {
       ],
     );
   };
-
   const detail = trpc.activity.byId.useQuery({ id: id ?? "" }, { enabled: !!id });
   const images = trpc.activity.images.useQuery(
     { id: id ?? "" },
@@ -307,10 +303,12 @@ function ActivityDetailScreen({ id }: { id: string }) {
     detail.data != null && isActivityDetailType(detail.data.activityType, "climbing");
   const hasRecordedPower =
     detail.data != null && (detail.data.avgPower != null || detail.data.maxPower != null);
+  const showPerformance = section === "performance";
   const metrics = useActivityMetrics(id, {
     isCycling,
     isClimbing: isClimbingActivity,
     hasRecordedPower,
+    showPerformance,
   });
   const {
     metricSources,
@@ -349,12 +347,8 @@ function ActivityDetailScreen({ id }: { id: string }) {
   const climbing = useActivityClimbing(id, isClimbingActivity);
   const climbingEntries = climbing.entries;
   const entrySuggestions = climbing.suggestions;
-  const climbingEntriesLoading = climbing.loading;
-  const selectedClimbingEntryId = climbing.selectedEntryId;
   const setSelectedClimbingEntryId = climbing.setSelectedEntryId;
   const [highlightedClimbId, setHighlightedClimbId] = useState<string | null>(null);
-  const selectedClimbingEntry = climbing.selectedEntry;
-  const climbingLocations = climbing.locations;
   const climbMarkers = climbing.markers;
   const entryAttachState = climbing.attachmentStates;
   const handleAttachEntry = climbing.attachEntry;
@@ -364,15 +358,25 @@ function ActivityDetailScreen({ id }: { id: string }) {
     { id: id ?? "" },
     { enabled: !!id && isHangboardingActivity },
   );
-
   const {
     hoveredPosition,
     handleHoverIndex,
     handleHoverTime: handleHeartRateHoverTime,
   } = useActivityMapHover(points);
-  const [scrollEnabled, setScrollEnabled] = useState(true);
-  const handleScrubStart = useCallback(() => setScrollEnabled(false), []);
-  const handleScrubEnd = useCallback(() => setScrollEnabled(true), []);
+  const chartInteraction = useActivityChartInteraction();
+  const headerVisible = detail.data != null && !detail.error;
+  useDisplayWait("activity-detail", detail, headerVisible);
+  useDisplayWait("activity-photos", headerVisible ? images : undefined, images.data != null);
+  useDisplayWait(
+    "activity-performance",
+    headerVisible && section === "performance" ? stream : undefined,
+    !initialChartPending && stream.data != null,
+  );
+  useDisplayWait(
+    "activity-performance-context",
+    headerVisible && section === "performance" ? heartRateContext : undefined,
+    !metrics.waitingForContextOnly,
+  );
 
   if (detail.isLoading) {
     return (
@@ -382,7 +386,6 @@ function ActivityDetailScreen({ id }: { id: string }) {
       </View>
     );
   }
-
   if (detail.error || !detail.data) {
     return (
       <View style={styles.errorContainer}>
@@ -395,7 +398,6 @@ function ActivityDetailScreen({ id }: { id: string }) {
       </View>
     );
   }
-
   const activity = detail.data;
   const avgPaceSecondsPerKm = isRunning ? activity.avgPaceSecondsPerKm : undefined;
   const zones = hrZones.data ?? [];
@@ -425,22 +427,20 @@ function ActivityDetailScreen({ id }: { id: string }) {
       available || sourceControls.some((control) => control.key === metricId),
   );
   const showOverview = section === "overview";
-  const showPerformance = section === "performance";
   const showDetails = section === "details";
   const activeMetric =
     availableMetrics.find((metric) => metric.id === requestedMetric)?.id ?? availableMetrics[0]?.id;
-  // Remember the first metric only once its chart inputs are ready, so a late
-  // HR-zones result cannot replace a metric already being displayed.
+  // Wait for chart inputs so late zone data cannot replace the chosen metric.
   if (showPerformance && !initialChartPending && requestedMetric == null && activeMetric != null) {
     setRequestedMetric(activeMetric);
   }
   const changeSection = (next: ActivitySection) => {
     setSection(next);
     setActionsOpen(false);
-    setScrollEnabled(true);
+    chartInteraction.onScrubEnd();
     handleHoverIndex(null);
+    chartInteraction.onPreview(null);
   };
-
   const exportOptions: ActivityExportOption[] = [
     {
       accessibilityLabel: "GPS track (GPX)",
@@ -465,7 +465,6 @@ function ActivityDetailScreen({ id }: { id: string }) {
       format: "fit",
     },
   ];
-
   const handleExport = () => {
     if (!id || !sessionToken) return;
     setActionsOpen(false);
@@ -582,7 +581,7 @@ function ActivityDetailScreen({ id }: { id: string }) {
     <ScrollView
       style={styles.container}
       contentContainerStyle={styles.content}
-      scrollEnabled={scrollEnabled}
+      scrollEnabled={chartInteraction.scrollEnabled}
     >
       {/* Activity Header */}
       <ActivityDetailHeader
@@ -762,7 +761,7 @@ function ActivityDetailScreen({ id }: { id: string }) {
                   {userFacingErrorMessage(climbingEntries.error)}
                 </Text>
               )}
-              {climbingEntriesLoading && <QueryStatePanel variant="loading" minHeight={72} />}
+              {climbing.loading && <QueryStatePanel variant="loading" minHeight={72} />}
               {((climbingEntries.data?.length ?? 0) > 0 ||
                 (entrySuggestions.data?.length ?? 0) > 0) && (
                 <ActivityClimbingPanel
@@ -775,19 +774,19 @@ function ActivityDetailScreen({ id }: { id: string }) {
                   attachmentStates={entryAttachState}
                   onAttach={handleAttachEntry}
                   entries={climbingEntries.data ?? []}
-                  locations={climbingLocations}
+                  locations={climbing.locations}
                 />
               )}
               {(entrySuggestions.error ||
-                (!climbingEntriesLoading &&
+                (!climbing.loading &&
                   entrySuggestions.isLoading &&
                   entrySuggestions.data === undefined) ||
                 (climbingEntries.data?.length === 0 && entrySuggestions.data?.length === 0)) && (
                 <UnattachedClimbingLogEntries
                   showEntries={false}
                   suggestions={entrySuggestions.data}
-                  locations={climbingLocations}
-                  selectedEntryId={selectedClimbingEntryId}
+                  locations={climbing.locations}
+                  selectedEntryId={climbing.selectedEntryId}
                   error={entrySuggestions.error ?? null}
                   isLoading={entrySuggestions.isLoading}
                   state={entryAttachState}
@@ -797,10 +796,10 @@ function ActivityDetailScreen({ id }: { id: string }) {
             </View>
           )}
 
-          {selectedClimbingEntry && (
+          {climbing.selectedEntry && (
             <ProviderRecordDetailModal
               dataType="climbingLogEntries"
-              state={{ data: selectedClimbingEntry, error: null, isLoading: false }}
+              state={{ data: climbing.selectedEntry, error: null, isLoading: false }}
               onClose={() => setSelectedClimbingEntryId(null)}
             />
           )}
@@ -818,6 +817,7 @@ function ActivityDetailScreen({ id }: { id: string }) {
               onSelect={(metric) => {
                 setRequestedMetric(metric);
                 handleHoverIndex(null);
+                chartInteraction.onPreview(null);
               }}
             />
           ) : null}
@@ -859,8 +859,10 @@ function ActivityDetailScreen({ id }: { id: string }) {
               hasGps={hasGps}
               onHoverIndex={handleHoverIndex}
               onHoverTime={handleHeartRateHoverTime}
-              onScrubStart={handleScrubStart}
-              onScrubEnd={handleScrubEnd}
+              onChartTime={chartInteraction.onPreview}
+              onScrubStart={chartInteraction.onScrubStart}
+              onScrubEnd={chartInteraction.onScrubEnd}
+              rotationBridge={chartInteraction.rotationBridge}
             />
           ) : null}
           {(stream.isFetching ||
@@ -880,9 +882,6 @@ function ActivityDetailScreen({ id }: { id: string }) {
           {isClimbingActivity && heartRateContext.error && (
             <QueryStatePanel variant="error" message={heartRateContext.error.message} />
           )}
-          {hasGps ? (
-            <RouteMap points={routePoints} hoveredPosition={hoveredPosition} height={180} />
-          ) : null}
           {!activeMetric &&
           !initialChartPending &&
           !stream.error &&
@@ -966,6 +965,18 @@ function ActivityDetailScreen({ id }: { id: string }) {
           />
         </View>
       ) : null}
+
+      {!showDetails && (
+        <ActivitySensorRotation
+          activityId={id}
+          activityStartedAt={activity.startedAt}
+          onRegisterChartTime={chartInteraction.rotationHover}
+          rotationBridge={chartInteraction.rotationBridge}
+        />
+      )}
+      {showPerformance && hasGps && (
+        <RouteMap points={routePoints} hoveredPosition={hoveredPosition} height={180} />
+      )}
 
       <ActivityExportMenu
         visible={exportModalVisible}

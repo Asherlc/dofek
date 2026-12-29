@@ -7,7 +7,6 @@ import type { ConfigContext, ExpoConfig } from "expo/config";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import createConfig from "./app.config";
 import appJson from "./app.json";
-import sentryPodspec from "./plugins/Sentry.podspec.json";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -114,7 +113,7 @@ describe("mobile app config", () => {
     });
   });
 
-  it("writes the watchdog experiment into native Sentry options", async () => {
+  it("writes the memory diagnostic and existing exit telemetry into native Sentry options", async () => {
     const config = createConfig({
       config: appJson.expo satisfies ExpoConfig,
     } satisfies ConfigContext);
@@ -132,6 +131,15 @@ describe("mobile app config", () => {
         _experiments: { enableWatchdogTerminationsV2: true },
         enableMetricKit: true,
         enableMetricKitRawPayload: true,
+        metrickit: {
+          enabledDiagnosticReports: [
+            "cpuException",
+            "diskWriteException",
+            "hang",
+            "memoryException",
+          ],
+          enabledMetricReports: ["exitForegroundMemoryResourceLimit", "exitForegroundWatchdog"],
+        },
       });
     } finally {
       await rm(projectRoot, { recursive: true, force: true });
@@ -184,7 +192,7 @@ describe("mobile app config", () => {
     ]);
   });
 
-  it("keeps the binary CocoaPod and watch SPM on the RNSentry Cocoa version", async () => {
+  it("keeps the iOS CocoaPod and watch SPM on the RNSentry Cocoa version", async () => {
     const require = createRequire(import.meta.url);
     const sentryPackagePath = require.resolve("@sentry/react-native/package.json");
     const nativePodspec = await readFile(
@@ -195,12 +203,47 @@ describe("mobile app config", () => {
       path.resolve("packages/mobile/plugins/with-watch-sentry-spm.js"),
       "utf8",
     );
+    const sentryPodspec = await readFile(
+      path.resolve("packages/mobile/plugins/Sentry.podspec"),
+      "utf8",
+    );
     const nativeVersion = nativePodspec.match(/sentry_cocoa_version = '([^']+)'/)?.[1];
+    const podVersion = sentryPodspec.match(/spec\.version = "([^"]+)"/)?.[1];
     const watchVersion = watchPlugin.match(/const PACKAGE_VERSION = "([^"]+)"/)?.[1];
 
     expect(nativeVersion).toBeDefined();
-    expect(sentryPodspec.version).toBe(nativeVersion);
-    expect(sentryPodspec.source.http).toContain(`/${nativeVersion}/`);
+    expect(podVersion).toBe(nativeVersion);
     expect(watchVersion).toBe(nativeVersion);
+  });
+
+  it("selects a checksum-pinned HTTP source for ReachabilitySwift", async () => {
+    const buildProperties = appJson.expo.plugins.find(
+      (plugin) => Array.isArray(plugin) && plugin[0] === "expo-build-properties",
+    );
+    if (!Array.isArray(buildProperties) || !isRecord(buildProperties[1])) {
+      throw new Error("Expected Expo build properties");
+    }
+    const ios = buildProperties[1].ios;
+    if (!isRecord(ios) || !Array.isArray(ios.extraPods)) {
+      throw new Error("Expected iOS extra pods");
+    }
+    expect(
+      ios.extraPods.find((pod) => isRecord(pod) && pod.name === "ReachabilitySwift"),
+    ).toStrictEqual({
+      name: "ReachabilitySwift",
+      podspec: "../plugins/ReachabilitySwift.podspec",
+    });
+
+    const podspec = await readFile(
+      path.resolve("packages/mobile/plugins/ReachabilitySwift.podspec"),
+      "utf8",
+    );
+    expect(podspec).toContain(
+      ':http => "https://github.com/ashleymills/Reachability.swift/archive/21d1dc412cfecbe6e34f1f4c4eb88d3f912654a6.tar.gz"',
+    );
+    expect(podspec).toContain(
+      ':sha256 => "aa1d300465a5327fefb871f34589159710f68c1d1c3496c34fd8d57536daefcb"',
+    );
+    expect(podspec).not.toContain(":git =>");
   });
 });

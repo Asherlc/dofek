@@ -1,3 +1,4 @@
+import { isRecordedUpstreamHttpServerError } from "dofek/lib/upstream-http-metrics";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { mockSupportTicketDurationObserve, mockSupportTicketOperationsInc, mockCaptureException } =
@@ -249,13 +250,15 @@ describe("PostHogConversationsClient", () => {
       .mockResolvedValueOnce(jsonResponse({ conversations: false }));
 
     for (let index = 0; index < 2; index += 1) {
-      await expect(
-        new PostHogConversationsClient(config).createTicket(ticketInput),
-      ).rejects.toMatchObject({
+      const error = await new PostHogConversationsClient(config)
+        .createTicket(ticketInput)
+        .catch((failure: unknown) => failure);
+      expect(error).toMatchObject({
         name: "PostHogConversationsError",
         status: 503,
         message: "PostHog Support Tickets are disabled for this project",
       });
+      expect(isRecordedUpstreamHttpServerError(error)).toBe(false);
     }
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
@@ -281,6 +284,7 @@ describe("PostHogConversationsClient", () => {
       message: "PostHog conversations config request failed with status 502",
     });
     expect(error).toHaveProperty("message", expect.not.stringContaining(upstreamBody));
+    expect(isRecordedUpstreamHttpServerError(error)).toBe(true);
     expect(cancel).toHaveBeenCalledOnce();
   });
 

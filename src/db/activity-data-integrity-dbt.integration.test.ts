@@ -85,6 +85,11 @@ describe("activity data integrity dbt build", () => {
     const fixture = runningRevisionFixture(TEST_USER_ID);
     const { records } = fixture;
     await client.insert({
+      table: `${database}.activity_group_type`,
+      format: "JSONEachRow",
+      values: fixture.initialGroupTypes,
+    });
+    await client.insert({
       table: `${database}.activity`,
       format: "JSONEachRow",
       values: fixture.initialActivityRows,
@@ -122,6 +127,11 @@ describe("activity data integrity dbt build", () => {
       ),
     );
 
+    await client.insert({
+      table: `${database}.activity_group_type`,
+      format: "JSONEachRow",
+      values: fixture.revisedGroupTypes,
+    });
     await client.insert({
       table: `${database}.activity`,
       format: "JSONEachRow",
@@ -176,6 +186,13 @@ describe("activity data integrity dbt build", () => {
     const fixture = runningRevisionFixture(foreignUser);
     const foreign = fixture.initialActivityRows[0];
     if (!foreign) throw new Error("Missing foreign fixture activity");
+    await client.insert({
+      table: `${database}.activity_group_type`,
+      format: "JSONEachRow",
+      values: [
+        { id: foreign.group_id, user_id: foreignUser, canonical_type: "running", modality: null },
+      ],
+    });
     await client.insert({
       table: `${database}.activity`,
       format: "JSONEachRow",

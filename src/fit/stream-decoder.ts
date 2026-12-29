@@ -16,7 +16,11 @@ const MAXIMUM_STDERR_BYTES = 64 * 1024;
 const FIT_FILE_TYPE_WEIGHT = 9;
 
 export class FitDecoderError extends Error {
-  override readonly name = "FitDecoderError";
+  override readonly name: string = "FitDecoderError";
+}
+
+export class InvalidFitInputError extends FitDecoderError {
+  override readonly name = "InvalidFitInputError";
 }
 
 const rawMessageSchema = z.record(z.string(), z.unknown());
@@ -55,7 +59,7 @@ const deviceBatchMessageSchema = z.object({
 });
 
 const workoutStructureMessageSchema = z.object({
-  messageType: z.enum(["workout", "workout_step", "lap", "zones_target"]),
+  messageType: z.enum(["workout", "workout_step", "lap", "zones_target", "split"]),
   raw: rawMessageSchema,
 });
 
@@ -159,7 +163,7 @@ function optionalNumber(value: unknown): number | undefined {
 function parsedWeight(raw: Record<string, unknown>): ParsedFitWeight {
   const timestamp = new Date(String(raw.timestamp));
   if (Number.isNaN(timestamp.getTime())) {
-    throw new FitDecoderError("FIT weight message is missing a valid timestamp");
+    throw new InvalidFitInputError("FIT weight message is missing a valid timestamp");
   }
   return {
     timestamp,
@@ -176,7 +180,7 @@ function parsedWeight(raw: Record<string, unknown>): ParsedFitWeight {
 function parsedRecord(raw: Record<string, unknown>): ParsedFitRecord {
   const record = parseFitRecord(raw);
   if (Number.isNaN(record.recordedAt.getTime())) {
-    throw new FitDecoderError("FIT record message is missing a valid timestamp");
+    throw new InvalidFitInputError("FIT record message is missing a valid timestamp");
   }
   return record;
 }
@@ -356,7 +360,11 @@ export async function streamFitFile(
     }
     if (exit.code !== 0) {
       const detail = stderr.trim() || `terminated by ${exit.signal ?? `exit code ${exit.code}`}`;
-      throw new FitDecoderError(`Native FIT decoder failed: ${detail}`);
+      const errorMessage = `Native FIT decoder failed: ${detail}`;
+      if (exit.code === 3) {
+        throw new InvalidFitInputError(errorMessage);
+      }
+      throw new FitDecoderError(errorMessage);
     }
     if (!metadataReceived || endMessageCount === undefined) {
       throw new FitDecoderError("Native FIT decoder exited before completing its protocol");

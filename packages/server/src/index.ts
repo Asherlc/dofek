@@ -1,11 +1,14 @@
 import { existsSync, readFileSync } from "node:fs";
 import type http from "node:http";
-import { extname, join } from "node:path";
+import { extname, join, posix } from "node:path";
+import { unescape as decodePath } from "node:querystring";
+import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { constants as zlibConstants } from "node:zlib";
 import { createBullBoard } from "@bull-board/api";
 import { BullMQAdapter } from "@bull-board/api/bullMQAdapter";
 import { ExpressAdapter } from "@bull-board/express";
+import { context } from "@opentelemetry/api";
 import { TRPCError } from "@trpc/server";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import compression from "compression";
@@ -40,15 +43,17 @@ import { reconcileAccountErasureRestoreIntents } from "../../../src/account-eras
 import type { MetricStreamEventPublisher } from "../../../src/metric-stream/publisher.ts";
 import { getDefaultMetricStreamEventPublisher } from "../../../src/metric-stream/redpanda-producer.ts";
 import { isAdmin } from "./auth/admin.ts";
-import { getSessionIdFromRequest } from "./auth/cookies.ts";
-import { validateSession } from "./auth/session.ts";
+import { getSessionCredentialFromRequest, getSessionIdFromRequest } from "./auth/cookies.ts";
+import { lookupSession, validateSession } from "./auth/session.ts";
 import { getAccessWindowForUser } from "./billing/access-window-repository.ts";
+import { startEventLoopTiming } from "./lib/event-loop-timing.ts";
 import { httpRequestDuration, registry } from "./lib/metrics.ts";
 import { checkReadiness } from "./lib/readiness.ts";
 import { requestTimezoneSchema } from "./lib/request-timezone.ts";
 import { initSentry, sentryErrorHandler } from "./lib/sentry.ts";
 import { logger } from "./logger.ts";
 import { createMcpOAuthRouter, type McpAuthRateLimitOptions } from "./mcp/oauth-route.ts";
+import { classifyOidcTimingPath } from "./mcp/oidc/timing.ts";
 import { createMcpRouter } from "./mcp/route.ts";
 import { BillingProfileNotFoundError } from "./repositories/billing-repository.ts";
 import { ClickHouseActivitySensorStore } from "./repositories/clickhouse-activity-sensor-store.ts";
@@ -57,6 +62,7 @@ import { LimitedActivitySensorStore } from "./repositories/limited-activity-sens
 import { appRouter } from "./router.ts";
 import { ensureProvidersRegistered } from "./routers/sync-helpers.ts";
 import { createActivityExportRouter } from "./routes/activity-export.ts";
+import { createActivityFitRouter } from "./routes/activity-fit.ts";
 import { createAppStoreWebhookRouter } from "./routes/app-store-webhook.ts";
 import { createAuthRouter } from "./routes/auth/index.ts";
 import { authRateLimiter } from "./routes/auth/shared.ts";
@@ -76,6 +82,7 @@ import {
   whoopUploadResponseMeta,
 } from "./routes/whoop-upload-encoding.ts";
 import type { Context } from "./trpc.ts";
+import { TrpcTiming } from "./trpc-timing.ts";
 
 export function onUnhandledRejection(reason: unknown): void {
   const error = reason instanceof Error ? reason : new Error(String(reason));
@@ -259,27 +266,83 @@ function setupRoutes(
   // ── Request logging + metrics ──
   app.use((req, res, next) => {
     const start = Date.now();
-    let logPathSearch = req.originalUrl;
-    try {
-      const logUrl = new URL(req.originalUrl, "http://localhost");
-      for (const sensitiveParameter of ["session", "code", "token", "input"]) {
-        if (logUrl.searchParams.has(sensitiveParameter)) {
-          logUrl.searchParams.set(sensitiveParameter, "[REDACTED]");
+    const requestStartedAt = performance.now();
+    const oidcTimingPath = classifyOidcTimingPath(req.path)?.path;
+    const oidcWebPath =
+      oidcTimingPath ??
+      (req.path.startsWith("/authorize/")
+        ? "/authorize/:uid"
+        : req.path.startsWith("/token/")
+          ? "/token"
+          : /^\/interaction(?:\/|$)/i.test(req.path)
+            ? "/interaction/:uid"
+            : null);
+    // Logo paths carry a provider-derived filename, so logs and metrics use a
+    // fixed route label for every method to keep request detail out of both.
+    // Encoded or dot-segment spellings still serve the same static files, so
+    // classify on the decoded, normalized path as well as the raw prefix.
+    const isLogo =
+      req.path.startsWith("/logos/") || posix.normalize(decodePath(req.path)).startsWith("/logos/");
+    const fixedPath = isLogo ? "/logos/*" : oidcWebPath;
+    if (isLogo) {
+      res.locals.logoStaticEnteredAt = null;
+    }
+    let logPathSearch = fixedPath ?? req.originalUrl;
+    if (!fixedPath) {
+      try {
+        const logUrl = new URL(req.originalUrl, "http://localhost");
+        for (const sensitiveParameter of ["session", "code", "token", "input"]) {
+          if (logUrl.searchParams.has(sensitiveParameter)) {
+            logUrl.searchParams.set(sensitiveParameter, "[REDACTED]");
+          }
         }
+        logPathSearch = `${logUrl.pathname}${logUrl.search}`;
+      } catch (error: unknown) {
+        captureException(error, { tags: { context: "request-url-logging" } });
       }
-      logPathSearch = `${logUrl.pathname}${logUrl.search}`;
-    } catch (error: unknown) {
-      captureException(error, { tags: { context: "request-url-logging" } });
     }
     res.on("finish", () => {
-      const durationMs = Date.now() - start;
-      const route = req.route?.path ?? req.originalUrl.split("?")[0];
+      const finishedAt = Date.now();
+      const durationMs = finishedAt - start;
+      res.locals.finishPasswordLogin?.(requestStartedAt, performance.now());
+      const route = fixedPath ?? req.route?.path ?? req.originalUrl.split("?")[0];
       httpRequestDuration.observe(
         { method: req.method, route, status_code: res.statusCode },
         durationMs / 1000,
       );
-      logger.info(`[web] ${req.method} ${logPathSearch} ${res.statusCode} ${durationMs}ms`);
+      const message = `[web] ${req.method} ${logPathSearch} ${res.statusCode} ${durationMs}ms`;
+      const staticEnteredAt: unknown = res.locals.logoStaticEnteredAt;
+      const headersAt: unknown = res.locals.logoHeadersAt;
+      const firstChunkAt: unknown = res.locals.logoFirstChunkAt;
+      if (
+        req.method === "GET" &&
+        res.statusCode === 200 &&
+        durationMs > 100 &&
+        typeof staticEnteredAt === "number" &&
+        typeof headersAt === "number"
+      ) {
+        logger.info(message, {
+          logo_to_static_ms: staticEnteredAt - start,
+          logo_lookup_ms: headersAt - staticEnteredAt,
+          logo_lookup_event_loop_active_ms: res.locals.logoLookupEventLoopActiveMs,
+          logo_lookup_max_tick_lateness_ms: res.locals.logoLookupMaxTickLatenessMs,
+          ...(typeof firstChunkAt === "number"
+            ? { logo_first_chunk_ms: firstChunkAt - headersAt }
+            : {}),
+          logo_transfer_ms: finishedAt - headersAt,
+        });
+      } else {
+        logger.info(message);
+      }
+      res.locals.trpcTiming?.finish(start, durationMs);
     });
+    res.once(
+      "close",
+      context.bind(context.active(), () => {
+        if (res.writableFinished) return;
+        res.locals.trpcTiming?.finish(start, Date.now() - start, true);
+      }),
+    );
     next();
   });
 
@@ -369,6 +432,7 @@ function setupRoutes(
     }),
   );
   app.use("/api/external/v1", createExternalWriteApiRouter({ db }));
+  app.use("/api/activities", createActivityFitRouter({ db }));
   app.use("/api/activity", createActivityExportRouter({ db, sensorStore }));
   const mcpOAuth = createMcpOAuthRouter(db, options.mcpAuthRateLimit);
   app.use(mcpOAuth.router);
@@ -410,41 +474,75 @@ function setupRoutes(
     app,
     createExpressMiddleware({
       router: appRouter,
-      createContext: async ({ req }): Promise<Context> => {
-        const sessionId = getSessionIdFromRequest(req);
-        const session = sessionId ? await validateSession(db, sessionId) : null;
-        const timezoneResult = requestTimezoneSchema.safeParse(
-          getSingleHeaderValue(req.headers["x-timezone"]),
+      createContext: async ({ req, res, info }): Promise<Context> => {
+        const trpcTiming = new TrpcTiming(
+          getSingleHeaderValue(req.headers["x-training-screen"]),
+          info,
         );
-        if (!timezoneResult.success) {
-          throw new TRPCError({ code: "BAD_REQUEST", message: "Invalid x-timezone header" });
-        }
-        const timezone = timezoneResult.data;
-        const appVersion = getSingleHeaderValue(req.headers["x-app-version"]);
-        const assetsVersion = getSingleHeaderValue(req.headers["x-assets-version"]);
-        let accessWindow: Context["accessWindow"];
+        res.locals.trpcTiming = trpcTiming;
+        trpcTiming.observeResponse(res);
         try {
-          accessWindow = session
-            ? await getAccessWindowForUser(db, session.userId, timezone)
-            : undefined;
-        } catch (error) {
-          if (error instanceof BillingProfileNotFoundError) {
-            throw new TRPCError({ code: "NOT_FOUND", message: error.message });
+          const { sessionId, source: healthKitAuthSessionSource } =
+            getSessionCredentialFromRequest(req);
+          let lookup: Awaited<ReturnType<typeof lookupSession>> | null = null;
+          if (sessionId) {
+            const sessionStartedAt = Date.now();
+            try {
+              lookup = await lookupSession(db, sessionId);
+            } finally {
+              trpcTiming.sessionMs = Date.now() - sessionStartedAt;
+            }
           }
-          throw error;
+          const session = lookup?.kind === "valid" ? lookup : null;
+          const uploadAttemptId: unknown = res.locals.uploadAttemptId;
+          const sessionRejectionReason =
+            lookup === null ? "missing" : lookup.kind === "rejected" ? lookup.reason : undefined;
+          if (sessionRejectionReason !== undefined && typeof uploadAttemptId === "string") {
+            res.locals.sessionRejectionReason = sessionRejectionReason;
+          }
+          const timezoneResult = requestTimezoneSchema.safeParse(
+            getSingleHeaderValue(req.headers["x-timezone"]),
+          );
+          if (!timezoneResult.success) {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Invalid x-timezone header" });
+          }
+          const timezone = timezoneResult.data;
+          const appVersion = getSingleHeaderValue(req.headers["x-app-version"]);
+          const assetsVersion = getSingleHeaderValue(req.headers["x-assets-version"]);
+          let accessWindow: Context["accessWindow"] = undefined;
+          if (session) {
+            const accessWindowStartedAt = Date.now();
+            try {
+              accessWindow = await getAccessWindowForUser(db, session.userId, timezone);
+            } catch (error) {
+              if (error instanceof BillingProfileNotFoundError) {
+                throw new TRPCError({ code: "NOT_FOUND", message: error.message });
+              }
+              throw error;
+            } finally {
+              trpcTiming.accessWindowMs = Date.now() - accessWindowStartedAt;
+            }
+          }
+          return {
+            accountErasureRestoreLedger,
+            db,
+            sensorStore,
+            sensorWindowRequests: session ? new Map() : undefined,
+            metricStreamPublisher: options.metricStreamPublisher,
+            userId: session?.userId ?? null,
+            authenticatedAt: session?.authenticatedAt,
+            timezone,
+            appVersion,
+            assetsVersion,
+            uploadAttemptId: typeof uploadAttemptId === "string" ? uploadAttemptId : undefined,
+            accessWindow,
+            healthKitAuthRejectionReason: sessionRejectionReason,
+            healthKitAuthSessionSource,
+            trpcTiming,
+          };
+        } finally {
+          trpcTiming.finishContext();
         }
-        return {
-          accountErasureRestoreLedger,
-          db,
-          sensorStore,
-          metricStreamPublisher: options.metricStreamPublisher,
-          userId: session?.userId ?? null,
-          authenticatedAt: session?.authenticatedAt,
-          timezone,
-          appVersion,
-          assetsVersion,
-          accessWindow,
-        };
       },
       onError: ({ path, error }) => {
         logger.error(`[trpc] ${path}: ${error.message}`);
@@ -473,7 +571,37 @@ function setupRoutes(
     });
 
     // Other static files (favicon, manifest, etc.)
-    app.use(express.static(webDistPath, { index: false }));
+    // Marks when logo requests enter static serving so the request logger can
+    // report bounded phase timings for slow successful GETs (see above).
+    app.use((req, res, next) => {
+      if (req.method === "GET" && res.locals.logoStaticEnteredAt === null) {
+        res.locals.logoStaticEnteredAt = Date.now();
+        const stop = startEventLoopTiming();
+        res.locals.finishLogoLookup = stop;
+        res.once("close", stop);
+      }
+      next();
+    });
+    app.use(
+      express.static(webDistPath, {
+        index: false,
+        setHeaders: (res) => {
+          if (res.req.method === "GET" && typeof res.locals.logoStaticEnteredAt === "number") {
+            res.locals.logoHeadersAt = Date.now();
+            const stop: ReturnType<typeof startEventLoopTiming> = res.locals.finishLogoLookup;
+            res.off("close", stop);
+            const { activeMs, maxTickLatenessMs } = stop();
+            res.locals.logoLookupEventLoopActiveMs = activeMs;
+            res.locals.logoLookupMaxTickLatenessMs = maxTickLatenessMs;
+            res.once("pipe", (source: Readable) => {
+              source.prependOnceListener("data", () => {
+                res.locals.logoFirstChunkAt = Date.now();
+              });
+            });
+          }
+        },
+      }),
+    );
 
     if (indexHtml) {
       // SPA fallback — serve the built index shell for non-API GET requests.

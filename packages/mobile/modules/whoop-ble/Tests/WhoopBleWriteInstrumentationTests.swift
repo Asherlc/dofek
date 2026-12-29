@@ -3,7 +3,7 @@ import XCTest
 @testable import WhoopBLE
 
 extension WhoopBleBackgroundUploaderTests {
-    func testFiveWriteStagesBeginAndEndAroundRealUploadWorkflow() throws {
+    func testDirectUploadWriteStagesBeginAndEndAroundRealUploadWorkflow() throws {
         let recorder = WriteIntervalRecorder()
         let (uploader, store, transport) = try setup(writeIntervalBegin: recorder.begin)
         try settle(uploader)
@@ -19,7 +19,7 @@ extension WhoopBleBackgroundUploaderTests {
         XCTAssertEqual(try store.statistics(stream: .realtime)["count"] as? Int, 0)
 
         let events = recorder.snapshot
-        for stage in WhoopQueueWriteStage.allCases {
+        for stage in WhoopQueueWriteStage.allCases where stage != .drainInbox {
             let begins = events.filter { $0.stage == stage && $0.phase == "begin" }
             let ends = events.filter { $0.stage == stage && $0.phase == "end" }
             XCTAssertFalse(begins.isEmpty, "No \(stage.name) begin: \(events)")
@@ -29,12 +29,11 @@ extension WhoopBleBackgroundUploaderTests {
             events.firstIndex { $0.stage == stage && $0.phase == "begin" }
         }
         let sample = try XCTUnwrap(firstBegin(.stageSamples))
-        let drain = try XCTUnwrap(firstBegin(.drainInbox))
+        XCTAssertNil(firstBegin(.drainInbox))
         let reserve = try XCTUnwrap(firstBegin(.reserveBatch))
         let body = try XCTUnwrap(firstBegin(.writeUploadBody))
         let acknowledge = try XCTUnwrap(firstBegin(.acknowledgeBatch))
-        XCTAssertLessThan(sample, drain)
-        XCTAssertLessThan(drain, reserve)
+        XCTAssertLessThan(sample, reserve)
         XCTAssertLessThan(reserve, body)
         XCTAssertLessThan(body, acknowledge)
 

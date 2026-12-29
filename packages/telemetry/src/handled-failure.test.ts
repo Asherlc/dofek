@@ -187,12 +187,12 @@ describe("classifyHandledFailure", () => {
     ).toBe("connection_lost");
   });
 
-  it.each([undefined, "react-query", "auth-saved-user-restore", "auth-state-restore-other"])(
-    "retains connection loss outside the approved auth restore source (%s)",
+  it.each([undefined, "auth-saved-user-restore", "login-screen-password-auth", "whoop-ble-sync"])(
+    "counts connection loss regardless of the reporting source (%s)",
     (source) => {
       expect(
         classifyHandledFailure(new Error("fetch failed: The network connection was lost."), source),
-      ).toBeNull();
+      ).toBe("connection_lost");
     },
   );
 
@@ -216,7 +216,6 @@ describe("classifyHandledFailure", () => {
 
   it.each([
     new Error("The network connection was lost."),
-    new Error("fetch failed: UnexpectedException: The network connection was lost."),
     new Error("fetch failed: The network connection was lost.; HTTP 403"),
     new SyntaxError("Invalid JSON", {
       cause: new Error("fetch failed: The network connection was lost."),
@@ -229,6 +228,46 @@ describe("classifyHandledFailure", () => {
     const error = new Error("fetch failed: The network connection was lost.");
     error.cause = error;
     expect(classifyHandledFailure(error, "auth-state-restore")).toBeNull();
+  });
+
+  const reactQueryConnectionLoss = (message = "fetch failed: The network connection was lost.") =>
+    new Error(`TRPCClientError: ${message}`, { cause: new Error(message) });
+
+  it.each([
+    ["the reported tRPC-wrapped error", reactQueryConnectionLoss()],
+    [
+      "the Expo UnexpectedException prefix",
+      reactQueryConnectionLoss(
+        "fetch failed: UnexpectedException: The network connection was lost.",
+      ),
+    ],
+  ])("classifies %s as connection_lost at source react-query", (_label, error) => {
+    expect(classifyHandledFailure(error, "react-query")).toBe("connection_lost");
+  });
+
+  it.each([
+    new Error("The network connection was lost."),
+    new Error("fetch failed: The network connection was lost.; HTTP 403"),
+    new Error("fetch failed: UnexpectedException: The network connection was lost.; HTTP 403"),
+    new SyntaxError("fetch failed: The network connection was lost."),
+  ])("retains malformed query connection loss %#", (error) => {
+    expect(classifyHandledFailure(error, "react-query")).toBeNull();
+  });
+
+  it("keeps an unexpected underlying cause reportable under a query connection-loss wrapper", () => {
+    const error = new Error("fetch failed: The network connection was lost.", {
+      cause: new Error("Failed to write value."),
+    });
+    expect(classifyHandledFailure(error, "react-query")).toBeNull();
+  });
+
+  it("respects a schema failure under a query connection-loss wrapper", () => {
+    const cause = Object.assign(new Error("fetch failed: The network connection was lost."), {
+      name: "ZodError",
+    });
+    expect(
+      classifyHandledFailure(new Error("TRPCClientError", { cause }), "react-query"),
+    ).toBeNull();
   });
 
   it.each([new Error("Failed to write value."), new Error("HTTP 403"), "unknown failure"])(
@@ -249,10 +288,46 @@ describe("classifyHandledFailure", () => {
   it.each([
     ["fetch failed: cancelled", "cancelled"],
     ["fetch failed: canceled", "cancelled"],
+    ["fetch failed: UnexpectedException: cancelled (at NativeRequest.swift:50)", "cancelled"],
     ["The operation was aborted.", "cancelled"],
     ["fetch failed: The Internet connection appears to be offline.", "offline"],
+    ["fetch failed: The request timed out.", "network_timeout"],
+    ["fetch failed: UnexpectedException: The request timed out.", "network_timeout"],
+    [
+      "fetch failed: UnexpectedException: The network connection was lost. (at NativeRequest.swift:50)",
+      "connection_lost",
+    ],
+    ["fetch failed: Could not connect to the server.", "network_failure"],
+    ["fetch failed: A server with the specified hostname could not be found.", "network_failure"],
   ])("classifies known transport outcome %s", (message, kind) => {
-    expect(classifyHandledFailure(new Error(message))).toBe(kind);
+    const cause = new Error(message);
+    expect(classifyHandledFailure(cause)).toBe(kind);
+    expect(classifyHandledFailure(new Error("Request failed", { cause }), "react-query")).toBe(
+      kind,
+    );
+  });
+
+  it.each([
+    ["Network request failed", "network_failure"],
+    ["Network request timed out", "network_timeout"],
+  ])("classifies the React Native fetch TypeError %s", (message, kind) => {
+    expect(classifyHandledFailure(new TypeError(message))).toBe(kind);
+  });
+
+  it("reports a structured server error even when its message matches a fetch timeout", () => {
+    const message = "fetch failed: The request timed out.";
+    const error = Object.assign(new Error(message), {
+      name: "TRPCClientError",
+      shape: { code: -32603, message },
+    });
+    expect(classifyHandledFailure(error, "react-query")).toBeNull();
+  });
+
+  it("preserves an unexpected cause beneath a matching timeout wrapper", () => {
+    const error = new Error("fetch failed: The request timed out.", {
+      cause: new Error("Failed to write value."),
+    });
+    expect(classifyHandledFailure(error, "react-query")).toBeNull();
   });
 
   it("recognizes native aborts and wrapped transport causes", () => {
@@ -281,7 +356,12 @@ describe("classifyHandledFailure", () => {
 
   it.each([
     new Error("HTTP 403"),
-    new Error("fetch failed: The request timed out."),
+    new Error("The request timed out."),
+    new Error("fetch failed: The request timed out.; HTTP 403"),
+    new Error("fetch failed: The request timed out. (at NativeRequest.swift:50) HTTP 403"),
+    new Error("fetch failed: The request timed out. (at )"),
+    new Error("fetch failed: An SSL error has occurred."),
+    new Error("Network request failed"),
     new Error("Non-JSON response: 404 page not found"),
     new Error("Failed to write value."),
     new Error("JSON contains cancelled"),
@@ -309,6 +389,12 @@ describe("classifyHandledFailure", () => {
 
   const nativeWhoopTimeout = () =>
     Object.assign(new Error("Connection timed out"), { code: "TIMEOUT" });
+  const coreBluetoothTimeout = () =>
+    Object.assign(new Error("The connection has timed out unexpectedly."), {
+      code: "WHOOP_BLE_CONNECTION_TIMEOUT",
+    });
+  const nativeWhoopDisconnected = () =>
+    Object.assign(new Error("Peripheral disconnected"), { code: "DISCONNECTED" });
 
   it.each(["whoop-ble-init-sync", "whoop-ble-foreground-sync"])(
     "classifies the native WHOOP BLE connection timeout under %s",
@@ -317,22 +403,47 @@ describe("classifyHandledFailure", () => {
       expect(
         classifyHandledFailure(new Error("connect", { cause: nativeWhoopTimeout() }), source),
       ).toBe("bluetooth_timeout");
+      expect(classifyHandledFailure(coreBluetoothTimeout(), source)).toBe("bluetooth_link_timeout");
     },
   );
+
+  it.each(["whoop-ble-init-sync", "whoop-ble-foreground-sync", "whoop-ble-manual-connect"])(
+    "classifies a typed DISCONNECTED error under %s",
+    (source) => {
+      expect(classifyHandledFailure(nativeWhoopDisconnected(), source)).toBe(
+        "bluetooth_disconnected",
+      );
+      expect(
+        classifyHandledFailure(new Error("connect", { cause: nativeWhoopDisconnected() }), source),
+      ).toBe("bluetooth_disconnected");
+    },
+  );
+
+  it.each([
+    undefined,
+    "react-query",
+    "bluetooth-device-detail-connect",
+    "whoop-ble-start-streaming",
+    "whoop-ble-native-capture",
+  ])("retains a typed DISCONNECTED outside the approved WHOOP connect sources (%s)", (source) => {
+    expect(classifyHandledFailure(nativeWhoopDisconnected(), source)).toBeNull();
+  });
+
+  it("retains a WHOOP timeout as reportable at whoop-ble-manual-connect", () => {
+    expect(classifyHandledFailure(nativeWhoopTimeout(), "whoop-ble-manual-connect")).toBeNull();
+    expect(classifyHandledFailure(coreBluetoothTimeout(), "whoop-ble-manual-connect")).toBeNull();
+  });
 
   it.each([undefined, "react-query", "whoop-ble-start-streaming", "whoop-ble-native-capture"])(
     "retains the WHOOP timeout outside the approved connection sources (%s)",
     (source) => {
       expect(classifyHandledFailure(nativeWhoopTimeout(), source)).toBeNull();
+      expect(classifyHandledFailure(coreBluetoothTimeout(), source)).toBeNull();
     },
   );
 
   it.each([
     ["message only", new Error("Connection timed out")],
-    [
-      "a different native code",
-      Object.assign(new Error("Connection timed out"), { code: "DISCONNECTED" }),
-    ],
     ["a non-Error object", { code: "TIMEOUT", message: "Connection timed out" }],
   ])("retains the %s without a typed native TIMEOUT Error", (_label, error) => {
     expect(classifyHandledFailure(error, "whoop-ble-init-sync")).toBeNull();
@@ -346,6 +457,31 @@ describe("classifyHandledFailure", () => {
           cause: new Error("Failed to write value."),
         }),
         "whoop-ble-init-sync",
+      ),
+    ).toBeNull();
+  });
+
+  it.each(["whoop-ble-init-sync", "whoop-ble-manual-connect"])(
+    "retains an untyped DISCONNECTED failure at %s",
+    (source) => {
+      expect(
+        classifyHandledFailure(
+          { code: "DISCONNECTED", message: "Peripheral disconnected" },
+          source,
+        ),
+      ).toBeNull();
+      expect(classifyHandledFailure(new Error("Peripheral disconnected"), source)).toBeNull();
+    },
+  );
+
+  it("keeps an unexpected underlying cause reportable under a typed DISCONNECTED", () => {
+    expect(
+      classifyHandledFailure(
+        Object.assign(new Error("Peripheral disconnected"), {
+          code: "DISCONNECTED",
+          cause: new Error("Failed to write value."),
+        }),
+        "whoop-ble-manual-connect",
       ),
     ).toBeNull();
   });

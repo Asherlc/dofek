@@ -68,8 +68,6 @@ export async function createActivityDetailFormatMock(
     formatDurationSeconds: (value: number) => `${value}s`,
     formatNumber: (value: number, decimals?: number) =>
       decimals === undefined ? String(value) : actual.formatNumber(value, decimals),
-    formatTimeOnly: (value: string | number | Date) =>
-      typeof value === "string" ? value : new Date(value).toISOString(),
   };
 }
 
@@ -147,6 +145,8 @@ export async function createActivityDetailZonesMock(
 const hardwareRefetch = vi.fn();
 export const routeMocks = {
   byIdQuery: vi.fn(),
+  sensorRotationDevicesQuery: vi.fn(),
+  sensorRotationReplayQuery: vi.fn(),
   imagesQuery: vi.fn(),
   streamQuery: vi.fn(),
   heartRateContextQuery: vi.fn(),
@@ -237,12 +237,14 @@ export const chartScrub: {
   startedAt: number | null;
   endedAt: number | null;
   onHoverTime: ((timestamp: number | null) => void) | null;
+  onSelectTime: ((timestamp: number) => void) | null;
   onScrubStart: (() => void) | null;
   onScrubEnd: (() => void) | null;
 } = {
   startedAt: null,
   endedAt: null,
   onHoverTime: null,
+  onSelectTime: null,
   onScrubStart: null,
   onScrubEnd: null,
 };
@@ -252,12 +254,14 @@ export function createChartScrubMock() {
     useChartScrub: (options: {
       series: { startedAt: number; endedAt: number };
       onHoverTime?: (timestamp: number | null) => void;
+      onSelectTime?: (timestamp: number) => void;
       onScrubStart?: () => void;
       onScrubEnd?: () => void;
     }) => {
       chartScrub.startedAt = options.series.startedAt;
       chartScrub.endedAt = options.series.endedAt;
       chartScrub.onHoverTime = options.onHoverTime ?? null;
+      chartScrub.onSelectTime = options.onSelectTime ?? null;
       chartScrub.onScrubStart = options.onScrubStart ?? null;
       chartScrub.onScrubEnd = options.onScrubEnd ?? null;
       return { touchIndex: null, panResponder: { panHandlers: {} } };
@@ -292,6 +296,16 @@ export function stripStyle({
 
 export function createReactNativeMock() {
   return {
+    // iOS matches the test-setup default; the rotation timeline reads Platform on mount.
+    Platform: {
+      OS: "ios",
+      select: (options: Record<string, unknown>) => options.ios ?? options.default,
+    },
+    AccessibilityInfo: {
+      announceForAccessibility: vi.fn(),
+      announceForAccessibilityWithOptions: vi.fn(),
+      sendAccessibilityEvent: vi.fn(),
+    },
     View: ({
       children,
       accessibilityLabel,
@@ -398,6 +412,7 @@ export function createSvgMock() {
     LinearGradient: ({ children, ...props }: MockPropsWithChildren) =>
       React.createElement("linearGradient", props, ...(children != null ? [children] : [])),
     Path: (props: Record<string, unknown>) => React.createElement("path", props),
+    Polygon: (props: Record<string, unknown>) => React.createElement("polygon", props),
     Polyline: (props: Record<string, unknown>) => React.createElement("polyline", props),
     Rect: (props: Record<string, unknown>) => React.createElement("rect", props),
     Stop: (props: Record<string, unknown>) => React.createElement("stop", props),
@@ -423,6 +438,7 @@ export function resetActivityDetailMocks(options: {
   chartScrub.startedAt = null;
   chartScrub.endedAt = null;
   chartScrub.onHoverTime = null;
+  chartScrub.onSelectTime = null;
   chartScrub.onScrubStart = null;
   chartScrub.onScrubEnd = null;
   options.routeParams.id = options.routeId;
@@ -519,6 +535,10 @@ export function resetActivityDetailMocks(options: {
   mocks.streamQuery.mockReturnValue(defaultObserver(options.stream));
   mocks.hrZonesQuery.mockReturnValue(defaultObserver([]));
   mocks.powerZonesQuery.mockReturnValue(defaultObserver(null));
+  mocks.sensorRotationDevicesQuery
+    .mockReset()
+    .mockReturnValue(defaultObserver({ durationSeconds: 0, devices: [] }));
+  mocks.sensorRotationReplayQuery.mockReset();
   mocks.strengthExercisesQuery.mockReturnValue(defaultObserver([]));
 }
 
@@ -526,6 +546,9 @@ export function makeTrpcMock() {
   const mocks = routeMocks;
   return {
     trpc: {
+      activitySensorRotation: {
+        devices: { useQuery: (...args: unknown[]) => mocks.sensorRotationDevicesQuery(...args) },
+      },
       intervals: {
         plannedByActivity: {
           useQuery: (...args: unknown[]) => mocks.plannedIntervalsQuery(...args),
@@ -614,6 +637,11 @@ export function makeTrpcMock() {
         },
       },
       useUtils: () => ({
+        client: {
+          activitySensorRotation: {
+            replay: { query: (...args: unknown[]) => mocks.sensorRotationReplayQuery(...args) },
+          },
+        },
         insights: { findings: { invalidate: vi.fn().mockResolvedValue(undefined) } },
         mobileDashboard: { trainingV2: { invalidate: mocks.mobileTrainingInvalidate } },
         trainingProgression: {

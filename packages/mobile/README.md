@@ -41,9 +41,14 @@ see the [removal scope](../../docs/superpowers/specs/2026-11-03-remove-daily-sco
   synchronization from iPhone and Apple Watch sensors.
 - **Mobile Dashboard**: Simplified mobile-first health and recovery tracking with SVG-based charts (`react-native-svg`).
 - **Nutrition history**: Read-only nutrition history, totals, source resolution, and analytics.
+- **Sets and performance** defaults to server-supplied estimated 1RM trends (session estimates, 3-session average, recent/highest/latest stats) with a Load by rep count view showing every rep count's heaviest set on actual dates. Recorded sessions list all heaviest sets per session. Cached responses without `estimateTrend` fall back to loads from first/latest endpoints. [Strength comparison](components/StrengthLoggedSetComparison.tsx) · [Logged trend](components/StrengthLoggedSetTrend.tsx).
 
 The [Sleep route](app/sleep.tsx) lets users browse stages by sleep date independently
 of the trend range and starts on the latest date returned by the server.
+The mobile route records visible waits over 100 ms while the app and screen are
+foregrounded. Events use the fixed `sleep-trend` and `sleep-stages` labels and
+contain only surface, state, outcome, and duration. Date and range values are not
+recorded. Cached usable data is treated as a refresh.
 Below Recent Nights, **Late workouts & sleep** follows the trend range. Tap
 **View nights** to compare recorded workout finish and sleep onset with usual onset
 and inspect load availability and source records. The card labels the effective
@@ -58,7 +63,7 @@ Overview highlights overnight readings and body-trend changes. Tap **View
 comparison** to see the two body-trend periods and measurement counts.
 [Findings API](../server/README.md#current-insights-findings)
 
-- **Strength exercise order.** The Training Strength section shows the estimated strength card with the same selected range and searchable exercise selector as web. It uses the shared `strength.exerciseHistory` contract and renders the same Crimpd order evidence and recorded-unit set table. The disclosure links the ACSM position stand. Sources: [estimated strength card](components/EstimatedStrengthCard.tsx), [server contract](../server/src/contracts/strength-exercise-history.ts), [Crimpd set export](https://crimpd.com/docs/data-export/#setscsv), [ACSM position stand](https://pmc.ncbi.nlm.nih.gov/articles/PMC12965823/#T6).
+- **Exercise order** uses the same selected range and searchable exercise selector as web. It renders the Crimpd order evidence and recorded-unit set table from `strength.exerciseHistory`. The disclosure links the ACSM position stand. [Exercise order component](components/StrengthExerciseOrder.tsx) · [Server contract](../server/src/contracts/strength-exercise-history.ts) · [Crimpd set export](https://crimpd.com/docs/data-export/#setscsv) · [ACSM position stand](https://pmc.ncbi.nlm.nih.gov/articles/PMC12965823/#T6).
 
 ## Manual HealthKit Sync
 
@@ -104,7 +109,9 @@ by the [WHOOP effect](lib/useWhoopBleSync.ts) after rendering, following
 Failure retains the marker and reaches the existing capture-stop alert and error
 reporting; another initialization in the same JavaScript lifetime does not
 automatically repeat failed cleanup. Normal restarts without a pending marker
-preserve queued samples.
+preserve queued samples. Back-to-back WHOOP initializations cancel the
+superseded setup at its generation guard before native configuration, listeners,
+or delivery start, so only the winning session owns uploads.
 The separate standard Bluetooth heart-rate monitor still uses an in-memory
 [buffer](modules/ble-heart-rate/ios/BleHeartRateSampleBuffer.swift).
 
@@ -146,10 +153,7 @@ The Activities calendar groups workouts by day. Completed opens to the last
 four weeks, including today. Choose **This week** for the current Monday–Sunday
 week. Upcoming shows imported workout plans for the next 90 days, including
 today. Expand **Training time** for recorded period comparisons and the daily
-training-time calendar. Choose **Location** to search
-recorded gym or crag names, or use
-**Look up a place** and select a result to find nearby GPS activities. Search
-uses the current sport filter and pages through accessible history.
+training-time calendar.
 The [activity detail](<app/activity/[id].tsx>) opens on key stats and
 the activity's route, exercises, or climbs when available. Performance shows
 one metric at a time with the recording source and exact chart data. Scrubbing
@@ -160,6 +164,20 @@ A run's Performance section also shows its available form readings through
 runs without cadence; older responses simply omit the readout. A recorded positive
 server-computed pace appears in the key stats as a unit-specific Avg Pace, while
 older, zero-speed, and non-running responses keep Avg Speed.
+
+**Sensor rotation** appears on Overview and Performance when motion data is
+playable or processing. The panel shows each device's name and type
+and refreshes the status while its raw upload is processing. Select a ready
+device and tap **Load rotation** to fetch its complete replay. The load can be
+cancelled or retried, and scrubbing and playback use the frames in memory once
+it finishes. Scrub a Performance chart to preview the rotation at its clock
+time. Tap the chart to pause rotation and keep the cursor at that time.
+**Play rotation** continues from the selected time before or during the
+recording. Orientation appears when playback reaches a frame with orientation
+data. At the end of the replay, **Play rotation** starts it again. The cursor
+also follows the rotation timeline slider.
+See the [rotation panel](components/activity/ActivitySensorRotation.tsx) and
+the [Performance charts](components/activity/ActivityDetailCharts.tsx).
 
 Activity details show downloaded photos in [ActivityImages](components/ActivityImages.tsx),
 with tappable thumbnails, captions, source labels, and a full-screen
@@ -575,11 +593,21 @@ native dependency set uses Expo 58.1.0, Expo Router 58.0.33, Expo Updates
 [`expo@58.1.0` npm matrix](https://www.npmjs.com/package/expo/v/58.1.0)
 (`bundledNativeModules.json`) and the [lockfile](../../pnpm-lock.yaml) define
 the corresponding SDK-managed versions, including Modules Core 58.2.0 and the
-matching JSI packages. Validate SDK-managed versions with
+matching JSI packages. CI validates compatibility using the installed SDK's
+bundled table. When qualifying dependency updates, run the online check with
 `pnpm tsx ../../scripts/with-env.ts -- pnpm expo install --check` from this package, following Expo's
 [dependency validation guidance](https://docs.expo.dev/more/expo-cli/#configuring-dependency-validation).
 The native dependency set also includes ExpoNetwork, the pnpm patch to
 `expo-apple-authentication@58.0.3`, and [MapLibre Native](https://maplibre.org/maplibre-react-native/docs/setup/expo/).
+
+Expo Updates depends on ReachabilitySwift. The iOS [extraPods](https://docs.expo.dev/versions/latest/sdk/build-properties/#extraiospoddependency)
+entry in [app.json](./app.json) selects a [local podspec](./plugins/ReachabilitySwift.podspec).
+It preserves the [upstream 5.2.4 specification](https://github.com/ashleymills/Reachability.swift/blob/21d1dc412cfecbe6e34f1f4c4eb88d3f912654a6/ReachabilitySwift.podspec)
+and uses a [checksum-verified HTTP source](https://guides.cocoapods.org/syntax/podspec.html#source)
+so installation needs neither a Git clone nor historical specs from the CDN.
+When upgrading, compare the upstream podspec, verify the source archive against
+the intended revision, update the URL and SHA-256 together, and check the
+generated Podfile.lock and privacy bundle after a clean install.
 
 The [Haptics patch](../../patches/expo-haptics@58.0.8.patch) declares
 `HapticsModule` for Apple autolinking. The
@@ -633,8 +661,12 @@ Release archive. The check exercises strict web bundling and native press
 behavior; it does not replace a native build or device validation.
 
 Sentry React Native 8.35.0 and the separate watch Swift package use Cocoa 9.34.0.
-The [binary podspec](./plugins/Sentry.podspec.json) pins its release URL and
-SHA256 from Sentry's [Swift package manifest](https://github.com/getsentry/sentry-cocoa/blob/9.34.0/Package.swift).
+The [iOS podspec](./plugins/Sentry.podspec) pins the release's source commit and
+builds the static device and Simulator slices with Xcode 27 or later.
+CocoaPods runs this build when it prepares the pod. The watch target continues
+to use the upstream Swift package's binary.
+See [CocoaPods preparation](https://guides.cocoapods.org/syntax/podspec.html#prepare_command)
+and [Sentry's static framework build](https://github.com/getsentry/sentry-cocoa/blob/9.34.0/Makefile#L590-L604).
 The RNSentry package patch declares this CocoaPod dependency, and Expo's
 [extraPods configuration](https://docs.expo.dev/versions/latest/sdk/build-properties/#extraiospoddependency)
 registers the podspec. CocoaPods selects the platform slice and exports the
@@ -643,8 +675,8 @@ to the local Swift modules consuming RNSentry. The patch uses a single
 CocoaPods framework link with inherited `-ObjC` retention for Objective-C
 categories ([Apple QA1490](https://developer.apple.com/library/archive/qa/qa1490/_index.html))
 and Swift metadata ([Swift compiler guidance](https://forums.swift.org/t/linker-flag-objc-force-loads-swift-libraries/47466/3)).
-When upgrading Sentry, update the React Native package patch and binary
-podspec together, then verify all native consumers and the Release archive.
+When upgrading Sentry, keep the React Native package patch, iOS podspec, and
+watch package on the same Cocoa version. Verify the Release archive.
 
 The [Apple patch](../../patches/expo-apple-authentication@58.0.3.patch) preserves
 Expo's authorization exception mapping and cancellation. Other authorization
@@ -707,6 +739,15 @@ The 5 MiB cap measures `TextEncoder` UTF-8 output, matching the
 [Encoding Standard](https://encoding.spec.whatwg.org/#interface-textencoder).
 
 ## Mobile Telemetry
+
+For an apple-health-sync-log alert, check syncLogOutcome to see which
+result the app tried to save (success, degraded or error). The observer
+path sets origin to unknown. The [Expo patch](../../patches/expo@58.1.0.patch)
+requires a new iOS build. It preserves only selected [Apple URL error codes](https://developer.apple.com/documentation/foundation/urlerror/code)
+when a request fails to start. The [reporting code](./lib/sync-log-diagnostics.ts)
+maps them to tlsFailure. A certificate category identifies a specific check.
+Neither secure_connection_failed nor unknown identifies a certificate problem.
+
 
 The [shared telemetry boundary](./lib/telemetry.ts) adds canonical `userId` while
 authenticated, plus `appVersion`, native `appBuild`, `assetsVersion`,
@@ -778,10 +819,20 @@ The options take effect with a new native build.
 [Apple MetricKit](https://developer.apple.com/documentation/metrickit)
 · [Sentry metric recorder](https://github.com/getsentry/sentry-cocoa/blob/9.34.0/Sources/Swift/Core/MetricKit/SentryMXMetricRecorder.swift).
 
-Individual iOS 27 memory-exception diagnostics require Sentry Cocoa compiled
-with Xcode 27 or later. The pinned Cocoa 9.34.0 binary was built with Swift
-6.1.2 and uses the legacy MetricKit API.
-[Sentry MetricKit integration](https://github.com/getsentry/sentry-cocoa/blob/9.34.0/Sources/Swift/Core/MetricKit/SentryMetricKitIntegration.swift).
+On iOS 27 and later, MetricKit can send a `MXMemoryException` event with the
+stack Apple associates with exceeding the app's memory limit. The Sentry
+mechanism is `mx_memory_exception`. The same exit can also produce an inferred
+`WatchdogTermination`, so correlate the device, build, and session before
+counting the reports as separate exits. Older iOS versions keep the legacy
+MetricKit diagnostics and exit counters.
+[Apple memory diagnostics](https://developer.apple.com/documentation/metrickit/memoryexceptiondiagnostic)
+· [Sentry memory exception support](https://github.com/getsentry/sentry-cocoa/pull/9465).
+
+For same-process MetricKit reports, the native app records lifecycle changes,
+screen templates, and accessibility notifications as `app_hang` breadcrumbs.
+The bounded `app_hang_timeline` context keeps the latest timestamps after the
+breadcrumb buffer rolls over. The module takes effect with a new native build.
+[Hang telemetry fields and interpretation](./modules/app-hang-telemetry/README.md).
 
 Release startup tracing samples the `Mobile Startup` lifecycle and Sentry's
 native `App Start` span. The lifecycle attributes time to the Expo
@@ -849,10 +900,10 @@ Use a dedicated write-only ingest token for mobile OTEL headers if the collector
 
 Workflow key requirements:
 
-- `.github/workflows/build-mobile.yml`: `EXPO_PUBLIC_SENTRY_DSN`, `EXPO_PUBLIC_OTEL_ENDPOINT`, `EXPO_PUBLIC_OTEL_HEADERS`
+- Mobile validation uses a fixture app ID and a non-routable Sentry DSN. PR bundles have no production telemetry credentials.
 - `.github/workflows/deploy-ios.yml`: `SENTRY_AUTH_TOKEN`, `EXPO_PUBLIC_SENTRY_DSN`, `EXPO_PUBLIC_OTEL_ENDPOINT`, `EXPO_PUBLIC_OTEL_HEADERS`
 - `.github/workflows/deploy-ota.yml`: `EXPO_TOKEN`, `SENTRY_AUTH_TOKEN`, `EXPO_PUBLIC_SENTRY_DSN`, `EXPO_PUBLIC_OTEL_ENDPOINT`, `EXPO_PUBLIC_OTEL_HEADERS`
-- `.github/workflows/mobile-preview-ota.yml`: `EXPO_APP_ID`, `EXPO_TOKEN`, `EXPO_PUBLIC_SENTRY_DSN`, `EXPO_PUBLIC_OTEL_ENDPOINT`, `EXPO_PUBLIC_OTEL_HEADERS`
+- `.github/workflows/mobile-preview-ota.yml`: `EXPO_APP_ID`, `EXPO_TOKEN`, `EXPO_PUBLIC_SENTRY_DSN`
 
 Source-map and release correlation:
 

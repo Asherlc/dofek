@@ -62,6 +62,7 @@ export function registerCyclingPowerCurveTool(server: McpServer, context: DofekM
           context.sensorStore,
           context.userId,
           context.timezone,
+          context.accessWindow,
         ).listRange({
           startDate: start_date,
           endDate: end_date,

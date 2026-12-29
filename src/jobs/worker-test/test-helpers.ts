@@ -289,6 +289,10 @@ vi.mock("../activity-image-outbox.ts", () => ({
   startActivityImageOutboxDispatcher: vi.fn(() => ({ close: vi.fn(async () => undefined) })),
 }));
 
+vi.mock("../activity-imu-reconciliation.ts", () => ({
+  startActivityImuReconciliationDispatcher: vi.fn(() => ({ close: vi.fn(async () => undefined) })),
+}));
+
 vi.mock("../file-upload-outbox.ts", () => ({
   startFileUploadOutboxDispatcher: vi.fn(() => ({
     close: hoisted.mockCloseFileUploadOutbox,
@@ -375,6 +379,7 @@ vi.mock("../queues.ts", () => ({
   getSharedRedisConnection: vi.fn(() => ({ client: Promise.resolve({}) })),
   getImportQueue: vi.fn(() => ({})),
   getActivityImageQueue: vi.fn(() => ({ add: vi.fn(async () => ({})) })),
+  getAnalyticsRefreshQueue: vi.fn(() => ({ add: vi.fn(async () => ({})) })),
   getDataExportQueue: vi.fn(() => ({})),
   getAccountErasureQueue: vi.fn(() => ({})),
   providerSyncQueueName: vi.fn((id: string) => `sync-${id}`),
@@ -389,6 +394,7 @@ vi.mock("../queues.ts", () => ({
   DAILY_SCHEDULED_SYNC_QUEUE: "daily-scheduled-sync-queue",
   POST_SYNC_QUEUE: "post-sync-queue",
   ACTIVITY_IMAGE_QUEUE: "activity-images",
+  ANALYTICS_REFRESH_QUEUE: "analytics-refresh",
   ACTIVITY_DELETE_ANALYTICS_QUEUE: "activity-delete-analytics-queue",
   PROVIDER_DATA_DELETION_QUEUE: "provider-data-deletion-queue",
   ACCOUNT_ERASURE_QUEUE: "account-erasure-queue",
@@ -594,6 +600,7 @@ export async function workerLifecycleDependencies(
     dataExportOutboxDispatcher: startDataExportOutboxDispatcher(db, getDataExportQueue()),
     fileUploadOutboxDispatcher: startFileUploadOutboxDispatcher(db, getImportQueue()),
     activityImageOutboxDispatcher: { close: async () => undefined },
+    activityImuReconciliationDispatcher: { close: async () => undefined },
     fileUploadReconciler: startFileUploadReconciler(db, dependencies.getImportUploadStorage()),
     garminImportProgressCoordinator: createGarminImportProgressCoordinator(connection),
   };

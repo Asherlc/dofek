@@ -14,6 +14,27 @@ function readActivityId(row: unknown): string {
 
 /** Resolves activity IDs against the current visible view and entitlement window. */
 export class ActivityVisibilityRepository extends BaseRepository {
+  /** Returns members only when every canonical member is visible and in bounds. */
+  async trySimpleMemberIds(groupId: string): Promise<string[] | null> {
+    const rows = await this.query(
+      z.object({ member_activity_ids: z.array(z.string()) }),
+      sql`SELECT array_agg(id::text ORDER BY id) AS member_activity_ids
+          FROM fitness.activity
+          WHERE user_id = ${this.userId}::uuid
+            AND group_id = ${groupId}::uuid
+            AND deleted_at IS NULL
+          GROUP BY group_id
+          HAVING bool_and(
+            provider_absent_at IS NULL
+            AND raw -> 'metadata' ->> 'HKMetadataKeySyncIdentifier' IS NULL
+            ${this.timestampAccessPredicate(sql`started_at`)}
+          )`,
+    );
+    // With no provider tombstones or revisions, every possible canonical start
+    // is one of these member starts, so proving all are in bounds is sufficient.
+    return rows[0]?.member_activity_ids ?? null;
+  }
+
   async resolveVisibleActivityIds(activityIds: readonly string[]): Promise<Set<string>> {
     const uniqueActivityIds = [...new Set(activityIds)];
     if (uniqueActivityIds.length === 0) return new Set();
@@ -115,7 +136,12 @@ export class ActivityVisibilityRepository extends BaseRepository {
               ),
               'hex'
             ) AS membership_key
-          FROM fitness.v_activity_group a
+          -- ClickHouse determines requested dates, so Postgres authorizes all history.
+          FROM fitness.activity_groups_in_window(
+            ${this.userId}::uuid,
+            '-infinity'::date,
+            'infinity'::date
+          ) a
           WHERE a.user_id = ${this.userId}::uuid
             ${this.timestampAccessPredicate(sql`a.started_at`, accessWindow)}`,
     );

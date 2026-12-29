@@ -12,7 +12,9 @@ vi.mock("./routers/inertial-measurement-unit-sync.ts", () => ({
   inertialMeasurementUnitSyncRouter: mockRouter,
 }));
 vi.mock("./routers/activity.ts", () => ({ activityRouter: mockRouter }));
-vi.mock("./routers/activity-location.ts", () => ({ activityLocationRouter: mockRouter }));
+vi.mock("./routers/activity-sensor-rotation.ts", () => ({
+  activitySensorRotationRouter: mockRouter,
+}));
 vi.mock("./routers/anomaly-detection.ts", () => ({ anomalyDetectionRouter: mockRouter }));
 vi.mock("./routers/account-erasure.ts", () => ({ accountErasureRouter: mockRouter }));
 vi.mock("./routers/auth.ts", () => ({ authRouter: mockRouter }));
@@ -30,6 +32,7 @@ vi.mock("./routers/token-auth.ts", () => ({ tokenAuthRouter: mockRouter }));
 vi.mock("./routers/cycling.ts", () => ({ cyclingRouter: mockRouter }));
 vi.mock("./routers/cycling-advanced.ts", () => ({ cyclingAdvancedRouter: mockRouter }));
 vi.mock("./routers/daily-metrics.ts", () => ({ dailyMetricsRouter: mockRouter }));
+vi.mock("./routers/device-diagnostics.ts", () => ({ deviceDiagnosticsRouter: mockRouter }));
 vi.mock("./routers/duration-curves.ts", () => ({ durationCurvesRouter: mockRouter }));
 vi.mock("./routers/efficiency.ts", () => ({ efficiencyRouter: mockRouter }));
 vi.mock("./routers/food.ts", () => ({ foodRouter: mockRouter }));
@@ -120,7 +123,7 @@ describe("appRouter", () => {
       "inertialMeasurementUnitSync",
       "watchAltitudeSync",
       "activity",
-      "activityLocation",
+      "activitySensorRotation",
       "anomalyDetection",
       "accountErasure",
       "auth",
@@ -152,6 +155,7 @@ describe("appRouter", () => {
       "pmc",
       "power",
       "durationCurves",
+      "deviceDiagnostics",
       "efficiency",
       "fileUpload",
       "food",

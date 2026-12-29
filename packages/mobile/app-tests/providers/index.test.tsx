@@ -175,6 +175,7 @@ vi.mock("react-native", () => ({
 vi.mock("expo-router", () => ({
   useRouter: () => ({ push: mockPush, replace: mockReplace }),
   useLocalSearchParams: (...args: unknown[]) => mockUseLocalSearchParams(...args),
+  useIsFocused: () => true,
 }));
 
 vi.mock("../../theme", () => ({
@@ -313,6 +314,7 @@ vi.mock("../../lib/expo-uploadable-file", () => ({
 
 vi.mock("../../lib/telemetry", () => ({
   captureException: vi.fn(),
+  captureDisplayWait: vi.fn(),
 }));
 
 const mockIsHealthKitAvailable = vi.fn().mockReturnValue(true);
@@ -388,11 +390,13 @@ const mockUseRefresh = vi.fn((_options: { invalidate?: () => Promise<void> } | u
   refreshing: false,
   onRefresh: vi.fn(),
 }));
+const mockUseDisplayWait = vi.fn();
 
 vi.mock("../../lib/useRefresh", () => ({
   useRefresh: (options: { invalidate?: () => Promise<void> } | undefined) =>
     mockUseRefresh(options),
 }));
+vi.mock("../../lib/useDisplayWait", () => ({ useDisplayWait: mockUseDisplayWait }));
 
 vi.mock("../../lib/trpc", () => ({
   trpc: {
@@ -1298,6 +1302,7 @@ describe("ProvidersScreen", () => {
     mockInvalidateActiveImports.mockReset();
     mockSyncStatusFetch.mockReset();
     mockUseRefresh.mockClear();
+    mockUseDisplayWait.mockClear();
     mockCredentialSignIn.mockReset();
     mockTokenConnect.mockReset();
     mockWhoopSignIn.mockReset();
@@ -1343,6 +1348,27 @@ describe("ProvidersScreen", () => {
       "Open Strava details",
       "Open Wahoo details",
     ]);
+  });
+
+  it("measures history and provider stats after list cards become renderable", async () => {
+    mockLogsQuery.mockReturnValue({ data: undefined, isLoading: true, error: null });
+    await renderProvidersScreen();
+
+    expect(mockUseDisplayWait).toHaveBeenCalledWith(
+      "data-sources-history",
+      expect.objectContaining({ data: undefined, isLoading: true }),
+      false,
+    );
+    expect(mockUseDisplayWait).toHaveBeenCalledWith(
+      "data-sources-stats",
+      expect.objectContaining({ data: [], isLoading: false }),
+      true,
+    );
+    expect(mockUseDisplayWait).not.toHaveBeenCalledWith(
+      "data-sources-processing",
+      expect.anything(),
+      expect.anything(),
+    );
   });
 
   it.each([

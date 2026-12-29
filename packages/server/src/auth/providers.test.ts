@@ -1,4 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { generateKeyPairSync } from "node:crypto";
+import { HttpResponse, http } from "msw";
+import { setupServer } from "msw/node";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Mock arctic before importing
 vi.mock("arctic", () => {
@@ -550,5 +553,71 @@ describe("auth/providers", () => {
       expect(isProviderConfigured("google")).toBe(false);
       expect(isProviderConfigured("apple")).toBe(false);
     });
+  });
+});
+
+describe("upstream OAuth failures", () => {
+  const server = setupServer();
+  const appleTokenEndpoint = "https://appleid.apple.com/auth/token";
+  const { privateKey } = generateKeyPairSync("ec", {
+    namedCurve: "prime256v1",
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    publicKeyEncoding: { type: "spki", format: "pem" },
+  });
+
+  beforeAll(() => {
+    // Dynamic imports in this suite exercise Arctic's actual HTTP handling.
+    vi.doUnmock("arctic");
+    vi.resetModules();
+    server.listen({ onUnhandledFrame: "error" });
+  });
+  afterAll(() => server.close());
+
+  beforeEach(() => {
+    vi.stubEnv("APPLE_CLIENT_ID", "test-apple-client");
+    vi.stubEnv("APPLE_BUNDLE_ID", "com.example.test");
+    vi.stubEnv("APPLE_TEAM_ID", "test-apple-team");
+    vi.stubEnv("APPLE_KEY_ID", "test-apple-key");
+    vi.stubEnv("APPLE_PRIVATE_KEY", privateKey);
+    vi.stubEnv("APPLE_REDIRECT_URI", "https://app.example.test/auth/apple");
+    vi.stubEnv("GOOGLE_CLIENT_ID", "test-google-client");
+    vi.stubEnv("GOOGLE_CLIENT_SECRET", "test-google-secret");
+    vi.stubEnv("GOOGLE_REDIRECT_URI", "https://app.example.test/auth/google");
+  });
+
+  afterEach(() => {
+    server.resetHandlers();
+    vi.unstubAllEnvs();
+  });
+
+  it.each([
+    ["apple", appleTokenEndpoint],
+    ["google", "https://oauth2.googleapis.com/token"],
+  ] as const)("records a confirmed %s web OAuth 503", async (provider, endpoint) => {
+    const { getIdentityProvider } = await import("./providers.ts");
+    const { UnexpectedResponseError } = await import("arctic");
+    const { isRecordedUpstreamHttpServerError } = await import("dofek/lib/upstream-http-metrics");
+    server.use(http.post(endpoint, () => HttpResponse.text("Unavailable", { status: 503 })));
+
+    const error = await getIdentityProvider(provider)
+      .validateCallback("code", "verifier")
+      .catch((failure: unknown) => failure);
+
+    expect(error).toBeInstanceOf(UnexpectedResponseError);
+    expect(error).toMatchObject({ status: 503 });
+    expect(isRecordedUpstreamHttpServerError(error)).toBe(true);
+  });
+
+  it("records a confirmed native Apple token 503", async () => {
+    const { validateNativeAppleCallback } = await import("./providers.ts");
+    const { isRecordedUpstreamHttpServerError } = await import("dofek/lib/upstream-http-metrics");
+    server.use(
+      http.post(appleTokenEndpoint, () => HttpResponse.text("Unavailable", { status: 503 })),
+    );
+
+    const error = await validateNativeAppleCallback("code").catch((failure: unknown) => failure);
+
+    expect(error).toMatchObject({ message: "Apple token exchange failed (503): Unavailable" });
+    expect(isRecordedUpstreamHttpServerError(error)).toBe(true);
   });
 });

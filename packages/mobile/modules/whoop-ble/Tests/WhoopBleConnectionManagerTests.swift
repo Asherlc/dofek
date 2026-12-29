@@ -97,6 +97,34 @@ final class WhoopBleConnectionManagerDiagnosticsTests: XCTestCase {
 }
 
 final class WhoopBleConnectionManagerTests: XCTestCase {
+    func testDisconnectOnlyClassifiesCoreBluetoothConnectionTimeouts() {
+        let cases: [(String, Int, String, ConnectionState)] = [
+            (CBErrorDomain, CBError.Code.connectionTimeout.rawValue, "WHOOP_BLE_CONNECTION_TIMEOUT", .discoveringServices),
+            (CBErrorDomain, CBError.Code.peripheralDisconnected.rawValue, "DISCONNECTED", .discoveringServices),
+            (CBATTErrorDomain, CBError.Code.connectionTimeout.rawValue, "DISCONNECTED", .discoveringServices),
+            (CBErrorDomain, CBError.Code.encryptionTimedOut.rawValue, "WHOOP_BLE_CONNECTION_TIMEOUT", .connecting),
+            (CBErrorDomain, CBError.Code.peripheralDisconnected.rawValue, "DISCONNECTED", .connecting),
+            (CBATTErrorDomain, CBError.Code.encryptionTimedOut.rawValue, "DISCONNECTED", .connecting),
+        ]
+        for (domain, code, expectedRejectionCode, state) in cases {
+            let manager = WhoopBleConnectionManager()
+            manager.syncOnBleQueue {
+                manager.setState(state)
+                manager.autoReconnect = true
+                var rejectionCode: String?
+                var reconnects = 0
+                manager.connectCompletion = { result in
+                    if case .failure(let error) = result { rejectionCode = error.rejection.code }
+                }
+                manager.handleDisconnection(peripheralId: "strap-id", error: NSError(domain: domain, code: code)) { reconnects += 1 }
+
+                XCTAssertEqual(rejectionCode, expectedRejectionCode, "\(domain) \(code)")
+                XCTAssertEqual(reconnects, 1)
+                XCTAssertEqual(manager.state, .connecting)
+            }
+        }
+    }
+
     func testDisconnectStopsBackgroundRetryScanBeforeCompletion() {
         let manager = WhoopBleConnectionManager()
         let central = TestWhoopCentralManager()
@@ -117,6 +145,18 @@ final class WhoopBleConnectionManagerTests: XCTestCase {
         }
 
         wait(for: [disconnected], timeout: 1)
+    }
+    func testDisconnectRunsBeforeTeardownHookBeforeCleanupInSameOperation() {
+        let manager = WhoopBleConnectionManager()
+        manager.setState(.streaming)
+        let settled = expectation(description: "disconnect settled")
+        var stateAtTeardown: ConnectionState?
+        manager.disconnect(beforeTeardown: { stateAtTeardown = manager.state }, completion: {
+            XCTAssertEqual(stateAtTeardown, .streaming)
+            XCTAssertEqual(manager.state, .idle)
+            settled.fulfill()
+        })
+        wait(for: [settled], timeout: 1)
     }
 
     func testRestoredStreamingEmitsFinalStreamingSnapshotAfterReconnect() {

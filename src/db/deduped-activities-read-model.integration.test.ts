@@ -7,7 +7,6 @@ import { buildActivityOriginViewSql } from "./clickhouse-activity-origin.ts";
 import { buildActivitySummaryRowsTableSql } from "./clickhouse-activity-summary.ts";
 import {
   activityId,
-  dedupedActivitiesWorkReuseReadRowsLimit,
   dedupedActivitiesWorkReuseSampleCount,
   groupId,
   linkedActivityId,
@@ -71,7 +70,13 @@ describe("deduped_activities read model", () => {
     "keeps a surviving recording visible with an absent %s member",
     async (providerType) => {
       const activeClient = requireClient(client);
-      await seedSpecificActivityTypeFixture(activeClient, targetSchema, "climbing", "climbing");
+      await seedSpecificActivityTypeFixture(
+        activeClient,
+        targetSchema,
+        "climbing",
+        "climbing",
+        "climbing",
+      );
       await activeClient.command({
         query: `ALTER TABLE ${targetSchema}.activity_source_records UPDATE is_deleted=1 WHERE activity_id='${activityId}' SETTINGS mutations_sync=2`,
       });
@@ -119,7 +124,20 @@ describe("deduped_activities read model", () => {
         });
         return result.json();
       };
+      const readReplayTimestamp = async () => {
+        const result = await activeClient.query({
+          query: `SELECT toString(toUnixTimestamp64Nano(sensor_replay_at)) AS replay_timestamp,
+            sensor_replay_at = refreshed_at AS matches_refresh
+            FROM ${targetSchema}.deduped_activities FINAL`,
+          format: "JSONEachRow",
+        });
+        const [group] = z
+          .tuple([z.object({ replay_timestamp: z.string(), matches_refresh: z.literal(1) })])
+          .parse(await result.json());
+        return BigInt(group.replay_timestamp);
+      };
       await refresh();
+      const firstReplayTimestamp = await readReplayTimestamp();
       await activeClient.command({
         query: `ALTER TABLE ${targetSchema}.activity_source_records UPDATE is_deleted = 1
           WHERE activity_id = '${linkedActivityId}' SETTINGS mutations_sync = 2`,
@@ -157,6 +175,8 @@ describe("deduped_activities read model", () => {
         is_deleted: 0,
       };
       expect(await readGroup()).toEqual([visible]);
+      const memberRemovedAt = await readReplayTimestamp();
+      expect(memberRemovedAt).toBeGreaterThan(firstReplayTimestamp);
       await activeClient.command({
         query: `ALTER TABLE ${targetSchema}.activity_source_records UPDATE is_deleted = 1
           WHERE activity_id = '${activityId}' SETTINGS mutations_sync = 2`,
@@ -165,12 +185,15 @@ describe("deduped_activities read model", () => {
       expect(await readGroup()).toEqual([
         expect.objectContaining({ activity_id: groupId, is_deleted: 1 }),
       ]);
+      const deletedAt = await readReplayTimestamp();
+      expect(deletedAt).toBeGreaterThan(memberRemovedAt);
       await activeClient.command({
         query: `ALTER TABLE ${targetSchema}.activity_source_records UPDATE is_deleted = 0
           WHERE activity_id = '${activityId}' SETTINGS mutations_sync = 2`,
       });
       await refresh();
       expect(await readGroup()).toEqual([visible]);
+      expect(await readReplayTimestamp()).toBeGreaterThan(deletedAt);
     },
   );
 
@@ -182,7 +205,18 @@ describe("deduped_activities read model", () => {
     "uses recording bounds or log-only session bounds: $pointOnly/$missingEnd",
     async ({ pointOnly, missingEnd }) => {
       const activeClient = requireClient(client);
-      await seedSpecificActivityTypeFixture(activeClient, targetSchema, "climbing", "climbing");
+      await seedSpecificActivityTypeFixture(
+        activeClient,
+        targetSchema,
+        "climbing",
+        "climbing",
+        "climbing",
+      );
+      const refresh = () =>
+        activeClient.command({
+          query: `INSERT INTO ${targetSchema}.deduped_activities ${renderDedupedActivitiesSelectSql(targetSchema)}`,
+        });
+      await refresh();
       await activeClient.command({ query: `TRUNCATE TABLE ${targetSchema}.deduped_sensor` });
       await activeClient.command({
         query: `ALTER TABLE ${targetSchema}.activity_source_records UPDATE
@@ -192,8 +226,10 @@ describe("deduped_activities read model", () => {
       ended_at = if(activity_id = toUUID('${activityId}') OR ${missingEnd ? 1 : 0}, NULL, ended_at)
       WHERE 1 SETTINGS mutations_sync = 2`,
       });
+      await refresh();
       const result = await activeClient.query({
-        query: renderDedupedActivitiesSelectSql(targetSchema),
+        query: `SELECT *, toUInt8(sensor_replay_at = refreshed_at) AS replay_advanced
+          FROM ${targetSchema}.deduped_activities FINAL`,
         format: "JSONEachRow",
       });
       const rows = z
@@ -204,6 +240,7 @@ describe("deduped_activities read model", () => {
             provider_type: z.string(),
             source_providers: z.array(z.string()),
             member_activity_ids: z.array(z.string()),
+            replay_advanced: z.union([z.literal(0), z.literal(1)]),
           }),
         )
         .parse(await result.json());
@@ -218,6 +255,7 @@ describe("deduped_activities read model", () => {
           provider_type: pointOnly ? "climbing_log" : "climbing",
           source_providers: ["kilter", "whoop"],
           member_activity_ids: [activityId, linkedActivityId],
+          replay_advanced: pointOnly || missingEnd ? 1 : 0,
         },
       ]);
     },
@@ -228,7 +266,13 @@ describe("deduped_activities read model", () => {
     async (primaryTitle) => {
       const expectedTitle = primaryTitle?.trim() ? primaryTitle : null;
       const activeClient = requireClient(client);
-      await seedSpecificActivityTypeFixture(activeClient, targetSchema, "running", "walking");
+      await seedSpecificActivityTypeFixture(
+        activeClient,
+        targetSchema,
+        "running",
+        "walking",
+        "walking",
+      );
       await activeClient.command({ query: `TRUNCATE TABLE ${targetSchema}.deduped_sensor` });
       await activeClient.command({
         query: `INSERT INTO ${targetSchema}.deduped_sensor
@@ -633,6 +677,59 @@ ${renderDedupedActivitiesSelectSql(targetSchema)}`,
   }, 180_000);
 
   it.each([false, true])(
+    "keeps the climbing group type when the sensor-bearing representative is cardio, scoped=%s",
+    async (scoped) => {
+      const activeClient = requireClient(client);
+      await seedSpecificActivityTypeFixture(
+        activeClient,
+        targetSchema,
+        "cycling",
+        "climbing",
+        "climbing",
+      );
+      await activeClient.command({
+        query: `ALTER TABLE ${targetSchema}.activity_source_records UPDATE
+      canonical_type = if(activity_id = toUUID('${linkedActivityId}'), 'cardio', 'climbing'),
+      provider_type = if(activity_id = toUUID('${linkedActivityId}'), 'cardio', 'climbing')
+      WHERE 1 SETTINGS mutations_sync = 2`,
+      });
+      await activeClient.insert({
+        table: `${targetSchema}.activity_group_type`,
+        format: "JSONEachRow",
+        values: [
+          { id: groupId, user_id: randomUUID(), canonical_type: "running", modality: "trail" },
+          { id: randomUUID(), user_id: testUserId, canonical_type: "cycling", modality: "road" },
+        ],
+      });
+
+      await activeClient.command({
+        query: `INSERT INTO ${targetSchema}.deduped_activities
+${renderDedupedActivitiesSelectSql(targetSchema, scoped ? [groupId] : undefined)}`,
+      });
+
+      const result = await activeClient.query({
+        query: `SELECT toString(activity_id) AS activityId,
+          toString(representative_activity_id) AS representativeId,
+          canonical_type AS activityType,
+          modality
+        FROM ${targetSchema}.deduped_activities FINAL
+        WHERE is_deleted = 0`,
+        format: "JSONEachRow",
+      });
+
+      expect(await result.json()).toEqual([
+        {
+          activityId: groupId,
+          representativeId: linkedActivityId,
+          activityType: "climbing",
+          modality: null,
+        },
+      ]);
+    },
+    180_000,
+  );
+
+  it.each([false, true])(
     "reuses canonical dbt work with dense sensor input and prior state, scoped=%s",
     async (scoped) => {
       const activeClient = requireClient(client);
@@ -695,8 +792,8 @@ ${renderDedupedActivitiesSelectSql(targetSchema)}`,
         },
       ]);
       expect(metrics.denseSampleCount).toBe(dedupedActivitiesWorkReuseSampleCount);
-      expect(metrics.readRows).toBeGreaterThanOrEqual(dedupedActivitiesWorkReuseSampleCount);
-      expect(metrics.readRows).toBeLessThanOrEqual(dedupedActivitiesWorkReuseReadRowsLimit);
+      expect(metrics.readRows).toBeGreaterThan(0);
+      expect(metrics.readRows).toBeLessThan(dedupedActivitiesWorkReuseSampleCount);
     },
     120_000,
   );
@@ -770,7 +867,7 @@ ${renderDedupedActivitiesSelectSql(targetSchema)}`,
         activityId: groupId,
         primaryId: activityId,
         providerId: "peloton",
-        activityType: "cardio",
+        activityType: "cycling",
         name: "Power Zone Ride",
         members: [activityId, linkedActivityId],
         isDeleted: 0,

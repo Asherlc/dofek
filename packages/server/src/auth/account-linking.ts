@@ -35,6 +35,13 @@ export class MissingEmailForSignupError extends Error {
   }
 }
 
+export class IdentityAlreadyLinkedError extends Error {
+  constructor(providerName: string) {
+    super(`${providerName} account is already linked to another user`);
+    this.name = "IdentityAlreadyLinkedError";
+  }
+}
+
 export async function findExistingUserId(
   db: Pick<Database, "execute">,
   providerName: string,
@@ -196,6 +203,6 @@ async function upsertAuthAccount(
         RETURNING user_id`,
   );
   if (linkedAccounts[0]?.user_id !== userId) {
-    throw new Error(`${providerName} account is already linked to another user`);
+    throw new IdentityAlreadyLinkedError(providerName);
   }
 }

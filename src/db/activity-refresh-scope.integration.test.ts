@@ -24,6 +24,7 @@ const models = [
   "activity_source_records",
   "activity_duplicate_matches",
   "activity_duplicate_groups",
+  "activity_member_sensor_counts",
   "deduped_activities",
   "deduped_activity_members",
   "activity_effort_identity",
@@ -138,6 +139,11 @@ describe("packed activity refresh scope on ClickHouse and dbt", () => {
     // The shared repair fixture seeds this empty target for runs selecting fewer models.
     // This suite selects its model and consumers through ref(), so dbt must create it.
     await client.command({ query: `DROP TABLE ${database}.activity_location_summary_rows SYNC` });
+    await client.command({
+      query: `INSERT INTO ${database}.activity_group_type VALUES
+        ('${newMember}', '${TEST_USER_ID}', 'running', NULL, NULL, NULL),
+        ('${foreignMember}', '${foreignUser}', 'running', NULL, NULL, NULL)`,
+    });
     await client.insert({
       table: `${database}.activity`,
       format: "JSONEachRow",
@@ -238,6 +244,31 @@ SELECT {{ activity_refresh_requested_ids() }} AS requested, {{ activity_refresh_
                 : [{ model, batch: null }],
             ),
           );
+          // activity_member_sensor_counts is scoped by user_id only: its compiled
+          // query carries no packed activity-ID payload, but must fence the
+          // source records, the deduped_sensor day_versions read, and (when
+          // incremental) the existing_counts read to the scoped user.
+          const countsCompiled = compiledQueries.filter(
+            ({ model }) => model === "activity_member_sensor_counts",
+          );
+          expect(countsCompiled.map(({ model, batch }) => ({ model, batch }))).toEqual([
+            { model: "activity_member_sensor_counts", batch: null },
+          ]);
+          const countsSql = countsCompiled[0]?.sql ?? "";
+          expect(countsSql.split(payload).length - 1).toBe(0);
+          expect(countsSql).toMatch(
+            new RegExp(`source_records\\.user_id = toUUID\\('${TEST_USER_ID}'\\)`),
+          );
+          expect(countsSql).toMatch(
+            new RegExp(`day_versions[\\s\\S]*?WHERE user_id = toUUID\\('${TEST_USER_ID}'\\)`),
+          );
+          if (phase === "incremental") {
+            expect(countsSql).toMatch(
+              new RegExp(
+                `existing_counts AS MATERIALIZED[\\s\\S]*?WHERE user_id = toUUID\\('${TEST_USER_ID}'\\)`,
+              ),
+            );
+          }
           const introspectionEvidence = [];
           for (const compiled of compiledQueries) {
             const query = `SELECT * FROM ( \n${compiled.sql} \n) LIMIT 0\n FORMAT JSON`;
@@ -283,7 +314,9 @@ SELECT {{ activity_refresh_requested_ids() }} AS requested, {{ activity_refresh_
               .map((activity_id) => ({ activity_id, user_id: TEST_USER_ID })),
           );
         }
-        expect(scopedModels).toEqual(new Set(models));
+        expect(scopedModels).toEqual(
+          new Set(models.filter((model) => model !== "activity_member_sensor_counts")),
+        );
       },
     );
   }, 300_000);

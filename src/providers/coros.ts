@@ -159,6 +159,7 @@ export function corosOAuthConfig(host?: string): OAuthConfig | null {
   if (!clientId || !clientSecret) return null;
 
   return {
+    providerId: "coros",
     clientId,
     clientSecret,
     authorizeUrl: `${COROS_API_BASE}/oauth2/authorize`,

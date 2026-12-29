@@ -63,6 +63,28 @@ describe("verifyMcpAccessToken", () => {
     );
     expect(find).not.toHaveBeenCalled();
   });
+  it("does not grant MCP access with an upload-only personal token", async () => {
+    mocks.validateMcpToken.mockResolvedValue({
+      userId: "user-id",
+      tokenId: "personal-id",
+      scopes: ["activity:write"],
+      expiresAt: null,
+    });
+    await expect(
+      verifyMcpAccessToken(`${PERSONAL_TOKEN_PREFIX}secret`, options),
+    ).resolves.toBeNull();
+  });
+  it("keeps upload scope out of MCP tool scopes", async () => {
+    mocks.validateMcpToken.mockResolvedValue({
+      userId: "user-id",
+      tokenId: "personal-id",
+      scopes: ["activity:write", "health:read"],
+      expiresAt: null,
+    });
+    await expect(
+      verifyMcpAccessToken(`${PERSONAL_TOKEN_PREFIX}secret`, options),
+    ).resolves.toMatchObject({ scopes: ["health:read"] });
+  });
   it("accepts a library-validated opaque OAuth token for this resource", async () => {
     await expect(verifyMcpAccessToken("opaque-oauth-token", options)).resolves.toEqual({
       kind: "oauth",
@@ -90,6 +112,7 @@ describe("verifyMcpAccessToken", () => {
   it.each([
     { aud: "https://other.example.test/api/mcp" },
     { scope: "health:read unknown:scope" },
+    { scope: "activity:write" },
     { accountId: undefined },
     { clientId: undefined },
     { jti: undefined },

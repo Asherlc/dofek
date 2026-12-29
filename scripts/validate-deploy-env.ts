@@ -3,7 +3,15 @@ import { pathToFileURL } from "node:url";
 import { parseEnv } from "node:util";
 import { validateAccountErasureLedgerKeyring } from "../src/account-erasure/identity.ts";
 
+const storageCredentials = [
+  "POSTGRES_PASSWORD",
+  "PEERDB_CATALOG_PASSWORD",
+  "PEERDB_SQL_PASSWORD",
+  "PEERDB_STAGE_S3_SECRET_ACCESS_KEY",
+] as const;
+
 const REQUIRED_DEPLOY_KEYS = [
+  ...storageCredentials,
   "APP_STORE_ISSUER_ID",
   "APP_STORE_KEY_ID",
   "APP_STORE_PRIVATE_KEY",
@@ -43,6 +51,11 @@ export function validateDeployEnvironment(
   });
   if (missing.length > 0) {
     throw new Error(`Rendered Infisical dotenv is missing required keys: ${missing.join(", ")}`);
+  }
+  if (
+    new Set(storageCredentials.map((key) => environment[key])).size !== storageCredentials.length
+  ) {
+    throw new Error(`Storage credentials must be distinct: ${storageCredentials.join(", ")}`);
   }
   const credentialEncryptionKey = environment.CREDENTIAL_ENCRYPTION_KEY_BASE64 ?? "";
   if (Buffer.from(credentialEncryptionKey, "base64").byteLength !== 32) {

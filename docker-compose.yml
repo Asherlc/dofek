@@ -33,7 +33,7 @@ services:
       retries: 10
 
   clickhouse:
-    image: clickhouse/clickhouse-server:26.10.4.207-alpine@sha256:4c6cdbec53caac1e8c12be4bd618039c3d46d3f7a9471d8b23b59229c3605340
+    image: clickhouse/clickhouse-server:26.11.1.2942-alpine@sha256:88fbd6fa721bc039313dac7d72121568d99bfc446bb631e4d557417cab3309cb
     restart: unless-stopped
     mem_limit: 1536m
     environment:
@@ -104,7 +104,7 @@ services:
   metric-stream-minio:
     # SeaweedFS S3 API stand-in; service hostname kept for R2_ENDPOINT wiring.
     # https://github.com/seaweedfs/seaweedfs/releases/tag/4.47
-    image: chrislusf/seaweedfs:4.55@sha256:7ca46aeae2f223b37e5d91593c17ab37738eec6df6ab69b48a0487f7643342b9
+    image: chrislusf/seaweedfs:4.56@sha256:01e431db4f26c46be5c9a038e52931e7a067066b4d1fa3cbf08f720481f8466d
     profiles: ["metric-stream"]
     restart: unless-stopped
     environment:

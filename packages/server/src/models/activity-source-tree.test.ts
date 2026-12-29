@@ -33,6 +33,17 @@ function edge(
   };
 }
 describe("buildActivitySourceTree", () => {
+  it("shows an inferred match as another source without drawing a transfer", () => {
+    const tree = buildActivitySourceTree(
+      origin,
+      [link("a", "wahoo"), link("copy")],
+      [{ ...edge("a", "copy"), field: "recording_app_match", value: "synthetic recorder" }],
+    );
+
+    expect(tree.primary).toMatchObject({ id: "a", children: [] });
+    expect(tree.otherSources.map((node) => node.id)).toEqual(["copy"]);
+  });
+
   it("collapses observations per source session while preserving primary placement and evidence endpoints", () => {
     const sessions = [
       {
@@ -411,6 +422,113 @@ describe("buildActivitySourceTree", () => {
           description: `Removed from provider ${formatDateTime("2026-10-02T00:00:00Z")}`,
         },
       ],
+    });
+  });
+
+  it("adds a recording type detail only to the resolved original when it differs from the group type", () => {
+    const tree = buildActivitySourceTree(
+      origin,
+      [link("a", "wahoo"), link("b")],
+      [edge("a", "b")],
+      [],
+      { activityType: "walking", primaryActivityType: "running" },
+    );
+    expect(tree.primary).toMatchObject({
+      id: "a",
+      details: [{ label: "Recording type", value: "Running" }],
+      children: [{ id: "b" }],
+    });
+    expect(tree.primary?.children[0]?.details).toBeUndefined();
+    expect(activitySourceTreeSchema.parse(tree)).toEqual(tree);
+  });
+
+  it.each([
+    {
+      name: "same type",
+      recordingType: { activityType: "running", primaryActivityType: "running" },
+    },
+    {
+      name: "null primary type",
+      recordingType: { activityType: "walking", primaryActivityType: null },
+    },
+    { name: "no recording context", recordingType: undefined },
+  ])("adds no recording type detail for $name", ({ recordingType }) => {
+    const tree = buildActivitySourceTree(
+      origin,
+      [link("a", "wahoo"), link("b")],
+      [edge("a", "b")],
+      [],
+      recordingType,
+    );
+    expect(tree.primary?.details).toBeUndefined();
+    expect(tree.primary?.children[0]?.details).toBeUndefined();
+  });
+
+  it("adds no recording type detail when the origin is unresolved", () => {
+    const tree = buildActivitySourceTree(
+      { status: "unresolved", candidateMemberActivityIds: ["a", "b"] },
+      [link("a", "wahoo"), link("b")],
+      [],
+      [],
+      { activityType: "walking", primaryActivityType: "running" },
+    );
+    expect(tree.primary).toBeNull();
+    expect(tree.otherSources.every((node) => node.details === undefined)).toBe(true);
+  });
+
+  it("attaches the recording type detail to the session-projected primary node", () => {
+    const sessions = [
+      {
+        id: "p1",
+        providerId: "kilter",
+        memberActivityIds: ["p1", "p2"],
+        firstLoggedAt: "2026-11-10T01:00:00Z",
+        lastLoggedAt: "2026-11-10T01:04:00Z",
+      },
+    ];
+    const tree = buildActivitySourceTree(
+      { ...origin, memberActivityId: "p2", providerId: "kilter" },
+      [link("p1", "kilter"), link("p2", "kilter"), link("copy")],
+      [edge("p2", "copy")],
+      sessions,
+      { activityType: "walking", primaryActivityType: "running" },
+    );
+    expect(tree.primary).toMatchObject({
+      id: "p1",
+      details: [{ label: "Recording type", value: "Running" }],
+    });
+  });
+
+  it("attaches the recording type detail to the resolved downstream member, not the promoted ancestor", () => {
+    const tree = buildActivitySourceTree(
+      { ...origin, memberActivityId: "c", providerId: "apple_health" },
+      [link("a", "wahoo"), link("b"), link("c", "apple_health")],
+      [edge("a", "b"), edge("b", "c")],
+      [],
+      { activityType: "walking", primaryActivityType: "running" },
+    );
+    expect(tree.primary?.id).toBe("a");
+    expect(tree.primary?.details).toBeUndefined();
+    expect(tree.primary?.children[0]?.details).toBeUndefined();
+    expect(tree.primary?.children[0]?.children[0]).toMatchObject({
+      id: "c",
+      details: [{ label: "Recording type", value: "Running" }],
+    });
+  });
+
+  it("attaches the recording type detail to the child source node beneath an attribution wrapper", () => {
+    const tree = buildActivitySourceTree(
+      { ...origin, providerId: "apple_health", sourceName: "Hang Ten Training" },
+      [link("a", "apple_health", "Hang Ten Training")],
+      [],
+      [],
+      { activityType: "walking", primaryActivityType: "running" },
+    );
+    expect(tree.primary).toMatchObject({ id: "a:recording-attribution", providerId: "hang-ten" });
+    expect(tree.primary?.details).toBeUndefined();
+    expect(tree.primary?.children[0]).toMatchObject({
+      id: "a",
+      details: [{ label: "Recording type", value: "Running" }],
     });
   });
 });

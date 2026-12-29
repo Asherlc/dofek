@@ -159,6 +159,26 @@ final class WhoopBleHistoryOffloadTests: XCTestCase {
         }
     }
 
+    func testAcknowledgesDistinctR18AndR21LayoutsAtTheSameRecordIndex() throws {
+        let chunk = try capture(347...408)
+        let records = chunk.filter { $0.frame.packetType == 0x2F }
+        let first = try XCTUnwrap(records.first)
+        let second = try XCTUnwrap(records.last)
+        var payload = Data(count: 1236)
+        payload.replaceSubrange(0..<13, with: first.frame.payload.prefix(13))
+        payload[1] = 21
+        let r21 = WhoopFrame(packetType: 0x2F, recordType: 21, dataTimestamp: first.frame.dataTimestamp,
+                             subSeconds: first.frame.subSeconds, payload: payload, rawData: first.frame.rawData)
+        let entries = chunk.map { entry in
+            entry.number == second.number ? CaptureEntry(number: entry.number, handle: entry.handle, frame: r21) : entry
+        }
+        var offload = WhoopBleHistoryOffload()
+        let commands = Commands()
+        offload.start(send: commands.send)
+        replay(entries, into: &offload, commands: commands)
+        XCTAssertEqual(commands.bodies.map { $0[1] }, [0x22, 0x16, 0x17])
+    }
+
     func testCancellationPreventsLateEndAndDuplicateEndCannotRetrim() throws {
         let beforeEnd = try capture(347...407)
         let end = try capture(408...408)
@@ -170,6 +190,7 @@ final class WhoopBleHistoryOffloadTests: XCTestCase {
         offload.stop()
         replay(end, into: &offload, commands: commands)
         XCTAssertEqual(commands.bodies.count, 2)
+        XCTAssertEqual(offload.terminalStatus, .unresolved)
 
         offload.reset()
         let restartedCommands = Commands()
@@ -184,5 +205,89 @@ final class WhoopBleHistoryOffloadTests: XCTestCase {
         offload.start(send: commands.send)
         replay(try capture(608...620), into: &offload, commands: commands)
         XCTAssertEqual(commands.bodies.map { $0[1] }, [0x22, 0x16])
+    }
+
+    func testTerminalStatusSeparatesCompletedFailedAndUnresolvedReplays() throws {
+        var completed = WhoopBleHistoryOffload()
+        let completedCommands = Commands()
+        completed.start(send: completedCommands.send)
+        replay(try capture(), into: &completed, commands: completedCommands)
+        XCTAssertTrue(completed.didRequestHistory)
+        XCTAssertEqual(completed.terminalStatus, .completed)
+
+        var empty = WhoopBleHistoryOffload()
+        let emptyCommands = Commands(sequence: 0xFE)
+        empty.start(send: emptyCommands.send)
+        replay(try capture(608...620), into: &empty, commands: emptyCommands)
+        XCTAssertEqual(empty.terminalStatus, .completed)
+
+        var failed = WhoopBleHistoryOffload()
+        let failedCommands = Commands()
+        failed.start(send: failedCommands.send)
+        let response = try XCTUnwrap(try capture(349...349).first?.frame)
+        var payload = response.payload
+        payload[4] = 0
+        let invalid = WhoopFrame(packetType: 0x24, recordType: 0, dataTimestamp: 0, subSeconds: 0,
+                                 payload: payload, rawData: response.rawData)
+        failed.receiveCommandResponse(invalid, send: failedCommands.send)
+        XCTAssertEqual(failed.terminalStatus, .failed)
+
+        var unresolved = WhoopBleHistoryOffload()
+        let passiveCommands = Commands()
+        XCTAssertFalse(unresolved.didRequestHistory)
+        XCTAssertEqual(unresolved.terminalStatus, .unresolved)
+        unresolved.reset()
+        XCTAssertEqual(unresolved.terminalStatus, .unresolved)
+        XCTAssertFalse(unresolved.didRequestHistory)
+        _ = passiveCommands
+    }
+
+    func testExternalStopDoesNotTurnAnUnresolvedAttemptIntoAKnownFailure() throws {
+        var offload = WhoopBleHistoryOffload()
+        let commands = Commands()
+        offload.start(send: commands.send)
+        offload.stop()
+        XCTAssertEqual(offload.terminalStatus, .unresolved)
+    }
+
+    func testOrdinaryHistoryEndDoesNotClaimTerminalCompletionBeforeHistoryComplete() throws {
+        var offload = WhoopBleHistoryOffload()
+        let commands = Commands()
+        offload.start(send: commands.send)
+        replay(try capture(347...408), into: &offload, commands: commands)
+
+        XCTAssertEqual(commands.bodies.map { $0[1] }, [0x22, 0x16, 0x17])
+        XCTAssertTrue(offload.didQueryRange)
+        XCTAssertTrue(offload.didRequestHistory)
+        XCTAssertEqual(offload.terminalStatus, .unresolved, "A chunk end is not the wire terminal signal")
+
+        replay(try capture(409...607), into: &offload, commands: commands)
+        XCTAssertEqual(offload.terminalStatus, .completed)
+    }
+
+    func testRangeQueryAloneDoesNotClaimAHistoryTransferRequest() throws {
+        var offload = WhoopBleHistoryOffload()
+        let commands = Commands()
+        offload.start(send: commands.send)
+        XCTAssertTrue(offload.didQueryRange)
+        XCTAssertFalse(offload.didRequestHistory)
+
+        replay(try capture(347...349), into: &offload, commands: commands)
+        XCTAssertEqual(commands.bodies.map { $0[1] }, [0x22])
+        XCTAssertFalse(offload.didRequestHistory)
+    }
+
+    func testPassiveHistoryIsNotLabeledAFailedManagedReplay() throws {
+        var offload = WhoopBleHistoryOffload()
+        let commands = Commands()
+        replay(try capture(), into: &offload, commands: commands)
+        offload.start(send: commands.send)
+
+        // The passive transfer did complete on the wire, but Dofek neither
+        // queried nor requested it; it must not be labeled a failed managed replay.
+        XCTAssertEqual(offload.terminalStatus, .completed)
+        XCTAssertFalse(offload.didQueryRange)
+        XCTAssertFalse(offload.didRequestHistory)
+        XCTAssertTrue(commands.bodies.isEmpty)
     }
 }

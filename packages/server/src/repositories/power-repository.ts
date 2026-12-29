@@ -4,6 +4,11 @@ import { CYCLING_ACTIVITY_TYPES } from "@dofek/training/training";
 import { cyclingCriticalPowerPolicy } from "dofek/analytics/cycling-power-policy";
 import type { Database } from "dofek/db";
 import { z } from "zod";
+import {
+  type AccessWindow,
+  clickHouseAccessParams,
+  clickHouseAccessPredicate,
+} from "../billing/entitlement.ts";
 import type { ChartRange } from "../lib/chart-range.ts";
 import { dateStringSchema } from "../lib/typed-sql.ts";
 import { type ActivitySensorStore, activityRepositoryFor } from "./activity-repository.ts";
@@ -25,17 +30,20 @@ export class PowerRepository {
   readonly #timezone: string;
   readonly #sensorStore: ActivitySensorStore;
   readonly #db: Pick<Database, "execute"> | undefined;
+  readonly #accessWindow: AccessWindow | undefined;
 
   constructor(
     userId: string,
     timezone: string,
     sensorStore: ActivitySensorStore,
     db?: Pick<Database, "execute">,
+    accessWindow?: AccessWindow,
   ) {
     this.#userId = userId;
     this.#timezone = timezone;
     this.#sensorStore = sensorStore;
     this.#db = db;
+    this.#accessWindow = accessWindow;
   }
 
   /**
@@ -72,11 +80,13 @@ export class PowerRepository {
         AND power_curve.is_deleted = 0
         AND has({activityTypes:Array(String)}, activity_summary.canonical_type)
         ${range.clickHouseTimestampAfter("power_curve.started_at")}
+        ${clickHouseAccessPredicate(this.#accessWindow, "power_curve.started_at")}
       ORDER BY power_curve.duration_seconds`,
       {
         userId: this.#userId,
         timezone: this.#timezone,
         ...range.clickHouseParams(),
+        ...clickHouseAccessParams(this.#accessWindow, this.#timezone),
         activityTypes: CYCLING_TYPES,
       },
     );
@@ -117,7 +127,12 @@ export class PowerRepository {
 
   async #loadRawActivityCount(range: ChartRange): Promise<number> {
     if (!this.#db) return 1;
-    return activityRepositoryFor(this.#db, this.#userId).countVisibleInWindow({
+    return activityRepositoryFor(
+      this.#db,
+      this.#userId,
+      this.#timezone,
+      this.#accessWindow,
+    ).countVisibleInWindow({
       days: range.days,
       activityTypes: CYCLING_TYPES,
     });

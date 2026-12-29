@@ -1,4 +1,5 @@
 import { AxiomLogExporter } from "@dofek/telemetry";
+import type { DisplayWaitEvent } from "@dofek/telemetry/display-wait";
 import { classifyHandledFailure } from "@dofek/telemetry/handled-failure";
 import { SeverityNumber } from "@opentelemetry/api-logs";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
@@ -13,6 +14,7 @@ import * as Updates from "expo-updates";
 import PostHog from "posthog-react-native";
 import { Platform } from "react-native";
 import { shouldSuppressBackgroundTransientNetworkError } from "./health-kit-errors";
+import { syncLogDiagnostics } from "./sync-log-diagnostics";
 import { getVersionHeaders } from "./version-headers";
 
 const SENTRY_DSN: string | undefined = process.env.EXPO_PUBLIC_SENTRY_DSN;
@@ -51,6 +53,12 @@ function getRuntimeContext(): Record<string, string> {
 
 function correlateContext(data: Record<string, unknown> = {}): Record<string, unknown> {
   const context = { ...data, ...getRuntimeContext() };
+  if (data.anonymous === true) {
+    delete context.userId;
+    delete context.route;
+    delete context.runtimeId;
+    return context;
+  }
   if (currentTelemetryUserId && data.retiredLifetime !== true) {
     context.userId = currentTelemetryUserId;
   } else {
@@ -279,6 +287,7 @@ function sanitizePostHogProperties(
 
 export type CaptureExceptionOptions = {
   reportToErrorTracking?: boolean;
+  sentryAlreadyReported?: boolean;
   tags?: Record<string, string>;
 };
 
@@ -308,8 +317,16 @@ export function captureException(
     });
     return;
   }
+
+  if (source === "apple-health-sync-log") {
+    const diagnostic = syncLogDiagnostics(error, context.syncLogOutcome);
+    error = diagnostic.error;
+    Object.assign(telemetryContext, diagnostic.tags);
+    options = { ...options, tags: { ...options.tags, ...diagnostic.tags } };
+  }
+
   const captureToErrorTracking = options.reportToErrorTracking !== false;
-  if (captureToErrorTracking) {
+  if (captureToErrorTracking && !options.sentryAlreadyReported) {
     if (retiredLifetime) {
       Sentry.captureException(error, (scope) => {
         scope.setUser(null);
@@ -327,10 +344,12 @@ export function captureException(
           : {}),
         extra: telemetryContext,
       });
-      // PostHog's mobile captureException binds to its current distinct ID;
-      // retired failures stay in Sentry and OTel without borrowing that identity.
-      posthogClient?.captureException(error, sanitizePostHogProperties(telemetryContext));
     }
+  }
+  if (captureToErrorTracking && !retiredLifetime) {
+    // PostHog's mobile captureException binds to its current distinct ID;
+    // retired failures stay in Sentry and OTel without borrowing that identity.
+    posthogClient?.captureException(error, sanitizePostHogProperties(telemetryContext));
   }
   const errorMessage =
     error instanceof Error ? error.message : typeof error === "string" ? error : "Unknown error";
@@ -351,20 +370,23 @@ function emitLog(
   const logData =
     typeof data?.route === "string"
       ? { ...data, route: normalizeTelemetryRoute(data.route) }
-      : data?.retiredLifetime !== true &&
+      : data?.anonymous !== true &&
+          data?.retiredLifetime !== true &&
           currentTelemetryRoute &&
           (data === undefined || !("route" in data))
         ? { ...data, route: currentTelemetryRoute }
         : data;
   const sanitizedData = sanitizeLogAttributes(correlateContext(logData));
-  const breadcrumbData = sanitizedData ? { ...sanitizedData } : undefined;
-  if (breadcrumbData) delete breadcrumbData.userId;
-  Sentry.addBreadcrumb({
-    category,
-    message,
-    level: sentryBreadcrumbLevel(severityText),
-    ...(breadcrumbData ? { data: breadcrumbData } : {}),
-  });
+  if (data?.anonymous !== true) {
+    const breadcrumbData = sanitizedData ? { ...sanitizedData } : undefined;
+    if (breadcrumbData) delete breadcrumbData.userId;
+    Sentry.addBreadcrumb({
+      category,
+      message,
+      level: sentryBreadcrumbLevel(severityText),
+      ...(breadcrumbData ? { data: breadcrumbData } : {}),
+    });
+  }
 
   if (loggerProvider) {
     const otelLogger = loggerProvider.getLogger(category);
@@ -385,6 +407,23 @@ function emitLog(
  * are also exported to PostHog. Always also writes to console for local
  * development visibility.
  */
+export function captureDisplayWait(event: DisplayWaitEvent): void {
+  if (!loggerProvider) {
+    return;
+  }
+  loggerProvider.getLogger("client_display_wait").emit({
+    severityNumber: SeverityNumber.INFO,
+    severityText: "INFO",
+    body: "client_display_wait",
+    attributes: {
+      surface: event.surface,
+      state: event.state,
+      outcome: event.outcome,
+      duration: event.duration,
+    },
+  });
+}
+
 export const logger = {
   info(category: string, message: string, data?: Record<string, unknown>) {
     emitLog(SeverityNumber.INFO, "INFO", category, message, data);

@@ -82,7 +82,13 @@ export const runningRouter = router({
     }),
     async ({ ctx, input, range }) => {
       const sensorStore = requireSensorStore(ctx.sensorStore, "running.dynamics");
-      const repo = new RunningRepository(ctx.db, ctx.userId, ctx.timezone, sensorStore);
+      const repo = new RunningRepository(
+        ctx.db,
+        ctx.userId,
+        ctx.timezone,
+        sensorStore,
+        ctx.accessWindow,
+      );
       const data = (await repo.getDynamics(range.days)).map((activity) => activity.toDetail());
       return input.responseVersion === 1 ? toRunningDynamicsRowsV1(data) : data;
     },
@@ -92,7 +98,13 @@ export const runningRouter = router({
 
   paceTrend: selectedChartRangeQuery("running.paceTrend", CacheTTL.LONG, async ({ ctx, range }) => {
     const sensorStore = requireSensorStore(ctx.sensorStore, "running.paceTrend");
-    const repo = new RunningRepository(ctx.db, ctx.userId, ctx.timezone, sensorStore);
+    const repo = new RunningRepository(
+      ctx.db,
+      ctx.userId,
+      ctx.timezone,
+      sensorStore,
+      ctx.accessWindow,
+    );
     return (await repo.getPaceTrend(range.days)).map((activity) => activity.toDetail());
   }),
 
@@ -105,7 +117,13 @@ export const runningRouter = router({
     }),
     async ({ ctx, input, range }) => {
       const sensorStore = requireSensorStore(ctx.sensorStore, "running.dynamicsV2");
-      const repo = new RunningRepository(ctx.db, ctx.userId, ctx.timezone, sensorStore);
+      const repo = new RunningRepository(
+        ctx.db,
+        ctx.userId,
+        ctx.timezone,
+        sensorStore,
+        ctx.accessWindow,
+      );
       const data = (await repo.getDynamics(range.days)).map((activity) => activity.toDetail());
       if (input.responseVersion === 1) {
         const legacyData = toRunningDynamicsRowsV1(data);
@@ -151,7 +169,13 @@ export const runningRouter = router({
     CacheTTL.LONG,
     async ({ ctx, range }) => {
       const sensorStore = requireSensorStore(ctx.sensorStore, "running.paceTrendV2");
-      const repo = new RunningRepository(ctx.db, ctx.userId, ctx.timezone, sensorStore);
+      const repo = new RunningRepository(
+        ctx.db,
+        ctx.userId,
+        ctx.timezone,
+        sensorStore,
+        ctx.accessWindow,
+      );
       const data = (await repo.getPaceTrend(range.days)).map((activity) => activity.toDetail());
       return {
         data,

@@ -38,6 +38,7 @@ Pod::Spec.new do |s|
     tests.requires_app_host = true
     tests.app_host_name = 'ExpoWhoopBle/BridgeTestHost'
     tests.dependency 'ExpoWhoopBle/BridgeTestHost'
+    tests.dependency 'ExpoBleHeartRate'
     tests.dependency 'ExpoModulesTestCore'
     tests.libraries = 'c++'
   end

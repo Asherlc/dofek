@@ -10,6 +10,21 @@ import {
   reconcileActivityImageWork,
 } from "../db/activity-images.ts";
 import { captureException } from "../lib/error-reporting.ts";
+
+const EXACT_SETUP_MESSAGE = "Connection terminated due to connection timeout";
+const EXACT_CHECKOUT_MESSAGE = "timeout exceeded when trying to connect";
+const SAMPLE_INTERVAL_MS = 250;
+
+function timeoutCategory(error: unknown): "setup" | "checkout" | "unknown" {
+  let current = error;
+  for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
+    if (current.message === EXACT_SETUP_MESSAGE) return "setup";
+    if (current.message === EXACT_CHECKOUT_MESSAGE) return "checkout";
+    current = current.cause;
+  }
+  return "unknown";
+}
+
 export interface ActivityImageQueue {
   add(
     name: string,
@@ -53,20 +68,41 @@ export function startActivityImageOutboxDispatcher(
   const tick = () => {
     if (closed || active) return;
     active = (async () => {
-      const runStep = async (step: () => Promise<unknown>) => {
+      const runStep = async (name: string, step: () => Promise<unknown>) => {
+        const startedAt = performance.now();
+        let previous = startedAt;
+        let maxTimerLatenessMs = 0;
+        const sample = () => {
+          const now = performance.now();
+          maxTimerLatenessMs = Math.max(maxTimerLatenessMs, now - previous - SAMPLE_INTERVAL_MS);
+          previous = now;
+        };
+        const interval = setInterval(sample, SAMPLE_INTERVAL_MS);
+        interval.unref();
         try {
           await step();
         } catch (error) {
-          captureException(error, { tags: { source: "activity-image-outbox" } });
+          sample();
+          captureException(error, {
+            tags: { source: "activity-image-outbox" },
+            extra: {
+              stepName: name,
+              timeoutCategory: timeoutCategory(error),
+              stepDurationMs: previous - startedAt,
+              maxTimerLatenessMs,
+            },
+          });
+        } finally {
+          clearInterval(interval);
         }
       };
       if (Date.now() - lastReconcile >= 300_000) {
         lastReconcile = Date.now();
-        await runStep(() => reconcileActivityImageWork(db));
-        await runStep(reconcile);
+        await runStep("reconcileActivityImageWork", () => reconcileActivityImageWork(db));
+        await runStep("reconcile", reconcile);
       }
-      await runStep(() => dispatchActivityImageOutbox(db, queue));
-      await runStep(dispatchBackfills);
+      await runStep("dispatchActivityImageOutbox", () => dispatchActivityImageOutbox(db, queue));
+      await runStep("dispatchBackfills", dispatchBackfills);
     })().finally(() => {
       active = null;
     });

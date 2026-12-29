@@ -166,6 +166,7 @@ export function concept2OAuthConfig(host?: string): OAuthConfig | null {
   if (!clientId || !clientSecret) return null;
 
   return {
+    providerId: "concept2",
     clientId,
     clientSecret,
     authorizeUrl: `${CONCEPT2_API_BASE}/oauth/authorize`,

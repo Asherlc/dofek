@@ -30,10 +30,10 @@ final class WhoopBleBackgroundUploaderTests: XCTestCase {
         wait(for: [occupied], timeout: 5)
         DispatchQueue.global().async {
             do {
-                try uploader.disable { stage in
+                try uploader.disable(onStage: { stage in
                     stages.append(stage)
                     if stage.name == "uploader_queue_wait" { waiting.fulfill() }
-                }
+                })
             } catch { XCTFail("Unexpected cleanup error: \(error)") }
             cleaned.fulfill()
         }
@@ -69,7 +69,7 @@ extension WhoopBleBackgroundUploaderTests {
         let cutoff = Date(timeIntervalSince1970: 1_800_000_000)
         let stages = CleanupStageRecorder()
 
-        try uploader.disable(cutoff: cutoff) { stages.append($0) }
+        try uploader.disable(cutoff: cutoff, onStage: { stages.append($0) })
         try assertUploaderCutoffStageOrder(stages.snapshot)
         try store.configure(WhoopUploadBinding(userId: "alice", serverURL: "https://example.com"))
         try store.append(deviceId: "a", samplesByStream: [.realtime: uploaderCutoffBoundaryRows(cutoff)])
@@ -90,8 +90,9 @@ extension WhoopBleBackgroundUploaderTests {
         try uploader.append(deviceId: "a", samplesByStream: [.realtime: rows])
         let frame = try XCTUnwrap(WhoopBleFrameParser.parseFrame(capturedWhoopR18Data()))
         let record = try XCTUnwrap(WhoopBleSensorRecord.serialize(
-            frame: frame, deviceInfo: ["model": "WHOOP MG", "firmware": "50.42.1.0"]))
-        try uploader.append(deviceId: "a", samplesByStream: [.sensorRecords: [record]])
+            frame: frame, deviceInfo: ["model": "WHOOP MG", "firmware": "50.42.1.0"],
+            receivedAt: Date(timeIntervalSince1970: 1_800_000_000)))
+        try uploader.append(deviceId: "a", samplesByStream: [:], sensorRecords: [record])
         try uploader.flush(); try settle(uploader)
         let sensorIndex = try XCTUnwrap(transport.requests.firstIndex { $0.0.url?.path == "/api/trpc/whoopBleSync.pushSensorRecords" })
         let realtimeIndex = try XCTUnwrap(transport.requests.firstIndex { $0.0.url?.path == "/api/trpc/whoopBleSync.pushRealtimeData" })
@@ -99,6 +100,8 @@ extension WhoopBleBackgroundUploaderTests {
         let samples = try XCTUnwrap(body["samples"] as? [[String: Any]])
         XCTAssertEqual(samples.count, 1)
         let sample = try XCTUnwrap(samples.first)
+        XCTAssertEqual(Set(sample.keys), ["captureId", "timestamp", "frameHex", "deviceInfo"])
+        XCTAssertEqual(sample["timestamp"] as? String, "2027-01-15T08:00:00.000Z")
         XCTAssertNotNil(UUID(uuidString: try XCTUnwrap(sample["captureId"] as? String)))
         XCTAssertEqual(sample["frameHex"] as? String, try capturedWhoopR18Data().map { String(format: "%02x", $0) }.joined())
         XCTAssertEqual(sample["deviceInfo"] as? [String: String], ["model": "WHOOP MG", "firmware": "50.42.1.0"])
@@ -199,7 +202,7 @@ extension WhoopBleBackgroundUploaderTests {
             try Data("erased sample".utf8).write(to: file)
             orphan = file
         }
-        let batch = try XCTUnwrap(store.pendingBatches().first)
+        let (batch, bodyData) = try XCTUnwrap(store.reserve(stream: .realtime))
         let identity = batch.generation + "." + batch.id
         try uploader.configure(userId: "alice", serverURL: "https://example.com", token: "new", headers: [:])
         try settle(uploader)
@@ -211,37 +214,43 @@ extension WhoopBleBackgroundUploaderTests {
         XCTAssertEqual(transport.requests.count, 2)
         guard transport.requests.count == 2 else { return }
         XCTAssertEqual(transport.requests[1].2, identity)
-        XCTAssertEqual(try Data(contentsOf: transport.requests[1].1), batch.body)
+        XCTAssertEqual(try Data(contentsOf: transport.requests[1].1), bodyData)
     }
 
     func testConnectionLossRetainsReservationAndUsesExistingRetryBackoff() throws {
-        var now = Date(timeIntervalSince1970: 1_800_000_000)
-        var errors: [Error] = []
-        let (uploader, store, transport) = try setup(reportError: { errors.append($0) }, now: { now })
-        try uploader.append(deviceId: "a", samplesByStream: [.realtime: Array(repeating: rows[0], count: 500)])
-        try settle(uploader)
-        let identity = try XCTUnwrap(transport.requests.first?.2)
-        transport.fail(0, error: URLError(.networkConnectionLost))
-        try settle(uploader)
-        XCTAssertEqual(errors.count, 1)
-        XCTAssertEqual(try uploader.diagnostics()["http5xxResponseCount"] as? Int, 0)
-        XCTAssertTrue(transport.tasks.isEmpty)
-        XCTAssertNotNil(try uploader.diagnostics()["lastUploadError"] as? String)
-        now.addTimeInterval(5)
-        try uploader.append(deviceId: "a", samplesByStream: [.realtime: rows])
-        try settle(uploader)
-        XCTAssertEqual(transport.requests.count, 1)
-        now.addTimeInterval(26)
-        try uploader.append(deviceId: "a", samplesByStream: [.realtime: rows])
-        try settle(uploader)
-        XCTAssertEqual(transport.requests.count, 2)
-        XCTAssertEqual(transport.requests.last?.2, identity)
-        XCTAssertEqual(try store.pendingBatches().count, 1)
+        for errorCode in [URLError.Code.networkConnectionLost, .notConnectedToInternet] {
+            var now = Date(timeIntervalSince1970: 1_800_000_000)
+            var errors: [Error] = []
+            let (uploader, store, transport) = try setup(reportError: { errors.append($0) }, now: { now })
+            try uploader.append(deviceId: "a", samplesByStream: [.realtime: Array(repeating: rows[0], count: 500)])
+            try settle(uploader)
+            let identity = try XCTUnwrap(transport.requests.first?.2)
+            let body = try XCTUnwrap(transport.requests.first?.1)
+            let pendingId = try XCTUnwrap(store.pendingBatches().first?.id)
+            transport.fail(0, error: URLError(errorCode))
+            try settle(uploader)
+            XCTAssertTrue(errors.isEmpty, "\(errorCode)")
+            XCTAssertEqual(try uploader.diagnostics()["http5xxResponseCount"] as? Int, 0, "\(errorCode)")
+            XCTAssertTrue(transport.tasks.isEmpty, "\(errorCode)")
+            XCTAssertNotNil(try uploader.diagnostics()["lastUploadError"] as? String, "\(errorCode)")
+            now.addTimeInterval(5)
+            try uploader.append(deviceId: "a", samplesByStream: [.realtime: rows])
+            try settle(uploader)
+            XCTAssertEqual(transport.requests.count, 1, "\(errorCode)")
+            now.addTimeInterval(26)
+            try uploader.append(deviceId: "a", samplesByStream: [.realtime: rows])
+            try settle(uploader)
+            XCTAssertEqual(transport.requests.count, 2, "\(errorCode)")
+            XCTAssertEqual(transport.requests.last?.2, identity, "\(errorCode)")
+            XCTAssertEqual(try store.pendingBatches().count, 1, "\(errorCode)")
+            let reopened = try WhoopBleSampleStore(directory: body.deletingLastPathComponent().deletingLastPathComponent())
+            XCTAssertEqual(try reopened.pendingBatches().first?.id, pendingId, "\(errorCode)")
+        }
     }
 
     func testConfigurationRefreshesRestoredReservationWithCurrentCredentials() throws {
         let (uploader, store, transport) = try restoredSetup(samples: rows)
-        let batch = try XCTUnwrap(store.pendingBatches().first)
+        let (batch, bodyData) = try XCTUnwrap(store.reserve(stream: .realtime))
         let identity = batch.generation + "." + batch.id
         try uploader.configure(userId: "alice", serverURL: "https://example.com", token: "current", headers: [:])
         try settle(uploader)
@@ -249,7 +258,7 @@ extension WhoopBleBackgroundUploaderTests {
         guard let request = transport.requests.first else { return }
         XCTAssertEqual(request.2, identity)
         XCTAssertEqual(request.0.value(forHTTPHeaderField: "Authorization"), "Bearer current")
-        XCTAssertEqual(try Data(contentsOf: request.1), batch.body)
+        XCTAssertEqual(try Data(contentsOf: request.1), bodyData)
         XCTAssertEqual(try store.pendingBatches().map(\.id), [batch.id])
         XCTAssertEqual(try uploader.sampleCount(stream: .realtime), rows.count)
     }
@@ -321,7 +330,7 @@ extension WhoopBleBackgroundUploaderTests {
 
     func testRestoredUnauthorizedTaskWaitsForConfigurationThenBlocksCurrentRejection() throws {
         let (uploader, store, transport) = try restoredSetup(samples: rows)
-        let batch = try XCTUnwrap(store.pendingBatches().first)
+        let (batch, _) = try XCTUnwrap(store.reserve(stream: .realtime))
         let identity = batch.generation + "." + batch.id
         try settle(uploader)
         transport.tasks = []
@@ -368,7 +377,7 @@ extension WhoopBleBackgroundUploaderTests {
         let activeIdentity = try XCTUnwrap(transport.requests.first?.2)
         try uploader.append(deviceId: "a", samplesByStream: [.imu: rows])
         try settle(uploader)
-        let reserved = try XCTUnwrap(store.reserve(stream: .imu))
+        let (reserved, _) = try XCTUnwrap(store.reserve(stream: .imu))
         let reservedIdentity = reserved.generation + "." + reserved.id
         try obstructRemoval(at: body)
         let cutoff = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-10-28T00:00:01Z"))
@@ -386,32 +395,6 @@ extension WhoopBleBackgroundUploaderTests {
         XCTAssertEqual(try reopened.queuedCount(stream: .realtime), 1)
         transport.complete(0); try settle(uploader)
         XCTAssertEqual(try uploader.sampleCount(stream: .realtime), 1)
-    }
-
-    func testIMUBodyWriteFailureStillSubmitsRealtimeAndReportsError() throws {
-        var errors: [Error] = []
-        let (uploader, store, transport) = try setup(reportError: { errors.append($0) })
-        try uploader.append(deviceId: "a", samplesByStream: [.imu: rows])
-        try uploader.append(deviceId: "a", samplesByStream: [.realtime: rows])
-        try settle(uploader)
-        let batch = try XCTUnwrap(store.reserve(stream: .imu))
-        // A directory at the exact output path makes atomic file replacement fail.
-        try uploader.flush(); try settle(uploader)
-        let imuRequest = try XCTUnwrap(transport.requests.first { $0.0.url?.path.contains("inertial") == true })
-        transport.complete(try XCTUnwrap(transport.requests.firstIndex { $0.2 == imuRequest.2 }), status: 500)
-        try settle(uploader)
-        try FileManager.default.removeItem(at: imuRequest.1)
-        try FileManager.default.createDirectory(at: imuRequest.1, withIntermediateDirectories: true)
-        // Leave realtime available while forcing the earlier IMU stream to fail.
-        transport.complete(try XCTUnwrap(transport.requests.firstIndex { $0.0.url?.path.contains("Realtime") == true }), status: 500)
-        try settle(uploader)
-        let before = transport.requests.count
-        let errorsBefore = errors.count
-        try uploader.flush(); try settle(uploader)
-        XCTAssertEqual(transport.requests.count, before + 1)
-        XCTAssertTrue(transport.requests.last?.0.url?.path.contains("Realtime") == true)
-        XCTAssertGreaterThan(errors.count, errorsBefore)
-        XCTAssertEqual(try store.pendingBatches().first { $0.stream == .imu }?.id, batch.id)
     }
 
     func testBodyWriteFailureWaitsForExistingRetryIntervalWithoutBlockingRealtime() throws {

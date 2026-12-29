@@ -256,6 +256,27 @@ describe("ActivitySourceDisclosure", () => {
     expect(screen.queryByText("Strava")).toBeNull();
   });
 
+  it("renders the recording type detail only when lineage is expanded", () => {
+    const primary = branchingSourceTree.primary;
+    if (!primary) throw new Error("Missing primary fixture");
+    render(
+      <ActivitySourceDisclosure
+        tree={{
+          ...branchingSourceTree,
+          primary: {
+            ...primary,
+            details: [{ label: "Recording type", value: "Running" }],
+          },
+        }}
+      />,
+    );
+    expect(screen.queryByText("Recording type")).toBeNull();
+    expect(screen.queryByText("Running")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Garmin Connect Lineage" }));
+    expect(screen.getByText("Recording type")).toBeVisible();
+    expect(screen.getByText("Running")).toBeVisible();
+  });
+
   it("retains disconnected components outside the primary tree", () => {
     render(<ActivitySourceDisclosure tree={branchingSourceTree} />);
     fireEvent.click(screen.getByRole("button", { name: "Garmin Connect Lineage" }));

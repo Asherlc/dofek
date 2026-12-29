@@ -2,6 +2,9 @@
 
 Canonical `InertialMeasurementUnitSample` interface shared across all IMU data sources.
 
+The `@dofek/imu/replay` export shares rotation playback timing and frame selection
+between the web and mobile activity detail pages.
+
 ## Usage
 
 ```ts

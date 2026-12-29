@@ -1,6 +1,7 @@
 import { focusManager, onlineManager } from "@tanstack/react-query";
 import * as Network from "expo-network";
 import { AppState, Platform } from "react-native";
+import { recordHangTelemetryPhase } from "../modules/app-hang-telemetry";
 import { captureException } from "./telemetry";
 
 export function registerMobileQueryLifecycle(): () => void {
@@ -17,10 +18,20 @@ export function registerMobileQueryLifecycle(): () => void {
   updateOnline();
   const appSubscription = AppState.addEventListener("change", (state) => {
     if (disposed) return;
+    const enteringActive = state === "active" && !active;
     active = state === "active";
-    focusManager.setFocused(active);
-    // Focus alone does not pause reconnect or invalidation-triggered refetches.
-    updateOnline();
+    if (enteringActive) {
+      recordHangTelemetryPhase("foreground-focus", "start");
+    }
+    try {
+      focusManager.setFocused(active);
+      // Focus alone does not pause reconnect or invalidation-triggered refetches.
+      updateOnline();
+    } finally {
+      if (enteringActive) {
+        recordHangTelemetryPhase("foreground-focus", "end");
+      }
+    }
   });
   const updateNetwork = (state: Network.NetworkState) => {
     connected = state.isConnected === true && state.isInternetReachable !== false;

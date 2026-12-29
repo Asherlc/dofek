@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-type MetricStreamArchiveObjectKey =
+export type MetricStreamArchiveObjectKey =
   | {
       date: string;
       firstOffset: bigint;
@@ -76,4 +76,41 @@ export function parseMetricStreamArchiveObjectKey(key: string): MetricStreamArch
     firstOffset: BigInt(firstOffsetValue),
     lastOffset: BigInt(lastOffsetValue),
   };
+}
+
+export interface MetricStreamArchiveCoordinates {
+  offset: bigint | null;
+  partition: number | null;
+  recordedAt: Date | null;
+  topic: string | null;
+}
+
+/**
+ * True when a Kafka transport coordinate set falls inside the archive object's
+ * topic/partition/offset range and UTC date/hour bucket. Kafka coordinates
+ * never match native (Pulsar) keys, and missing coordinates never match.
+ */
+export function matchesMetricStreamArchiveKey(
+  key: MetricStreamArchiveObjectKey,
+  coordinates: MetricStreamArchiveCoordinates,
+): boolean {
+  if ("transport" in key) {
+    return false;
+  }
+  const { offset, partition, recordedAt, topic } = coordinates;
+  if (topic === null || partition === null || offset === null || recordedAt === null) {
+    return false;
+  }
+  if (topic !== key.topic || partition !== key.partition) {
+    return false;
+  }
+  if (offset < key.firstOffset || offset > key.lastOffset) {
+    return false;
+  }
+  if (Number.isNaN(recordedAt.getTime())) {
+    return false;
+  }
+  const date = recordedAt.toISOString().slice(0, 10);
+  const hour = String(recordedAt.getUTCHours()).padStart(2, "0");
+  return date === key.date && hour === key.hour;
 }

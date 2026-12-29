@@ -219,6 +219,7 @@ export async function catchNotFound<T>(promise: Promise<T>): Promise<T | null> {
 
 function bodySpecOAuthConfig(host?: string): OAuthConfig {
   return {
+    providerId: "bodyspec",
     clientId: BODYSPEC_PUBLIC_CLIENT_ID,
     authorizeUrl: `${BODYSPEC_OIDC_BASE}/auth`,
     tokenUrl: `${BODYSPEC_OIDC_BASE}/token`,

@@ -2,8 +2,10 @@ import {
   type ClimbSetting,
   climbingAttemptSchema,
   climbingLogEntrySchema,
+  type ProtectionStyle,
 } from "@dofek/training/climbing-log";
 import type { ClimbingProjectHistory } from "@dofek/training/climbing-project-history";
+import type { AccessWindow } from "../billing/entitlement.ts";
 import type { ClimbingLogEntryDetail } from "../contracts/climbing-log-contracts.ts";
 import type { ActivityRow } from "../models/activity.ts";
 
@@ -72,6 +74,27 @@ export function climbingLogDatabaseFixture(detail: ClimbingLogEntryDetail) {
     logAreaId: detail.areaPath?.at(-1)?.id ?? null,
     freeSend: detail.freeSend,
     attempts: detail.attempts.map((attempt) => climbingAttemptSchema.strip().parse(attempt)),
+  };
+}
+
+export function climbingMapPinDatabaseFixture(detail: ClimbingLogEntryDetail) {
+  const climb = detail.climb;
+  const raw = detail.raw;
+  const session = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  return {
+    activityId: detail.activityId,
+    providerId: detail.providerId,
+    externalId: detail.externalId,
+    sourceSession: { sessionId: session.sessionId ?? null, session_id: session.session_id ?? null },
+    climb: climb && {
+      coordinates: climb.coordinates,
+      id: climb.id,
+      name: climb.name,
+      providerId: climb.providerId,
+      setting: climb.setting,
+    },
+    areaPath: detail.areaPath ?? climb?.areaPath ?? [],
+    logAreaId: detail.areaPath?.at(-1)?.id ?? null,
   };
 }
 
@@ -251,7 +274,45 @@ export function climbingConsolidationCases() {
     });
   }
 
-  return [
+  function pitchCase(
+    scenario: string,
+    pitchNumbers: readonly [readonly [number, number], readonly [number, number]],
+    protection: readonly [readonly ProtectionStyle[] | null, readonly ProtectionStyle[] | null],
+    count: number,
+  ) {
+    const entries = logs("outdoor", [
+      ["kaya", 37.892],
+      ["openbeta", 37.8921],
+    ]);
+    for (const [index, entry] of entries.entries()) {
+      if (!entry.climb) throw new Error("Expected a climb");
+      const first = {
+        id: `20000000-0000-4000-8000-${String(index + 70).padStart(12, "0")}`,
+        climbId: entry.climb.id,
+        externalId: `native-first-${index}`,
+        number: pitchNumbers[index]?.[0] ?? 1,
+        name: "First pitch",
+        publishedGrades: [{ value: "5.9", system: "yds" as const }],
+      };
+      const second = {
+        ...first,
+        id: `20000000-0000-4000-8000-${String(index + 80).padStart(12, "0")}`,
+        externalId: `native-second-${index}`,
+        number: pitchNumbers[index]?.[1] ?? 2,
+        name: "Second pitch",
+        publishedGrades: [{ value: "5.10a", system: "yds" as const }],
+      };
+      entry.climb.pitches = [first, second];
+      entry.attempts = entry.attempts.map((attempt) => ({
+        ...attempt,
+        scope: "pitch",
+        pitchId: second.id,
+        protectionUsed: protection[index] ? [...protection[index]] : null,
+      }));
+    }
+    return { scenario, entries, count };
+  }
+  const cases = [
     {
       scenario: "nearby pins with an unspecified setting",
       entries: logs(null, [
@@ -329,6 +390,48 @@ export function climbingConsolidationCases() {
       count: 1,
     },
   ];
+  cases.push(
+    pitchCase(
+      "different native IDs for the same second pitch number",
+      [
+        [1, 2],
+        [1, 2],
+      ],
+      [null, null],
+      1,
+    ),
+    pitchCase(
+      "different second pitch numbers",
+      [
+        [1, 2],
+        [1, 3],
+      ],
+      [null, null],
+      2,
+    ),
+    pitchCase(
+      "different protection sets",
+      [
+        [1, 2],
+        [1, 2],
+      ],
+      [["trad"], ["sport"]],
+      2,
+    ),
+    pitchCase(
+      "protection set order does not change identity",
+      [
+        [1, 2],
+        [1, 2],
+      ],
+      [
+        ["sport", "trad"],
+        ["trad", "sport"],
+      ],
+      1,
+    ),
+  );
+  return cases;
 }
 
 export function climbingBoardSeshGradeFixture({
@@ -502,4 +605,201 @@ export function climbingActivitySessionFixtures() {
   ];
 
   return { activityId, otherActivityId, firstSessionId, secondSessionId, rows };
+}
+
+export interface ClimbingMapTestCase {
+  name: string;
+  groups: Array<{ activityId: string; memberActivityIds: string[] }>;
+  mapLogs: ClimbingLogEntryDetail[] | null;
+  detailLogs: ClimbingLogEntryDetail[][];
+  access?: AccessWindow;
+  expectedCallCount: number;
+  expectedPins?: Record<string, Array<Record<string, unknown>>>;
+  expectedSize?: number;
+  detailsSqlContains?: string;
+  detailsSqlNotContains?: string;
+  checkEmpty?: boolean;
+}
+
+export function climbingMapTestCases(): ClimbingMapTestCase[] {
+  const act = (n: number) => `30000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const group = (activityId: string) => [{ activityId: "group", memberActivityIds: [activityId] }];
+  type Climb = NonNullable<ClimbingLogEntryDetail["climb"]>;
+  function makeLog(
+    activityId: string,
+    providerId: string,
+    climbOverrides: Partial<Climb> = {},
+    extra: Partial<ClimbingLogEntryDetail> = {},
+  ): ClimbingLogEntryDetail {
+    const climb = { ...climbingClimbFixture(providerId), ...climbOverrides };
+    return climbingLogEntryFixture({ activityId, providerId, climb, climbId: climb.id, ...extra });
+  }
+  const noPin: Partial<Climb> = { coordinates: null, areaPath: [] };
+  const pin37: Partial<Climb> = { coordinates: { latitude: 37, longitude: -122 } };
+
+  const sourceClimb = {
+    ...climbingClimbFixture("openbeta"),
+    coordinates: { latitude: 0, longitude: 0 },
+  };
+  const areaOnlyClimb: Climb = {
+    ...sourceClimb,
+    id: "20000000-0000-4000-8000-000000000044",
+    coordinates: null,
+    areaPath: sourceClimb.areaPath.map((area) => ({
+      ...area,
+      coordinates: { latitude: 12, longitude: 0 },
+    })),
+  };
+  const sourceLog = climbingLogEntryFixture({ activityId: act(1), climb: sourceClimb });
+  const areaLog = climbingLogEntryFixture({ activityId: act(1), climb: areaOnlyClimb });
+  const unknownLog = climbingLogEntryFixture({ activityId: act(2), climb: null });
+
+  const first = makeLog(act(10), "openbeta", { name: "  Corner  Massif  ", ...pin37 });
+  const second = makeLog(
+    act(10),
+    "mountain-project",
+    { name: "corner massif", coordinates: { latitude: 37.001, longitude: -122 } },
+    { id: "20000000-0000-4000-8000-000000000051" },
+  );
+
+  const indoorMissing = makeLog(
+    act(11),
+    "boardsesh",
+    { setting: "indoor", ...noPin },
+    { areaPath: [], raw: { sessionId: "session-123" } },
+  );
+  const peerWithPin = makeLog(
+    act(11),
+    "boardsesh",
+    { setting: "indoor", coordinates: { latitude: 40, longitude: -74 }, areaPath: [] },
+    { id: "20000000-0000-4000-8000-000000000052", areaPath: [], raw: { sessionId: "session-123" } },
+  );
+
+  const kayaAscent = (n: number, ext: string) =>
+    makeLog(act(n), "kaya", { ...noPin }, { externalId: ext, areaPath: [] });
+  const kayaLog = kayaAscent(12, "kaya:ascent:12345");
+  const limitedKaya = kayaAscent(17, "kaya:ascent:777");
+  const fullKaya = kayaAscent(18, "kaya:ascent:888");
+
+  return [
+    {
+      name: "returns unique native map owners for each requested canonical activity",
+      groups: [
+        { activityId: "group-one", memberActivityIds: [act(1)] },
+        { activityId: "group-two", memberActivityIds: [act(2)] },
+      ],
+      mapLogs: [sourceLog, sourceLog, areaLog, unknownLog],
+      detailLogs: [],
+      expectedCallCount: 2,
+      expectedSize: 1,
+      checkEmpty: true,
+      expectedPins: {
+        "group-one": [
+          {
+            coordinates: sourceClimb.coordinates,
+            scope: "climb",
+            objectId: sourceClimb.id,
+            providerId: "openbeta",
+            name: sourceClimb.name,
+          },
+          {
+            coordinates: { latitude: 12, longitude: 0 },
+            scope: "area",
+            objectId: sourceClimb.areaPath[0]?.id,
+            providerId: "openbeta",
+            name: sourceClimb.areaPath[0]?.name,
+          },
+        ],
+      },
+    },
+    {
+      name: "triggers details lookup for space/case-normalized cross-provider overlap",
+      groups: group(act(10)),
+      mapLogs: [first, second],
+      detailLogs: [[first, second]],
+      expectedCallCount: 4,
+      expectedPins: { group: [{ coordinates: pin37.coordinates, scope: "climb" }] },
+    },
+    {
+      name: "borrows indoor session pin when exact session provides location context",
+      groups: group(act(11)),
+      mapLogs: [indoorMissing, peerWithPin],
+      detailLogs: [[indoorMissing, peerWithPin], [peerWithPin]],
+      expectedCallCount: 5,
+      expectedPins: { group: [{ coordinates: { latitude: 40, longitude: -74 }, scope: "climb" }] },
+    },
+    {
+      name: "triggers details lookup for Kaya ascent source pairing",
+      groups: group(act(12)),
+      mapLogs: [kayaLog],
+      detailLogs: [[kayaLog]],
+      expectedCallCount: 4,
+    },
+    {
+      name: "skips details lookup when pin already present",
+      groups: group(act(13)),
+      mapLogs: [makeLog(act(13), "openbeta", { ...pin37 })],
+      detailLogs: [],
+      expectedCallCount: 2,
+    },
+    {
+      name: "skips details lookup for indoor log without session context",
+      groups: group(act(14)),
+      mapLogs: [
+        makeLog(
+          act(14),
+          "boardsesh",
+          { setting: "indoor", ...noPin },
+          { areaPath: [], raw: { someOtherField: "value" } },
+        ),
+      ],
+      detailLogs: [],
+      expectedCallCount: 2,
+    },
+    {
+      name: "skips details lookup for non-Kaya provider with Kaya-like external ID",
+      groups: group(act(15)),
+      mapLogs: [makeLog(act(15), "openbeta", { ...pin37 }, { externalId: "kaya:ascent:99999" })],
+      detailLogs: [],
+      expectedCallCount: 2,
+    },
+    {
+      name: "skips details lookup for Kaya provider with unrelated external ID",
+      groups: group(act(16)),
+      mapLogs: [
+        makeLog(
+          act(16),
+          "kaya",
+          { ...pin37 },
+          { externalId: "kaya:session:1000:attempted:1000_2001" },
+        ),
+      ],
+      detailLogs: [],
+      expectedCallCount: 2,
+    },
+    {
+      name: "includes activity group join in details query for limited access",
+      groups: group(act(17)),
+      mapLogs: null,
+      detailLogs: [[limitedKaya]],
+      access: {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2026-11-18",
+        endDateExclusive: "2026-11-25",
+      },
+      expectedCallCount: 3,
+      detailsSqlContains: "LEFT JOIN fitness.v_activity_group",
+    },
+    {
+      name: "omits activity group join in details query for full access with pre-selected members",
+      groups: group(act(18)),
+      mapLogs: [fullKaya],
+      detailLogs: [[fullKaya]],
+      access: { kind: "full", paid: true, reason: "paid_grant" },
+      expectedCallCount: 4,
+      detailsSqlNotContains: "LEFT JOIN fitness.v_activity_group",
+    },
+  ];
 }

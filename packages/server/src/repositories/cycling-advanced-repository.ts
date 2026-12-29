@@ -4,6 +4,11 @@ import { CYCLING_ACTIVITY_TYPES } from "@dofek/training/training";
 import type { Database } from "dofek/db";
 import { z } from "zod";
 import {
+  type AccessWindow,
+  clickHouseAccessParams,
+  clickHouseAccessPredicate,
+} from "../billing/entitlement.ts";
+import {
   clickHouseIntervalDayLowerBound,
   type RangeDays,
   rangeDaysParams,
@@ -73,17 +78,20 @@ export class CyclingAdvancedRepository {
   readonly #userId: string;
   readonly #timezone: string;
   readonly #sensorStore: ActivitySensorStore;
+  readonly #accessWindow: AccessWindow | undefined;
 
   constructor(
     db: Pick<Database, "execute">,
     userId: string,
     timezone: string,
     sensorStore: ActivitySensorStore,
+    accessWindow?: AccessWindow,
   ) {
     this.#db = db;
     this.#userId = userId;
     this.#timezone = timezone;
     this.#sensorStore = sensorStore;
+    this.#accessWindow = accessWindow;
   }
 
   /** Activity variability: NP, VI, IF per activity. */
@@ -127,6 +135,7 @@ export class CyclingAdvancedRepository {
     const commonFilters = `asum.user_id = {userId:UUID}
         AND has({activityTypes:Array(String)}, asum.canonical_type)
         ${rangeFilter}
+        ${clickHouseAccessPredicate(this.#accessWindow, "asum.started_at")}
         AND metrics.normalized_power IS NOT NULL`;
     const rows = await this.#sensorStore.query(
       variabilityRowSchema,
@@ -153,6 +162,7 @@ export class CyclingAdvancedRepository {
         userId: this.#userId,
         timezone: this.#timezone,
         ...rangeDaysParams(days),
+        ...clickHouseAccessParams(this.#accessWindow, this.#timezone),
         activityTypes: CYCLING_TYPES,
         ...ftpEligibilityParams,
         limit,
@@ -177,6 +187,7 @@ export class CyclingAdvancedRepository {
               userId: this.#userId,
               timezone: this.#timezone,
               ...rangeDaysParams(days),
+              ...clickHouseAccessParams(this.#accessWindow, this.#timezone),
               activityTypes: CYCLING_TYPES,
               ...ftpEligibilityParams,
             },
@@ -237,12 +248,14 @@ export class CyclingAdvancedRepository {
       WHERE asum.user_id = {userId:UUID}
         AND has({activityTypes:Array(String)}, asum.canonical_type)
         ${rangeFilter}
+        ${clickHouseAccessPredicate(this.#accessWindow, "asum.started_at")}
         AND asum.elevation_gain_m > 0
       ORDER BY asum.started_at`,
       {
         userId: this.#userId,
         timezone: this.#timezone,
         ...rangeDaysParams(days),
+        ...clickHouseAccessParams(this.#accessWindow, this.#timezone),
         activityTypes: CYCLING_TYPES,
       },
     );
@@ -281,12 +294,14 @@ export class CyclingAdvancedRepository {
       WHERE asum.user_id = {userId:UUID}
         AND has({activityTypes:Array(String)}, asum.canonical_type)
         ${rangeFilter}
+        ${clickHouseAccessPredicate(this.#accessWindow, "asum.started_at")}
         AND asum.avg_left_balance IS NOT NULL
       ORDER BY asum.started_at`,
       {
         userId: this.#userId,
         timezone: this.#timezone,
         ...rangeDaysParams(days),
+        ...clickHouseAccessParams(this.#accessWindow, this.#timezone),
         activityTypes: CYCLING_TYPES,
       },
     );
@@ -304,7 +319,12 @@ export class CyclingAdvancedRepository {
   }
 
   async #loadRawActivityCount(days: RangeDays): Promise<number> {
-    return activityRepositoryFor(this.#db, this.#userId).countVisibleInWindow({
+    return activityRepositoryFor(
+      this.#db,
+      this.#userId,
+      this.#timezone,
+      this.#accessWindow,
+    ).countVisibleInWindow({
       days,
       activityTypes: CYCLING_TYPES,
     });

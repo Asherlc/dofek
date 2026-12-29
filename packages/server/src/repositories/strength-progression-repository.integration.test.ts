@@ -1,10 +1,77 @@
 import { randomUUID } from "node:crypto";
-import { sql } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { type SQLWrapper, sql } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
 import { executeWithSchema, timestampStringSchema } from "../lib/typed-sql.ts";
+import { logger } from "../logger.ts";
+import { activeProcedure } from "../trpc-timing.ts";
 import { StrengthProgressionRepository } from "./strength-progression-repository.ts";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function collectPlanNodes(value: unknown, nodes: Record<string, unknown>[]): void {
+  if (Array.isArray(value)) {
+    for (const item of value) collectPlanNodes(item, nodes);
+  } else if (isRecord(value)) {
+    nodes.push(value);
+    for (const child of Object.values(value)) collectPlanNodes(child, nodes);
+  }
+}
+
+const sourceAggregateRegex = /array_agg\(DISTINCT[^)]*provider_id|jsonb_agg[\s\S]*memberActivityId/;
+
+// Only v_activity builds the origin_group JSON containing BoardseshSessionId.
+const originMarkerRegex = /BoardseshSessionId/;
+
+function countExecutedPlanNodes(plan: unknown, regex: RegExp, requireGroupKey = false): number {
+  const nodes: Record<string, unknown>[] = [];
+  collectPlanNodes(plan, nodes);
+  return nodes.filter((node) => {
+    const loops = node["Actual Loops"];
+    const output = node["Output"];
+    if (typeof loops !== "number" || loops <= 0 || !Array.isArray(output)) return false;
+    if (requireGroupKey) {
+      const groupKey = node["Group Key"];
+      if (!Array.isArray(groupKey) || groupKey.length === 0) return false;
+    }
+    const text = output.filter((part): part is string => typeof part === "string").join(" ");
+    return regex.test(text);
+  }).length;
+}
+
+function rankedActualRows(plan: unknown): number[] {
+  const nodes: Record<string, unknown>[] = [];
+  collectPlanNodes(plan, nodes);
+  return nodes.flatMap((node) =>
+    node["Subplan Name"] === "CTE ranked" && typeof node["Actual Rows"] === "number"
+      ? [node["Actual Rows"]]
+      : [],
+  );
+}
+
+function captureAnalyzedPlans(context: TestContext) {
+  const plans: unknown[] = [];
+  const db = {
+    execute: async <TRow extends Record<string, unknown>>(
+      query: SQLWrapper | string,
+    ): Promise<TRow[]> => {
+      if (typeof query !== "string") {
+        const [planRow] = await executeWithSchema(
+          context.db,
+          z.object({ "QUERY PLAN": z.unknown() }),
+          sql`EXPLAIN (ANALYZE, VERBOSE, FORMAT JSON) ${query.getSQL()}`,
+        );
+        if (!planRow) throw new Error("Analyzed plan row is required");
+        plans.push(planRow["QUERY PLAN"]);
+      }
+      return context.db.execute<TRow>(query);
+    },
+  };
+  return { db, plans };
+}
 
 describe("StrengthProgressionRepository database semantics", () => {
   const userId = randomUUID();
@@ -172,6 +239,31 @@ describe("StrengthProgressionRepository database semantics", () => {
     ]);
   });
 
+  it("does not disclose previous bests from before the free history window", async () => {
+    const result = await new StrengthProgressionRepository(context.db, userId, "UTC", {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2026-05-01",
+      endDateExclusive: "2026-05-08",
+    }).listRange({
+      startDate: "2026-05-01",
+      endDate: "2026-07-01",
+      providers: [],
+      exerciseIds: [],
+      cursor: null,
+      limit: 100,
+    });
+    expect(result.exercises[0]?.prs).toEqual([
+      expect.objectContaining({
+        date: "2026-05-01",
+        previous_best_kg: null,
+        previous_best_evidence: null,
+      }),
+    ]);
+    expect(result.coverage.first_observed_date).toBe("2026-05-01");
+  });
+
   it("bounds logged comparisons by timestamp and access before deduplicating canonical sessions", async () => {
     const all = await new StrengthProgressionRepository(
       context.db,
@@ -185,6 +277,52 @@ describe("StrengthProgressionRepository database semantics", () => {
       first: { weightKg: 90 },
       latest: { weightKg: 110 },
     });
+    expect(all.exercises[0]?.comparisons[0]?.history).toEqual([
+      { date: "2026-04-01", weightKg: 90 },
+      { date: "2026-05-01", weightKg: 100 },
+      { date: "2026-07-01", weightKg: 110 },
+    ]);
+    expect(all.exercises[0]?.estimatedStrength).toMatchObject({
+      exerciseName: "Bench Press",
+      equipment: "Barbell",
+      trend: {
+        direction: "increasing",
+        changeMagnitudeKg: 23.3,
+        firstDate: "2026-04-01",
+        latestDate: "2026-07-01",
+      },
+    });
+    expect(
+      all.exercises[0]?.estimatedStrength?.history.map(({ sourceSetId, ...entry }) => entry),
+    ).toEqual([
+      {
+        date: "2026-04-01",
+        estimatedMax: 105,
+        actualWeight: 90,
+        recordedWeight: { value: 90, unit: "kg" },
+        actualReps: 5,
+        provider: primaryProvider,
+        fatigueMarker: "Failure",
+      },
+      {
+        date: "2026-05-01",
+        estimatedMax: 116.7,
+        actualWeight: 100,
+        recordedWeight: { value: 100, unit: "kg" },
+        actualReps: 5,
+        provider: primaryProvider,
+        fatigueMarker: "Failure",
+      },
+      {
+        date: "2026-07-01",
+        estimatedMax: 128.3,
+        actualWeight: 110,
+        recordedWeight: { value: 110, unit: "kg" },
+        actualReps: 5,
+        provider: primaryProvider,
+        fatigueMarker: "Failure",
+      },
+    ]);
     const restricted = await new StrengthProgressionRepository(context.db, userId, "UTC", {
       kind: "limited",
       paid: false,
@@ -198,6 +336,10 @@ describe("StrengthProgressionRepository database semantics", () => {
       sourceProviders: expect.arrayContaining([primaryProvider, mirrorProvider]),
     });
     expect(restricted.exercises[0]?.comparisons[0]?.latest).toBeNull();
+    expect(restricted.exercises[0]?.comparisons[0]?.history).toEqual([
+      { date: "2026-05-01", weightKg: 100 },
+    ]);
+    expect(restricted.exercises[0]?.estimatedStrength).toBeUndefined();
     const futureActivity = randomUUID();
     await context.db.execute(sql`
       INSERT INTO fitness.activity (
@@ -212,7 +354,10 @@ describe("StrengthProgressionRepository database semantics", () => {
     await context.db.execute(sql`
       INSERT INTO fitness.strength_set (
         activity_id, exercise_id, exercise_index, set_index, set_type, weight_kg, reps, raw
-      ) VALUES (${futureActivity}::uuid, ${benchExercise}::uuid, 0, 0, 'working', 200, 5, '{}'::jsonb)
+      ) VALUES (
+        ${futureActivity}::uuid, ${benchExercise}::uuid, 0, 0, 'working', 200, 5,
+        '{"weight":200,"setTag":"Failure","exerciseName":"Bench Press (Barbell)","reportedWeightUnit":"kg","weightUnit":"kg","reps":5}'::jsonb
+      )
     `);
     const withFuture = await new StrengthProgressionRepository(
       context.db,
@@ -220,6 +365,10 @@ describe("StrengthProgressionRepository database semantics", () => {
       "UTC",
     ).listLoggedSetComparison(null);
     expect(withFuture.exercises[0]?.totalLoggedSets).toBe(3);
+    expect(withFuture.exercises[0]?.estimatedStrength?.history).toHaveLength(3);
+    expect(
+      withFuture.exercises[0]?.estimatedStrength?.history.map(({ actualWeight }) => actualWeight),
+    ).not.toContain(200);
     const recent = await new StrengthProgressionRepository(
       context.db,
       userId,
@@ -382,6 +531,177 @@ describe("StrengthProgressionRepository database semantics", () => {
         ],
       },
     ]);
+    const dumbbell = exercises.find((exercise) => exercise.exerciseId === dumbbellBench);
+    expect(dumbbell?.comparisons[0]?.history).toEqual([
+      { date: "2026-05-01", weightKg: 20 },
+      { date: "2026-07-01", weightKg: 25 },
+    ]);
+  });
+
+  it("applies the three-workout requirement after grouping separate exercise IDs", async () => {
+    const alias = randomUUID();
+    await context.db.execute(sql`
+      INSERT INTO fitness.exercise (id, name, equipment)
+      VALUES (${alias}::uuid, 'bench press', 'Barbell')
+    `);
+    await context.db.execute(sql`
+      UPDATE fitness.strength_set SET exercise_id = ${alias}::uuid
+      WHERE activity_id = ${latestActivity}::uuid AND set_index = 1 AND exercise_id = ${benchExercise}::uuid
+    `);
+
+    const { exercises } = await new StrengthProgressionRepository(
+      context.db,
+      userId,
+      "UTC",
+    ).listLoggedSetComparison(null);
+    const bench = exercises.find((exercise) => exercise.exerciseIds?.includes(alias));
+    expect(bench?.exerciseIds).toEqual([benchExercise, alias].sort());
+    expect(
+      bench?.estimatedStrength?.history.map(({ date, actualWeight }) => [date, actualWeight]),
+    ).toEqual([
+      ["2026-04-01", 90],
+      ["2026-05-01", 100],
+      ["2026-07-01", 110],
+    ]);
+  });
+
+  it("summary reads avoid source-provider aggregates in analyzed plans and detail reads preserve origin title distinct from group title", async () => {
+    // Create a distinct-title fixture: group where v_activity.name differs from v_activity_group.name
+    // Strong-csv member (origin primary) has name "Native strength title"
+    // Apple Health mirror has name "Mirror title" and a padded raw sourceName distinct from source_name
+    // Both are strong-strength for group election; mirror wins by lower id
+    // Use deterministic low/high ids with random prefix to avoid retry collisions
+    const prefix = randomUUID().replace(/-/g, "").slice(0, 8);
+    const strongIdFinal = `00000000-0000-4000-8000-${prefix}9999`;
+    const mirrorIdFinal = `00000000-0000-4000-8000-${prefix}0001`;
+    const absentMirrorId = `00000000-0000-4000-8000-${prefix}5001`;
+    // DB-relative recent date so the fixture falls inside getStrengthProgression's
+    // 56-day window and its analyzed plan exercises the expensive aggregates on baseline.
+    const [recentDay] = await executeWithSchema(
+      context.db,
+      z.object({ day: z.string() }),
+      sql`SELECT (CURRENT_DATE - 2)::text AS day`,
+    );
+    if (!recentDay) throw new Error("Recent fixture day is required");
+    const fixtureStartedAt = `${recentDay.day}T18:00:00.000Z`;
+    const fixtureEndedAt = `${recentDay.day}T19:00:00.000Z`;
+
+    // Ensure apple_health provider exists
+    await context.db.execute(sql`
+      INSERT INTO fitness.provider (id, name, user_id)
+      VALUES ('apple_health', 'Apple Health', ${userId}::uuid)
+      ON CONFLICT (id) DO NOTHING
+    `);
+
+    await context.db.execute(sql`
+      INSERT INTO fitness.activity (
+        id, group_id, provider_id, user_id, external_id, canonical_type, provider_type,
+        started_at, ended_at, name, source_name, raw, timezone,
+        start_utc_offset_minutes, end_utc_offset_minutes, local_time_source,
+        provider_absent_at
+      ) VALUES
+        (${strongIdFinal}::uuid, ${strongIdFinal}::uuid, ${primaryProvider}, ${userId}::uuid, ${`distinct-strong-${prefix}`},
+          'strength', 'strength_training', ${fixtureStartedAt}::timestamptz,
+          ${fixtureEndedAt}::timestamptz, 'Native strength title', 'Strong', '{}'::jsonb,
+          'America/Los_Angeles', -420, -420, 'device_timezone', NULL),
+        (${mirrorIdFinal}::uuid, ${strongIdFinal}::uuid, 'apple_health', ${userId}::uuid, ${`distinct-mirror-${prefix}`},
+          'strength', 'weightlifting', ${fixtureStartedAt}::timestamptz,
+          ${fixtureEndedAt}::timestamptz, 'Mirror title', 'Strong', '{"sourceName":"  Mirror Upstream  "}'::jsonb,
+          'America/Los_Angeles', -420, -420, 'provider_timezone', NULL),
+        (${absentMirrorId}::uuid, ${strongIdFinal}::uuid, ${mirrorProvider}, ${userId}::uuid, ${`distinct-absent-${prefix}`},
+          'strength', 'weightlifting', ${fixtureStartedAt}::timestamptz,
+          ${fixtureEndedAt}::timestamptz, 'Absent mirror title', 'Strong', '{}'::jsonb,
+          'America/Los_Angeles', -420, -420, 'provider_timezone', CURRENT_TIMESTAMP)
+    `);
+
+    await context.db.execute(sql`
+      INSERT INTO fitness.strength_set (
+        activity_id, exercise_id, exercise_index, set_index, set_type, weight_kg, reps, raw
+      ) VALUES
+        (${strongIdFinal}::uuid, ${benchExercise}::uuid, 0, 0, 'working', 95, 5, '{"weight":95,"setTag":"Failure","exerciseName":"Bench Press (Barbell)","reportedWeightUnit":"kg","weightUnit":"kg","reps":5}'::jsonb),
+        (${mirrorIdFinal}::uuid, ${benchExercise}::uuid, 0, 0, 'working', 95, 5, '{"weight_kg":95,"number_of_reps":5}'::jsonb)
+    `);
+
+    // Verify the fixture has distinct titles
+    const [titles] = await executeWithSchema(
+      context.db,
+      z.object({
+        group_name: z.string().nullable(),
+        activity_name: z.string().nullable(),
+      }),
+      sql`SELECT
+        (SELECT name FROM fitness.v_activity_group WHERE id = ${strongIdFinal}::uuid) AS group_name,
+        (SELECT name FROM fitness.v_activity WHERE id = ${strongIdFinal}::uuid) AS activity_name`,
+    );
+    expect(titles?.group_name).toBe("Mirror title");
+    expect(titles?.activity_name).toBe("Native strength title");
+
+    // Capture analyzed plans around each generated summary SQL via EXPLAIN,
+    // then execute normally for result validation.
+    const { db: capturingDb, plans: analyzedPlans } = captureAnalyzedPlans(context);
+
+    const summaryResult = await new StrengthProgressionRepository(
+      capturingDb,
+      userId,
+      "UTC",
+    ).listLoggedSetComparison(null);
+    expect(summaryResult.exercises.length).toBeGreaterThan(0);
+    expect(analyzedPlans.length).toBeGreaterThan(0);
+    const comparisonAggregateNodes = analyzedPlans.reduce(
+      (sum, plan) => sum + countExecutedPlanNodes(plan, sourceAggregateRegex),
+      0,
+    );
+
+    analyzedPlans.length = 0;
+    await new StrengthProgressionRepository(capturingDb, userId, "UTC").getStrengthProgression();
+    expect(analyzedPlans.length).toBeGreaterThan(0);
+    const evidenceAggregateNodes = analyzedPlans.reduce(
+      (sum, plan) => sum + countExecutedPlanNodes(plan, sourceAggregateRegex),
+      0,
+    );
+
+    expect([comparisonAggregateNodes, evidenceAggregateNodes]).toEqual([0, 0]);
+
+    // Resolve the original session title only for the displayed range.
+    analyzedPlans.length = 0;
+    const detailResult = await new StrengthProgressionRepository(
+      capturingDb,
+      userId,
+      "UTC",
+    ).listRange({
+      startDate: recentDay.day,
+      endDate: recentDay.day,
+      providers: [],
+      exerciseIds: [],
+      cursor: null,
+      limit: 100,
+    });
+    expect(analyzedPlans).toHaveLength(3);
+    const [detailPlan, historyPlan, coveragePlan] = analyzedPlans;
+    expect(countExecutedPlanNodes(detailPlan, originMarkerRegex)).toBeGreaterThan(0);
+    expect(countExecutedPlanNodes(historyPlan, originMarkerRegex)).toBe(0);
+    expect(countExecutedPlanNodes(coveragePlan, originMarkerRegex)).toBe(0);
+    // Detail must not globally group source links for all groups.
+    expect(countExecutedPlanNodes(detailPlan, /memberActivityId/, true)).toBe(0);
+    const session = detailResult.sessions.find((s) => s.activity_id === strongIdFinal);
+    expect(session?.name).toBe("Native strength title");
+    expect(session?.source_external_ids).toEqual([
+      {
+        providerId: "apple_health",
+        externalId: `distinct-mirror-${prefix}`,
+        memberActivityId: mirrorIdFinal,
+        subsource: "Mirror Upstream",
+      },
+      {
+        providerId: primaryProvider,
+        externalId: `distinct-strong-${prefix}`,
+        memberActivityId: strongIdFinal,
+        subsource: "Strong",
+      },
+    ]);
+    expect(session?.member_activity_ids).toEqual(
+      [mirrorIdFinal, absentMirrorId, strongIdFinal].sort(),
+    );
   });
 });
 
@@ -551,11 +871,14 @@ describe("StrengthProgressionRepository strength evidence", () => {
   });
 
   it("returns newest-first evidence with ownership, 56-day, deduplication, and optional-effort semantics", async () => {
+    const { db: capturingDb, plans } = captureAnalyzedPlans(context);
     const rows = await new StrengthProgressionRepository(
-      context.db,
+      capturingDb,
       userId,
       "UTC",
     ).getStrengthProgression();
+    const rankedRows = plans.flatMap(rankedActualRows);
+    expect(rankedRows).toEqual([13]);
     expect(rows.map(({ exerciseName }) => exerciseName)).toEqual([
       "Shoulder Press",
       "Bench Press",
@@ -610,5 +933,38 @@ describe("StrengthProgressionRepository strength evidence", () => {
       endDateExclusive: day(17),
     }).getStrengthProgression();
     expect(limited).toEqual([]);
+  });
+
+  it("records bounded pool and driver timing for a real scoped database read", async () => {
+    const info = vi.spyOn(logger, "info").mockReturnValue(logger);
+    const result = await activeProcedure.run(
+      { path: "insights.findings", startedAt: Date.now(), isQuery: true },
+      () => new StrengthProgressionRepository(context.db, userId, "UTC").getStrengthProgression(),
+    );
+
+    expect(result).toEqual(
+      await new StrengthProgressionRepository(context.db, userId, "UTC").getStrengthProgression(),
+    );
+    expect(info).toHaveBeenCalledWith(
+      "insights.findings.strength_timing",
+      expect.objectContaining({
+        status: "ok",
+        checkoutMs: expect.any(Number),
+        queryDriverMs: expect.any(Number),
+      }),
+    );
+    const event = info.mock.calls.find(
+      ([name]) => name === "insights.findings.strength_timing",
+    )?.[1];
+    expect(Object.keys(event ?? {}).sort()).toEqual([
+      "checkoutMs",
+      "dbMs",
+      "processingMs",
+      "queryDriverMs",
+      "status",
+      "totalMs",
+      "validationMs",
+    ]);
+    info.mockRestore();
   });
 });

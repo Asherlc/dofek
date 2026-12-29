@@ -111,9 +111,18 @@ describe("PmcRepository canonical activity stress", () => {
     expect(result.model.ftp).toBe(275);
     expect(result.data.find((point) => point.date === day)?.load).toBeCloseTo(146.6, 1);
     expect(result.unavailableReason).toBeNull();
+    expect(result.trainingLoadWarning).toBeNull();
     await client.command({ query: `TRUNCATE TABLE ${database}.cycling_activity_power_metrics` });
     const missing = await repository.getChart(ChartRange.fromDays(7));
     expect(missing.data).toEqual([]);
-    expect(missing.unavailableReason).toContain("2 cycling activities");
+    expect(missing.trainingLoadWarning).toEqual({
+      totalCount: 2,
+      missingPowerCount: 2,
+      missingFtpCount: 0,
+      otherCount: 0,
+    });
+    expect(missing.unavailableReason).toContain(
+      "Training load unavailable for 2 rides: 2 rides are missing usable power data.",
+    );
   });
 });

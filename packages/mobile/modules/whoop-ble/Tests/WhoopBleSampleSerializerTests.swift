@@ -56,12 +56,31 @@ final class WhoopBleSampleSerializerTests: XCTestCase {
         let history = try XCTUnwrap(frames.first {
             $0.packetType == WhoopBleConstants.packetTypeHistoricalData && $0.recordType == 18 && $0.dataTimestamp == live.dataTimestamp
         })
+        // R18 full-frame offsets 41/45/49/53 hold dynamic acceleration and
+        // gravity x/y/z, never a quaternion. The native compatibility payload
+        // must publish zero rotation for R18 while keeping HR, R-R interval,
+        // and the source clock; motion is decoded server-side from the raw
+        // retained frame.
+        let historySample = try XCTUnwrap(WhoopBleFrameParser.extractRealtimeData(from: history))
+        XCTAssertEqual(historySample.heartRate, 60)
+        XCTAssertEqual(historySample.rrIntervalMs, 944)
+        XCTAssertEqual(historySample.quaternionW, 0)
+        XCTAssertEqual(historySample.quaternionX, 0)
+        XCTAssertEqual(historySample.quaternionY, 0)
+        XCTAssertEqual(historySample.quaternionZ, 0)
+
         let rows = WhoopBleSampleSerializer.realtime([
             try XCTUnwrap(WhoopBleFrameParser.extractRealtimeData(from: live)),
-            try XCTUnwrap(WhoopBleFrameParser.extractRealtimeData(from: history)),
+            historySample,
         ])
         XCTAssertEqual(rows[0]["timestamp"] as? String, "2026-03-29T15:28:29.000Z")
         XCTAssertEqual(rows[1]["timestamp"] as? String, "2026-03-29T15:28:29.430Z")
+        XCTAssertEqual(rows[1]["heartRateBpm"] as? Int, 60)
+        XCTAssertEqual(rows[1]["rrIntervalMs"] as? Int, 944)
+        XCTAssertEqual(rows[1]["quaternionW"] as? Double, 0)
+        XCTAssertEqual(rows[1]["quaternionX"] as? Double, 0)
+        XCTAssertEqual(rows[1]["quaternionY"] as? Double, 0)
+        XCTAssertEqual(rows[1]["quaternionZ"] as? Double, 0)
     }
 
     func testRealtimePreservesEarlyAndFutureDeviceTimes() throws {

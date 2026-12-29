@@ -23,6 +23,7 @@ import {
 import type { CyclingThresholdEvidence } from "../contracts/cycling-threshold.ts";
 import { selectedChartCustomRangeQuery, selectedChartRangeSchema } from "../lib/chart-range.ts";
 import { endDateSchema } from "../lib/date-window.ts";
+import { logger } from "../logger.ts";
 import { Activity, type ActivityDetail } from "../models/activity.ts";
 import { getActivityHeartRateContext } from "../repositories/activity-heart-rate-context.ts";
 import {
@@ -31,7 +32,10 @@ import {
   listActivityImages,
 } from "../repositories/activity-images-repository.ts";
 import { getActivityPowerWork } from "../repositories/activity-power-work.ts";
-import { ActivityRepository } from "../repositories/activity-repository.ts";
+import {
+  type ActivityMergeStage,
+  ActivityRepository,
+} from "../repositories/activity-repository.ts";
 import { getActivityRoute } from "../repositories/activity-route-repository.ts";
 import { ClimbingActivityLogEntryRepository } from "../repositories/climbing-activity-log-entry-repository.ts";
 import {
@@ -41,7 +45,10 @@ import {
 import { HangboardingRepository } from "../repositories/hangboarding-repository.ts";
 import { StrengthRepository } from "../repositories/strength-repository.ts";
 import { CacheTTL, cachedProtectedQuery, protectedProcedure, router } from "../trpc.ts";
+import { measurePowerZonePhase } from "../trpc-timing.ts";
 import { ensureProvidersRegistered } from "./sync-helpers.ts";
+
+type MergeTimingStage = ActivityMergeStage | "transactionEntryMs" | "fenceMs" | "completionMs";
 
 const MAX_BULK_DELETE_ACTIVITY_IDS = 500;
 
@@ -83,6 +90,48 @@ async function scheduleActivityRestoreAnalyticsRefresh(
     return null;
   }
 }
+
+async function scheduleActivityMergeAnalyticsRefresh(
+  userId: string,
+  activityIds: string[],
+): Promise<string | null> {
+  let followUpTimedOut = false;
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timeoutId = setTimeout(() => {
+      followUpTimedOut = true;
+      reject(new Error("Activity merge analytics refresh scheduling timed out after 5000ms"));
+    }, 5_000);
+  });
+  try {
+    try {
+      return await Promise.race([
+        (async () => {
+          await invalidateActivityListCaches(userId);
+          if (followUpTimedOut) return null;
+          return enqueueActivityRecomputeAnalyticsRefresh(userId, activityIds);
+        })(),
+        timeout,
+      ]);
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  } catch (error) {
+    const { captureException } = await import("@sentry/node");
+    captureException(error, {
+      tags: { phase: "activity-merge-analytics-enqueue" },
+      extra: { userId, activityCount: activityIds.length },
+    });
+    return null;
+  }
+}
+
+const activityMergePreviewSchema = z.object({
+  originalGroupId: z.guid(),
+  originalActivityId: z.guid(),
+  sourceName: z.string(),
+  activityType: z.string(),
+});
 
 const activityAnalyticsJobStatusSchema = z.object({
   status: z.enum(["pending", "completed", "failed"]),
@@ -147,7 +196,14 @@ export const activityRouter = router({
     .input(z.object({ id: z.guid() }))
     .output(activityImagesOutputSchema)
     .query(async ({ ctx, input }) => {
-      const repository = new ActivityRepository(ctx.db, ctx.userId, ctx.timezone, ctx.accessWindow);
+      const repository = new ActivityRepository(
+        ctx.db,
+        ctx.userId,
+        ctx.timezone,
+        ctx.accessWindow,
+        undefined,
+        ctx.sensorWindowRequests,
+      );
       return getOwnedActivityImages(input.id, {
         members: (id) => repository.getActivityMemberIds(id),
         read: (ids) => listActivityImages(ctx.db, { userId: ctx.userId, memberActivityIds: ids }),
@@ -158,7 +214,7 @@ export const activityRouter = router({
   list: selectedChartCustomRangeQuery(
     "activity.list",
     CacheTTL.MEDIUM,
-    z.object({
+    z.strictObject({
       days: selectedChartRangeSchema("activity.list"),
       endDate: endDateSchema,
       limit: z.number().min(1).max(100).default(20),
@@ -187,7 +243,7 @@ export const activityRouter = router({
       }
     },
     undefined,
-    { keyVersion: "activity-list-maplibre-v4" },
+    { keyVersion: "activity-list-maplibre-v5" },
   ),
 
   byId: cachedProtectedQuery({
@@ -261,6 +317,7 @@ export const activityRouter = router({
         ctx.timezone,
         ctx.accessWindow,
         ctx.sensorStore,
+        ctx.sensorWindowRequests,
       );
       const points = await repo.getStream(input.id, input.maxPoints, input.sources);
       return points.map((point) => point.toDetail());
@@ -289,6 +346,7 @@ export const activityRouter = router({
         ctx.timezone,
         ctx.accessWindow,
         ctx.sensorStore,
+        ctx.sensorWindowRequests,
       );
       const window = await repo.findSensorWindow(input.id);
       if (!window) throw new TRPCError({ code: "NOT_FOUND", message: "Activity not found" });
@@ -320,6 +378,7 @@ export const activityRouter = router({
         ctx.timezone,
         ctx.accessWindow,
         ctx.sensorStore,
+        ctx.sensorWindowRequests,
       );
       const window = await repo.findSensorWindow(input.id);
       if (!window) {
@@ -338,6 +397,7 @@ export const activityRouter = router({
         ctx.timezone,
         ctx.accessWindow,
         ctx.sensorStore,
+        ctx.sensorWindowRequests,
       ).getHardware(input.id),
     ),
 
@@ -356,6 +416,7 @@ export const activityRouter = router({
         ctx.timezone,
         ctx.accessWindow,
         ctx.sensorStore,
+        ctx.sensorWindowRequests,
       ).getMetricSources(input.id, input.responseVersion),
     ),
 
@@ -375,6 +436,7 @@ export const activityRouter = router({
         ctx.timezone,
         ctx.accessWindow,
         ctx.sensorStore,
+        ctx.sensorWindowRequests,
       );
       return repo.getHrZones(input.id, input.heartRateSourceId);
     }),
@@ -389,8 +451,11 @@ export const activityRouter = router({
         ctx.timezone,
         ctx.accessWindow,
         ctx.sensorStore,
+        ctx.sensorWindowRequests,
       );
-      const activity = await activityRepo.findById(input.id);
+      const activity = await measurePowerZonePhase("activityLookupMs", () =>
+        activityRepo.findById(input.id),
+      );
       if (!activity) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Activity not found" });
       }
@@ -442,6 +507,7 @@ export const activityRouter = router({
         ctx.timezone,
         ctx.accessWindow,
         ctx.sensorStore,
+        ctx.sensorWindowRequests,
       );
       const activity = await repository.findById(input.id);
       if (!activity) throw new TRPCError({ code: "NOT_FOUND", message: "Activity not found" });
@@ -577,36 +643,89 @@ export const activityRouter = router({
       }
     }),
 
-  merge: protectedProcedure
+  mergePreview: protectedProcedure
     .input(
       z.object({
         ids: z
-          .array(z.guid())
+          .array(z.guid().transform((id) => id.toLowerCase()))
           .min(2)
           .max(MAX_BULK_DELETE_ACTIVITY_IDS)
           .refine((ids) => new Set(ids).size === ids.length, "Activity IDs must be unique"),
       }),
     )
+    .output(activityMergePreviewSchema.nullable())
+    .query(async ({ ctx, input }) => {
+      try {
+        const repo = new ActivityRepository(ctx.db, ctx.userId, ctx.timezone, ctx.accessWindow);
+        return await repo.findMergePreview(input.ids);
+      } catch (error) {
+        if (isRelationMissingError(error)) {
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message:
+              "Activity data is unavailable because the activity view is missing. Run migrations and retry.",
+          });
+        }
+        throw error;
+      }
+    }),
+
+  merge: protectedProcedure
+    .input(
+      z.object({
+        ids: z
+          .array(z.guid().transform((id) => id.toLowerCase()))
+          .min(2)
+          .max(MAX_BULK_DELETE_ACTIVITY_IDS)
+          .refine((ids) => new Set(ids).size === ids.length, "Activity IDs must be unique"),
+        originalActivityId: z.guid().optional(),
+      }),
+    )
+    .output(
+      z.object({
+        success: z.literal(true),
+        groupId: z.guid(),
+        analyticsJobId: z.string().nullable(),
+      }),
+    )
     .mutation(async ({ ctx, input }) => {
       try {
+        const transactionStart = performance.now();
+        let lastStageAt = transactionStart;
+        const stageDurations: Partial<Record<MergeTimingStage, number>> = {};
+        const mark = (stage: MergeTimingStage) => {
+          const now = performance.now();
+          stageDurations[stage] = Math.round(now - lastStageAt);
+          lastStageAt = now;
+        };
         const merged = await withAccountErasureUserWriteFence(
           ctx.db,
           ctx.userId,
           async (transaction) => {
+            mark("fenceMs");
             const repo = new ActivityRepository(
               transaction,
               ctx.userId,
               ctx.timezone,
               ctx.accessWindow,
             );
-            return repo.mergeActivities(input.ids);
+            return repo.mergeActivities(input.ids, input.originalActivityId, mark);
           },
+          () => mark("transactionEntryMs"),
         );
-        await enqueueActivityRecomputeAnalyticsRefresh(ctx.userId, [
+        mark("completionMs");
+        const transactionMs = Math.round(lastStageAt - transactionStart);
+        const refreshSchedulingStart = performance.now();
+        const analyticsJobId = await scheduleActivityMergeAnalyticsRefresh(ctx.userId, [
           ...new Set([...merged.memberActivityIds, ...merged.affectedGroupIds]),
         ]);
-        await invalidateActivityListCaches(ctx.userId);
-        return { success: true, groupId: merged.groupId };
+        const refreshSchedulingMs = Math.round(performance.now() - refreshSchedulingStart);
+        logger.info("activity.merge.timing", {
+          ...stageDurations,
+          transactionMs,
+          refreshSchedulingMs,
+        });
+        return { success: true, groupId: merged.groupId, analyticsJobId };
       } catch (error) {
         if (isRelationMissingError(error)) {
           throw new TRPCError({

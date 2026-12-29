@@ -11,8 +11,7 @@ import {
   dailyMetricsTemperatureClickHouseCte,
   dailyMetricsTemperaturePostgresCte,
 } from "./daily-metrics-temperature-query.ts";
-import { healthSensorSamplesSql } from "./health-sensor-query.ts";
-import { whoopTemperatureDailyCte } from "./whoop-sensor-repository.ts";
+import { dailyHealthMeasurementCte } from "./health-sensor-query.ts";
 
 const sampleDailySchema = z.object({
   date: dateStringSchema,
@@ -30,34 +29,13 @@ interface DailyMetricsSourceInput {
   days: RangeDays;
 }
 
-function sampleDailyClickHouseCte(includeWindowStart: boolean): string {
-  return `spo2_current_samples AS (
-    SELECT id, recorded_at, provider_id, source_name, scalar AS spo2_percent
-    FROM (${healthSensorSamplesSql("spo2")})
-    WHERE true
-      ${includeWindowStart ? "AND recorded_at >= toDateTime64({spo2WindowStart:String}, 6, {timezone:String})" : ""}
-      AND recorded_at < toDateTime64(addDays(toDate({spo2EndDate:String}), 1), 6, {timezone:String})
-  ),
-  spo2_timestamp_samples AS (
-    SELECT recorded_at, provider_id, source_name, argMin(spo2_percent, id) AS scalar
-    FROM spo2_current_samples
-    GROUP BY recorded_at, provider_id, source_name
-  ),
-  spo2_sample_daily AS (
-    SELECT toDate(toTimeZone(recorded_at, {timezone:String})) AS date,
-      provider_id, source_name, avg(scalar) AS spo2_avg
-    FROM spo2_timestamp_samples
-    GROUP BY date, provider_id, source_name
-  )`;
-}
-
 /** Read-only overlay: current sensor samples never become PostgreSQL daily state. */
 export async function fetchDailyMetricsWithSpo2Cte(input: DailyMetricsSourceInput): Promise<SQL> {
+  const query = `WITH ${dailyHealthMeasurementCte(input.days !== null)}
+     SELECT toString(date) AS date, provider_id, source_name, spo2_avg, skin_temp_c FROM sample_daily`;
   const rows = await input.sensorStore.query(
     sampleDailySchema,
-    `WITH ${sampleDailyClickHouseCte(input.days !== null)}, ${whoopTemperatureDailyCte(input.days !== null)}
-     SELECT toString(date) AS date, provider_id, source_name, spo2_avg, CAST(NULL AS Nullable(Float64)) AS skin_temp_c FROM spo2_sample_daily
-     UNION ALL SELECT toString(date), provider_id, source_name, CAST(NULL AS Nullable(Float64)), skin_temp_c FROM temperature_sample_daily`,
+    query,
     dailyMetricsSpo2QueryParams(input),
   );
   const oxygen = rows.filter((row) => row.spo2_avg != null);
@@ -132,7 +110,7 @@ export function dailyMetricsSpo2QueryParams(
 
 /** The same source selection for ClickHouse consumers with a caller-selected timezone. */
 export function dailyMetricsWithSpo2ClickHouseCte(includeWindowStart: boolean): string {
-  return `${sampleDailyClickHouseCte(includeWindowStart)},
+  return `${dailyHealthMeasurementCte(includeWindowStart)},
   spo2_provider_priority AS (SELECT * FROM postgres_fitness.provider_priority FINAL WHERE _peerdb_is_deleted = 0),
   spo2_device_priority AS (SELECT * FROM postgres_fitness.device_priority FINAL WHERE _peerdb_is_deleted = 0),
   spo2_candidates AS (

@@ -6,6 +6,8 @@
 	<string>app-store-connect</string>
 	<key>destination</key>
 	<string>upload</string>
+	<key>manageAppVersionAndBuildNumber</key>
+	<false/>
 	<key>testFlightInternalTestingOnly</key>
 	<false/>
 	<key>signingStyle</key>

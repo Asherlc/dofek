@@ -574,6 +574,33 @@ overhead remain outside that estimate. See Vitest's
 [per-specification cache](https://vitest.dev/api/advanced/vitest#cache)
 and [reporter API](https://vitest.dev/api/advanced/reporters).
 
+In the failed shard's job log, open “Capture runner pressure snapshot before
+integration tests” and “Capture runner pressure snapshot after integration
+tests” on either side of Vitest. These steps also run on passing shards.
+For CPU, I/O and memory, subtract the earlier `some` total from the later one
+and divide by elapsed microseconds to get the fraction of time with at least
+one stalled task. See [Linux PSI](https://docs.kernel.org/accounting/psi.html).
+For the CPU steal fraction, divide the change in field 8 after `cpu` by the
+sum of changes in the first eight fields, excluding duplicate guest time.
+See [proc_stat(5)](https://man7.org/linux/man-pages/man5/proc_stat.5.html).
+Compare with a passing run of the same files and the module and hook timings.
+Runner-wide counters alone cannot establish what caused a slowdown.
+
+For a serial integration file, use its `module.queued` and `module.end` (or
+`module.failed`) events as boundaries. The single Linux `worker.cpu` event
+between those boundaries identifies that file's worker measurement by position.
+Divide `workerTicks` and `childTicks` by `ticksPerSecond` to estimate worker and
+waited-child CPU seconds, then compare their sum with `elapsedMs / 1000`. Compare
+the difference in `controllerCpuUs` between the module events separately as
+coordinator CPU microseconds. Worker counters use Linux
+[`/proc/<pid>/stat`](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html)
+accounting. Coordinator CPU uses Node's
+[`process.cpuUsage()`](https://nodejs.org/api/process.html#processcpuusagepreviousvalue).
+These readings omit children still running or not yet reaped, separate database
+services, and parallel CPU work outside this worker. The file being executed may
+be incomplete on timeout. CPU versus elapsed time does not precisely measure
+waiting, so subtraction cannot identify wait time.
+
 After a complete successful CI run, download `integration-timings-1` through
 `integration-timings-5` from the same run attempt into five separate directories.
 Refresh and review the committed baseline with:

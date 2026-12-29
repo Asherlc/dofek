@@ -7,6 +7,7 @@ import { MCP_OAUTH_OFFLINE_ACCESS_SCOPE, MCP_OAUTH_SCOPES } from "../oauth-provi
 import { findAccount } from "./account.ts";
 import { createMcpOidcAdapter } from "./adapter.ts";
 import { escapeHtml, interactionUrl } from "./interactions.ts";
+import { markOidcGrantConsumed, markOidcTimingOutcome, oidcTimingFetch } from "./timing.ts";
 
 /**
  * oidc-provider-backed OAuth 2.1 authorization server for Dofek's MCP endpoint.
@@ -186,6 +187,7 @@ export function createOidcProvider(
     scopes: [...MCP_OAUTH_SCOPES, MCP_OAUTH_OFFLINE_ACCESS_SCOPE],
     clientAuthMethods: ["none"],
     issueRefreshToken: (_ctx, client) => client.grantTypeAllowed("refresh_token"),
+    fetch: oidcTimingFetch,
 
     features: {
       ciba: { enabled: false },
@@ -267,6 +269,21 @@ export function createOidcProvider(
   });
   provider.proxy = true;
 
+  provider.on("interaction.started", () => {
+    markOidcTimingOutcome("interaction_started");
+  });
+  provider.on("authorization.success", () => {
+    markOidcTimingOutcome("authorization_success");
+  });
+  provider.on("grant.success", () => {
+    markOidcTimingOutcome("grant_success");
+  });
+  provider.on("authorization_code.consumed", () => {
+    markOidcGrantConsumed("authorization_code");
+  });
+  provider.on("refresh_token.consumed", () => {
+    markOidcGrantConsumed("refresh_token");
+  });
   provider.on("grant.error", (context, error) => {
     logger.warn("mcp.oidc.token_exchange_failed", {
       ...diagnosticErrorFields(error),

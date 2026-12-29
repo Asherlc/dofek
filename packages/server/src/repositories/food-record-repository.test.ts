@@ -124,6 +124,30 @@ function makeRepository(responses: Record<string, unknown>[][]) {
   return { execute, repository: new FoodRecordRepository(database, userId), transaction };
 }
 
+it("checks both the food record date and the revision date before serving limited history", async () => {
+  const { repository, execute } = makeRepository([[]]);
+  await expect(
+    repository.history(recordId, null, 20, {
+      timezone: "America/Los_Angeles",
+      window: {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2026-10-02",
+        endDateExclusive: "2026-10-09",
+      },
+    }),
+  ).resolves.toMatchObject({ items: [] });
+  const { sql, params } = queryDetails(execute.mock.calls[0]?.[0]);
+  expect(sql).toContain("effective.record_id = identity.id");
+  expect(sql).toContain("effective.date >=");
+  expect(sql).toContain("effective.date <");
+  expect(sql).toContain("change.recorded_at AT TIME ZONE");
+  expect(params).toEqual(
+    expect.arrayContaining(["2026-10-02", "2026-10-09", "America/Los_Angeles"]),
+  );
+});
+
 function storedRequestRow(overrides: Record<string, unknown> = {}) {
   return {
     change_id: changeId,

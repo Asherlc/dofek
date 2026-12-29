@@ -27,7 +27,11 @@ final class WhoopBleDelegate: NSObject, CBCentralManagerDelegate, CBPeripheralDe
         rssi RSSI: NSNumber
     ) {
         guard let manager = connectionManager else { return }
-        manager.handlePeripheralDiscovered(manager.peripheralConnection(peripheral))
+        let advertisedServices = advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID]
+        let overflowServices = advertisementData[CBAdvertisementDataOverflowServiceUUIDsKey] as? [CBUUID]
+        let services = advertisedServices == nil && overflowServices == nil
+            ? nil : (advertisedServices ?? []) + (overflowServices ?? [])
+        manager.handlePeripheralDiscovered(manager.peripheralConnection(peripheral), advertisedServices: services)
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {

@@ -35,7 +35,8 @@ export function registerCyclingPowerProfileTool(server: McpServer, context: Dofe
         context.sensorStore,
         context.userId,
         context.timezone,
-        await getAccessWindowForUser(context.db, context.userId, context.timezone),
+        context.accessWindow ??
+          (await getAccessWindowForUser(context.db, context.userId, context.timezone)),
       ).read({ startDate: start_date, endDate: end_date });
       return jsonToolResult(profile);
     },

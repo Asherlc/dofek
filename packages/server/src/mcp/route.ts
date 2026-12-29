@@ -5,6 +5,8 @@ import { captureException } from "dofek/lib/error-reporting";
 import express, { Router } from "express";
 import { rateLimit as createRateLimiter } from "express-rate-limit";
 import type { Provider } from "oidc-provider";
+import { getAccessWindowForUser } from "../billing/access-window-repository.ts";
+import { requestTimezoneSchema } from "../lib/request-timezone.ts";
 import { logger } from "../logger.ts";
 import type { ActivitySensorStore } from "../repositories/activity-repository.ts";
 import { verifyMcpAccessToken } from "./access-token-verifier.ts";
@@ -16,6 +18,7 @@ import {
   mcpRequestTelemetry,
   mcpRuntimeTelemetry,
   mcpToolsListResponseTelemetry,
+  mcpToolTiming,
   mcpTransportErrorCategory,
 } from "./request-telemetry.ts";
 import { createDofekMcpServer } from "./tools.ts";
@@ -94,6 +97,13 @@ export function createMcpRouter(options: CreateMcpRouterOptions): Router {
     let responseFinished = false;
     let responseClosed = false;
     let resourcesClosed = false;
+    const setupDurations: {
+      verify_ms?: number;
+      access_window_ms?: number;
+      server_create_ms?: number;
+      transport_connect_ms?: number;
+    } = {};
+    let protocolStartedAt: number | undefined;
     let transport: NodeStreamableHTTPServerTransport | undefined;
     let server: ReturnType<typeof createDofekMcpServer> | undefined;
     const closeResources = () => {
@@ -118,31 +128,38 @@ export function createMcpRouter(options: CreateMcpRouterOptions): Router {
         });
       });
     };
-    response.on("finish", () => {
-      responseFinished = true;
+    const logTerminalRequest = (outcome: string, httpStatus: number) => {
+      const endedAt = performance.now();
       logger.info("mcp.request", {
         ...requestTelemetry,
         ...runtimeTelemetry,
-        duration_ms: Math.round(performance.now() - startedAt),
-        http_status: response.statusCode,
-        outcome:
-          response.statusCode === 400
-            ? "transport_or_protocol_rejected"
-            : response.statusCode >= 401
-              ? "http_rejected"
-              : "completed",
+        duration_ms: Math.round(endedAt - startedAt),
+        ...setupDurations,
+        ...(protocolStartedAt === undefined
+          ? {}
+          : { protocol_ms: Math.round(endedAt - protocolStartedAt) }),
+        ...(requestTelemetry.mcp_method === "tools/call"
+          ? mcpToolTiming(server, startedAt, endedAt)
+          : {}),
+        http_status: httpStatus,
+        outcome,
       });
+    };
+    response.on("finish", () => {
+      responseFinished = true;
+      const httpStatus = response.statusCode;
+      const outcome =
+        httpStatus === 400
+          ? "transport_or_protocol_rejected"
+          : httpStatus >= 401
+            ? "http_rejected"
+            : "completed";
+      logTerminalRequest(outcome, httpStatus);
     });
     response.on("close", () => {
       responseClosed = true;
       if (!responseFinished) {
-        logger.info("mcp.request", {
-          ...requestTelemetry,
-          ...runtimeTelemetry,
-          duration_ms: Math.round(performance.now() - startedAt),
-          http_status: response.statusCode,
-          outcome: "aborted",
-        });
+        logTerminalRequest("aborted", response.statusCode);
       }
       closeResources();
     });
@@ -165,11 +182,13 @@ export function createMcpRouter(options: CreateMcpRouterOptions): Router {
       return;
     }
 
+    const verifyStartedAt = performance.now();
     const verifiedPrincipal = await verifyMcpAccessToken(token, {
       db: options.db,
       provider: options.provider,
       resourceUrl: getMcpResourceUrl().href,
     });
+    setupDurations.verify_ms = Math.round(performance.now() - verifyStartedAt);
     if (!verifiedPrincipal) {
       logger.info("mcp.authentication", {
         auth_outcome: "invalid_token",
@@ -196,15 +215,38 @@ export function createMcpRouter(options: CreateMcpRouterOptions): Router {
       ...runtimeTelemetry,
     });
 
+    const timezoneResult = requestTimezoneSchema.safeParse(
+      getSingleHeaderValue(request.headers["x-timezone"]),
+    );
+    if (!timezoneResult.success) {
+      response.status(400).json({
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32602, message: "Invalid x-timezone header" },
+      });
+      return;
+    }
+    const timezone = timezoneResult.data;
+    const accessWindowStartedAt = performance.now();
+    const accessWindow = await getAccessWindowForUser(
+      options.db,
+      verifiedPrincipal.userId,
+      timezone,
+    );
+    setupDurations.access_window_ms = Math.round(performance.now() - accessWindowStartedAt);
+    const serverCreateStartedAt = performance.now();
     const mcpServer = createDofekMcpServer({
       db: options.db,
       userId: verifiedPrincipal.userId,
       clientId,
       scopes: verifiedPrincipal.scopes,
-      timezone: getSingleHeaderValue(request.headers["x-timezone"]) ?? "UTC",
+      timezone,
+      accessWindow,
       sensorStore: options.sensorStore,
     });
+    setupDurations.server_create_ms = Math.round(performance.now() - serverCreateStartedAt);
     server = mcpServer;
+    const transportConnectStartedAt = performance.now();
     const mcpTransport = new NodeStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
     });
@@ -235,7 +277,13 @@ export function createMcpRouter(options: CreateMcpRouterOptions): Router {
 
     try {
       await mcpServer.connect(mcpTransport);
+      setupDurations.transport_connect_ms = Math.round(
+        performance.now() - transportConnectStartedAt,
+      );
       if (responseClosed) return;
+      if (requestTelemetry.mcp_method !== "tools/call") {
+        protocolStartedAt = performance.now();
+      }
       await mcpTransport.handleRequest(request, response, request.body);
     } catch (error: unknown) {
       const errorCategory = mcpTransportErrorCategory(error);

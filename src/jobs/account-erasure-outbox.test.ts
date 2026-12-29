@@ -48,10 +48,10 @@ afterEach(() => {
 });
 
 describe("account-erasure outbox", () => {
-  it("enqueues each due request before marking its durable row dispatched", async () => {
-    const database = { execute: vi.fn(async () => []) };
-    const queue = { add: vi.fn(async () => undefined) };
+  const database = { execute: vi.fn(async () => []) };
+  const queue = { add: vi.fn(async () => undefined) };
 
+  it("enqueues each due request before marking its durable row dispatched", async () => {
     await expect(dispatchAccountErasureOutbox(database, queue)).resolves.toBe(2);
 
     expect(mocks.deleteExpiredPreparations).toHaveBeenCalledWith(database, 100);
@@ -72,36 +72,69 @@ describe("account-erasure outbox", () => {
     );
   });
 
-  it("reports dispatcher failures without emitting account identifiers", async () => {
-    const sensitiveError = new Error(
-      "queue failed for person@example.test request 10000000-0000-4000-8000-000000001994",
-    );
-    mocks.listPending.mockRejectedValueOnce(sensitiveError);
-    const dispatcher = startAccountErasureOutboxDispatcher(
-      { execute: vi.fn(async () => []) },
-      { add: vi.fn(async () => undefined) },
-      60_000,
-    );
-
-    await vi.waitFor(() => {
-      expect(Sentry.captureException).toHaveBeenCalledWith(
-        expect.objectContaining({
-          message: "Account erasure outbox dispatch failed",
-        }),
-        {
-          tags: {
-            errorName: "Error",
-            source: "account-erasure-outbox",
-          },
-        },
-      );
-    });
-    expect(mocks.loggerError).toHaveBeenCalledWith("[account-erasure-outbox] Dispatch failed");
-    expect(JSON.stringify(mocks.loggerError.mock.calls)).not.toContain("person@example.test");
-    expect(JSON.stringify(vi.mocked(Sentry.captureException).mock.calls)).not.toContain(
-      "10000000-0000-4000-8000-000000001994",
-    );
-
+  it.each([
+    "deleteExpiredPreparations",
+    "markOverdue",
+    "listPending",
+    "enqueue",
+    "markDispatched",
+  ] as const)("reports %s safely and stops the batch", async (stage) => {
+    const cause = { code: stage === "enqueue" ? "private" : "57P03" };
+    const error = Object.assign(new Error("private message", { cause }), { name: "private name" });
+    mocks[stage].mockRejectedValueOnce(error);
+    const dispatcher = startAccountErasureOutboxDispatcher(database, queue);
     await dispatcher.close();
+
+    const fields = { stage, failureClass: stage === "enqueue" ? "unknown" : "infrastructure" };
+    expect(Sentry.captureException).toHaveBeenCalledExactlyOnceWith(
+      new Error("Account erasure outbox dispatch failed"),
+      { tags: { source: "account-erasure-outbox", ...fields } },
+    );
+    const reported = vi.mocked(Sentry.captureException).mock.calls[0]?.[0];
+    expect(reported).toBeInstanceOf(Error);
+    expect(reported).not.toHaveProperty("cause");
+    expect(JSON.stringify(vi.mocked(Sentry.captureException).mock.calls)).not.toContain("private");
+    expect(mocks.loggerError).toHaveBeenCalledExactlyOnceWith(
+      "[account-erasure-outbox] Dispatch failed",
+      fields,
+    );
+    expect(mocks.enqueue).toHaveBeenCalledTimes(
+      stage === "enqueue" || stage === "markDispatched" ? 1 : 0,
+    );
+    expect(mocks.markDispatched).toHaveBeenCalledTimes(stage === "markDispatched" ? 1 : 0);
+  });
+
+  it("rejects direct dispatch with the original failure", async () => {
+    const error = new Error("private");
+    mocks.listPending.mockRejectedValueOnce(error);
+    await expect(dispatchAccountErasureOutbox(database, queue)).rejects.toBe(error);
+  });
+
+  it("starts each poll at cleanup even after a successful batch", async () => {
+    vi.useFakeTimers();
+    mocks.deleteExpiredPreparations
+      .mockResolvedValueOnce(0)
+      .mockRejectedValueOnce(new Error("private"));
+    const dispatcher = startAccountErasureOutboxDispatcher(database, queue, 60_000);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await dispatcher.close();
+    expect(mocks.loggerError).toHaveBeenCalledExactlyOnceWith(
+      "[account-erasure-outbox] Dispatch failed",
+      {
+        stage: "deleteExpiredPreparations",
+        failureClass: "unknown",
+      },
+    );
+  });
+
+  it("resumes on the next poll after failure", async () => {
+    vi.useFakeTimers();
+    mocks.listPending.mockRejectedValueOnce(new Error("private"));
+    const dispatcher = startAccountErasureOutboxDispatcher(database, queue, 60_000);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await dispatcher.close();
+    expect(Sentry.captureException).toHaveBeenCalledOnce();
+    expect(mocks.enqueue).toHaveBeenCalledTimes(2);
+    expect(mocks.markDispatched).toHaveBeenCalledTimes(2);
   });
 });

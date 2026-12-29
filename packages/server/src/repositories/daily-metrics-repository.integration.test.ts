@@ -11,7 +11,11 @@ import { buildRestingHeartRateSleepWindowTableSql } from "../../../../src/db/cli
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
 import { buildIngestMetricStreamCreateTableSql } from "../../../../src/metric-stream/clickhouse-table.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
-import { refreshDailyHealthSensor } from "./daily-health-sensor-test-helpers.ts";
+import {
+  buildDailyHealthMeasurement,
+  createDailyHealthMeasurementTable,
+  refreshDailyHealthSensor,
+} from "./daily-health-sensor-test-helpers.ts";
 import { DailyMetricsRepository } from "./daily-metrics-repository.ts";
 import {
   dailyMetricsSpo2QueryParams,
@@ -71,6 +75,34 @@ describe("DailyMetricsRepository resting heart rate baseline", () => {
         resting_hr: 48,
         resting_hr_mean_7d: 54,
       }),
+    ]);
+  });
+
+  it("keeps older resting heart rate out of a limited account's baseline", async () => {
+    const limited = new DailyMetricsRepository(
+      testContext.db,
+      TEST_USER_ID,
+      "UTC",
+      { query: async () => [] },
+      {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2026-10-10",
+        endDateExclusive: "2026-10-17",
+      },
+    );
+    const rows = await limited.getHrvBaseline(
+      1,
+      "2026-10-10",
+      restingHeartRateValuesCte([
+        { date: "2026-10-09", resting_hr: 90 },
+        { date: "2026-10-10", resting_hr: 48 },
+      ]),
+    );
+
+    expect(rows).toEqual([
+      expect.objectContaining({ date: "2026-10-10", resting_hr: 48, resting_hr_mean_7d: 48 }),
     ]);
   });
 
@@ -151,12 +183,14 @@ describe("DailyMetricsRepository sample-derived oxygen saturation", () => {
     await client.command({
       query: buildRestingHeartRateSleepWindowTableSql().replaceAll("analytics.", `${database}.`),
     });
+    await createDailyHealthMeasurementTable(client, database);
     await client.command({
       query: `CREATE TABLE ${database}.daily_sleep (user_id UUID,date Date,efficiency_pct Nullable(Float32),source_providers Array(String),is_deleted UInt8,refresh_version UInt64) ENGINE=ReplacingMergeTree(refresh_version) ORDER BY(user_id,date)`,
     });
     store = {
       async query(schema, query, params) {
         await refreshDailyHealthSensor(client, database);
+        await buildDailyHealthMeasurement(client, database);
         const response = await client.query({
           query: query
             .replaceAll("ingest.", `${database}.`)

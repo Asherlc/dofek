@@ -20,6 +20,7 @@ import {
 } from "../lib/provider-transport-error.ts";
 import { isRetryableInfraError } from "../lib/retryable-infra-error.ts";
 import { sanitizeErrorMessage } from "../lib/sanitize-error.ts";
+import { isMetricsOnlyUpstreamHttpFailure } from "../lib/upstream-http-metrics.ts";
 import { logger } from "../logger.ts";
 import { appendProcessingStageEvent } from "../processing/processing-event-store.ts";
 import {
@@ -85,6 +86,8 @@ export function recordProviderSyncFailures(
 ) {
   const counts = new Map<ReturnType<typeof providerSyncFailureKind>, number>();
   for (const failure of failures) {
+    // Record confirmed failures that surfaced after retries even when alerting is skipped.
+    isMetricsOnlyUpstreamHttpFailure(failure);
     const kind = providerSyncFailureKind(failure);
     counts.set(kind, (counts.get(kind) ?? 0) + 1);
   }

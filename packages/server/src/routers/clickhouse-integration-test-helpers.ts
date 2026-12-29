@@ -45,6 +45,7 @@ import {
   buildTestBodyMeasurementSelectSql,
   buildTestDailyActivityLoadSelectSql,
   buildTestDailyBodyMeasurementSelectSql,
+  buildTestDailyHealthMeasurementSelectSql,
   buildTestDailyHealthSensorSelectSql,
   buildTestDailySleepSelectSql,
   buildTestRecoveryReadModelSelectSql,
@@ -756,6 +757,11 @@ ${buildTestDailyRecoveryInputsSelectSql(defaultTestDatabases)}`,
     query: `CREATE VIEW IF NOT EXISTS analytics.daily_health_sensor
 AS
 ${buildTestDailyHealthSensorSelectSql(defaultTestDatabases)}`,
+  });
+  await client.command({
+    query: `CREATE VIEW IF NOT EXISTS analytics.daily_health_measurement
+AS
+${buildTestDailyHealthMeasurementSelectSql(defaultTestDatabases)}`,
   });
   await client.command({
     query: `CREATE VIEW IF NOT EXISTS analytics.daily_sleep

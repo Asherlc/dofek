@@ -6,10 +6,11 @@ import {
   providerLogoType,
   providerSourceLogo,
 } from "@dofek/providers/providers";
-import { useState } from "react";
-import { Image, StyleSheet, Text, View } from "react-native";
+import { createLogoLoadTimer } from "@dofek/telemetry/display-wait";
+import { useCallback, useLayoutEffect, useMemo, useState } from "react";
+import { AppState, Image, StyleSheet, Text, View } from "react-native";
 import { SvgUri } from "react-native-svg";
-import { captureException } from "../lib/telemetry";
+import { captureDisplayWait, captureException } from "../lib/telemetry";
 
 interface ProviderLogoProps {
   /** Provider ID (e.g. "strava", "wahoo") */
@@ -60,13 +61,38 @@ function GarminThumbnail({
 
 export function ProviderLogo({ provider, sourceName, serverUrl, size = 20 }: ProviderLogoProps) {
   const source = providerSourceLogo(provider, sourceName);
+  const resolvedProvider = source.provider;
+  const thumbnail =
+    !source.viaAppleHealth && resolvedProvider === "garmin"
+      ? garminDeviceThumbnail(sourceName)
+      : null;
+  const url = logoUrl(serverUrl, resolvedProvider);
+  // This instance loads at most one first-party image: the Apple Health badge
+  // (the recursive child tracks the main logo) or the provider logo itself.
+  // Third-party thumbnails and the letter fallback are never timed. The onLoad
+  // handler is memoized per source so SvgUri never refetches on rerender.
+  const imageUrl = source.viaAppleHealth
+    ? `${serverUrl}/logos/apple_health.png`
+    : thumbnail
+      ? null
+      : url;
+  const timer = useMemo(
+    () => (imageUrl ? createLogoLoadTimer(captureDisplayWait) : null),
+    [imageUrl],
+  );
+  useLayoutEffect(() => timer?.start(), [timer]);
+  const onLogoLoad = useCallback(() => {
+    timer?.finish(() => AppState.currentState === "active");
+  }, [timer]);
+
   if (source.viaAppleHealth) {
     const badgeSize = Math.round(size * 0.45);
     return (
       <View style={{ position: "relative", width: size, height: size }} accessibilityElementsHidden>
-        <ProviderLogo provider={source.provider} size={size} serverUrl={serverUrl} />
+        <ProviderLogo provider={resolvedProvider} size={size} serverUrl={serverUrl} />
         <Image
           source={{ uri: `${serverUrl}/logos/apple_health.png` }}
+          onLoad={onLogoLoad}
           style={{
             position: "absolute",
             bottom: 0,
@@ -79,8 +105,6 @@ export function ProviderLogo({ provider, sourceName, serverUrl, size = 20 }: Pro
       </View>
     );
   }
-  provider = source.provider;
-  const thumbnail = provider === "garmin" ? garminDeviceThumbnail(sourceName) : null;
   if (thumbnail) {
     return (
       <GarminThumbnail
@@ -92,7 +116,6 @@ export function ProviderLogo({ provider, sourceName, serverUrl, size = 20 }: Pro
       />
     );
   }
-  const url = logoUrl(serverUrl, provider);
 
   if (url) {
     return (
@@ -100,17 +123,19 @@ export function ProviderLogo({ provider, sourceName, serverUrl, size = 20 }: Pro
         style={[styles.logoContainer, { width: size, height: size, borderRadius: size * 0.2 }]}
         accessibilityElementsHidden
       >
-        {providerLogoType(provider) === "svg" ? (
+        {providerLogoType(resolvedProvider) === "svg" ? (
           <SvgUri
             uri={url}
             width={size}
             height={size}
             accessibilityElementsHidden
+            onLoad={onLogoLoad}
             onError={captureException}
           />
         ) : (
           <Image
             source={{ uri: url }}
+            onLoad={onLogoLoad}
             style={{ width: size, height: size }}
             accessibilityElementsHidden
           />
@@ -120,9 +145,9 @@ export function ProviderLogo({ provider, sourceName, serverUrl, size = 20 }: Pro
   }
 
   // Styled letter fallback for providers without a logo file
-  const label = PROVIDER_LABELS[provider] ?? provider;
+  const label = PROVIDER_LABELS[resolvedProvider] ?? resolvedProvider;
   const letter = label[0]?.toUpperCase() ?? "?";
-  const color = BRAND_COLORS[provider] ?? "#6b8a6b";
+  const color = BRAND_COLORS[resolvedProvider] ?? "#6b8a6b";
   const fontSize = Math.round(size * 0.55);
 
   return (

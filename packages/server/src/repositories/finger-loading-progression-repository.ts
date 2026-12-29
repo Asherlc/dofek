@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import type { Database } from "dofek/db";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
+import { BaseRepository } from "../lib/base-repository.ts";
+import { dateWindowStartString } from "../lib/date-window.ts";
 import { dateStringSchema, executeWithSchema, timestampStringSchema } from "../lib/typed-sql.ts";
 import {
   fingerLoadingExerciseSchema,
@@ -254,17 +255,7 @@ function maxOrNull(values: number[]): number | null {
 }
 
 /** Exact-range finger-loading analytics over canonical activity groups. */
-export class FingerLoadingProgressionRepository {
-  readonly #db: Pick<Database, "execute">;
-  readonly #userId: string;
-  readonly #timezone: string;
-
-  constructor(db: Pick<Database, "execute">, userId: string, timezone: string) {
-    this.#db = db;
-    this.#userId = userId;
-    this.#timezone = timezone;
-  }
-
+export class FingerLoadingProgressionRepository extends BaseRepository {
   #localDateSql() {
     return sql`CASE
       WHEN a.local_time_source IN (
@@ -276,14 +267,37 @@ export class FingerLoadingProgressionRepository {
         AND a.start_utc_offset_minutes IS NOT NULL
         THEN ((a.started_at AT TIME ZONE 'UTC')
           + a.start_utc_offset_minutes * INTERVAL '1 minute')::date
-      ELSE (a.started_at AT TIME ZONE ${this.#timezone})::date
+      ELSE (a.started_at AT TIME ZONE ${this.timezone})::date
     END`;
   }
 
-  async listRange(input: FingerLoadingProgressionInput) {
+  async listRange(requested: FingerLoadingProgressionInput) {
     const localDate = this.#localDateSql();
-    const shape = cursorShape(input, this.#timezone);
-    const cursor = decodeCursor(input.cursor, this.#userId, shape);
+    const access = this.accessWindow;
+    const lastAccessibleDate =
+      access.kind === "limited" ? dateWindowStartString(access.endDateExclusive, 1) : null;
+    const input = {
+      ...requested,
+      startDate:
+        access.kind === "limited" && requested.startDate < access.startDate
+          ? access.startDate
+          : requested.startDate,
+      endDate:
+        lastAccessibleDate !== null && requested.endDate > lastAccessibleDate
+          ? lastAccessibleDate
+          : requested.endDate,
+    };
+    if (input.startDate > input.endDate) {
+      throw new Error("The requested dates are outside your available history.");
+    }
+    const shape = cursorShape(requested, this.timezone);
+    const cursor = decodeCursor(input.cursor, this.userId, shape);
+    const accessPredicate =
+      access.kind === "limited"
+        ? sql`
+            ${this.dateAccessPredicate(localDate)}
+            ${this.timestampAccessPredicate(sql`a.started_at`)}`
+        : sql``;
     const providerPredicate =
       input.providers.length === 0
         ? sql`true`
@@ -313,7 +327,7 @@ export class FingerLoadingProgressionRepository {
           )})`;
 
     const rows = await executeWithSchema(
-      this.#db,
+      this.db,
       rowSchema,
       sql`SELECT
             a.id::text AS activity_id,
@@ -346,7 +360,7 @@ export class FingerLoadingProgressionRepository {
           JOIN fitness.finger_loading_entry AS entry
             ON entry.activity_id = ANY(a.member_activity_ids)
           JOIN fitness.activity AS source_activity ON source_activity.id = entry.activity_id
-          WHERE a.user_id = ${this.#userId}::uuid
+          WHERE a.user_id = ${this.userId}::uuid${accessPredicate}
             AND ${localDate} BETWEEN ${input.startDate}::date AND ${input.endDate}::date
             AND ${providerPredicate}
             AND ${exercisePredicate}
@@ -359,19 +373,19 @@ export class FingerLoadingProgressionRepository {
     );
 
     const [coverage] = await executeWithSchema(
-      this.#db,
+      this.db,
       coverageRowSchema,
       sql`SELECT MIN(${localDate})::text AS first_observed_date
           FROM fitness.v_activity AS a
           JOIN fitness.finger_loading_entry AS entry
             ON entry.activity_id = ANY(a.member_activity_ids)
           JOIN fitness.activity AS source_activity ON source_activity.id = entry.activity_id
-          WHERE a.user_id = ${this.#userId}::uuid
+          WHERE a.user_id = ${this.userId}::uuid${accessPredicate}
             AND ${providerPredicate}
             AND ${exercisePredicate}`,
     );
     const [precedingStreak] = await executeWithSchema(
-      this.#db,
+      this.db,
       precedingStreakRowSchema,
       sql`WITH exposure_dates AS (
             SELECT DISTINCT ${localDate} AS date
@@ -379,7 +393,7 @@ export class FingerLoadingProgressionRepository {
             JOIN fitness.finger_loading_entry AS entry
               ON entry.activity_id = ANY(a.member_activity_ids)
             JOIN fitness.activity AS source_activity ON source_activity.id = entry.activity_id
-            WHERE a.user_id = ${this.#userId}::uuid
+            WHERE a.user_id = ${this.userId}::uuid${accessPredicate}
               AND ${localDate} < ${input.startDate}::date
               AND ${providerPredicate}
               AND ${exercisePredicate}
@@ -392,22 +406,22 @@ export class FingerLoadingProgressionRepository {
           WHERE date = ${input.startDate}::date - position::int`,
     );
     const climbingDates = await executeWithSchema(
-      this.#db,
+      this.db,
       climbingDateRowSchema,
       sql`SELECT DISTINCT (${localDate})::text AS climbing_exposure_date
           FROM fitness.v_activity AS a
-          WHERE a.user_id = ${this.#userId}::uuid
+          WHERE a.user_id = ${this.userId}::uuid${accessPredicate}
             AND a.canonical_type = 'climbing'
             AND ${localDate} BETWEEN ${input.startDate}::date AND ${input.endDate}::date
             AND ${canonicalActivityProviderPredicate}
           ORDER BY climbing_exposure_date`,
     );
     const [climbingCoverage] = await executeWithSchema(
-      this.#db,
+      this.db,
       climbingCoverageRowSchema,
       sql`SELECT MIN(${localDate})::text AS first_observed_climbing_date
           FROM fitness.v_activity AS a
-          WHERE a.user_id = ${this.#userId}::uuid
+          WHERE a.user_id = ${this.userId}::uuid${accessPredicate}
             AND a.canonical_type = 'climbing'
             AND ${canonicalActivityProviderPredicate}`,
     );
@@ -424,7 +438,7 @@ export class FingerLoadingProgressionRepository {
         ? null
         : ((
             await executeWithSchema(
-              this.#db,
+              this.db,
               precedingStreakRowSchema,
               sql`WITH finger_dates AS (
             SELECT DISTINCT ${localDate} AS date
@@ -432,7 +446,7 @@ export class FingerLoadingProgressionRepository {
             JOIN fitness.finger_loading_entry AS entry
               ON entry.activity_id = ANY(a.member_activity_ids)
             JOIN fitness.activity AS source_activity ON source_activity.id = entry.activity_id
-            WHERE a.user_id = ${this.#userId}::uuid
+            WHERE a.user_id = ${this.userId}::uuid${accessPredicate}
               AND ${localDate} < ${input.startDate}::date
               AND ${localDate} >= ${firstJointCoverageDate}::date
               AND ${providerPredicate}
@@ -440,7 +454,7 @@ export class FingerLoadingProgressionRepository {
           ), climbing_dates AS (
             SELECT DISTINCT ${localDate} AS date
             FROM fitness.v_activity AS a
-            WHERE a.user_id = ${this.#userId}::uuid
+            WHERE a.user_id = ${this.userId}::uuid${accessPredicate}
               AND a.canonical_type = 'climbing'
               AND ${localDate} < ${input.startDate}::date
               AND ${localDate} >= ${firstJointCoverageDate}::date
@@ -573,7 +587,7 @@ export class FingerLoadingProgressionRepository {
         start_utc_offset_minutes: row.start_utc_offset_minutes,
         end_utc_offset_minutes: row.end_utc_offset_minutes,
         local_time_source: row.local_time_source,
-        analysis_timezone: this.#timezone,
+        analysis_timezone: this.timezone,
         assumed: row.local_time_source === "unknown",
       },
       quality_flags: [
@@ -704,7 +718,7 @@ export class FingerLoadingProgressionRepository {
     });
     const lastPageRow = page.at(-1) ?? null;
     return {
-      range: { start_date: input.startDate, end_date: input.endDate, timezone: this.#timezone },
+      range: { start_date: input.startDate, end_date: input.endDate, timezone: this.timezone },
       channel: {
         id: "finger_loading" as const,
         interchangeable_with: [],
@@ -777,7 +791,7 @@ export class FingerLoadingProgressionRepository {
       pagination: {
         limit: input.limit,
         has_more: hasMore,
-        next_cursor: hasMore && lastPageRow ? encodeCursor(lastPageRow, this.#userId, shape) : null,
+        next_cursor: hasMore && lastPageRow ? encodeCursor(lastPageRow, this.userId, shape) : null,
       },
     };
   }

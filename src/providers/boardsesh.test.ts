@@ -303,6 +303,9 @@ describe("BoardSeshProvider", () => {
   });
 
   it("maps only personal grades and source statuses while keeping mirrored climbs distinct", async () => {
+    // Build the tick schema with the current Stryker mutation active.
+    vi.resetModules();
+    const { BoardSeshProvider } = await import("./boardsesh.ts");
     databaseMocks.loadTokens.mockResolvedValue({
       accessToken: "access",
       refreshToken: "refresh",
@@ -349,7 +352,7 @@ describe("BoardSeshProvider", () => {
       const rows =
         body.variables?.input?.boardType === "kilter"
           ? [
-              makeTick(),
+              makeTick({ sessionId: "  boardsesh-session-one  " }),
               makeTick({
                 uuid: "tick-send",
                 isMirror: true,
@@ -398,6 +401,9 @@ describe("BoardSeshProvider", () => {
       expect.arrayContaining([
         expect.objectContaining({
           externalId: "boardsesh:tick:tick-1",
+          activityObservation: expect.objectContaining({
+            sourceSessionId: "boardsesh-session-one",
+          }),
           wallAngle: { value: 40, unit: "degrees" },
           board: null,
           raw: expect.objectContaining({

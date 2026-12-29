@@ -106,6 +106,31 @@ The important deploy steps are:
 If the job times out, identify the last active step and inspect both GitHub
 logs and server state before retrying.
 
+## Activity sensor replay timestamp rollout
+
+[Migration 0138](../src/db/clickhouse-migrations/0138_activity_sensor_replay_at.ts)
+adds nullable `sensor_replay_at` to `analytics.deduped_activities`. The
+[web-stack workflow](../.github/workflows/deploy-web-stack.yml) drains the
+scheduled analytics writer and the other migration publishers. The
+[quiescence check](../scripts/wait-migration-quiescence.ts) verifies their old
+tasks have stopped before migrations run. Keep manual dbt writers paused across
+this boundary as well. With the
+[pinned dbt-clickhouse append path](https://github.com/ClickHouse/dbt-clickhouse/blob/v1.10.3/dbt/include/clickhouse/macros/materializations/table.sql#L376),
+the old model's SELECT supplies fewer columns than the updated target expects.
+Start both models from the same new image after the migration. If application
+readers roll back, retain the additive column and keep analytics stopped until
+a schema-compatible writer is available.
+
+Legacy rows use the general refresh timestamp until a sensor timestamp is
+known. The migration leaves legacy rows untouched, so replaying the failed
+December 11 window can still select the original 1,246-group cohort and time
+out. Any one-time seed requires separate approval, exact current and
+predecessor versions, and verified equality of their sensor inputs. Preserve
+legitimate work in the lookback. Use the existing
+[owner recovery procedure](incidents/2026-11-10-sentry-remediation.md#analytics-recovery-and-prevention)
+and verify both batches, the downstream cycling phase, and subsequent admission
+before declaring recovery.
+
 ## Known Failure: New PeerDB Table Added Before Its Migration
 
 For DOFEK-SERVER-3B, [deploy 37873586628](https://github.com/Asherlc/dofek/actions/runs/37873586628)
@@ -336,6 +361,16 @@ Verify unknown ends remain NULL, no active duration is negative, obsolete load
 rows are tombstoned, and registered chart caches are recomputed. Missing ends
 are excluded from duration/load totals; the bounded sensor search window must
 not become a fabricated duration. dbt supports [incremental model execution](https://docs.getdbt.com/docs/build/incremental-models).
+
+If the mirror preserves NULL but a compatibility view reports a long workout,
+inspect `SHOW CREATE TABLE analytics.v_activity` and compare the reported bounds
+with the active source members. Existing installations keep the stored view
+definition until a forward migration replaces it. After
+[migration 0132](../src/db/clickhouse-migrations/0132_activity_measured_workout_view.ts),
+check a group containing both a timed workout and point-only climbing logs.
+Its measured end should come from the timed source. In this view, a group
+without any recorded end has a NULL end. See
+[ClickHouse `SHOW CREATE TABLE`](https://clickhouse.com/docs/sql-reference/statements/show#show-create-table).
 
 ## Known Failure: Deploy Migration Timeout
 
@@ -579,6 +614,78 @@ daily model is deployed, stop and capture the rendered dbt SQL and
 turn the daily model into a warning-only step. dbt's incremental model contract
 keeps the serving transformation bounded and stateful:
 [dbt incremental models](https://docs.getdbt.com/docs/build/incremental-models).
+
+## Inventory provider-change repair (migration 0141)
+
+Migration [`0141_inventory_provider_changes`](../src/db/clickhouse-migrations/0141_inventory_provider_changes.ts)
+is schema-only: it installs the prior-owner views for `food_entry`,
+`health_event`, and `clinical_record` into `analytics.provider_change_state`
+and performs no historical backfill. Keys whose owner changed before 0141 —
+including ids whose only later row is a zero-user tombstone — are repaired
+explicitly with [`repair-inventory-provider-changes.sql`](../scripts/repair-inventory-provider-changes.sql).
+
+Before creating the views, the migration adds a
+[Bloom filter skipping index](https://clickhouse.com/docs/optimize/skipping-indexes)
+on `id` in each inventory table. The `inventory_id_bloom` index uses
+granularity 1 and a target false positive rate of 0.001. A false positive
+costs an extra read. Existing parts remain unindexed until rewritten.
+
+Run the repair only after 0141 has deployed and the new readers are live.
+Preview the affected keys read-only by running the repair distinct-key
+SELECT. Retain the distinct `(user_id, provider_id)` pairs privately plus
+their count. Use the retained pairs for completion checks. The count alone
+is not enough.
+
+The distinct-key selection considers all versions per id. Its per-id
+`HAVING` counts distinct owner pairs across every version and excludes the
+zero user from the selected pairs. A zero-user tombstone can therefore mark
+an id as changed-owner.
+
+Run both the preview and the repair with an authorized ClickHouse client.
+Set `max_threads=1`, `max_memory_usage=400000000` and
+`max_execution_time=12` for both queries. Stop on any error or resource
+limit.
+
+Submit the SQL file once while sequencing it with publication and erasure
+work. No reader should publish from partially repaired state. Rerunning the
+file re-adds the same keys and advances their `changed_at` values. The keys
+themselves stay unchanged.
+
+Check the retained pairs against the following list of outstanding keys. Other keys may remain in flight. A retained pair with no target needs investigation.
+
+```sql
+SELECT
+  state.user_id,
+  state.provider_id,
+  state.changed_at,
+  stats.refreshed_at
+FROM
+(
+  SELECT user_id, provider_id, max(changed_at) AS changed_at
+  FROM analytics.provider_change_state
+  GROUP BY user_id, provider_id
+) AS state
+LEFT JOIN analytics.provider_stats AS stats FINAL
+  ON stats.user_id = state.user_id
+  AND stats.provider_id = state.provider_id
+WHERE stats.refreshed_at IS NULL
+  OR state.changed_at > stats.refreshed_at
+SETTINGS join_use_nulls = 1
+```
+
+Require that none of the retained pairs is outstanding in that list before
+considering the repair complete. Absence from the outstanding list alone
+does not prove the provider totals are correct. Totals published before
+0141 can be wrong without being outstanding. Verify the historical repair
+completed for the retained pairs. Verify the corrected totals were
+published. Verify the original keys are deleted or corrected.
+
+Cache evidence must come after the corrected publication. Accept a
+successful post-publication warmer event. Direct observation of the
+corrected cache entry also counts when no new operation ran. An earlier
+recompute cannot count. It may reflect the wrong totals.
+
+Do not delete raw rows or reset offsets to force the repair.
 
 ## Overview oxygen and temperature cutover
 
@@ -1177,9 +1284,23 @@ ClickHouse origin independently from field representatives.
 Pause activity analytics refresh using the existing deployment drain procedure before the serving-column migration. Resume it with the matching release so an older writer cannot insert the former column shape.
 
 Run the normal dependency-ordered incremental activity build after migrations.
-For an operator-approved historical repair, use the existing user/activity-scoped
-refresh inputs described in the [scope macro](../analytics/macros/activity_refresh_scope.sql)
-and record the exact user, activity IDs, and resource bounds before executing it.
+For an operator-approved historical repair, record the owner UUID, activity
+group UUID, and resource bounds. Set `user_id` to the owner UUID and
+`activity_ids_base64` to the group UUID encoded as canonical base64 of packed
+16-byte UUIDs. Generate the encoded value from the repository checkout with
+the [canonical encoder](../analytics/README.md#scoped-activity-input).
+
+After CDC mirrors the repaired observations, set both variables in the
+authorized dbt operator environment and run the command below. dbt refreshes
+the source records before recomputing the group's origin in
+`deduped_activities`. [dbt run](https://docs.getdbt.com/reference/commands/run)
+
+```bash
+dbt run --project-dir analytics --profiles-dir analytics --threads 1 \
+  --select activity_source_records deduped_activities \
+  --vars "{\"activity_refresh_user_id\":\"${user_id:?Set the owner UUID}\",\"activity_refresh_activity_ids_base64\":\"${activity_ids_base64:?Set the packed group UUID}\"}"
+```
+
 Never trigger a full historical refresh from a web request.
 
 Before refresh, existing ClickHouse rows retain their field representative but
@@ -1219,3 +1340,72 @@ the matching release. Existing ClickHouse rows require recomputation before
 clients receive the updated origin; use the established scoped refresh procedure
 above when validating a specific activity. Both clients consume the shared origin
 contract, including Apple Health source-app logos.
+
+### BoardSesh session reference backfill
+
+Migration [`0199_boardsesh_activity_origin`](../drizzle/0199_boardsesh_activity_origin.sql)
+installs the `fitness.resolve_activity_origin` resolver and `fitness.v_activity`
+view. Normal BoardSesh sync writes `raw.sourceSessionId` on tick observations.
+Use the batch below to backfill older ticks. The batch trims the same
+characters as the BoardSesh importer. [ECMAScript trim](https://tc39.es/ecma262/multipage/text-processing.html#sec-string.prototype.trim)
+
+The batch fills missing IDs and repairs padded values that match the earlier
+space-only trim of the same tick. [PostgreSQL UPDATE](https://www.postgresql.org/docs/18/sql-update.html)
+
+Save the SQL block as `boardsesh_source_session_backfill.sql`. Set
+`activity_group_id` to the approved group UUID before running the batch.
+
+```sql
+WITH pending AS (
+  SELECT observation.id,
+    normalized.source_session_id
+  FROM fitness.activity AS observation
+  JOIN fitness.activity_group AS target_group
+    ON target_group.id = observation.group_id
+   AND target_group.user_id = observation.user_id
+  JOIN fitness.climbing_log_entry AS entry
+    ON entry.user_id = observation.user_id
+   AND entry.provider_id = observation.provider_id
+   AND entry.activity_id = observation.id
+   AND entry.external_id = observation.external_id
+  CROSS JOIN LATERAL (
+    SELECT NULLIF(BTRIM(
+      entry.raw ->> 'sessionId',
+      U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF'
+    ), '') AS source_session_id
+  ) AS normalized
+  WHERE target_group.id = :'group_id'::uuid
+    AND observation.provider_id = 'boardsesh'
+    AND observation.provider_type = 'climbing_log'
+    AND observation.deleted_at IS NULL
+    AND observation.provider_absent_at IS NULL
+    AND (observation.raw IS NULL OR JSONB_TYPEOF(observation.raw) = 'object')
+    AND entry.provider_absent_at IS NULL
+    AND JSONB_TYPEOF(entry.raw -> 'sessionId') = 'string'
+    AND normalized.source_session_id IS NOT NULL
+    AND (
+      observation.raw ->> 'sourceSessionId' IS NULL
+      OR (
+        observation.raw ->> 'sourceSessionId' = TRIM(entry.raw ->> 'sessionId')
+        AND observation.raw ->> 'sourceSessionId' <> normalized.source_session_id
+      )
+    )
+  ORDER BY observation.id
+  LIMIT 100
+  FOR UPDATE OF observation
+)
+UPDATE fitness.activity AS observation
+SET raw = COALESCE(observation.raw, '{}'::jsonb)
+       || JSONB_BUILD_OBJECT('sourceSessionId', pending.source_session_id)
+FROM pending
+WHERE observation.id = pending.id;
+```
+
+```bash
+psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -v group_id="$activity_group_id" -f boardsesh_source_session_backfill.sql
+```
+
+Each run commits its batch and releases the row locks. Repeat with the same
+group UUID until psql reports `UPDATE 0`. If interrupted, restart with that UUID.
+After CDC mirrors the updated observations, recompute the group and verify its
+origin using the scoped refresh in [Recording-origin rollout](#recording-origin-rollout).

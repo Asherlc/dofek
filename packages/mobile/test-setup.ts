@@ -285,7 +285,85 @@ vi.mock("react-native", () => {
       children,
     );
   Image.displayName = "Image";
-  const FlatList = createMockComponent("FlatList");
+  // Generic FlatList harness: renders header/data/empty/footer like RN.
+  // Tests fire a "viewableItemsChanged" CustomEvent<number[]> whose detail
+  // is the currently visible row indices; each index maps to the actual
+  // data item and keyExtractor key before invoking onViewableItemsChanged.
+  type FlatListProps<Item> = {
+    contentContainerStyle?: unknown;
+    data: readonly Item[];
+    keyExtractor: (item: Item, index: number) => string;
+    ListEmptyComponent?: ReactNode;
+    ListFooterComponent?: ReactNode;
+    ListHeaderComponent?: ReactNode;
+    onViewableItemsChanged?: (info: {
+      viewableItems: { item: Item; key: string; index: number; isViewable: boolean }[];
+    }) => void;
+    refreshControl?: ReactNode;
+    renderItem: (info: { item: Item; index: number }) => ReactNode;
+    style?: unknown;
+    testID?: string;
+  };
+  function FlatList<Item>({
+    contentContainerStyle,
+    data,
+    ListEmptyComponent,
+    ListFooterComponent,
+    ListHeaderComponent,
+    onViewableItemsChanged,
+    refreshControl,
+    renderItem,
+    keyExtractor,
+    style,
+    testID,
+  }: FlatListProps<Item>) {
+    const elementRef = React.useRef<HTMLElement>(null);
+    React.useEffect(() => {
+      const element = elementRef.current;
+      if (!element || !onViewableItemsChanged) return;
+      const handler = (event: Event) => {
+        if (!(event instanceof CustomEvent) || !Array.isArray(event.detail)) return;
+        const viewableItems = event.detail.flatMap((index: unknown) => {
+          if (typeof index !== "number") return [];
+          const item = data[index];
+          return item === undefined
+            ? []
+            : [{ item, key: keyExtractor(item, index), index, isViewable: true }];
+        });
+        onViewableItemsChanged({ viewableItems });
+      };
+      element.addEventListener("viewableItemsChanged", handler);
+      return () => element.removeEventListener("viewableItemsChanged", handler);
+    }, [data, keyExtractor, onViewableItemsChanged]);
+    return el(
+      "FlatList",
+      {
+        ref: elementRef,
+        "data-testid": testID,
+        style: flattenStyle(style),
+      },
+      el(
+        "View",
+        { style: flattenStyle(contentContainerStyle) },
+        React.createElement(
+          React.Fragment,
+          null,
+          ListHeaderComponent,
+          refreshControl,
+          ...data.map((item, index) =>
+            React.createElement(
+              React.Fragment,
+              { key: keyExtractor(item, index) },
+              renderItem({ item, index }),
+            ),
+          ),
+          data.length === 0 ? ListEmptyComponent : null,
+          ListFooterComponent,
+        ),
+      ),
+    );
+  }
+  FlatList.displayName = "FlatList";
   const ModalContent = createMockComponent("Modal");
   const Modal = ({
     visible,
@@ -386,9 +464,27 @@ vi.mock("react-native", () => {
 
   const RefreshControl = createMockComponent("RefreshControl");
 
-  const Switch = ({ value, onValueChange, disabled, ...props }: Record<string, unknown>) =>
-    React.createElement("input", {
+  const Switch = ({
+    value,
+    onValueChange,
+    disabled,
+    accessibilityHint,
+    accessibilityLabel,
+    accessibilityRole,
+    accessibilityState,
+    testID,
+    ...props
+  }: Record<string, unknown>) => {
+    const ariaProps = ariaPropsFromAccessibilityState(accessibilityState);
+    return React.createElement("input", {
       ...props,
+      ...ariaProps,
+      "aria-checked": ariaProps["aria-checked"] ?? value,
+      "aria-description": accessibilityHint,
+      "aria-disabled": ariaProps["aria-disabled"] ?? disabled,
+      "aria-label": accessibilityLabel,
+      "data-testid": testID,
+      role: accessibilityRole ?? "switch",
       type: "checkbox",
       checked: value,
       onChange: () => {
@@ -396,6 +492,7 @@ vi.mock("react-native", () => {
       },
       disabled,
     });
+  };
   Switch.displayName = "Switch";
 
   const AppState = {
@@ -586,6 +683,7 @@ vi.mock("expo-router", () => ({
     back: vi.fn(),
     canGoBack: vi.fn(() => false),
   }),
+  useIsFocused: () => true,
   useLocalSearchParams: () => ({}),
   useGlobalSearchParams: () => ({}),
   Stack: ({ children }: { children: ReactNode }) => createElement("Stack", null, children),
@@ -671,6 +769,12 @@ vi.mock("./modules/background-refresh", () => ({
   addBackgroundRefreshListener: vi.fn(() => ({ remove: vi.fn() })),
 }));
 
+// ── App hang telemetry native module mock ──────────────────────────
+vi.mock("./modules/app-hang-telemetry", () => ({
+  recordHangTelemetryRoute: vi.fn(),
+  recordHangTelemetryPhase: vi.fn(),
+}));
+
 // ── App Store billing native module mock ───────────────────────────
 vi.mock("./modules/app-store-billing", () => ({
   APP_STORE_PREMIUM_MONTHLY_PRODUCT_ID: "com.dofek.premium.monthly",
@@ -703,6 +807,7 @@ vi.mock("expo-updates", () => ({
 // ── WHOOP BLE native module mock ───────────────────────────────────
 vi.mock("./modules/whoop-ble", () => ({
   configureUpload: vi.fn().mockResolvedValue(undefined),
+  logWhoopUploadAuth: vi.fn(),
   addCaptureErrorListener: vi.fn(() => ({ remove: vi.fn() })),
   flushUploads: vi.fn().mockResolvedValue(undefined),
   disableUploads: vi.fn().mockResolvedValue(undefined),

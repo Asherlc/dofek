@@ -21,14 +21,18 @@ export function CompletedActivityCard({
   units,
   selectMode,
   selected,
+  photoPreviewEnabled,
   onPress,
 }: {
   activity: Activity;
   units: ReturnType<typeof useUnitConverter>;
   selectMode: boolean;
   selected: boolean;
+  photoPreviewEnabled: boolean;
   onPress: () => void;
 }) {
+  const activityTypeLabel = formatActivityTypeLabel(activity.activityType);
+
   return (
     <View style={[styles.card, selected ? styles.cardSelected : null]}>
       <TouchableOpacity
@@ -51,10 +55,7 @@ export function CompletedActivityCard({
           accessibilityElementsHidden
           importantForAccessibility="no-hide-descendants"
         >
-          <ActivityTypeIcon
-            activityType={activity.primaryActivityType ?? activity.activityType}
-            size={40}
-          />
+          <ActivityTypeIcon activityType={activity.activityType} size={40} />
         </View>
         <View style={styles.cardMain} pointerEvents="box-none">
           <View
@@ -64,20 +65,15 @@ export function CompletedActivityCard({
             importantForAccessibility="no-hide-descendants"
           >
             <Text style={styles.activityName} numberOfLines={1}>
-              {activity.name ??
-                formatActivityTypeLabel(activity.primaryActivityType ?? activity.activityType)}
+              {activity.name ?? activityTypeLabel}
             </Text>
             {selectMode ? (
               <Text style={[styles.selectionPill, selected ? styles.selectionPillSelected : null]}>
                 {selected ? "Selected" : "Select"}
               </Text>
             ) : null}
-            {activity.name !== null &&
-            activity.name !==
-              formatActivityTypeLabel(activity.primaryActivityType ?? activity.activityType) ? (
-              <Text style={styles.typePill}>
-                {formatActivityTypeLabel(activity.primaryActivityType ?? activity.activityType)}
-              </Text>
+            {activity.name !== null && activity.name !== activityTypeLabel ? (
+              <Text style={styles.typePill}>{activityTypeLabel}</Text>
             ) : null}
           </View>
           <View style={styles.metaRow} pointerEvents="box-none">
@@ -112,7 +108,7 @@ export function CompletedActivityCard({
         </View>
       ) : !activity.isProviderAbsent ? (
         <View pointerEvents="none">
-          <ActivityPhotoPreview activityId={activity.id} />
+          <ActivityPhotoPreview activityId={activity.id} enabled={photoPreviewEnabled} />
         </View>
       ) : null}
       <ActivitySourceDisclosure tree={activity.source.tree} />

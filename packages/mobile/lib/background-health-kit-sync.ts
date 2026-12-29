@@ -8,6 +8,7 @@ import {
 } from "../modules/health-kit";
 import { AppleHealthAuthorizationService, AppleHealthSyncService } from "./apple-health-provider";
 import {
+  HEALTHKIT_BACKGROUND_SENTRY_SOURCE,
   isBackgroundHealthKitTransientNetworkError,
   isHealthKitDatabaseInaccessible,
   isTransientNetworkErrorMessage,
@@ -18,7 +19,7 @@ import type { HealthKitSyncStage, SyncTrpcClient } from "./health-kit-sync-types
 import { ManualHealthKitSyncInterruptedError } from "./health-kit-sync-types";
 import { captureException, logger } from "./telemetry";
 
-const TAG = "bg-healthkit-sync";
+const TAG = HEALTHKIT_BACKGROUND_SENTRY_SOURCE;
 
 interface SyncContext {
   onSyncComplete?: () => void | Promise<void>;
@@ -127,10 +128,10 @@ async function performHealthKitSync(
       return false;
     }
     if (isBackgroundHealthKitTransientNetworkError(error)) {
-      logger.info(TAG, "Background HealthKit upload timed out; retrying on next delivery");
-      return false;
+      logger.info(TAG, "Background HealthKit transport failed. Retrying on next delivery.");
+    } else {
+      logger.warn(TAG, `Sync failed: ${message}`);
     }
-    logger.warn(TAG, `Sync failed: ${message}`);
     captureException(error, { source: TAG });
     return false;
   }
@@ -159,12 +160,17 @@ async function performHealthKitSync(
   }
 
   if (result.errors.length > 0) {
-    const actionableErrors = result.errors.filter(
-      (message) => !isTransientNetworkErrorMessage(message),
-    );
+    const actionableErrors: string[] = [];
+    for (const message of result.errors) {
+      if (isTransientNetworkErrorMessage(message)) {
+        captureException(message, { source: TAG });
+      } else {
+        actionableErrors.push(message);
+      }
+    }
     if (actionableErrors.length === 0) {
       stageTelemetry.complete("failed");
-      logger.info(TAG, "Background HealthKit upload timed out; retrying on next delivery");
+      logger.info(TAG, "Background HealthKit transport failed. Retrying on next delivery.");
       return false;
     }
     stageTelemetry.complete("failed");

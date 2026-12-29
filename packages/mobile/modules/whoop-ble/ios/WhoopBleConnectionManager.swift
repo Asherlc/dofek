@@ -54,9 +54,9 @@ final class WhoopBleConnectionManager {
         return true
     }
 
-    var findCompletion: (([String: Any?]?) -> Void)?
+    var findCompletions: [([String: Any?]?) -> Void] = []
+    var findTimeout: DispatchWorkItem?
     var connectCompletion: ((Result<Bool, WhoopBleConnectionError>) -> Void)?
-    var pendingPoweredOnCompletion: (([String: Any?]?) -> Void)?
     var handshakeTimeoutWorkItem: DispatchWorkItem?
     let connectTimeoutSeconds: TimeInterval
 
@@ -141,22 +141,21 @@ final class WhoopBleConnectionManager {
     // MARK: - Find
 
     func findWhoop(completion: @escaping ([String: Any?]?) -> Void) {
-        let manager = ensureCentralManager()
-
         bleQueue.async {
+            self.findCompletions.append(completion)
+            guard self.findCompletions.count == 1 else { return }
+
+            let manager = self.ensureCentralManager()
             if manager.state == .poweredOn {
                 NSLog("[WhoopBLE] findWhoop: Bluetooth poweredOn, searching immediately")
-                self.performFind(manager: manager, completion: completion)
+                self.performFind(manager: manager)
             } else {
                 NSLog("[WhoopBLE] findWhoop: Bluetooth not ready (state=%ld), waiting for poweredOn",
                       manager.state.rawValue)
-                self.pendingPoweredOnCompletion = completion
-                self.bleQueue.asyncAfter(deadline: .now() + 3) {
-                    guard let pending = self.pendingPoweredOnCompletion else { return }
+                self.scheduleFindTimeout(seconds: 3) { [weak self] in
                     NSLog("[WhoopBLE] findWhoop: timed out waiting for poweredOn (state=%ld)",
                           manager.state.rawValue)
-                    self.pendingPoweredOnCompletion = nil
-                    pending(nil)
+                    self?.finishFind(reason: "bluetooth_unavailable")
                 }
             }
         }
@@ -301,17 +300,27 @@ final class WhoopBleConnectionManager {
     // MARK: - Disconnect
 
     func disconnect(completion: (() -> Void)? = nil) {
+        disconnect(beforeTeardown: nil, completion: completion)
+    }
+
+    func disconnect(beforeTeardown: (() -> Void)?, completion: (() -> Void)?) {
         bleQueue.async {
+            // Runs inside the teardown operation itself, before peripheral
+            // attribution is cleared, so no queued notification can slip
+            // between pre-teardown state and connection cleanup.
+            beforeTeardown?()
             self.recordConnectionEvent("disconnect_requested", reason: "intentional_disconnect")
             self.autoReconnect = false
             self.wasStreaming = false
+            let searchScan = self.state == .scanning ? WhoopBleScanDiagnostics() : nil
             self.centralManager?.stopScan()
             if let peripheral = self.connectedPeripheral {
                 peripheral.cancelConnection()
             }
             self.cleanup()
+            self.finishFind(reason: "cancelled", scan: searchScan)
             self.clearRejectedUnsupportedPeripheral()
-            self.finishConnect(.failure(.disconnected(nil)))
+            self.finishConnect(.failure(.cancelled))
             WhoopBleConnectionEvent.intentionallyDisconnected.post()
             completion?()
         }
@@ -347,23 +356,6 @@ final class WhoopBleConnectionManager {
 
     // MARK: - Internal state mutation
 
-    func recordConnectionEvent(
-        _ event: String,
-        peripheralId: String? = nil,
-        error: Error? = nil,
-        reason: String? = nil,
-        previousConnectionState: String? = nil,
-        restoredPeripheralCount: Int? = nil
-    ) {
-        connectionDiagnostics.record(
-            event: event, connectionState: state.rawValue, centralState: centralState,
-            reconnectIntent: autoReconnect,
-            peripheralId: peripheralId ?? connectedPeripheral?.identifier.uuidString,
-            error: error, reason: reason, previousConnectionState: previousConnectionState,
-            restoredPeripheralCount: restoredPeripheralCount
-        )
-    }
-
     func handleCentralManagerStateUpdated(_ updatedState: CBManagerState) {
         switch updatedState {
         case .unknown: centralState = "unknown"
@@ -377,6 +369,9 @@ final class WhoopBleConnectionManager {
         recordConnectionEvent("central_state")
         if updatedState == .poweredOn {
             handleCentralManagerPoweredOn()
+        } else if state == .scanning {
+            setState(.idle)
+            finishFind(reason: "bluetooth_unavailable", scan: WhoopBleScanDiagnostics())
         }
     }
 

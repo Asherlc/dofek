@@ -5,6 +5,9 @@ import { z } from "zod";
 
 const testModeSchema = z.enum(["all", "changed", "integration", "peerdb-integration"]);
 const testEnvironmentSchema = z.object({
+  COMPOSE_PROJECT_NAME: z.string().min(1).optional(),
+  POSTGRES_PORT: z.string().min(1).optional(),
+  CLICKHOUSE_HTTP_PORT: z.string().min(1).optional(),
   CLICKHOUSE_URL: z.string().min(1),
   DATABASE_URL: z.string().min(1),
   REDPANDA_BROKERS: z.string().min(1),

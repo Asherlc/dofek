@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildIngestMetricStreamCreateTableSql,
   buildMetricStreamProcessingAcknowledgementTableSql,
+  buildMotionSampleEvidenceTableSql,
   METRIC_STREAM_PROCESSING_ACKNOWLEDGEMENT_TABLE,
   METRIC_STREAM_PROVIDER_CURRENT_STATE_RECORDED_AT_PROJECTION,
   METRIC_STREAM_PROVIDER_EXTERNAL_ID_PROJECTION,
@@ -10,6 +11,14 @@ import {
   metricStreamProviderExternalIdProjectionDefinition,
   metricStreamUserChannelRecordedAtProjectionDefinition,
 } from "./clickhouse-table.ts";
+
+describe("buildMotionSampleEvidenceTableSql", () => {
+  it("allows absent provenance and the canonical JSON for known motion devices", () => {
+    expect(buildMotionSampleEvidenceTableSql()).toContain(
+      `metadata IN ('null', '{"motionDeviceType":"whoop"}', '{"motionDeviceType":"apple_watch"}', '{"motionDeviceType":"iphone"}')`,
+    );
+  });
+});
 
 describe("buildMetricStreamProcessingAcknowledgementTableSql", () => {
   it("builds an idempotent exact batch acknowledgement table", () => {

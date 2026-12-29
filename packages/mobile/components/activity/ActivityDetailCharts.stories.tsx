@@ -45,6 +45,9 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 const logoServer = Platform.OS === "web" ? "" : "https://dofek.fit";
 export const Default: Story = {};
+export const PinnedCursor: Story = {
+  args: { selectedTime: Date.parse("2026-10-04T16:54:21.440Z") },
+};
 export const TimedClimbs: Story = {
   args: {
     climbAnnotations: climbingChartAnnotations,

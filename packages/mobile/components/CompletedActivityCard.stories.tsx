@@ -48,6 +48,7 @@ const meta = {
     selectMode: false,
     selected: false,
     onPress: fn(),
+    photoPreviewEnabled: true,
   },
 } satisfies Meta<typeof CompletedActivityCard>;
 

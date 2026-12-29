@@ -1596,5 +1596,188 @@
       "00000000-0000-4000-8000-000000000003"
     ],
     "expectedEvidence": []
+  },
+  {
+    "name": "BoardSesh session exported to Apple Health initiates alongside a WHOOP-to-Peloton copy",
+    "members": [
+      {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "providerId": "boardsesh",
+        "sourceName": "BoardSesh",
+        "raw": {
+          "sourceSessionId": "35e41f77-bd87-4190-8720-8d6c13005201"
+        }
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000002",
+        "providerId": "boardsesh",
+        "sourceName": "BoardSesh",
+        "raw": {
+          "sourceSessionId": "35e41f77-bd87-4190-8720-8d6c13005201"
+        }
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000003",
+        "providerId": "apple_health",
+        "sourceName": "BoardSesh",
+        "raw": {
+          "sourceBundle": "com.boardsesh.app",
+          "metadata": {
+            "BoardseshSessionId": "35e41f77-bd87-4190-8720-8d6c13005201"
+          }
+        }
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000004",
+        "providerId": "whoop",
+        "externalId": "c4e019f3-3874-47ad-8a24-20e7c7918cf5",
+        "sourceName": null,
+        "raw": null
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000005",
+        "providerId": "peloton",
+        "externalId": "c4e019f3387447ad8a2420e7c7918cf5",
+        "sourceName": null,
+        "raw": {
+          "platform": "whoop",
+          "deviceType": "whoop"
+        }
+      }
+    ],
+    "expectedPrimaryMemberId": "00000000-0000-4000-8000-000000000001",
+    "expectedCandidateMemberIds": ["00000000-0000-4000-8000-000000000001"],
+    "expectedEvidence": [
+      {
+        "upstreamMemberActivityId": "00000000-0000-4000-8000-000000000001",
+        "downstreamMemberActivityId": "00000000-0000-4000-8000-000000000003",
+        "field": "raw.metadata.BoardseshSessionId",
+        "value": "35e41f77-bd87-4190-8720-8d6c13005201"
+      },
+      {
+        "upstreamMemberActivityId": "00000000-0000-4000-8000-000000000004",
+        "downstreamMemberActivityId": "00000000-0000-4000-8000-000000000005",
+        "field": "external_id",
+        "value": "c4e019f3387447ad8a2420e7c7918cf5"
+      }
+    ]
+  },
+  {
+    "name": "BoardSesh session mismatch supplies no origin evidence",
+    "members": [
+      {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "providerId": "boardsesh",
+        "sourceName": "BoardSesh",
+        "raw": {
+          "sourceSessionId": "35e41f77-bd87-4190-8720-8d6c13005201"
+        }
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000002",
+        "providerId": "boardsesh",
+        "sourceName": "BoardSesh",
+        "raw": {
+          "sourceSessionId": "35e41f77-bd87-4190-8720-8d6c13005201"
+        }
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000003",
+        "providerId": "apple_health",
+        "sourceName": "BoardSesh",
+        "raw": {
+          "sourceBundle": "com.boardsesh.app",
+          "metadata": {
+            "BoardseshSessionId": "another-session"
+          }
+        }
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000004",
+        "providerId": "whoop",
+        "externalId": "c4e019f3-3874-47ad-8a24-20e7c7918cf5",
+        "sourceName": null,
+        "raw": null
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000005",
+        "providerId": "peloton",
+        "externalId": "c4e019f3387447ad8a2420e7c7918cf5",
+        "sourceName": null,
+        "raw": {
+          "platform": "whoop",
+          "deviceType": "whoop"
+        }
+      }
+    ],
+    "expectedPrimaryMemberId": null,
+    "expectedCandidateMemberIds": [
+      "00000000-0000-4000-8000-000000000001",
+      "00000000-0000-4000-8000-000000000002",
+      "00000000-0000-4000-8000-000000000003",
+      "00000000-0000-4000-8000-000000000004",
+      "00000000-0000-4000-8000-000000000005"
+    ],
+    "expectedEvidence": [
+      {
+        "upstreamMemberActivityId": "00000000-0000-4000-8000-000000000004",
+        "downstreamMemberActivityId": "00000000-0000-4000-8000-000000000005",
+        "field": "external_id",
+        "value": "c4e019f3387447ad8a2420e7c7918cf5"
+      }
+    ]
+  },
+  {
+    "name": "BoardSesh and Apple Watch are competing primary recordings",
+    "members": [
+      {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "providerId": "boardsesh",
+        "sourceName": "BoardSesh",
+        "raw": {
+          "sourceSessionId": "35e41f77-bd87-4190-8720-8d6c13005201"
+        }
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000002",
+        "providerId": "boardsesh",
+        "sourceName": "BoardSesh",
+        "raw": {
+          "sourceSessionId": "35e41f77-bd87-4190-8720-8d6c13005201"
+        }
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000003",
+        "providerId": "apple_health",
+        "sourceName": "BoardSesh",
+        "raw": {
+          "sourceBundle": "com.boardsesh.app",
+          "metadata": {
+            "BoardseshSessionId": "35e41f77-bd87-4190-8720-8d6c13005201"
+          }
+        }
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000004",
+        "providerId": "apple_health",
+        "sourceName": "Apple Watch",
+        "raw": null
+      }
+    ],
+    "expectedPrimaryMemberId": null,
+    "expectedCandidateMemberIds": [
+      "00000000-0000-4000-8000-000000000001",
+      "00000000-0000-4000-8000-000000000002",
+      "00000000-0000-4000-8000-000000000003",
+      "00000000-0000-4000-8000-000000000004"
+    ],
+    "expectedEvidence": [
+      {
+        "upstreamMemberActivityId": "00000000-0000-4000-8000-000000000001",
+        "downstreamMemberActivityId": "00000000-0000-4000-8000-000000000003",
+        "field": "raw.metadata.BoardseshSessionId",
+        "value": "35e41f77-bd87-4190-8720-8d6c13005201"
+      }
+    ]
   }
 ]

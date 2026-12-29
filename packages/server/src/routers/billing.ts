@@ -12,6 +12,7 @@ import { APP_STORE_SUBSCRIPTION_PRODUCT_ID } from "../billing/app-store-subscrip
 import { verifyAppStoreTransaction as verifySignedAppStoreTransaction } from "../billing/app-store-verifier.ts";
 import { getStripeBillingConfig } from "../billing/config.ts";
 import { createStripeClient } from "../billing/stripe-client.ts";
+import { logger } from "../logger.ts";
 import {
   BillingProfileNotFoundError,
   BillingRepository,
@@ -44,6 +45,33 @@ const appStorePurchaseContextSchema = z.object({
   productId: z.literal(APP_STORE_SUBSCRIPTION_PRODUCT_ID),
   appAccountToken: z.uuid(),
 });
+const purchaseAttemptInput = z.object({ purchaseAttemptId: z.uuid().optional() }).optional();
+
+function logAppStoreBilling(
+  event: "app_store_purchase_context" | "app_store_verify",
+  outcome: string,
+  startedAt: number,
+  purchaseAttemptId: string,
+  details?: { environment?: "Production" | "Sandbox"; errorCode?: TRPCError["code"] },
+) {
+  logger.info(
+    event === "app_store_purchase_context"
+      ? "[billing] App Store purchase context"
+      : "[billing] App Store transaction verification",
+    {
+      event,
+      outcome,
+      durationMs: performance.now() - startedAt,
+      purchaseAttemptId,
+      ...details,
+    },
+  );
+}
+
+function appStoreBillingErrorCode(error: unknown): TRPCError["code"] {
+  if (error instanceof AccountErasureUserFencedError) return "CONFLICT";
+  return error instanceof TRPCError ? error.code : "INTERNAL_SERVER_ERROR";
+}
 
 async function getBillingStatus(db: Pick<Database, "execute">, userId: string, timezone: string) {
   let status: Awaited<ReturnType<BillingRepository["getAccessStatus"]>>;
@@ -68,8 +96,10 @@ export const billingRouter = router({
     .query(({ ctx }) => getBillingStatus(ctx.db, ctx.userId, ctx.timezone)),
 
   appStorePurchaseContext: protectedProcedure
+    .input(purchaseAttemptInput)
     .output(appStorePurchaseContextSchema)
-    .query(async ({ ctx }) => {
+    .query(async ({ ctx, input }) => {
+      const startedAt = performance.now();
       try {
         const appAccountToken = await withAccountErasureUserWriteFence(
           ctx.db,
@@ -79,11 +109,28 @@ export const billingRouter = router({
             return billingRepository.getOrCreateAppStoreAccountToken(ctx.userId);
           },
         );
+        if (input?.purchaseAttemptId) {
+          logAppStoreBilling(
+            "app_store_purchase_context",
+            "ok",
+            startedAt,
+            input.purchaseAttemptId,
+          );
+        }
         return {
           productId: APP_STORE_SUBSCRIPTION_PRODUCT_ID,
           appAccountToken,
         };
       } catch (error) {
+        if (input?.purchaseAttemptId) {
+          logAppStoreBilling(
+            "app_store_purchase_context",
+            "failed",
+            startedAt,
+            input.purchaseAttemptId,
+            { errorCode: appStoreBillingErrorCode(error) },
+          );
+        }
         if (error instanceof AccountErasureUserFencedError) {
           throw new TRPCError({ code: "CONFLICT", message: error.message });
         }
@@ -92,11 +139,14 @@ export const billingRouter = router({
     }),
 
   verifyAppStoreTransaction: protectedProcedure
-    .input(z.object({ signedTransaction: z.string().min(1) }))
+    .input(
+      z.object({ signedTransaction: z.string().min(1), purchaseAttemptId: z.uuid().optional() }),
+    )
     .output(billingStatusSchema)
     .mutation(async ({ ctx, input }) => {
+      const startedAt = performance.now();
       try {
-        const status = await withAccountErasureUserWriteFence(
+        const verified = await withAccountErasureUserWriteFence(
           ctx.db,
           ctx.userId,
           async (transaction) => {
@@ -109,9 +159,17 @@ export const billingRouter = router({
               appAccountToken,
             );
             await billingRepository.applyAppStoreSubscription(subscription);
-            return getBillingStatus(transaction, ctx.userId, ctx.timezone);
+            return {
+              status: await getBillingStatus(transaction, ctx.userId, ctx.timezone),
+              environment: subscription.environment,
+            };
           },
         );
+        if (input.purchaseAttemptId) {
+          logAppStoreBilling("app_store_verify", "verified", startedAt, input.purchaseAttemptId, {
+            environment: verified.environment,
+          });
+        }
         try {
           await invalidateAllUserQueries(ctx.userId);
         } catch (error) {
@@ -119,8 +177,13 @@ export const billingRouter = router({
             tags: { source: "app-store-billing-cache-invalidation" },
           });
         }
-        return status;
+        return verified.status;
       } catch (error) {
+        if (input.purchaseAttemptId) {
+          logAppStoreBilling("app_store_verify", "failed", startedAt, input.purchaseAttemptId, {
+            errorCode: appStoreBillingErrorCode(error),
+          });
+        }
         if (error instanceof AccountErasureUserFencedError) {
           throw new TRPCError({ code: "CONFLICT", message: error.message });
         }

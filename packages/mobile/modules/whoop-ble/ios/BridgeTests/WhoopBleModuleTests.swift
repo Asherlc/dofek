@@ -124,11 +124,7 @@ extension WhoopBleModuleTests {
         captures.expect(cleanupEventCaptured, matching: "bodies")
         captures.expect(controlEventCaptured, matching: "NativeAttributionControl")
         let (context, module) = try makeModule()
-        _ = try module.uploader
-        let fixture = try makeBodyRemovalFailure()
-        defer {
-            XCTAssertNoThrow(try restoreBodyDirectory(fixture.directory, backup: fixture.backup))
-        }
+        module.removeUploadBodies = { _ in throw bodyRemovalError }
         let blocked = expectation(description: "BLE queue occupied during disable failure")
         let release = DispatchSemaphore(value: 0)
         module.connectionManager.bleQueue.async {
@@ -177,17 +173,15 @@ extension WhoopBleModuleTests {
 
     func testCleanupFailureKeepsConfigurationFencedUntilSuccessfulRetry() async throws {
         let (context, module) = try makeModule()
-        _ = try module.uploader
-        let fixture = try makeBodyRemovalFailure()
+        let uploader = try module.uploader
+        module.removeUploadBodies = { _ in throw bodyRemovalError }
         defer {
-            XCTAssertNoThrow(try restoreBodyDirectory(fixture.directory, backup: fixture.backup))
-            XCTAssertNoThrow(try module.uploader.disable())
+            XCTAssertNoThrow(try uploader.disable())
         }
 
         let cleanupFailure = try await outcome("disableUploads()", in: context)
         XCTAssertNotEqual(cleanupFailure, "unexpected success")
         module.connectionManager.syncOnBleQueue { XCTAssertTrue(module.captureSuspended) }
-        try restoreBodyDirectory(fixture.directory, backup: fixture.backup)
 
         let configure = """
             configureUpload({
@@ -195,6 +189,7 @@ extension WhoopBleModuleTests {
                 token: 'test-session', headers: {}
             })
             """
+        module.removeUploadBodies = WhoopUploadBody.removeAll
         let rejectedConfiguration = try await outcome(configure, in: context)
         XCTAssertNotEqual(rejectedConfiguration, "unexpected success")
         module.connectionManager.syncOnBleQueue { XCTAssertTrue(module.captureSuspended) }
@@ -416,18 +411,18 @@ extension SQLiteCutoffFailureFixture {
         XCTAssertEqual(statistics["receivedCount"] as? Int, 3)
         XCTAssertEqual(statistics["erasureDiscardedCount"] as? Int, 2)
         XCTAssertEqual(statistics["count"] as? Int, 1)
-        let batch = try XCTUnwrap(try XCTUnwrap(store).reserve(stream: .realtime))
-        XCTAssertEqual(try realtimeBatchTimestamps(batch), [formatter.string(from: dates[2])])
+        let (_, body) = try XCTUnwrap(try XCTUnwrap(store).reserve(stream: .realtime))
+        XCTAssertEqual(try realtimeBatchTimestamps(body), [formatter.string(from: dates[2])])
         store = nil
 
         let reopened = try WhoopBleSampleStore(directory: databaseDirectory)
         XCTAssertEqual(try reopened.queuedCount(stream: .realtime), 1)
-        let recovered = try XCTUnwrap(try reopened.reserve(stream: .realtime))
-        XCTAssertEqual(try realtimeBatchTimestamps(recovered), [formatter.string(from: dates[2])])
+        let (_, recoveredBody) = try XCTUnwrap(try reopened.reserve(stream: .realtime))
+        XCTAssertEqual(try realtimeBatchTimestamps(recoveredBody), [formatter.string(from: dates[2])])
     }
 
-    private func realtimeBatchTimestamps(_ batch: WhoopStoredBatch) throws -> [String] {
-        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: batch.body) as? [String: Any])
+    private func realtimeBatchTimestamps(_ bodyData: Data) throws -> [String] {
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: bodyData) as? [String: Any])
         let samples = try XCTUnwrap(body["samples"] as? [[String: Any]])
         return try samples.map { try XCTUnwrap($0["timestamp"] as? String) }
     }
@@ -478,12 +473,12 @@ extension WhoopBleModuleTests {
             userDefaultsCutoff: userDefaultsCutoff
         )
         let logs = CleanupLogRecorder()
-        await MainActor.run {
-            logs.start()
-        }
+        let captures = SentryCaptureRecorder()
+        await captures.start(logs: logs)
         defer {
             restoreCutoffFixture(fixture, uploader: uploader)
             SentrySDK.close()
+            XCTAssertEqual(captures.snapshot.filter { $0.errorText.contains("cutoff fixture rejected write") }.count, 2)
         }
 
         try uploader.disable()

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeTrimp } from "./pmc.ts";
+import { computeTrimp, formatPmcTrainingLoadWarning } from "./pmc.ts";
 
 describe("computeTrimp", () => {
   it("returns 0 when maxHr equals restingHr", () => {
@@ -55,5 +55,113 @@ describe("computeTrimp", () => {
     // trimp = 1 * 1.0 * 0.64 * exp(1.92 * 1.0)
     const expected = 1 * 1.0 * 0.64 * Math.exp(1.92);
     expect(computeTrimp(1, 190, 190, 0)).toBeCloseTo(expected, 5);
+  });
+});
+
+describe("formatPmcTrainingLoadWarning", () => {
+  it("puts FTP first, then power, then other, and notes the pre-range rides", () => {
+    const formatted = formatPmcTrainingLoadWarning({
+      totalCount: 3,
+      missingPowerCount: 1,
+      missingFtpCount: 1,
+      otherCount: 1,
+    });
+    expect(formatted.heading).toBe("Training load unavailable for 3 rides");
+    expect(formatted.reasons).toEqual([
+      {
+        kind: "missingFtp",
+        text: "1 ride has power but no functional threshold power (FTP) for its ride date. Set an FTP effective on or before that ride date in Cycling FTP settings.",
+      },
+      {
+        kind: "missingPower",
+        text: "1 ride is missing usable power data. Check whether the original recordings include power in watts.",
+      },
+      {
+        kind: "other",
+        text: "1 ride is missing other data needed to calculate training load.",
+      },
+    ]);
+    expect(formatted.scopeNote).toBe(
+      "The chart uses rides from before the selected range, so the count may include earlier rides.",
+    );
+  });
+
+  it.each([
+    {
+      name: "singular missing FTP",
+      warning: { totalCount: 1, missingPowerCount: 0, missingFtpCount: 1, otherCount: 0 },
+      heading: "Training load unavailable for 1 ride",
+      reasons: [
+        {
+          kind: "missingFtp",
+          text: "1 ride has power but no functional threshold power (FTP) for its ride date. Set an FTP effective on or before that ride date in Cycling FTP settings.",
+        },
+      ],
+    },
+    {
+      name: "plural missing FTP",
+      warning: { totalCount: 2, missingPowerCount: 0, missingFtpCount: 2, otherCount: 0 },
+      heading: "Training load unavailable for 2 rides",
+      reasons: [
+        {
+          kind: "missingFtp",
+          text: "2 rides have power but no functional threshold power (FTP) for their ride dates. Set an FTP effective on or before each ride date in Cycling FTP settings.",
+        },
+      ],
+    },
+    {
+      name: "singular missing power",
+      warning: { totalCount: 1, missingPowerCount: 1, missingFtpCount: 0, otherCount: 0 },
+      heading: "Training load unavailable for 1 ride",
+      reasons: [
+        {
+          kind: "missingPower",
+          text: "1 ride is missing usable power data. Check whether the original recordings include power in watts.",
+        },
+      ],
+    },
+    {
+      name: "plural missing power",
+      warning: { totalCount: 2, missingPowerCount: 2, missingFtpCount: 0, otherCount: 0 },
+      heading: "Training load unavailable for 2 rides",
+      reasons: [
+        {
+          kind: "missingPower",
+          text: "2 rides are missing usable power data. Check whether the original recordings include power in watts.",
+        },
+      ],
+    },
+    {
+      name: "singular other",
+      warning: { totalCount: 1, missingPowerCount: 0, missingFtpCount: 0, otherCount: 1 },
+      heading: "Training load unavailable for 1 ride",
+      reasons: [
+        {
+          kind: "other",
+          text: "1 ride is missing other data needed to calculate training load.",
+        },
+      ],
+    },
+    {
+      name: "plural other",
+      warning: { totalCount: 2, missingPowerCount: 0, missingFtpCount: 0, otherCount: 2 },
+      heading: "Training load unavailable for 2 rides",
+      reasons: [
+        {
+          kind: "other",
+          text: "2 rides are missing other data needed to calculate training load.",
+        },
+      ],
+    },
+    {
+      name: "zero counts omit all reasons",
+      warning: { totalCount: 0, missingPowerCount: 0, missingFtpCount: 0, otherCount: 0 },
+      heading: "Training load unavailable for 0 rides",
+      reasons: [],
+    },
+  ])("formats $name", ({ warning, heading, reasons }) => {
+    const formatted = formatPmcTrainingLoadWarning(warning);
+    expect(formatted.heading).toBe(heading);
+    expect(formatted.reasons).toEqual(reasons);
   });
 });

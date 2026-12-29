@@ -120,6 +120,7 @@ services:
       CLICKHOUSE_URL: http://default:${CLICKHOUSE_PASSWORD_ENCODED:?CLICKHOUSE_PASSWORD_ENCODED is required}@clickhouse:8123
       REDIS_URL: redis://redis:6379
       OTEL_SERVICE_NAME: dofek-web
+      PGAPPNAME: dofek-web
       OTEL_RESOURCE_ATTRIBUTES: deployment.environment=${DEPLOY_ENVIRONMENT:-production}
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://collector:4318/v1/traces
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: http://collector:4318/v1/logs
@@ -186,6 +187,7 @@ services:
       CLICKHOUSE_URL: http://default:${CLICKHOUSE_PASSWORD_ENCODED:?CLICKHOUSE_PASSWORD_ENCODED is required}@clickhouse:8123
       REDIS_URL: redis://redis:6379
       OTEL_SERVICE_NAME: dofek-worker
+      PGAPPNAME: dofek-worker
       OTEL_RESOURCE_ATTRIBUTES: deployment.environment=${DEPLOY_ENVIRONMENT:-production}
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://collector:4318/v1/traces
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: http://collector:4318/v1/logs
@@ -241,6 +243,7 @@ services:
       ANALYTICS_BUILD_INTERVAL_SECONDS: ${ANALYTICS_BUILD_INTERVAL_SECONDS:?ANALYTICS_BUILD_INTERVAL_SECONDS is required}
       ANALYTICS_BUILD_RETRY_DELAY_SECONDS: ${ANALYTICS_BUILD_RETRY_DELAY_SECONDS:?ANALYTICS_BUILD_RETRY_DELAY_SECONDS is required}
       OTEL_SERVICE_NAME: dofek-analytics-worker
+      PGAPPNAME: dofek-analytics-worker
       OTEL_RESOURCE_ATTRIBUTES: deployment.environment=${DEPLOY_ENVIRONMENT:-production}
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://collector:4318/v1/traces
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: http://collector:4318/v1/logs
@@ -279,6 +282,7 @@ services:
       CLICKHOUSE_URL: http://default:${CLICKHOUSE_PASSWORD_ENCODED:?CLICKHOUSE_PASSWORD_ENCODED is required}@clickhouse:8123
       CDC_HEALTH_INTERVAL_SECONDS: ${CDC_HEALTH_INTERVAL_SECONDS:-300}
       OTEL_SERVICE_NAME: dofek-cdc-health
+      PGAPPNAME: dofek-cdc-health
       OTEL_RESOURCE_ATTRIBUTES: deployment.environment=${DEPLOY_ENVIRONMENT:-production}
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://collector:4318/v1/traces
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: http://collector:4318/v1/logs
@@ -317,6 +321,7 @@ services:
       CLICKHOUSE_URL: http://default:${CLICKHOUSE_PASSWORD_ENCODED:?CLICKHOUSE_PASSWORD_ENCODED is required}@clickhouse:8123
       REDIS_URL: redis://redis:6379
       OTEL_SERVICE_NAME: dofek-processing-reconciliation
+      PGAPPNAME: dofek-processing-reconciliation
       OTEL_RESOURCE_ATTRIBUTES: deployment.environment=${DEPLOY_ENVIRONMENT:-production}
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://collector:4318/v1/traces
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: http://collector:4318/v1/logs
@@ -384,7 +389,7 @@ services:
           memory: 2G
 
   clickhouse:
-    image: clickhouse/clickhouse-server:26.10.3.7-alpine@sha256:1b09f476eb1109522cfc0e8e4ddf6a4305263e7cdd310f7bd1d3fd29dfcb8b33
+    image: clickhouse/clickhouse-server:26.11.1.2942-alpine@sha256:88fbd6fa721bc039313dac7d72121568d99bfc446bb631e4d557417cab3309cb
     environment:
       CLICKHOUSE_DB: fitness
       CLICKHOUSE_USER: default
@@ -489,6 +494,7 @@ services:
       DATABASE_URL: postgres://health:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/health
       CLICKHOUSE_URL: http://default:${CLICKHOUSE_PASSWORD_ENCODED:?CLICKHOUSE_PASSWORD_ENCODED is required}@clickhouse:8123
       OTEL_SERVICE_NAME: dofek-metric-stream-clickhouse-sink
+      PGAPPNAME: dofek-metric-stream-clickhouse-sink
       OTEL_RESOURCE_ATTRIBUTES: deployment.environment=${DEPLOY_ENVIRONMENT:-production}
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://collector:4318/v1/traces
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: http://collector:4318/v1/logs
@@ -519,6 +525,7 @@ services:
     environment:
       <<: *metric-stream-clickhouse-sink-environment
       OTEL_SERVICE_NAME: dofek-metric-stream-live-clickhouse-sink
+      PGAPPNAME: dofek-metric-stream-live-clickhouse-sink
 
   metric-stream-history-clickhouse-sink:
     <<: *metric-stream-clickhouse-sink
@@ -526,6 +533,7 @@ services:
     environment:
       <<: *metric-stream-clickhouse-sink-environment
       OTEL_SERVICE_NAME: dofek-metric-stream-history-clickhouse-sink
+      PGAPPNAME: dofek-metric-stream-history-clickhouse-sink
 
   metric-stream-r2-archive: &metric-stream-r2-archive
     image: docker.redpanda.com/redpandadata/connect:4.99.0
@@ -558,10 +566,11 @@ services:
     env_file: ${METRIC_STREAM_HISTORY_R2_ARCHIVE_ENV_FILE:?METRIC_STREAM_HISTORY_R2_ARCHIVE_ENV_FILE is required}
 
   peerdb-catalog:
-    image: postgres:18-alpine
+    # PostgreSQL 18.7 on Alpine 3.25. Preserve the deployed tag spelling.
+    image: postgres:18-alpine@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58
     environment:
       PGUSER: postgres
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_PASSWORD: ${PEERDB_CATALOG_PASSWORD:?PEERDB_CATALOG_PASSWORD is required}
       POSTGRES_DB: postgres
       POSTGRES_INITDB_ARGS: --locale=C.UTF-8
     volumes:
@@ -583,7 +592,7 @@ services:
       DB: postgres12
       DB_PORT: "5432"
       POSTGRES_USER: postgres
-      POSTGRES_PWD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_PWD: ${PEERDB_CATALOG_PASSWORD:?PEERDB_CATALOG_PASSWORD is required}
       POSTGRES_SEEDS: peerdb-catalog
     healthcheck:
       test: ["CMD-SHELL", "tctl --address \"$$(hostname -i | awk '{print $$1}'):7233\" workflow list"]
@@ -614,12 +623,12 @@ services:
     # service's own name deadlocks the first start (the task cannot resolve
     # itself and never becomes a task). The S3 API still binds 0.0.0.0:9000.
     # https://github.com/seaweedfs/seaweedfs/releases/tag/4.47
-    image: chrislusf/seaweedfs:4.55@sha256:7ca46aeae2f223b37e5d91593c17ab37738eec6df6ab69b48a0487f7643342b9
+    image: chrislusf/seaweedfs:4.56@sha256:01e431db4f26c46be5c9a038e52931e7a067066b4d1fa3cbf08f720481f8466d
     environment:
       # Credential names retained for PeerDB client env wiring; SeaweedFS accepts
       # these as S3 access/secret keys for path-style clients.
       MINIO_ROOT_USER: peerdb
-      MINIO_ROOT_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      MINIO_ROOT_PASSWORD: ${PEERDB_STAGE_S3_SECRET_ACCESS_KEY:?PEERDB_STAGE_S3_SECRET_ACCESS_KEY is required}
       PEERDB_CLICKHOUSE_AWS_S3_BUCKET_NAME: peerdbbucket
     volumes:
       - /mnt/dofek-data/peerdb-minio:/data
@@ -658,10 +667,10 @@ services:
           memory: 512M
 
   peerdb-minio-lifecycle:
-    image: amazon/aws-cli:2.40.0@sha256:0da258e32b17cc468b2e8812c8d93f5732561b901357c43a207baae0567b195a
+    image: amazon/aws-cli:2.42.3@sha256:271de464e935f765aa2afb6ec69881e9f4a9afd3e978214a2b5f5ddcbbc161b5
     environment:
       AWS_ACCESS_KEY_ID: peerdb
-      AWS_SECRET_ACCESS_KEY: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      AWS_SECRET_ACCESS_KEY: ${PEERDB_STAGE_S3_SECRET_ACCESS_KEY:?PEERDB_STAGE_S3_SECRET_ACCESS_KEY is required}
       AWS_DEFAULT_REGION: us-east-1
       AWS_REQUEST_CHECKSUM_CALCULATION: when_required
       AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
@@ -698,7 +707,7 @@ services:
       PEERDB_CATALOG_HOST: peerdb-catalog
       PEERDB_CATALOG_PORT: "5432"
       PEERDB_CATALOG_USER: postgres
-      PEERDB_CATALOG_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      PEERDB_CATALOG_PASSWORD: ${PEERDB_CATALOG_PASSWORD:?PEERDB_CATALOG_PASSWORD is required}
       PEERDB_CATALOG_DATABASE: postgres
       TEMPORAL_HOST_PORT: peerdb-temporal:7233
       TEMPORAL_CLIENT_CERT: ""
@@ -706,7 +715,7 @@ services:
       PEERDB_TEMPORAL_NAMESPACE: default
       PEERDB_ALLOWED_TARGETS: ""
       PEERDB_CLICKHOUSE_AWS_CREDENTIALS_AWS_ACCESS_KEY_ID: peerdb
-      PEERDB_CLICKHOUSE_AWS_CREDENTIALS_AWS_SECRET_ACCESS_KEY: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      PEERDB_CLICKHOUSE_AWS_CREDENTIALS_AWS_SECRET_ACCESS_KEY: ${PEERDB_STAGE_S3_SECRET_ACCESS_KEY:?PEERDB_STAGE_S3_SECRET_ACCESS_KEY is required}
       PEERDB_CLICKHOUSE_AWS_CREDENTIALS_AWS_REGION: us-east-1
       PEERDB_CLICKHOUSE_AWS_CREDENTIALS_AWS_ENDPOINT_URL_S3: http://peerdb-minio:9000
       PEERDB_CLICKHOUSE_AWS_S3_BUCKET_NAME: peerdbbucket
@@ -728,7 +737,7 @@ services:
           memory: 512M
 
   peerdb-flow-worker:
-    image: ghcr.io/peerdb-io/flow-worker:stable-v0.37.17
+    image: ghcr.io/peerdb-io/flow-worker:stable-v0.37.18
     environment: *peerdb-flow-environment
     deploy:
       resources:
@@ -745,9 +754,9 @@ services:
       PEERDB_CATALOG_HOST: peerdb-catalog
       PEERDB_CATALOG_PORT: "5432"
       PEERDB_CATALOG_USER: postgres
-      PEERDB_CATALOG_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      PEERDB_CATALOG_PASSWORD: ${PEERDB_CATALOG_PASSWORD:?PEERDB_CATALOG_PASSWORD is required}
       PEERDB_CATALOG_DATABASE: postgres
-      PEERDB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      PEERDB_PASSWORD: ${PEERDB_SQL_PASSWORD:?PEERDB_SQL_PASSWORD is required}
       PEERDB_FLOW_SERVER_ADDRESS: grpc://peerdb-flow-api:8112
       RUST_LOG: info
       RUST_BACKTRACE: "1"
@@ -757,14 +766,14 @@ services:
           memory: 128M
 
   peerdb-ui:
-    image: ghcr.io/peerdb-io/peerdb-ui:stable-v0.37.17
+    image: ghcr.io/peerdb-io/peerdb-ui:stable-v0.37.18
     environment:
       PEERDB_CATALOG_HOST: peerdb-catalog
       PEERDB_CATALOG_PORT: "5432"
       PEERDB_CATALOG_USER: postgres
-      PEERDB_CATALOG_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      PEERDB_CATALOG_PASSWORD: ${PEERDB_CATALOG_PASSWORD:?PEERDB_CATALOG_PASSWORD is required}
       PEERDB_CATALOG_DATABASE: postgres
-      PEERDB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      PEERDB_PASSWORD: ${PEERDB_SQL_PASSWORD:?PEERDB_SQL_PASSWORD is required}
       PEERDB_FLOW_SERVER_HTTP: http://peerdb-flow-api:8113
       NEXTAUTH_SECRET: ${PEERDB_UI_NEXTAUTH_SECRET:?PEERDB_UI_NEXTAUTH_SECRET is required}
       NEXTAUTH_URL: ${PEERDB_PUBLIC_URL:-https://peerdb.dofek.asherlc.com}
@@ -835,7 +844,7 @@ services:
         - traefik.http.services.pgadmin.loadbalancer.server.port=80
 
   redis:
-    image: redis:7-alpine@sha256:ff02b58f971e7d7d156a1267e283fcbbeee91773b6aa36c49dac28ecfe28eadf
+    image: redis:8-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
     volumes:
       - /mnt/dofek-data/redis:/data
     healthcheck:
@@ -854,7 +863,7 @@ services:
     volumes:
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
     configs:
-      - source: otel_collector_config_v7
+      - source: otel_collector_config_v10
         target: /etc/otelcol-contrib/config.yaml
 
   ota:
@@ -997,7 +1006,7 @@ configs:
   # Swarm config objects are immutable: when otel-collector-config.yaml changes,
   # bump this key's version suffix (e.g. _v2) so a new config object is created
   # and the collector rolls onto it — same convention as netdata_db_limits_v2.
-  otel_collector_config_v7:
+  otel_collector_config_v10:
     file: ./otel-collector-config.yaml
   kafka_jmx_exporter_v1:
     file: ./kafka/jmx-exporter.yaml

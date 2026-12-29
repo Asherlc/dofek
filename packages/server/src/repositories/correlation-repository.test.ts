@@ -1208,6 +1208,40 @@ describe("CorrelationRepository", () => {
   });
 
   describe("computeV2", () => {
+    it.each([
+      { days: null, requestedEnd: "2024-06-18", daysUsed: 7, endDate: "2024-06-11" },
+      { days: 30, requestedEnd: "2024-06-11", daysUsed: 7, endDate: "2024-06-11" },
+      { days: 3, requestedEnd: "2024-06-09", daysUsed: 3, endDate: "2024-06-09" },
+      { days: 7, requestedEnd: "2024-06-05", daysUsed: 1, endDate: "2024-06-05" },
+      { days: 30, requestedEnd: "2024-06-04", daysUsed: 0, endDate: "2024-06-04" },
+      { days: 3, requestedEnd: "2024-06-20", daysUsed: 0, endDate: "2024-06-11" },
+    ])(
+      "restricts a $days-day range ending $requestedEnd to $daysUsed accessible dates",
+      async ({ days, requestedEnd, daysUsed, endDate }) => {
+        const db = makeDb();
+        const sensorStore = makeSensorStore();
+        const repo = new CorrelationRepository(db, "user-1", "UTC", sensorStore, {
+          kind: "limited",
+          paid: false,
+          reason: "free_recent_week",
+          startDate: "2024-06-05",
+          endDateExclusive: "2024-06-12",
+        });
+        const result = await repo.computeV2("resting_hr", "hrv", days, 0, requestedEnd);
+
+        expect(result.coverage.selectedDayCount).toBe(daysUsed);
+        if (daysUsed === 0) {
+          expect(db.execute).not.toHaveBeenCalled();
+          expect(sensorStore.query).not.toHaveBeenCalled();
+        } else {
+          const activityQuery = sensorStore.query.mock.calls.find(([, query]) =>
+            query.includes("analytics.activity_summary"),
+          );
+          expect(activityQuery?.[2]).toMatchObject({ days: daysUsed, endDate });
+        }
+      },
+    );
+
     it("propagates the required end date and computation arguments", async () => {
       vi.mocked(joinByDate).mockReturnValueOnce(
         Array.from({ length: 5 }, (_, index) =>
@@ -1255,6 +1289,25 @@ describe("CorrelationRepository", () => {
           "Measurements often persist from one day to the next (autocorrelation) or share a time trend. Either pattern can create a strong correlation without a direct relationship, so use this result to form a hypothesis—not a conclusion.",
       });
     });
+  });
+
+  it("exports correlation outcomes only for dates inside the account history window", async () => {
+    vi.mocked(joinByDate).mockReturnValueOnce(
+      ["2024-06-04", "2024-06-05", "2024-06-11", "2024-06-12"].map((date) =>
+        makeJoinedDay({ date, resting_hr: 60 }),
+      ),
+    );
+    const repo = new CorrelationRepository(makeDb(), "user-1", "UTC", makeSensorStore(), {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2024-06-05",
+      endDateExclusive: "2024-06-12",
+    });
+
+    const outcomes = await repo.listMetricOutcomes("resting_hr", null, "2024-06-12");
+
+    expect(outcomes.map(({ date }) => date)).toEqual(["2024-06-05", "2024-06-11"]);
   });
 
   describe("listObservations", () => {

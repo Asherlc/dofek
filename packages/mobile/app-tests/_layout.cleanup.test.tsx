@@ -73,11 +73,15 @@ interface StackScreenRegistration {
   options?: { title?: string; headerShown?: boolean };
 }
 
-const { mockPathname, mockRouterReplace, mockStackScreen } = vi.hoisted(() => ({
-  mockPathname: { value: "/" },
-  mockRouterReplace: vi.fn(),
-  mockStackScreen: vi.fn<(props: StackScreenRegistration) => void>(),
-}));
+const { mockPathname, mockRouterReplace, mockStackScreen, mockSegments } = vi.hoisted(() => {
+  const segments: { value: string[] } = { value: [] };
+  return {
+    mockPathname: { value: "/" },
+    mockRouterReplace: vi.fn(),
+    mockStackScreen: vi.fn<(props: StackScreenRegistration) => void>(),
+    mockSegments: segments,
+  };
+});
 const {
   mockFinishStartupPhase,
   mockMarkAppInteractive,
@@ -104,25 +108,37 @@ interface MockAuthStateValue {
   retryBootstrap: () => Promise<void>;
 }
 
-const { mockAuthState, mockLogout, mockRetryBootstrap } = vi.hoisted(() => {
-  const logout = vi.fn(async () => undefined);
-  const retryBootstrap = vi.fn(async () => undefined);
-  const ownerNonce = "11111111-1111-4111-8111-111111111111";
-  const authState: { value: MockAuthStateValue } = {
-    value: {
-      accountSessionOwnerNonce: ownerNonce,
-      isCurrentSessionOwner: (nonce) => nonce !== null && nonce === ownerNonce,
-      user: { id: "user-1" },
-      serverUrl: "https://dofek.test",
-      isLoading: false,
-      sessionToken: "session-token",
-      bootstrapError: null,
-      logout,
-      retryBootstrap,
-    },
-  };
-  return { mockAuthState: authState, mockLogout: logout, mockRetryBootstrap: retryBootstrap };
-});
+const { mockAuthState, mockLogout, mockRetryBootstrap, mockHealthKitAuthRejectionTracker } =
+  vi.hoisted(() => {
+    const logout = vi.fn(async () => undefined);
+    const retryBootstrap = vi.fn(async () => undefined);
+    const ownerNonce = "11111111-1111-4111-8111-111111111111";
+    const authState: { value: MockAuthStateValue } = {
+      value: {
+        accountSessionOwnerNonce: ownerNonce,
+        isCurrentSessionOwner: (nonce) => nonce !== null && nonce === ownerNonce,
+        user: { id: "user-1" },
+        serverUrl: "https://dofek.test",
+        isLoading: false,
+        sessionToken: "session-token",
+        bootstrapError: null,
+        logout,
+        retryBootstrap,
+      },
+    };
+    const healthKitAuthRejectionTracker = {
+      wrap: vi.fn(async <T,>(_operation: string, run: () => Promise<T>, _clientIdentity: unknown) =>
+        run(),
+      ),
+      observeSessionSnapshot: vi.fn(),
+    };
+    return {
+      mockAuthState: authState,
+      mockLogout: logout,
+      mockRetryBootstrap: retryBootstrap,
+      mockHealthKitAuthRejectionTracker: healthKitAuthRejectionTracker,
+    };
+  });
 const { mockPreventAutoHideAsync, mockHideAsync } = vi.hoisted(() => ({
   mockPreventAutoHideAsync: vi.fn(() => Promise.resolve()),
   mockHideAsync: vi.fn(() => Promise.resolve()),
@@ -157,6 +173,7 @@ vi.mock("expo-router", async () => {
   return {
     Stack,
     usePathname: () => mockPathname.value,
+    useSegments: () => mockSegments.value,
     useRouter: () => ({ push: vi.fn(), replace: mockRouterReplace, back: vi.fn() }),
   };
 });
@@ -171,6 +188,7 @@ vi.mock("../lib/auth-context", () => ({
   useAuth: () => ({
     isCurrentSessionOwner: (nonce: string | null) =>
       nonce !== null && nonce === mockAuthState.value.accountSessionOwnerNonce,
+    healthKitAuthRejectionTracker: mockHealthKitAuthRejectionTracker,
     ...mockAuthState.value,
   }),
 }));
@@ -411,6 +429,7 @@ describe("RootLayout background cleanup", () => {
       retryBootstrap: mockRetryBootstrap,
     };
     mockPathname.value = "/settings";
+    mockSegments.value = [];
     mockLoadStatusCapability.mockResolvedValue(null);
     mockLoadPreparation.mockResolvedValue(null);
     rootAppStateCallback = null;
@@ -440,6 +459,34 @@ describe("RootLayout background cleanup", () => {
         flushUploads: (await import("../modules/whoop-ble")).flushUploads,
       }),
     );
+    rendered.unmount();
+  });
+
+  it("forwards the Expo Router file-template route to hang telemetry when authenticated", async () => {
+    mockSegments.value = ["activity", "[id]"];
+    const RootLayout = await importRootLayout();
+    const { recordHangTelemetryRoute } = await import("../modules/app-hang-telemetry");
+    const rendered = render(<RootLayout />);
+
+    await waitFor(() => expect(recordHangTelemetryRoute).toHaveBeenCalledWith("activity/[id]"));
+
+    const callCount = vi.mocked(recordHangTelemetryRoute).mock.calls.length;
+    mockSegments.value = ["activity", "[id]"];
+    rendered.rerender(<RootLayout />);
+
+    expect(vi.mocked(recordHangTelemetryRoute).mock.calls.length).toBe(callCount);
+    rendered.unmount();
+  });
+
+  it("records the effective login route for signed-out sessions", async () => {
+    mockAuthState.value = { ...mockAuthState.value, user: null, sessionToken: null };
+    mockSegments.value = ["activity", "[id]"];
+    const RootLayout = await importRootLayout();
+    const { recordHangTelemetryRoute } = await import("../modules/app-hang-telemetry");
+    const rendered = render(<RootLayout />);
+
+    await waitFor(() => expect(recordHangTelemetryRoute).toHaveBeenCalledWith("login"));
+    expect(recordHangTelemetryRoute).not.toHaveBeenCalledWith("activity/[id]");
     rendered.unmount();
   });
 
@@ -520,6 +567,54 @@ describe("RootLayout background cleanup", () => {
     expect(
       mockManualSyncControllers.slice(1).every((controller) => controller.userId === "user-2"),
     ).toBe(true);
+    rendered.unmount();
+  });
+
+  it("binds the HealthKit client to its captured session so a replaced client's late call is superseded", async () => {
+    const RootLayout = await importRootLayout();
+    const rendered = render(<RootLayout />);
+    await waitFor(() => expect(mockInitBackgroundHealthKitSync).toHaveBeenCalledOnce());
+    const previousClient = mockInitBackgroundHealthKitSync.mock.calls[0]?.[0];
+    const rejectionError = Object.assign(new Error("Unauthorized"), {
+      data: { code: "UNAUTHORIZED", healthKitRejectionId: "550e8400-e29b-41d4-a716-446655440000" },
+    });
+    mockCreateClient.mock.results[0]?.value.healthKitSync.pushWorkouts.mutate.mockRejectedValue(
+      rejectionError,
+    );
+
+    mockAuthState.value = {
+      ...mockAuthState.value,
+      user: { id: "user-2" },
+      sessionToken: "session-token-2",
+      accountSessionOwnerNonce: "22222222-2222-4222-8222-222222222222",
+    };
+    await act(async () => rendered.rerender(<RootLayout />));
+    await waitFor(() => expect(mockInitBackgroundHealthKitSync).toHaveBeenCalledTimes(2));
+    const currentClient = mockInitBackgroundHealthKitSync.mock.calls[1]?.[0];
+
+    await expect(previousClient.healthKitSync.pushWorkouts.mutate({})).rejects.toBe(rejectionError);
+    // The previous client passes its captured (now stale) identity; the
+    // tracker, not _layout, decides it is superseded at dispatch.
+    expect(mockHealthKitAuthRejectionTracker.wrap).toHaveBeenCalledWith(
+      "pushWorkouts",
+      expect.any(Function),
+      expect.objectContaining({
+        userId: "user-1",
+        sessionToken: "session-token",
+        sessionOwnerNonce: "11111111-1111-4111-8111-111111111111",
+      }),
+    );
+
+    await currentClient.healthKitSync.pushWorkouts.mutate({});
+    expect(mockHealthKitAuthRejectionTracker.wrap).toHaveBeenLastCalledWith(
+      "pushWorkouts",
+      expect.any(Function),
+      expect.objectContaining({
+        userId: "user-2",
+        sessionToken: "session-token-2",
+        sessionOwnerNonce: "22222222-2222-4222-8222-222222222222",
+      }),
+    );
     rendered.unmount();
   });
 
@@ -668,6 +763,7 @@ describe("RootLayout background cleanup", () => {
       isLoading: true,
     };
     const RootLayout = await importRootLayout();
+    const { recordHangTelemetryRoute } = await import("../modules/app-hang-telemetry");
     const rendered = render(<RootLayout />);
 
     expect(disableCollectionNotifications).not.toHaveBeenCalled();
@@ -680,6 +776,8 @@ describe("RootLayout background cleanup", () => {
       isLoading: false,
     };
     rendered.rerender(<RootLayout />);
+    await waitFor(() => expect(recordHangTelemetryRoute).toHaveBeenCalledWith("bootstrap"));
+    expect(mockSetTelemetryRoute).toHaveBeenCalledWith("/bootstrap");
     expect(disableCollectionNotifications).not.toHaveBeenCalled();
     expect(enableCollectionNotifications).not.toHaveBeenCalled();
 
@@ -730,13 +828,18 @@ describe("RootLayout background cleanup", () => {
       logout: mockLogout,
       retryBootstrap: mockRetryBootstrap,
     };
+    mockSegments.value = ["settings"];
     const RootLayout = await importRootLayout();
+    const { recordHangTelemetryRoute } = await import("../modules/app-hang-telemetry");
 
     const rendered = render(<RootLayout />);
 
     await waitFor(() => {
       expect(rendered.getByText("Database unavailable")).toBeTruthy();
+      expect(recordHangTelemetryRoute).toHaveBeenCalledWith("login");
+      expect(mockSetTelemetryRoute).toHaveBeenCalledWith("/login");
     });
+    expect(recordHangTelemetryRoute).not.toHaveBeenCalledWith("settings");
   });
 
   it("lets users sign out from bootstrap failure", async () => {
@@ -790,12 +893,18 @@ describe("RootLayout background cleanup", () => {
       requestId: "11111111-1111-4111-8111-111111111111",
       statusToken: "s".repeat(43),
     });
+    mockPathname.value = "/";
+    mockSegments.value = ["settings"];
     const RootLayout = await importRootLayout();
+    const { recordHangTelemetryRoute } = await import("../modules/app-hang-telemetry");
 
     const rendered = render(<RootLayout />);
 
     expect(await rendered.findByText("Account deletion status")).toBeTruthy();
     expect(rendered.queryByText("Sign in")).toBeNull();
+    await waitFor(() => expect(recordHangTelemetryRoute).toHaveBeenCalledWith("account-deletion"));
+    expect(recordHangTelemetryRoute).not.toHaveBeenCalledWith("settings");
+    expect(mockSetTelemetryRoute).toHaveBeenCalledWith("/account-deletion");
   });
 
   it("allows direct unauthenticated access to the public deletion-status route", async () => {
@@ -809,11 +918,23 @@ describe("RootLayout background cleanup", () => {
       retryBootstrap: mockRetryBootstrap,
     };
     mockPathname.value = "/account-deletion";
+    mockSegments.value = ["settings"];
     const RootLayout = await importRootLayout();
+    const { recordHangTelemetryRoute } = await import("../modules/app-hang-telemetry");
 
     const rendered = render(<RootLayout />);
 
     expect(await rendered.findByText("Account deletion status")).toBeTruthy();
+    await waitFor(() => expect(recordHangTelemetryRoute).toHaveBeenCalledWith("account-deletion"));
+    expect(recordHangTelemetryRoute).not.toHaveBeenCalledWith("settings");
+    expect(mockSetTelemetryRoute).toHaveBeenCalledWith("/account-deletion");
+
+    mockPathname.value = "/login";
+    rendered.rerender(<RootLayout />);
+    await waitFor(() => {
+      expect(vi.mocked(recordHangTelemetryRoute).mock.calls.at(-1)).toEqual(["login"]);
+      expect(mockSetTelemetryRoute.mock.calls.at(-1)).toEqual(["/login"]);
+    });
   });
 
   it("does not expose sign-in while accepted deletion cleanup is still running", async () => {
@@ -827,11 +948,16 @@ describe("RootLayout background cleanup", () => {
       logout: mockLogout,
       retryBootstrap: mockRetryBootstrap,
     };
+    mockSegments.value = ["settings"];
     const RootLayout = await importRootLayout();
+    const { recordHangTelemetryRoute } = await import("../modules/app-hang-telemetry");
 
     const rendered = render(<RootLayout />);
 
     expect(await rendered.findByText("Finishing account deletion cleanup…")).toBeTruthy();
+    await waitFor(() => expect(recordHangTelemetryRoute).toHaveBeenCalledWith("account-deletion"));
+    expect(recordHangTelemetryRoute).not.toHaveBeenCalledWith("settings");
+    expect(mockSetTelemetryRoute).toHaveBeenCalledWith("/account-deletion");
     expect(rendered.queryByText("Sign in")).toBeNull();
     expect(mockInitBackgroundHealthKitSync).not.toHaveBeenCalled();
     expect(mockInitBackgroundAccelerometerSync).not.toHaveBeenCalled();
@@ -958,6 +1084,7 @@ describe("RootLayout background cleanup", () => {
 
   it("initializes authenticated background sync after interactions settle", async () => {
     const RootLayout = await importRootLayout();
+    const { recordHangTelemetryPhase } = await import("../modules/app-hang-telemetry");
 
     render(<RootLayout />);
 
@@ -969,7 +1096,48 @@ describe("RootLayout background cleanup", () => {
       expect(mockUseBleHeartRateSync).toHaveBeenCalled();
       expect(mockStartStartupPhase).toHaveBeenCalledWith("service-bootstrap");
       expect(mockFinishStartupPhase).toHaveBeenCalledWith("service-bootstrap", "ready");
+      // Startup functions are mocked here, so these markers can only come
+      // from the actual service-bootstrap work in _layout itself.
+      expect(recordHangTelemetryPhase).toHaveBeenCalledWith("service-bootstrap", "start");
+      expect(recordHangTelemetryPhase).toHaveBeenCalledWith("service-bootstrap", "end");
+      expect(recordHangTelemetryPhase).toHaveBeenCalledTimes(2);
     });
+  });
+
+  it("ends the service-bootstrap marker on cleanup without finishing the startup phase", async () => {
+    let resolveHealthKitBootstrap: () => void = () => {};
+    mockInitBackgroundHealthKitSync.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        resolveHealthKitBootstrap = resolve;
+      }),
+    );
+    const RootLayout = await importRootLayout();
+    const { recordHangTelemetryPhase } = await import("../modules/app-hang-telemetry");
+    const phaseMock = vi.mocked(recordHangTelemetryPhase);
+    const serviceBootstrapEnds = () =>
+      phaseMock.mock.calls.filter(
+        ([phase, boundary]) => phase === "service-bootstrap" && boundary === "end",
+      );
+
+    const rendered = render(<RootLayout />);
+    await waitFor(() => {
+      expect(mockInitBackgroundHealthKitSync).toHaveBeenCalledOnce();
+      expect(recordHangTelemetryPhase).toHaveBeenCalledWith("service-bootstrap", "start");
+    });
+    expect(serviceBootstrapEnds()).toHaveLength(0);
+    expect(mockFinishStartupPhase).not.toHaveBeenCalledWith("service-bootstrap", expect.anything());
+
+    rendered.unmount();
+
+    expect(serviceBootstrapEnds()).toHaveLength(1);
+    expect(mockFinishStartupPhase).not.toHaveBeenCalledWith("service-bootstrap", expect.anything());
+
+    await act(async () => {
+      resolveHealthKitBootstrap();
+    });
+
+    expect(serviceBootstrapEnds()).toHaveLength(1);
+    expect(mockFinishStartupPhase).toHaveBeenCalledWith("service-bootstrap", "ready");
   });
 
   it("opens navigation and starts Bluetooth collection while server queries are offline", async () => {
@@ -1066,9 +1234,9 @@ describe("RootLayout background cleanup", () => {
       expect(mockCreateClient).toHaveBeenCalledOnce();
     });
 
-    expect(mockHttpBatchLink).toHaveBeenCalledOnce();
+    expect(mockHttpBatchLink).toHaveBeenCalledTimes(2);
     expect(mockHttpLink).toHaveBeenCalledOnce();
-    expect(mockSplitLink).toHaveBeenCalledOnce();
+    expect(mockSplitLink).toHaveBeenCalledTimes(2);
 
     const splitOptions = mockSplitLink.mock.calls[0]?.[0];
     if (typeof splitOptions !== "object" || splitOptions == null) {

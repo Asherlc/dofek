@@ -67,6 +67,33 @@ describe("ClinicalRecordsRepository (integration)", () => {
     expect((await userBRepository.list({ limit: 20, offset: 0 })).records).toHaveLength(1);
   });
 
+  it("uses the clinical record date before pagination or detail retrieval for limited accounts", async () => {
+    const paid = new ClinicalRecordsRepository(context.db, USER_A, "UTC");
+    const push = await paid.upsert([
+      condition(),
+      condition({
+        externalId: "22222222-2222-4222-8222-222222222222",
+        displayName: "Recent condition",
+        downloadedAt: "2026-05-08T16:00:00.000Z",
+        fhir: { resourceType: "Condition", recordedDate: "2026-05-08T15:00:00Z" },
+      }),
+    ]);
+    const limited = new ClinicalRecordsRepository(context.db, USER_A, "UTC", {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2026-05-08",
+      endDateExclusive: "2026-05-15",
+    });
+
+    expect((await paid.list({ limit: 20, offset: 0 })).records).toHaveLength(2);
+    expect(await limited.list({ limit: 1, offset: 0 })).toMatchObject({
+      records: [{ displayName: "Recent condition" }],
+      nextOffset: null,
+    });
+    expect(await limited.detail(push.ids[0] ?? "")).toBeNull();
+  });
+
   it("updates an existing HealthKit UUID instead of creating a duplicate source of truth", async () => {
     const repository = new ClinicalRecordsRepository(context.db, USER_A, "UTC");
     await repository.upsert([condition()]);

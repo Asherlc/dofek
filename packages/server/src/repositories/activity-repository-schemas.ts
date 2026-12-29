@@ -1,12 +1,57 @@
 import { localTimeSourceSchema } from "@dofek/format/record-local-time";
+import { activityClassificationSchema } from "@dofek/training/activity-classification";
 import { z } from "zod";
 import { dateStringSchema, timestampStringSchema } from "../lib/typed-sql.ts";
 import { activityOriginColumnsSchema } from "../models/activity-origin.ts";
 import { activitySourceSchema } from "../models/activity-source.ts";
 
+export type ActivityMergeStage =
+  | "groupLockMs"
+  | "visibleSelectionMs"
+  | "decisionMs"
+  | "membersMs"
+  | "writesMs"
+  | "aliasesMs";
+
+export const mergePreviewRowSchema = z.object({
+  original_group_id: z.string(),
+  original_activity_id: z.string(),
+  source_name: z.string(),
+  activity_type: z.string(),
+  covers_selection: z.boolean(),
+});
+
+export const powerCurveSampleSchema = z.object({
+  activity_id: z.string(),
+  activity_date: z.string(),
+  power: z.coerce.number(),
+  interval_s: z.coerce.number(),
+});
+
+export const normalizedPowerSampleSchema = z.object({
+  activity_id: z.string(),
+  activity_date: z.string(),
+  activity_name: z.string().nullable(),
+  power: z.coerce.number(),
+  interval_s: z.coerce.number(),
+});
+
+export const vo2MaxEstimateSchema = z.object({
+  activity_id: z.string(),
+  activity_date: dateStringSchema,
+  method: z.string(),
+  vo2max: z.coerce.number(),
+});
+
+export const activityMergeStoredDecisionSchema = z.object({
+  confirmed_recording_activity_id: z.guid().nullable(),
+  manual_merge_canonical_type: z.string().nullable(),
+});
+
 export const activityListRowSchema = z.object({
   id: z.string(),
   canonical_type: z.string(),
+  /** Recording origin type for source provenance. */
   primary_canonical_type: z.string().nullable(),
   provider_type: z.string(),
   modality: z.string().nullable().optional().default(null),
@@ -33,6 +78,8 @@ export const activityListRowSchema = z.object({
 
 /** History rows always carry the authorized canonical version as text. */
 export const historyActivityListRowSchema = activityListRowSchema.extend({
+  canonical_type: activityClassificationSchema.shape.canonicalType,
+  modality: activityClassificationSchema.shape.modality.default(null),
   active_member_activity_ids: z.array(z.string()),
   history_refresh_version: z.string(),
 });
@@ -50,6 +97,7 @@ export const activityDetailRowSchema = z.object({
   id: z.string(),
   displayed_date: dateStringSchema,
   canonical_type: z.string(),
+  /** Recording origin type for source provenance. */
   primary_canonical_type: z.string().nullable(),
   raw_type: z.string(),
   modality: z.string().nullable().optional().default(null),
@@ -81,6 +129,17 @@ export const activityDetailRowSchema = z.object({
   elevation_loss_m: z.number().nullable(),
   sample_count: z.number().nullable(),
   provider_absent_at: timestampStringSchema.nullable().optional().default(null),
+});
+
+export const groupedActivityDetailRowSchema = activityDetailRowSchema.extend({
+  canonical_type: activityClassificationSchema.shape.canonicalType,
+  modality: activityClassificationSchema.shape.modality.default(null),
+});
+
+export const activityCalendarContextSchema = groupedActivityDetailRowSchema.pick({
+  id: true,
+  canonical_type: true,
+  displayed_date: true,
 });
 
 export const streamPointRowSchema = z.object({

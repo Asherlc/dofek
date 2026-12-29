@@ -75,6 +75,31 @@ describe("personalizationRouter", () => {
   });
 
   describe("status", () => {
+    it("keeps default parameters and declines refitting when history is limited", async () => {
+      const caller = createCaller({
+        db: { execute: vi.fn() },
+        userId: "user-1",
+        timezone: "UTC",
+        sensorStore: fakeSensorStore,
+        accessWindow: {
+          kind: "limited",
+          paid: false,
+          reason: "free_recent_week",
+          startDate: "2026-04-01",
+          endDateExclusive: "2026-04-08",
+        },
+      });
+      mockLoadPersonalizedParams.mockClear();
+      mockRefitAllParams.mockClear();
+      expect(await caller.status()).toMatchObject({
+        isPersonalized: false,
+        effective: DEFAULT_PARAMS,
+      });
+      await expect(caller.refit()).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+      expect(mockLoadPersonalizedParams).not.toHaveBeenCalled();
+      expect(mockRefitAllParams).not.toHaveBeenCalled();
+    });
+
     it("returns an actionable user-safe error when activity analytics are unavailable", async () => {
       const caller = createCaller({
         db: { execute: vi.fn() },

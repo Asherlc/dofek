@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { TEST_USER_ID } from "../../../../src/db/schema/core.ts";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
 import { createSession } from "../auth/session.ts";
+import { getAccessWindowForUser } from "../billing/access-window-repository.ts";
 import { createApp } from "../index.ts";
 import {
   type ClickHouseMetricStreamSeedRow,
@@ -727,6 +728,38 @@ describe("Router data coverage", () => {
   // Power — power curve
   // ══════════════════════════════════════════════════════════════
   describe("power", () => {
+    it("uses recent activities only when calculating duration curve records", async () => {
+      const inputs = { days: 90 };
+      const paid = await query<{ points: { activityDate: string }[] }>("power.powerCurve", inputs);
+      await testCtx.db.execute(
+        sql`UPDATE fitness.user_billing SET paid_grant_reason = NULL WHERE user_id = ${TEST_USER_ID}`,
+      );
+      try {
+        const window = await getAccessWindowForUser(testCtx.db, TEST_USER_ID, "UTC");
+        if (window.kind !== "limited") throw new Error("Expected a limited account");
+        expect(paid.points.some(({ activityDate }) => activityDate < window.startDate)).toBe(true);
+        for (const path of [
+          "power.powerCurve",
+          "durationCurves.hrCurve",
+          "durationCurves.paceCurve",
+        ]) {
+          const result = await query<{ points: { activityDate: string }[] }>(path, inputs);
+          expect(result.points.length, path).toBeGreaterThan(0);
+          expect(
+            result.points.every(
+              ({ activityDate }) =>
+                activityDate >= window.startDate && activityDate < window.endDateExclusive,
+            ),
+            path,
+          ).toBe(true);
+        }
+      } finally {
+        await testCtx.db.execute(
+          sql`UPDATE fitness.user_billing SET paid_grant_reason = 'existing_account' WHERE user_id = ${TEST_USER_ID}`,
+        );
+      }
+    });
+
     it("powerCurve returns best power per duration with CP model", async () => {
       const result = await query<{
         points: {

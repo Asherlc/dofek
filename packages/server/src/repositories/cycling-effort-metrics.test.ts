@@ -1394,10 +1394,24 @@ describe("cycling effort metric loading", () => {
       },
     }));
 
-    const result = await loadCyclingEffortMetrics(database, store, "user", "UTC", requests, []);
+    const result = await loadCyclingEffortMetrics(database, store, "user", "UTC", requests, [], {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2026-06-15",
+      endDateExclusive: "2026-06-22",
+    });
     expect(result).toHaveLength(25);
     expect(result.map(({ activityId }) => activityId)).toEqual(
       requests.map(({ activity_id }) => activity_id),
+    );
+    expect(store.query).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.stringContaining("body.recorded_at >= parseDateTime64BestEffort"),
+      expect.objectContaining({
+        accessStartDate: "2026-06-15",
+        accessEndDateExclusive: "2026-06-22",
+      }),
     );
   });
 

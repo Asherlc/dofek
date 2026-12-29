@@ -13,6 +13,7 @@ import rateLimit from "express-rate-limit";
 import { z } from "zod";
 import { getSessionIdFromRequest } from "../auth/cookies.ts";
 import { validateSession } from "../auth/session.ts";
+import { getAccessWindowForUser } from "../billing/access-window-repository.ts";
 import { executeWithSchema, timestampStringSchema } from "../lib/typed-sql.ts";
 import { logger } from "../logger.ts";
 import { DeveloperClientRepository } from "../repositories/developer-client-repository.ts";
@@ -118,7 +119,6 @@ const receiptSchema = z.object({
 });
 const receiptResponseSchema = z.object({
   entries: z.array(z.object({ id: z.string(), externalId: z.string() })),
-  date: z.iso.date(),
 });
 const idempotencyKeySchema = z.string().min(16).max(200);
 const requestIdSchema = z.string().regex(/^[A-Za-z0-9._-]{1,128}$/);
@@ -675,6 +675,7 @@ export function createExternalWriteApiRouter(deps: { db: Database }): Router {
     const bodyHash = hashRequestBody(parsed.data);
     const firstDate = parsed.data.entries[0]?.date;
     if (!firstDate) return sendProblem(res, req, 422, "VALIDATION_ERROR");
+    const accessWindow = await getAccessWindowForUser(deps.db, grant.user_id, "UTC");
     await deps.db.execute(
       sql`DELETE FROM fitness.external_idempotency_receipt WHERE status = 'completed' AND completed_at < NOW() - INTERVAL '7 days'`,
     );
@@ -689,16 +690,18 @@ export function createExternalWriteApiRouter(deps: { db: Database }): Router {
       if (existing[0].status === "in_progress")
         return sendProblem(res, req, 409, "REQUEST_IN_PROGRESS");
       const replay = receiptResponseSchema.safeParse(existing[0].response_json);
-      if (!replay.success) return res.json(existing[0].response_json);
+      if (!replay.success) return sendProblem(res, req, 503, "SERVICE_UNAVAILABLE");
       const calorieGoal = await new SettingsRepository(deps.db, grant.user_id).getCalorieGoal();
-      const nutrition = await new FoodRepository(deps.db, grant.user_id, "UTC").nutritionByDate(
-        replay.data.date,
-        calorieGoal,
-      );
+      const nutrition = await new FoodRepository(
+        deps.db,
+        grant.user_id,
+        "UTC",
+        accessWindow,
+      ).nutritionByDate(firstDate, calorieGoal);
       return res.json({
         entries: replay.data.entries,
         dailyIntake: {
-          date: replay.data.date,
+          date: firstDate,
           state: nutrition.summary ? "available" : "unavailable",
           summary: nutrition.summary,
           resolution: nutrition.resolution,
@@ -717,7 +720,7 @@ export function createExternalWriteApiRouter(deps: { db: Database }): Router {
             sql`INSERT INTO fitness.external_idempotency_receipt (grant_id, method, path, idempotency_key, request_hash, status) VALUES (${grant.grant_id}::uuid, 'POST', ${path}, ${key}, ${bodyHash}, 'in_progress') ON CONFLICT DO NOTHING RETURNING grant_id`,
           );
           if (!inserted[0]) throw new Error("REQUEST_IN_PROGRESS");
-          const repo = new FoodRepository(tx, grant.user_id, "UTC");
+          const repo = new FoodRepository(tx, grant.user_id, "UTC", accessWindow);
           const entries = [];
           for (const entry of parsed.data.entries)
             entries.push(await repo.create({ ...entry, externalId: entry.externalId }));

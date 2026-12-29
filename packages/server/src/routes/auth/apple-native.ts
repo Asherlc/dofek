@@ -38,8 +38,10 @@ export async function handleAppleNativeSignIn(req: Request, res: Response): Prom
 
     // Native auth codes use the app's Bundle ID, not the web Services ID,
     // and must be exchanged without a redirect_uri
+    const appleValidationStartedAt = performance.now();
     const { revocationCredential, user: identityUser } =
       await validateNativeAppleCallback(authorizationCode);
+    const appleValidationMs = Math.round(performance.now() - appleValidationStartedAt);
 
     // Use the name from the native SDK if the identity token didn't include it
     const userName = identityUser.name ?? fullName;
@@ -68,10 +70,16 @@ export async function handleAppleNativeSignIn(req: Request, res: Response): Prom
     let result: {
       isNewUser: boolean;
       sessionInfo: Awaited<ReturnType<typeof createSession>>;
-      userId: string;
+      sessionCreationMs: number;
     };
+    let identityLookupMs: number;
+    let transactionMs: number;
     try {
-      const targetUserId = (await findExistingUserId(db, "apple", identity)) ?? randomUUID();
+      const identityLookupStartedAt = performance.now();
+      const existingUserId = await findExistingUserId(db, "apple", identity);
+      identityLookupMs = Math.round(performance.now() - identityLookupStartedAt);
+      const targetUserId = existingUserId ?? randomUUID();
+      const transactionStartedAt = performance.now();
       result = await withAccountErasureUserAndIdentityWriteFence(
         db,
         targetUserId,
@@ -87,13 +95,17 @@ export async function handleAppleNativeSignIn(req: Request, res: Response): Prom
           if (userId !== targetUserId) {
             throw new Error(`Apple identity resolution changed from ${targetUserId} to ${userId}`);
           }
+          const sessionCreationStartedAt = performance.now();
+          const sessionInfo = await createSession(transaction, userId);
+          const sessionCreationMs = Math.round(performance.now() - sessionCreationStartedAt);
           return {
-            userId,
             isNewUser,
-            sessionInfo: await createSession(transaction, userId),
+            sessionInfo,
+            sessionCreationMs,
           };
         },
       );
+      transactionMs = Math.round(performance.now() - transactionStartedAt);
     } catch (persistenceError: unknown) {
       try {
         await revokeAppleCredential(revocationCredential);
@@ -108,8 +120,13 @@ export async function handleAppleNativeSignIn(req: Request, res: Response): Prom
       throw persistenceError;
     }
 
-    const { userId, isNewUser, sessionInfo } = result;
-    logger.info(`[auth] User ${userId} logged in via native Apple Sign In`);
+    const { isNewUser, sessionInfo, sessionCreationMs } = result;
+    logger.info("[auth] Native Apple Sign In succeeded", {
+      appleValidationMs,
+      identityLookupMs,
+      transactionMs,
+      sessionCreationMs,
+    });
     res.json({ session: sessionInfo.sessionId, isNewUser });
   } catch (err: unknown) {
     if (
@@ -127,8 +144,7 @@ export async function handleAppleNativeSignIn(req: Request, res: Response): Prom
       return;
     }
     captureException(err);
-    const message = err instanceof Error ? err.message : String(err);
-    logger.error(`[auth] Native Apple Sign In failed: ${message}`);
+    logger.error("[auth] Native Apple Sign In failed");
     res.status(500).send("Apple Sign In failed — please try again");
   }
 }

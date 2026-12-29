@@ -1,5 +1,5 @@
-import { eq, sql } from "drizzle-orm";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { eq, type SQL, sql } from "drizzle-orm";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { persistClimbingLogEntries } from "../../../../src/db/climbing-log-sync.ts";
 import { activity } from "../../../../src/db/schema/activity.ts";
@@ -7,14 +7,29 @@ import { climb, climbingAttempt, climbingLogEntry } from "../../../../src/db/sch
 import { TEST_USER_ID } from "../../../../src/db/schema/core.ts";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
 import { ensureProvider } from "../../../../src/db/tokens.ts";
+import type { AccessWindow } from "../billing/entitlement.ts";
 import { executeWithSchema } from "../lib/typed-sql.ts";
 import { Activity } from "../models/activity.ts";
+import { activityRouter } from "../routers/activity.ts";
+import { activitySensorRotationRouter } from "../routers/activity-sensor-rotation.ts";
 import {
   createClickHouseTestActivitySensorReaderStore,
   getClickHouseTestClient,
 } from "../routers/clickhouse-integration-test-helpers.ts";
+import { ghostSessionsRouter } from "../routers/ghost-sessions.ts";
 import { makeMockSensorStore } from "../routers/test-helpers.ts";
-import { ActivityRepository, type ActivitySensorStore } from "./activity-repository.ts";
+import { router } from "../trpc.ts";
+import {
+  ActivityRepository,
+  type ActivitySensorStore,
+  type ActivitySensorWindowRequests,
+} from "./activity-repository.ts";
+
+const wiringRouter = router({
+  activity: activityRouter,
+  activitySensorRotation: activitySensorRotationRouter,
+  ghostSessions: ghostSessionsRouter,
+});
 
 describe("ActivityRepository detail source-tree evidence", () => {
   let context: TestContext;
@@ -292,7 +307,7 @@ describe("ActivityRepository climbing log unlinking", () => {
   });
 });
 
-describe("ActivityRepository exact-range search", () => {
+describe("ActivityRepository exact-range reads", () => {
   let testContext: TestContext;
   let sensorStore: ActivitySensorStore;
 
@@ -300,34 +315,22 @@ describe("ActivityRepository exact-range search", () => {
     testContext = await setupTestDatabase();
     await testContext.db.execute(
       sql`INSERT INTO fitness.provider (id, name, user_id)
-          VALUES ('mcp_search_test', 'MCP Search Test', ${TEST_USER_ID})`,
+          VALUES ('activity_range_test', 'Activity Range Test', ${TEST_USER_ID})`,
     );
     await testContext.db.execute(
       sql`INSERT INTO fitness.activity (
             provider_id, user_id, external_id, canonical_type, provider_type, started_at, ended_at, name
           ) VALUES
-          ('mcp_search_test', ${TEST_USER_ID}, 'before', 'cycling', 'cycling',
+          ('activity_range_test', ${TEST_USER_ID}, 'before', 'cycling', 'cycling',
             '2026-05-09T22:59:59Z', '2026-05-09T23:59:59Z', 'Boundary Ride Before'),
-          ('mcp_search_test', ${TEST_USER_ID}, 'first', 'cycling', 'cycling',
+          ('activity_range_test', ${TEST_USER_ID}, 'first', 'cycling', 'cycling',
             '2026-05-10T00:00:00Z', '2026-05-10T01:00:00Z', 'Boundary Ride First'),
-          ('mcp_search_test', ${TEST_USER_ID}, 'matching', 'cycling', 'cycling',
+          ('activity_range_test', ${TEST_USER_ID}, 'matching', 'cycling', 'cycling',
             '2026-05-18T23:00:00Z', '2026-05-18T23:30:00Z', 'Evening Ride'),
-          ('mcp_search_test', ${TEST_USER_ID}, 'other', 'walking', 'walking',
+          ('activity_range_test', ${TEST_USER_ID}, 'other', 'walking', 'walking',
             '2026-05-18T12:00:00Z', '2026-05-18T12:30:00Z', 'Lunch Walk'),
-          ('mcp_search_test', ${TEST_USER_ID}, 'after', 'cycling', 'cycling',
-            '2026-05-19T00:00:00Z', '2026-05-19T01:00:00Z', 'Boundary Ride After'),
-          ('mcp_search_test', ${TEST_USER_ID}, 'percent-literal', 'running', 'running',
-            '2026-06-01T08:00:00Z', '2026-06-01T09:00:00Z', '50% Effort'),
-          ('mcp_search_test', ${TEST_USER_ID}, 'percent-other', 'running', 'running',
-            '2026-06-01T10:00:00Z', '2026-06-01T11:00:00Z', '500 Effort'),
-          ('mcp_search_test', ${TEST_USER_ID}, 'underscore-literal', 'running', 'running',
-            '2026-06-01T12:00:00Z', '2026-06-01T13:00:00Z', 'Leg_day Run'),
-          ('mcp_search_test', ${TEST_USER_ID}, 'underscore-other', 'running', 'running',
-            '2026-06-01T14:00:00Z', '2026-06-01T15:00:00Z', 'Leg-day Run'),
-          ('mcp_search_test', ${TEST_USER_ID}, 'backslash-literal', 'running', 'running',
-            '2026-06-01T16:00:00Z', '2026-06-01T17:00:00Z', 'Trail\\Run'),
-          ('mcp_search_test', ${TEST_USER_ID}, 'backslash-other', 'running', 'running',
-            '2026-06-01T18:00:00Z', '2026-06-01T19:00:00Z', 'TrailRun')`,
+          ('activity_range_test', ${TEST_USER_ID}, 'after', 'cycling', 'cycling',
+            '2026-05-19T00:00:00Z', '2026-05-19T01:00:00Z', 'Boundary Ride After')`,
     );
     // Exact-range serving reads canonical display facts from the final analytics
     // projection. Seed those rows directly into the reader fixture so the suite
@@ -349,7 +352,7 @@ describe("ActivityRepository exact-range search", () => {
           FROM fitness.activity a
           JOIN fitness.v_activity_group g
             ON g.id = a.group_id AND g.user_id = a.user_id
-          WHERE a.provider_id = 'mcp_search_test'`,
+          WHERE a.provider_id = 'activity_range_test'`,
     );
     sensorStore = await createClickHouseTestActivitySensorReaderStore(testContext);
     await getClickHouseTestClient(testContext).insert({
@@ -361,13 +364,13 @@ describe("ActivityRepository exact-range search", () => {
         user_id: TEST_USER_ID,
         canonical_type: row.canonical_type,
         provider_type: row.canonical_type,
-        provider_id: "mcp_search_test",
+        provider_id: "activity_range_test",
         started_at: row.started_at,
         ended_at: row.ended_at,
         name: row.name,
         timezone: "UTC",
         local_time_source: "unknown",
-        source_providers: ["mcp_search_test"],
+        source_providers: ["activity_range_test"],
         member_activity_ids: row.member_activity_ids,
         active_member_activity_ids: row.member_activity_ids,
       })),
@@ -378,7 +381,7 @@ describe("ActivityRepository exact-range search", () => {
     await testContext?.cleanup();
   });
 
-  it("applies both inclusive date boundaries before filtering, counting, and limiting", async () => {
+  it("applies inclusive date boundaries and activity type filters", async () => {
     const repository = new ActivityRepository(
       testContext.db,
       TEST_USER_ID,
@@ -394,53 +397,11 @@ describe("ActivityRepository exact-range search", () => {
       "Boundary Ride First",
     ]);
 
-    const result = await repository.search({
-      startDate: "2026-05-10",
-      endDate: "2026-05-18",
-      query: "ride",
-      limit: 1,
-    });
-
-    expect(result.items).toHaveLength(1);
-    expect(result.items[0]?.name).toBe("Evening Ride");
-    expect(result.totalCount).toBe(2);
-
     const walkingItems = await repository.listRange("2026-05-10", "2026-05-18", ["walking"]);
     expect(walkingItems.map((item) => item.name)).toEqual(["Lunch Walk"]);
 
     const allItems = await repository.listRange("2026-05-10", "2026-05-18", []);
     expect(allItems).toHaveLength(3);
-
-    const emptyResult = await repository.search({
-      startDate: "2027-05-10",
-      endDate: "2027-05-18",
-      limit: 1,
-    });
-    expect(emptyResult).toEqual({ items: [], totalCount: 0, nextCursor: null });
-  });
-
-  it.each([
-    ["50%", "50% Effort"],
-    ["Leg_day", "Leg_day Run"],
-    ["Trail\\Run", "Trail\\Run"],
-  ])("matches ILIKE metacharacters literally in %s", async (query, expectedName) => {
-    const repository = new ActivityRepository(
-      testContext.db,
-      TEST_USER_ID,
-      "UTC",
-      undefined,
-      sensorStore,
-    );
-
-    const result = await repository.search({
-      startDate: "2026-06-01",
-      endDate: "2026-06-01",
-      query,
-      limit: 10,
-    });
-
-    expect(result.items.map((item) => item.name)).toEqual([expectedName]);
-    expect(result.totalCount).toBe(1);
   });
 });
 
@@ -684,6 +645,14 @@ describe("ActivityRepository stable activity id resolution", () => {
           undefined,
           sensorStore,
         ).getPowerZones(id, 250),
+      () =>
+        new ActivityRepository(
+          testContext.db,
+          TEST_USER_ID,
+          "UTC",
+          undefined,
+          sensorStore,
+        ).getMetricSources(id, 2),
     ];
 
     for (const call of calls) {
@@ -784,5 +753,196 @@ describe("ActivityRepository stable activity id resolution", () => {
         resolved_from: ABSENT_ALIAS_ID,
       },
     ]);
+  });
+
+  describe("shared sensor window requests", () => {
+    const limitedAccess: AccessWindow = {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2026-01-01",
+      endDateExclusive: "2026-02-01",
+    };
+    const missingId = "70000000-0000-4000-8000-000000000099";
+    const otherMissingId = "70000000-0000-4000-8000-000000000098";
+
+    function countingDatabase() {
+      const counts = { execute: 0 };
+      const db = {
+        execute: (query: SQL) => {
+          counts.execute += 1;
+          return testContext.db.execute(query);
+        },
+      };
+      return { db, counts };
+    }
+
+    function sharedRepository(
+      db: ReturnType<typeof countingDatabase>["db"],
+      requests?: ActivitySensorWindowRequests,
+      accessWindow?: AccessWindow,
+    ) {
+      return new ActivityRepository(db, TEST_USER_ID, "UTC", accessWindow, undefined, requests);
+    }
+
+    function missingActivityCaller(requests: ActivitySensorWindowRequests) {
+      return wiringRouter.createCaller({
+        accountErasureRestoreLedger: {
+          findIntent: async () => null,
+          listIntentReferences: async () => [],
+          listIntentsForIdentities: async () => [],
+          recordIntent: async () => undefined,
+        },
+        db: testContext.db,
+        sensorStore: makeMockSensorStore(),
+        sensorWindowRequests: requests,
+        userId: TEST_USER_ID,
+        timezone: "UTC",
+      });
+    }
+
+    it("reads four times unshared but once shared for identical concurrent consumers", async () => {
+      const baseline = countingDatabase();
+      const baselineResults = await Promise.all([
+        sharedRepository(baseline.db).findSensorWindow(RESOLUTION_MEMBER_ID),
+        sharedRepository(baseline.db).findSensorWindow(RESOLUTION_MEMBER_ID),
+        sharedRepository(baseline.db).getActivityMemberIds(RESOLUTION_MEMBER_ID),
+        sharedRepository(baseline.db).findSensorWindow(RESOLUTION_MEMBER_ID),
+      ]);
+      expect(baseline.counts.execute).toBe(8);
+
+      const shared = countingDatabase();
+      const requests: ActivitySensorWindowRequests = new Map();
+      const sharedResults = await Promise.all([
+        sharedRepository(shared.db, requests).findSensorWindow(RESOLUTION_MEMBER_ID),
+        sharedRepository(shared.db, requests).findSensorWindow(RESOLUTION_MEMBER_ID),
+        sharedRepository(shared.db, requests).getActivityMemberIds(RESOLUTION_MEMBER_ID),
+        sharedRepository(shared.db, requests).findSensorWindow(RESOLUTION_MEMBER_ID),
+      ]);
+
+      expect(shared.counts.execute).toBe(2);
+      expect(sharedResults[0]).toMatchObject({
+        activityId: RESOLUTION_GROUP_ID,
+        userId: TEST_USER_ID,
+      });
+      expect(sharedResults[0]?.memberActivityIds).toEqual(
+        expect.arrayContaining([RESOLUTION_MEMBER_ID, RESOLUTION_SECOND_MEMBER_ID]),
+      );
+      expect(sharedResults[1]).toEqual(sharedResults[0]);
+      expect(sharedResults[3]).toEqual(sharedResults[0]);
+      expect(sharedResults[0]).toEqual(baselineResults[0]);
+      expect(sharedResults[2]).toEqual(baselineResults[2]);
+      expect(requests.size).toBe(0);
+
+      await sharedRepository(shared.db, requests).findSensorWindow(RESOLUTION_MEMBER_ID);
+      expect(shared.counts.execute).toBe(4);
+      expect(requests.size).toBe(0);
+    });
+
+    it("keys by exact requested id so member, alias, and group reads stay separate but equal", async () => {
+      const shared = countingDatabase();
+      const requests: ActivitySensorWindowRequests = new Map();
+
+      const results = await Promise.all([
+        sharedRepository(shared.db, requests).findSensorWindow(RESOLUTION_GROUP_ID),
+        sharedRepository(shared.db, requests).findSensorWindow(RESOLUTION_MEMBER_ID),
+        sharedRepository(shared.db, requests).findSensorWindow(RESOLUTION_ALIAS_ID),
+      ]);
+      expect(shared.counts.execute).toBe(6);
+      expect(results[0]?.activityId).toBe(RESOLUTION_GROUP_ID);
+      expect(results[1]).toEqual(results[0]);
+      expect(results[2]).toEqual(results[0]);
+      expect(requests.size).toBe(0);
+    });
+
+    it("shares hidden cross-user and absent-group null results without leaking a window", async () => {
+      const crossUser = countingDatabase();
+      const crossUserRequests: ActivitySensorWindowRequests = new Map();
+      await expect(
+        Promise.all([
+          sharedRepository(crossUser.db, crossUserRequests).findSensorWindow(OTHER_MEMBER_ID),
+          sharedRepository(crossUser.db, crossUserRequests).findSensorWindow(OTHER_MEMBER_ID),
+        ]),
+      ).resolves.toEqual([null, null]);
+      expect(crossUser.counts.execute).toBe(1);
+
+      const absent = countingDatabase();
+      const absentRequests: ActivitySensorWindowRequests = new Map();
+      await expect(
+        Promise.all([
+          sharedRepository(absent.db, absentRequests).findSensorWindow(ABSENT_GROUP_ID),
+          sharedRepository(absent.db, absentRequests).getActivityMemberIds(ABSENT_GROUP_ID),
+        ]),
+      ).resolves.toEqual([null, null]);
+      expect(absent.counts.execute).toBe(2);
+      expect(absentRequests.size).toBe(0);
+    });
+
+    it("does not share between full and limited access windows in one map", async () => {
+      const shared = countingDatabase();
+      const requests: ActivitySensorWindowRequests = new Map();
+
+      const results = await Promise.all([
+        sharedRepository(shared.db, requests).findSensorWindow(RESOLUTION_MEMBER_ID),
+        sharedRepository(shared.db, requests, limitedAccess).findSensorWindow(RESOLUTION_MEMBER_ID),
+      ]);
+      expect(shared.counts.execute).toBe(4);
+      expect(results[0]?.activityId).toBe(RESOLUTION_GROUP_ID);
+      expect(results[1]).toBeNull();
+      expect(requests.size).toBe(0);
+    });
+
+    it("shares one identity lookup across images, route, devices, and ghostSessions.get for a missing activity", async () => {
+      const requests: ActivitySensorWindowRequests = new Map();
+      const caller = missingActivityCaller(requests);
+      const execute = vi.spyOn(testContext.db, "execute");
+      try {
+        const settled = await Promise.allSettled([
+          caller.activity.images({ id: missingId }),
+          caller.activity.route({ id: missingId }),
+          caller.activitySensorRotation.devices({ id: missingId }),
+          caller.ghostSessions.get({ activityId: missingId }),
+        ]);
+
+        expect(settled.map((result) => result.status)).toEqual([
+          "rejected",
+          "rejected",
+          "rejected",
+          "rejected",
+        ]);
+        for (const result of settled) {
+          if (result.status === "rejected") {
+            expect(result.reason).toMatchObject({ code: "NOT_FOUND" });
+          }
+        }
+        expect(execute).toHaveBeenCalledTimes(1);
+        expect(requests.size).toBe(0);
+      } finally {
+        execute.mockRestore();
+      }
+    });
+
+    it("keeps distinct missing activity ids independent across images calls in one request", async () => {
+      const requests: ActivitySensorWindowRequests = new Map();
+      const caller = missingActivityCaller(requests);
+      const execute = vi.spyOn(testContext.db, "execute");
+      try {
+        const settled = await Promise.allSettled([
+          caller.activity.images({ id: missingId }),
+          caller.activity.images({ id: otherMissingId }),
+        ]);
+
+        expect(settled.map((result) => result.status)).toEqual(["rejected", "rejected"]);
+        for (const result of settled) {
+          if (result.status === "rejected") {
+            expect(result.reason).toMatchObject({ code: "NOT_FOUND" });
+          }
+        }
+        expect(execute).toHaveBeenCalledTimes(2);
+        expect(requests.size).toBe(0);
+      } finally {
+        execute.mockRestore();
+      }
+    });
   });
 });

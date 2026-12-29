@@ -16,6 +16,7 @@ import {
 } from "./activity-performance-test-helpers.ts";
 
 const durations = [5, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600, 5400, 7200];
+const otherUserId = "00000000-0000-4000-8000-000000000002";
 const rowSchema = z.object({
   activity_id: z.string(),
   duration_seconds: z.number(),
@@ -78,12 +79,13 @@ describe("activity_pace_curve exact duration model", () => {
     speeds: readonly (number | null)[],
     offsets = speeds.map((_, index) => index),
     deleted = 0,
+    userId: string = activityPerformanceUserId,
   ) {
     // One batch/native process. The canonical writer supplies the real nanosecond clock.
     await client.command({
       query: `INSERT INTO ${database}.deduped_sensor
         (user_id, channel, recorded_at, scalar, source_activity_id, refresh_version, is_deleted)
-        SELECT '${activityPerformanceUserId}', 'speed',
+        SELECT '${userId}', 'speed',
           addSeconds(toDateTime64('${start}', 6, 'UTC'), sample.1), sample.2,
           toUUID('${activityPerformanceId(9999)}'),
           toUInt64(toUnixTimestamp64Nano(now64(9))), ${deleted}
@@ -106,6 +108,47 @@ describe("activity_pace_curve exact duration model", () => {
       format: "JSONEachRow",
     });
     expect(await after.json()).toEqual(await count.json());
+  }
+  // Use production query settings (no forced FINAL) so the regression and
+  // behavior fixtures exercise the plan the request path actually runs.
+  function paceStore(queryId?: string) {
+    return new ClickHouseActivitySensorStore({
+      command: (options) => client.command(options),
+      async query<TRow extends object>(options: Parameters<ClickHouseQueryClient["query"]>[0]) {
+        const result = await client.query({
+          ...options,
+          query: options.query.replaceAll("analytics.", `${database}.`),
+          ...(queryId === undefined ? {} : { query_id: queryId }),
+        });
+        return { json: () => result.json<TRow>() };
+      },
+    });
+  }
+  async function paceJoinResultRows(queryId: string) {
+    await client.command({ query: "SYSTEM FLUSH LOGS" });
+    const result = await client.query({
+      query: `SELECT toString(ProfileEvents['JoinResultRowCount']) AS joinResultRows
+        FROM system.query_log
+        WHERE query_id = {queryId:String} AND type = 'QueryFinish'
+        ORDER BY event_time_microseconds DESC LIMIT 1`,
+      query_params: { queryId },
+      format: "JSONEachRow",
+    });
+    // Exactly one QueryFinish row with a positive join counter; a missing
+    // ProfileEvents key reads back as zero and fails here.
+    const [profileRow] = z
+      .tuple([z.object({ joinResultRows: z.coerce.number().positive() })])
+      .parse(await result.json());
+    return profileRow.joinResultRows;
+  }
+  function timestampDaysAgo(daysAgo: number) {
+    return new Date(Date.now() - daysAgo * 86_400_000).toISOString().slice(0, 19).replace("T", " ");
+  }
+  function timestampPlusOneHour(timestamp: string) {
+    return new Date(new Date(`${timestamp.replace(" ", "T")}Z`).getTime() + 3_600_000)
+      .toISOString()
+      .slice(0, 19)
+      .replace("T", " ");
   }
 
   it("persists all durations including insufficient windows and keeps unrelated-linked temporal samples", async () => {
@@ -197,6 +240,218 @@ describe("activity_pace_curve exact duration model", () => {
       { duration_seconds: 15, best_pace: 156.2, activity_date: "2026-09-01" },
     ]);
   });
+
+  it("serves pace rows only from the inclusive activity bounds", async () => {
+    await insertPerformanceActivity(client, database, 1, {
+      startedAt: "2026-09-01 12:00:00",
+      endedAt: "2026-09-01 12:00:10",
+    });
+    await samples("2026-09-01 11:59:59", [100, 4, 5, 100], [0, 1, 11, 12]);
+    await expect(paceStore().getPaceCurveRows(null, activityPerformanceUserId, "UTC")).resolves.toEqual([
+      { duration_seconds: 5, best_pace: 200, activity_date: "2026-09-01" },
+      { duration_seconds: 15, best_pace: 222.2, activity_date: "2026-09-01" },
+    ]);
+  });
+
+  it("rounds irregular pace intervals and omits insufficient windows", async () => {
+    await insertPerformanceActivity(client, database, 1);
+    await samples(
+      "2026-09-01 12:00:00",
+      [1, 3, 0, 7, -2, null, 8, 2],
+      [0, 1, 2, 3, 4, 5, 7, 10],
+    );
+    await expect(paceStore().getPaceCurveRows(null, activityPerformanceUserId, "UTC")).resolves.toEqual([
+      { duration_seconds: 5, best_pace: 133.3, activity_date: "2026-09-01" },
+    ]);
+  });
+
+  it("uses the 12-hour fallback end across the UTC day boundary", async () => {
+    await insertPerformanceActivity(client, database, 1, { endedAt: null });
+    await samples("2026-09-01 12:00:00", [4, 5, 100], [0, 43200, 43201]);
+    const rows = await paceStore().getPaceCurveRows(null, activityPerformanceUserId, "UTC");
+    expect(rows).toEqual(
+      durations.map((duration) => ({
+        duration_seconds: duration,
+        best_pace: 200,
+        activity_date: "2026-09-01",
+      })),
+    );
+  });
+
+  it("reports pace activity dates in the requested timezone", async () => {
+    await insertPerformanceActivity(client, database, 1, {
+      startedAt: "2026-09-02 05:00:00",
+      endedAt: "2026-09-02 06:00:00",
+    });
+    await samples("2026-09-02 05:00:00", Array(10).fill(4));
+    await expect(
+      paceStore().getPaceCurveRows(null, activityPerformanceUserId, "America/Los_Angeles"),
+    ).resolves.toEqual([{ duration_seconds: 5, best_pace: 250, activity_date: "2026-09-01" }]);
+  });
+
+  it("applies inclusive and exclusive local access boundaries to pace rows", async () => {
+    await insertPerformanceActivity(client, database, 1, {
+      startedAt: "2026-09-02 06:00:00",
+      endedAt: "2026-09-02 07:00:00",
+    });
+    await samples("2026-09-02 06:00:00", Array(10).fill(100));
+    await insertPerformanceActivity(client, database, 2, {
+      startedAt: "2026-09-02 07:00:00",
+      endedAt: "2026-09-02 08:00:00",
+    });
+    await samples("2026-09-02 07:00:00", Array(10).fill(4));
+    await insertPerformanceActivity(client, database, 3, {
+      startedAt: "2026-09-03 07:00:00",
+      endedAt: "2026-09-03 08:00:00",
+    });
+    await samples("2026-09-03 07:00:00", Array(10).fill(100));
+    await expect(
+      paceStore().getPaceCurveRows(null, activityPerformanceUserId, "America/Los_Angeles", {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2026-09-02",
+        endDateExclusive: "2026-09-03",
+      }),
+    ).resolves.toEqual([{ duration_seconds: 5, best_pace: 250, activity_date: "2026-09-02" }]);
+  });
+
+  // A ~1-day activity is in the finite range; a ~40-day activity is only in all history.
+  it("applies the finite pace range cutoff", async () => {
+    const recentStart = timestampDaysAgo(1);
+    const oldStart = timestampDaysAgo(40);
+    await insertPerformanceActivity(client, database, 1, {
+      startedAt: recentStart,
+      endedAt: timestampPlusOneHour(recentStart),
+    });
+    await samples(recentStart, Array(10).fill(4));
+    await insertPerformanceActivity(client, database, 2, {
+      startedAt: oldStart,
+      endedAt: timestampPlusOneHour(oldStart),
+    });
+    await samples(oldStart, Array(10).fill(100));
+    const store = paceStore();
+    await expect(store.getPaceCurveRows(30, activityPerformanceUserId, "UTC")).resolves.toEqual([
+      { duration_seconds: 5, best_pace: 250, activity_date: recentStart.slice(0, 10) },
+    ]);
+    const allRows = await store.getPaceCurveRows(null, activityPerformanceUserId, "UTC");
+    expect(allRows.find((row) => row.duration_seconds === 5)?.best_pace).toBe(10);
+  });
+
+  it("counts temporally overlapping samples for each pace activity window", async () => {
+    await insertPerformanceActivity(client, database, 1, {
+      startedAt: "2026-09-01 12:00:00",
+      endedAt: "2026-09-01 12:00:05",
+    });
+    await insertPerformanceActivity(client, database, 2, {
+      startedAt: "2026-09-01 12:00:03",
+      endedAt: "2026-09-01 12:00:08",
+    });
+    await samples("2026-09-01 12:00:00", [4, 4, 4, 4, 4, 4, 9, 9, 9]);
+    await expect(paceStore().getPaceCurveRows(null, activityPerformanceUserId, "UTC")).resolves.toEqual([
+      { duration_seconds: 5, best_pace: 142.9, activity_date: "2026-09-01" },
+    ]);
+  });
+
+  it("excludes other users and ineligible pace activities and samples", async () => {
+    await insertPerformanceActivity(client, database, 1, {
+      startedAt: "2026-09-01 12:00:00",
+      endedAt: "2026-09-01 13:00:00",
+    });
+    await samples("2026-09-01 12:00:00", Array(10).fill(4));
+    await insertPerformanceActivity(client, database, 2, {
+      startedAt: "2026-09-02 12:00:00",
+      endedAt: "2026-09-02 13:00:00",
+      canonicalType: "yoga",
+    });
+    await samples("2026-09-02 12:00:00", Array(10).fill(100));
+    await insertPerformanceActivity(client, database, 3, {
+      startedAt: "2026-09-03 12:00:00",
+      endedAt: "2026-09-03 13:00:00",
+      providerType: "climbing_log",
+    });
+    await samples("2026-09-03 12:00:00", Array(10).fill(100));
+    await insertPerformanceActivity(client, database, 4, {
+      startedAt: "2026-09-04 12:00:00",
+      endedAt: "2026-09-04 13:00:00",
+      deleted: 1,
+    });
+    await samples("2026-09-04 12:00:00", Array(10).fill(100));
+    await insertPerformanceActivity(client, database, 5, {
+      startedAt: "2026-09-05 12:00:00",
+      endedAt: "2026-09-05 13:00:00",
+    });
+    await samples(
+      "2026-09-05 12:00:00",
+      Array(10).fill(100),
+      Array.from({ length: 10 }, (_, index) => index),
+      1,
+    );
+    await client.insert({
+      table: `${database}.deduped_activities`,
+      format: "JSONEachRow",
+      values: [
+        {
+          user_id: otherUserId,
+          activity_id: activityPerformanceId(20),
+          canonical_type: "running",
+          provider_type: null,
+          started_at: "2026-09-06 12:00:00",
+          ended_at: "2026-09-06 13:00:00",
+          member_activity_ids: [activityPerformanceId(1020)],
+          is_deleted: 0,
+        },
+      ],
+    });
+    await samples("2026-09-06 12:00:00", Array(10).fill(100), undefined, 0, otherUserId);
+    await expect(paceStore().getPaceCurveRows(null, activityPerformanceUserId, "UTC")).resolves.toEqual([
+      { duration_seconds: 5, best_pace: 250, activity_date: "2026-09-01" },
+    ]);
+  });
+
+  it("joins pace samples by user and recorded date without activity-day amplification", async () => {
+    const activityCount = 60;
+    const samplesPerActivity = 6000;
+    await client.command({
+      query: `INSERT INTO ${database}.deduped_activities (user_id, activity_id, started_at, ended_at)
+        SELECT toUUID('${activityPerformanceUserId}'),
+          toUUID(concat('00000000-0000-4000-8000-', leftPad(toString(number + 1), 12, '0'))),
+          addDays(toDateTime64('2026-12-11 23:45:00', 6, 'UTC'), -toInt64(number)),
+          addSeconds(addDays(toDateTime64('2026-12-11 23:45:00', 6, 'UTC'), -toInt64(number)), 1200)
+        FROM numbers(${activityCount})`,
+    });
+    await client.command({
+      query: `INSERT INTO ${database}.deduped_sensor
+        (user_id, channel, recorded_at, scalar, refresh_version, is_deleted)
+        SELECT if(number % 5 = 0, toUUID('${otherUserId}'), toUUID('${activityPerformanceUserId}')),
+          'speed',
+          addSeconds(
+            addDays(toDateTime64('2026-12-11 23:45:00', 6, 'UTC'), -toInt64(intDiv(number, ${samplesPerActivity}))),
+            number % ${samplesPerActivity}
+          ),
+          if(number % 5 = 0, 100, 4), 1, 0
+        FROM numbers(${activityCount * samplesPerActivity})`,
+    });
+    const queryId = `pace-curve-${randomUUID()}`;
+    const rows = await paceStore(queryId).getPaceCurveRows(
+      null,
+      activityPerformanceUserId,
+      "UTC",
+    );
+    expect(
+      rows.map(({ duration_seconds, best_pace }) => ({ duration_seconds, best_pace })),
+    ).toEqual(
+      [5, 15, 30, 60, 120, 300, 600].map((duration_seconds) => ({
+        duration_seconds,
+        best_pace: 250,
+      })),
+    );
+    // Fixture-relative bound: 30x the seeded sample count. A date-bounded
+    // join stays near the seeded size (allowing multi-day activities),
+    // while the old user-only join amplified to ~147x seeded samples.
+    const seededSampleCount = activityCount * samplesPerActivity;
+    expect(await paceJoinResultRows(queryId)).toBeLessThan(seededSampleCount * 30);
+  }, 120_000);
 
   it("replaces the faster winner on deletion and restores it on resurrection", async () => {
     await insertPerformanceActivity(client, database, 1);

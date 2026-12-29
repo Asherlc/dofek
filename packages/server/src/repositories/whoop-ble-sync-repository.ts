@@ -1,5 +1,9 @@
 import { WHOOP_BLE_PROVIDER_ID } from "@dofek/providers/push-providers";
-import { SENSOR_RECORD_CHANNEL, type WhoopSensorRecord } from "@dofek/providers/whoop-sensors";
+import {
+  SENSOR_RECORD_CHANNEL,
+  WHOOP_IMU_PACKET_CHANNEL,
+  type WhoopSensorRecord,
+} from "@dofek/providers/whoop-sensors";
 import type { Database } from "dofek/db";
 import { HEART_RATE, RR_INTERVAL_MS } from "../../../../src/db/sensor-channels.ts";
 import type { MetricStreamRowInput } from "../../../../src/metric-stream/events.ts";
@@ -7,6 +11,7 @@ import type { MetricStreamEventPublisher } from "../../../../src/metric-stream/p
 import { getDefaultMetricStreamEventPublisher } from "../../../../src/metric-stream/redpanda-producer.ts";
 import { writeMetricStreamRows } from "../../../../src/metric-stream/write-metric-stream.ts";
 import { canonicalizeTimestampForExternalId } from "../lib/canonical-timestamp.ts";
+import { isWhoopImuPacket } from "../services/whoop-sensor-decoder.ts";
 import { ensurePushProvider } from "./push-provider-repository.ts";
 
 const INSERT_BATCH_SIZE = 2000;
@@ -53,16 +58,21 @@ export class WhoopBleSyncRepository {
     const result = await writeMetricStreamRows({
       database: this.#database,
       publisher: await this.#publisher(),
-      rows: samples.map((sample) => ({
-        recordedAt: sample.timestamp,
-        userId: this.#userId,
-        providerId: WHOOP_BLE_PROVIDER_ID,
-        deviceId,
-        sourceType: "ble",
-        channel: SENSOR_RECORD_CHANNEL,
-        externalId: `${WHOOP_BLE_PROVIDER_ID}:${deviceId}:${SENSOR_RECORD_CHANNEL}:${sample.captureId}`,
-        metadata: sample,
-      })),
+      rows: samples.map((sample) => {
+        const channel = isWhoopImuPacket(sample.frameHex)
+          ? WHOOP_IMU_PACKET_CHANNEL
+          : SENSOR_RECORD_CHANNEL;
+        return {
+          recordedAt: sample.timestamp,
+          userId: this.#userId,
+          providerId: WHOOP_BLE_PROVIDER_ID,
+          deviceId,
+          sourceType: "ble",
+          channel,
+          externalId: `${WHOOP_BLE_PROVIDER_ID}:${deviceId}:${channel}:${sample.captureId}`,
+          metadata: sample,
+        };
+      }),
     });
     return result.published;
   }

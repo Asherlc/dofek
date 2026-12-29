@@ -44,8 +44,13 @@ const staleOutputCreatedAt = new Date(Date.now() - STALE_OPERATION_THRESHOLD_MS 
 function pendingOperationRow(lastOutputAt: Date): {
   operation_id: string;
   last_output_at: Date;
+  checked_at: string;
 } {
-  return { operation_id: operationId, last_output_at: lastOutputAt };
+  return {
+    operation_id: operationId,
+    last_output_at: lastOutputAt,
+    checked_at: new Date().toISOString(),
+  };
 }
 
 function storedStageEvent(
@@ -259,8 +264,15 @@ describe("reconcileProcessingEvidence", () => {
 
 describe("reconcilePendingProcessingOperations", () => {
   const requestAnalyticsRefresh = vi.fn().mockResolvedValue(undefined);
-  function database(): SchemaExecutionDatabase {
-    return { execute: vi.fn(async () => []) };
+  function database(): ReturnType<typeof createProcessingReconciliationDatabaseFromEnv> & {
+    transactionDatabase: SchemaExecutionDatabase;
+  } {
+    const transactionDatabase: SchemaExecutionDatabase = { execute: vi.fn(async () => []) };
+    return {
+      execute: vi.fn(async () => []),
+      transaction: vi.fn(async (operation) => operation(transactionDatabase)),
+      transactionDatabase,
+    };
   }
 
   function clickHouseQueryWithEvidence(includeEvidence: boolean) {
@@ -315,6 +327,29 @@ describe("reconcilePendingProcessingOperations", () => {
           dataset_keys: ["activity"],
           expected_event_count: 12,
         },
+      ]);
+  }
+
+  function arrangeActivityMetricOutput(lastOutputAt: Date) {
+    mockExecuteWithSchema
+      .mockResolvedValueOnce([pendingOperationRow(lastOutputAt)])
+      .mockResolvedValueOnce([{ dataset_key: "activity", output_path: "metric_stream" }])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        { batch_id: "metric-batch-1", dataset_keys: ["activity"], expected_event_count: 12 },
+      ]);
+  }
+
+  function arrangeLateActivityAndProviderOutput(lastOutputAt: Date) {
+    mockExecuteWithSchema
+      .mockResolvedValueOnce([pendingOperationRow(lastOutputAt)])
+      .mockResolvedValueOnce([
+        { dataset_key: "activity", output_path: "metric_stream" },
+        { dataset_key: "providers", output_path: "relational" },
+      ])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        { batch_id: "metric-batch-1", dataset_keys: ["activity"], expected_event_count: 12 },
       ]);
   }
 
@@ -408,7 +443,7 @@ describe("reconcilePendingProcessingOperations", () => {
     });
     expect(mockAppendProcessingStageEvent.mock.calls).toEqual([
       [
-        reconciliationDatabase,
+        reconciliationDatabase.transactionDatabase,
         {
           operationId,
           stage: "cdc",
@@ -422,7 +457,7 @@ describe("reconcilePendingProcessingOperations", () => {
         },
       ],
       [
-        reconciliationDatabase,
+        reconciliationDatabase.transactionDatabase,
         {
           operationId,
           stage: "cdc",
@@ -436,7 +471,7 @@ describe("reconcilePendingProcessingOperations", () => {
         },
       ],
       [
-        reconciliationDatabase,
+        reconciliationDatabase.transactionDatabase,
         {
           operationId,
           stage: "analytics",
@@ -453,6 +488,8 @@ describe("reconcilePendingProcessingOperations", () => {
     expect(requestAnalyticsRefresh.mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(reconciliationDatabase.execute).mock.invocationCallOrder[0] ?? 0,
     );
+    expect(reconciliationDatabase.transaction).toHaveBeenCalledOnce();
+    expect(reconciliationDatabase.transactionDatabase.execute).toHaveBeenCalledOnce();
   });
 
   it("queues distinct analytics events when datasets share a serving watermark", async () => {
@@ -528,7 +565,7 @@ describe("reconcilePendingProcessingOperations", () => {
     expect(mockAppendProcessingStageEvent).toHaveBeenCalledTimes(2);
     expect(mockAppendProcessingStageEvent).toHaveBeenNthCalledWith(
       1,
-      reconciliationDatabase,
+      reconciliationDatabase.transactionDatabase,
       expect.objectContaining({
         stage: "cdc",
         status: "running",
@@ -553,18 +590,72 @@ describe("reconcilePendingProcessingOperations", () => {
     expect(reconciliationDatabase.execute).not.toHaveBeenCalled();
   });
 
+  it("advances late activity data while an independent provider marker is still missing", async () => {
+    arrangeLateActivityAndProviderOutput(staleOutputCreatedAt);
+    const reconciliationDatabase = database();
+
+    await expect(
+      reconcilePendingProcessingOperations({
+        requestAnalyticsRefresh,
+        database: reconciliationDatabase,
+        clickHouseClient: { query: clickHouseQueryWithEvidence(true) },
+      }),
+    ).resolves.toEqual({ checked: 1, completed: 0, abandoned: 1, waiting: 0 });
+
+    expect(mockAppendProcessingStageEvent.mock.calls.map(([, event]) => event)).toMatchObject([
+      { stage: "cdc", status: "succeeded", datasetKey: "activity", outputPath: "metric_stream" },
+      { stage: "analytics", status: "queued", datasetKey: "activity" },
+      { stage: "cdc", status: "failed", datasetKey: "providers", errorCode: "processing_stalled" },
+    ]);
+    expect(requestAnalyticsRefresh).toHaveBeenCalledOnce();
+    expect(reconciliationDatabase.execute).toHaveBeenCalledOnce();
+    expect(requestAnalyticsRefresh.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(reconciliationDatabase.execute).mock.invocationCallOrder[0] ?? 0,
+    );
+  });
+
+  it("preserves completed activity work when an independent provider path succeeds concurrently", async () => {
+    arrangeLateActivityAndProviderOutput(staleOutputCreatedAt);
+    mockGetLatestProcessingEvents.mockResolvedValueOnce([storedStageEvent()]).mockResolvedValue([
+      storedStageEvent(),
+      storedStageEvent({
+        sequence: 2,
+        stage: "cdc",
+        status: "succeeded",
+        datasetKey: "providers",
+        outputPath: "relational",
+        modelName: null,
+      }),
+    ]);
+    const reconciliationDatabase = database();
+
+    await expect(
+      reconcilePendingProcessingOperations({
+        requestAnalyticsRefresh,
+        database: reconciliationDatabase,
+        clickHouseClient: { query: clickHouseQueryWithEvidence(true) },
+      }),
+    ).resolves.toEqual({ checked: 1, completed: 0, abandoned: 0, waiting: 1 });
+
+    expect(mockAppendProcessingStageEvent.mock.calls.map(([, event]) => event)).toEqual([
+      expect.objectContaining({
+        stage: "cdc",
+        status: "succeeded",
+        datasetKey: "activity",
+        outputPath: "metric_stream",
+      }),
+      expect.objectContaining({
+        stage: "analytics",
+        status: "queued",
+        datasetKey: "activity",
+      }),
+    ]);
+    expect(requestAnalyticsRefresh).toHaveBeenCalledOnce();
+    expect(reconciliationDatabase.execute).not.toHaveBeenCalled();
+  });
+
   it("abandons an operation that has not reconciled within the staleness threshold", async () => {
-    mockExecuteWithSchema
-      .mockResolvedValueOnce([pendingOperationRow(staleOutputCreatedAt)])
-      .mockResolvedValueOnce([{ dataset_key: "activity", output_path: "metric_stream" }])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([
-        {
-          batch_id: "metric-batch-1",
-          dataset_keys: ["activity"],
-          expected_event_count: 12,
-        },
-      ]);
+    arrangeActivityMetricOutput(staleOutputCreatedAt);
     const reconciliationDatabase = database();
     const query = clickHouseQueryWithEvidence(false);
 
@@ -577,7 +668,7 @@ describe("reconcilePendingProcessingOperations", () => {
     ).resolves.toEqual({ checked: 1, completed: 0, abandoned: 1, waiting: 0 });
 
     expect(mockAppendProcessingStageEvent).toHaveBeenCalledExactlyOnceWith(
-      reconciliationDatabase,
+      reconciliationDatabase.transactionDatabase,
       expect.objectContaining({
         operationId,
         stage: "cdc",
@@ -589,6 +680,85 @@ describe("reconcilePendingProcessingOperations", () => {
       }),
     );
     expect(reconciliationDatabase.execute).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { age: "recent", lastOutputAt: recentOutputCreatedAt },
+    { age: "stale", lastOutputAt: staleOutputCreatedAt },
+  ])("discards a $age pass when a newer exact CDC success exists", async ({ lastOutputAt }) => {
+    arrangeActivityMetricOutput(lastOutputAt);
+    mockGetLatestProcessingEvents.mockResolvedValueOnce([storedStageEvent()]).mockResolvedValue([
+      storedStageEvent(),
+      storedStageEvent({
+        sequence: 2,
+        stage: "cdc",
+        status: "succeeded",
+        datasetKey: "activity",
+        outputPath: "metric_stream",
+        modelName: null,
+      }),
+    ]);
+    const reconciliationDatabase = database();
+
+    await expect(
+      reconcilePendingProcessingOperations({
+        requestAnalyticsRefresh,
+        database: reconciliationDatabase,
+        clickHouseClient: { query: clickHouseQueryWithEvidence(false) },
+      }),
+    ).resolves.toEqual({ checked: 1, completed: 0, abandoned: 0, waiting: 1 });
+
+    expect(mockAppendProcessingStageEvent).not.toHaveBeenCalled();
+    expect(requestAnalyticsRefresh).not.toHaveBeenCalled();
+    expect(reconciliationDatabase.execute).not.toHaveBeenCalled();
+    expect(
+      vi.mocked(reconciliationDatabase.transactionDatabase.execute).mock.invocationCallOrder[0],
+    ).toBeLessThan(mockGetLatestProcessingEvents.mock.invocationCallOrder[1] ?? 0);
+  });
+
+  it.each([
+    { description: "same dataset and different path", overrides: { outputPath: "relational" } },
+    { description: "other dataset and same path", overrides: { datasetKey: "recovery" } },
+    { description: "matching still queued", overrides: { status: "queued" } },
+    { description: "matching different stage", overrides: { stage: "canonical_commit" } },
+    { description: "matching with a model name", overrides: { modelName: "activity_summary" } },
+  ] as const satisfies readonly {
+    description: string;
+    overrides: Partial<StoredProcessingStageEvent>;
+  }[])("does not let $description mask a stale decision", async ({ overrides }) => {
+    arrangeActivityMetricOutput(staleOutputCreatedAt);
+    mockGetLatestProcessingEvents.mockResolvedValueOnce([storedStageEvent()]).mockResolvedValue([
+      storedStageEvent(),
+      storedStageEvent({
+        sequence: 2,
+        stage: "cdc",
+        status: "succeeded",
+        datasetKey: "activity",
+        outputPath: "metric_stream",
+        modelName: null,
+        ...overrides,
+      }),
+    ]);
+    const reconciliationDatabase = database();
+
+    await expect(
+      reconcilePendingProcessingOperations({
+        requestAnalyticsRefresh,
+        database: reconciliationDatabase,
+        clickHouseClient: { query: clickHouseQueryWithEvidence(false) },
+      }),
+    ).resolves.toEqual({ checked: 1, completed: 0, abandoned: 1, waiting: 0 });
+
+    expect(mockAppendProcessingStageEvent).toHaveBeenCalledExactlyOnceWith(
+      reconciliationDatabase.transactionDatabase,
+      expect.objectContaining({
+        stage: "cdc",
+        status: "failed",
+        datasetKey: "activity",
+        outputPath: "metric_stream",
+        errorCode: "processing_stalled",
+      }),
+    );
   });
 
   it.each([
@@ -641,7 +811,7 @@ describe("reconcilePendingProcessingOperations", () => {
 
 describe("createProcessingReconciliationDatabaseFromEnv", () => {
   it("returns the environment database", () => {
-    const reconciliationDatabase: SchemaExecutionDatabase = { execute: vi.fn(async () => []) };
+    const reconciliationDatabase = { execute: vi.fn(), transaction: vi.fn() };
     mockCreateDatabaseFromEnv.mockReturnValue(reconciliationDatabase);
 
     expect(createProcessingReconciliationDatabaseFromEnv()).toBe(reconciliationDatabase);

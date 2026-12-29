@@ -1,6 +1,7 @@
 import { type CaptureContext, captureException as sentryCaptureException } from "@sentry/node";
 import { capturePostHogException } from "./posthog.ts";
 import { isProviderTimeoutOnly } from "./provider-error-reporting.ts";
+import { isMetricsOnlyUpstreamHttpFailure } from "./upstream-http-metrics.ts";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -51,14 +52,16 @@ function flattenCaptureContext(captureContext?: unknown): Record<string, unknown
 export { flattenCaptureContext };
 
 /**
- * Reports an exception to Sentry and PostHog error tracking. Typed provider
- * HTTP timeouts are counted at the request boundary instead.
+ * Reports an exception to Sentry and PostHog error tracking. Known upstream
+ * HTTP failures and typed provider timeouts are covered by operational metrics.
  */
 export function captureException(
   exception: unknown,
   captureContext?: CaptureContext,
 ): string | undefined {
-  if (isProviderTimeoutOnly(exception)) return undefined;
+  if (isMetricsOnlyUpstreamHttpFailure(exception) || isProviderTimeoutOnly(exception)) {
+    return undefined;
+  }
 
   const eventId =
     captureContext !== undefined

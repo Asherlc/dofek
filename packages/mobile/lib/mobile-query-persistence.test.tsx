@@ -41,6 +41,30 @@ describe("mobile query persistence", () => {
     await AsyncStorage.clear();
   });
 
+  it("does not restore paid history into a free history window", async () => {
+    const userId = "downgraded-account";
+    const key = [["running", "history"]];
+    const seedClient = createQueryClient();
+    seedClient.setQueryData(key, ["older data"]);
+    const persister = createMobileQueryPersister(userId);
+    const AsyncStorage = (await import("@react-native-async-storage/async-storage")).default;
+    await AsyncStorage.setItem(
+      `dofek-query-cache:${userId}`,
+      JSON.stringify({
+        timestamp: Date.now(),
+        buster: mobileQueryCacheBuster(userId, "full"),
+        clientState: dehydrate(seedClient),
+      }),
+    );
+    const client = createQueryClient();
+    await persistQueryClientRestore({
+      queryClient: client,
+      persister,
+      buster: mobileQueryCacheBuster(userId, "UTC:2026-12-01:2026-12-08"),
+    });
+    expect(client.getQueryData(key)).toBeUndefined();
+  });
+
   it("restores current running data alongside the computed-power cache contract", async () => {
     const AsyncStorage = (await import("@react-native-async-storage/async-storage")).default;
     const userId = "combined-running-owner";
@@ -308,7 +332,11 @@ describe("mobile query persistence", () => {
     }
     await act(async () => {
       render(
-        <MobileQueryPersistenceProvider queryClient={client} userId="image-owner">
+        <MobileQueryPersistenceProvider
+          historyScope="full"
+          queryClient={client}
+          userId="image-owner"
+        >
           <RestorationStatus />
         </MobileQueryPersistenceProvider>,
       );
@@ -355,7 +383,11 @@ describe("mobile query persistence", () => {
     const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     try {
       render(
-        <MobileQueryPersistenceProvider queryClient={createQueryClient()} userId={userId}>
+        <MobileQueryPersistenceProvider
+          historyScope="full"
+          queryClient={createQueryClient()}
+          userId={userId}
+        >
           <RestorationStatus />
         </MobileQueryPersistenceProvider>,
       );
@@ -544,7 +576,11 @@ describe("mobile query persistence", () => {
     }
     const restoredClient = createQueryClient();
     render(
-      <MobileQueryPersistenceProvider queryClient={restoredClient} userId={userId}>
+      <MobileQueryPersistenceProvider
+        historyScope="full"
+        queryClient={restoredClient}
+        userId={userId}
+      >
         <RestorationStatus />
       </MobileQueryPersistenceProvider>,
     );
@@ -589,7 +625,11 @@ describe("mobile query persistence", () => {
     }
     const restoredClient = createQueryClient();
     render(
-      <MobileQueryPersistenceProvider queryClient={restoredClient} userId={userId}>
+      <MobileQueryPersistenceProvider
+        historyScope="full"
+        queryClient={restoredClient}
+        userId={userId}
+      >
         <RestorationStatus />
       </MobileQueryPersistenceProvider>,
     );
@@ -653,7 +693,11 @@ describe("mobile query persistence", () => {
     }
     const restoredClient = createQueryClient();
     render(
-      <MobileQueryPersistenceProvider queryClient={restoredClient} userId="user-1">
+      <MobileQueryPersistenceProvider
+        historyScope="full"
+        queryClient={restoredClient}
+        userId="user-1"
+      >
         <RestorationStatus />
       </MobileQueryPersistenceProvider>,
     );

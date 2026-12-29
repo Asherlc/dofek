@@ -6,6 +6,8 @@ import { createClient } from "@clickhouse/client";
 import { GenericContainer } from "testcontainers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { createDedupedActivitiesSql } from "../db/activity-payload-dbt-microbatch-test-helpers.ts";
+import { buildSensorMotionSampleTableSql } from "../db/clickhouse-motion-sample.ts";
 import { buildPostgresFitnessRawTableStatements } from "../db/clickhouse-raw-tables.ts";
 import { buildIngestMetricStreamCreateTableSql } from "../metric-stream/clickhouse-table.ts";
 import { resolveAnalyticsMicrobatchBounds } from "./analytics-microbatch-bounds.ts";
@@ -16,6 +18,7 @@ const microbatchModels = [
   "sensor_scalar_sample",
   "deduped_sensor",
   "activity_sensor_sample",
+  "sensor_motion_sample",
 ] as const;
 const batchEventSchema = z.object({
   info: z.object({
@@ -95,26 +98,11 @@ describe("analytics microbatch bounds", () => {
       await clickHouse.command({ query: "CREATE DATABASE postgres_fitness" });
       await clickHouse.command({ query: "CREATE DATABASE analytics" });
       await clickHouse.command({ query: buildIngestMetricStreamCreateTableSql() });
+      await clickHouse.command({ query: buildSensorMotionSampleTableSql() });
       for (const statement of buildPostgresFitnessRawTableStatements()) {
         await clickHouse.command({ query: statement });
       }
-      await clickHouse.command({
-        query: `CREATE TABLE analytics.deduped_activities (
-  activity_id UUID,
-  user_id UUID,
-  provider_type Nullable(String),
-  started_at DateTime64(6, 'UTC'),
-  ended_at Nullable(DateTime64(6, 'UTC')),
-  member_activity_ids Array(UUID),
-  active_member_activity_ids Array(UUID) DEFAULT [],
-  source_synced_at DateTime64(9, 'UTC'),
-  is_deleted UInt8,
-  refresh_version UInt64,
-  refreshed_at DateTime64(9, 'UTC')
-)
-ENGINE = ReplacingMergeTree(refresh_version)
-ORDER BY (user_id, activity_id)`,
-      });
+      await clickHouse.command({ query: createDedupedActivitiesSql("analytics") });
       await clickHouse.command({
         query: `CREATE TABLE analytics.activity_sensor_sample (
   activity_id UUID,
@@ -173,10 +161,19 @@ ORDER BY (user_id, member_activity_id)`,
     }
   });
 
-  it("schedules one current-day batch per model on an empty ClickHouse database", async () => {
+  it("schedules bounded batches and projects motion ingested after its recording date", async () => {
     const artifactDirectory = await mkdtemp(join(tmpdir(), "dofek-empty-microbatch-"));
     const clickHouse = createClient({ url: clickHouseUrl });
     try {
+      const sampleId = "00000000-0000-4000-8000-000000000038";
+      await clickHouse.command({
+        query: `INSERT INTO ingest.metric_stream
+          (id, user_id, recorded_at, channel, provider_id, device_id, vector, ingested_at, version)
+          VALUES ({sampleId:UUID}, '00000000-0000-4000-8000-000000000009',
+            now() - INTERVAL 2 DAY, 'imu', 'apple_motion', 'test-watch',
+            [0, 0.5, 1, 1.5, 2, 3], now(), 1)`,
+        query_params: { sampleId },
+      });
       const microbatchBounds = await resolveAnalyticsMicrobatchBounds(clickHouse);
       const dbtResult = await runProcess(
         "uv",
@@ -227,7 +224,7 @@ ORDER BY (user_id, member_activity_id)`,
 
       // activity_sensor_sample keeps a one-day lookback, so its bounded build
       // covers the previous and current day while the sensor sources cover one.
-      expect(batchEvents).toHaveLength(microbatchModels.length + 1);
+      expect(batchEvents).toHaveLength(microbatchModels.length + 2);
 
       const batchesByName = new Map<string, typeof batchEvents>();
       for (const event of batchEvents) {
@@ -247,6 +244,15 @@ ORDER BY (user_id, member_activity_id)`,
       ).toEqual([
         [1, 2],
         [2, 2],
+      ]);
+      const motion = await clickHouse.query({
+        query: `SELECT device_id, vector FROM analytics.sensor_motion_sample FINAL
+          WHERE id = {sampleId:UUID} AND _peerdb_is_deleted = 0`,
+        query_params: { sampleId },
+        format: "JSONEachRow",
+      });
+      expect(await motion.json()).toEqual([
+        { device_id: "test-watch", vector: [0, 0.5, 1, 1.5, 2, 3] },
       ]);
     } finally {
       await Promise.all([

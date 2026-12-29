@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
 import { readGhostRouteLabelsWorkerConfig } from "../src/analytics/ghost-route-label-config.ts";
+import { parseTheCragCatalogueConfig } from "../src/thecrag-catalogue-config.ts";
 
 const KAFKA_TIERED_STORAGE_KEYS = [
   "KAFKA_TIERED_STORAGE_BUCKET",
@@ -180,7 +181,7 @@ const CDC_ENVIRONMENT_KEYS = [
   "PEERDB_CDC_POSTGRES_HOST",
   "PEERDB_CDC_POSTGRES_PORT",
   "PEERDB_CDC_SQL_TEMPLATE_PATH",
-  "PEERDB_PASSWORD",
+  "PEERDB_SQL_PASSWORD",
   "PEERDB_UI_PORT",
   "POSTGRES_PASSWORD",
 ] as const;
@@ -188,7 +189,6 @@ const CDC_ENVIRONMENT_KEYS = [
 interface DeployServiceEnvironmentPolicy {
   allowedKeys: readonly string[];
   requiredKeys: readonly string[];
-  activitySearchKeys?: readonly string[];
   metricStreamRoute?: {
     topicKey:
       | "METRIC_STREAM_LEGACY_TOPIC"
@@ -209,6 +209,10 @@ const COMMON_APPLICATION_REQUIRED_KEYS = [
   "STRIPE_PRICE_ID",
   "STRIPE_SECRET_KEY",
   "STRIPE_WEBHOOK_SECRET",
+] as const;
+const ACTIVITY_SEARCH_ERASURE_KEYS = [
+  "ACTIVITY_SEARCH_ERASE_URL",
+  "ACTIVITY_SEARCH_RETENTION_TOKEN",
 ] as const;
 
 const WEB_ENVIRONMENT_POLICY = {
@@ -247,15 +251,14 @@ const DEPLOY_SERVICE_ENVIRONMENT_POLICIES: Record<
       "SENTRY_DSN_unencrypted",
     ],
     requiredKeys: ["CLICKHOUSE_PASSWORD"],
-    activitySearchKeys: ["ACTIVITY_SEARCH_ENABLED", "ACTIVITY_SEARCH_WRITE_URL"],
   },
   cdcHealth: {
     allowedKeys: [...CDC_ENVIRONMENT_KEYS, "SENTRY_DSN", "SENTRY_DSN_unencrypted"],
-    requiredKeys: ["POSTGRES_PASSWORD"],
+    requiredKeys: ["PEERDB_SQL_PASSWORD", "POSTGRES_PASSWORD"],
   },
   cdcOperations: {
     allowedKeys: CDC_ENVIRONMENT_KEYS,
-    requiredKeys: ["POSTGRES_PASSWORD"],
+    requiredKeys: ["PEERDB_SQL_PASSWORD", "POSTGRES_PASSWORD"],
   },
   collector: {
     allowedKeys: ["AXIOM_API_TOKEN"],
@@ -281,7 +284,6 @@ const DEPLOY_SERVICE_ENVIRONMENT_POLICIES: Record<
       "GEOAPIFY_API_KEY",
       "GHOST_MAP_LABELS_REGION",
     ],
-    activitySearchKeys: ["ACTIVITY_SEARCH_ENABLED", "ACTIVITY_SEARCH_READ_URL"],
   },
   webPreMigration: {
     ...WEB_ENVIRONMENT_POLICY,
@@ -289,8 +291,8 @@ const DEPLOY_SERVICE_ENVIRONMENT_POLICIES: Record<
     metricStreamRoute: { topicKey: "METRIC_STREAM_LEGACY_TOPIC" },
   },
   worker: {
-    activitySearchKeys: ["ACTIVITY_SEARCH_ERASE_URL", "ACTIVITY_SEARCH_RETENTION_TOKEN"],
     allowedKeys: [
+      ...ACTIVITY_SEARCH_ERASURE_KEYS,
       "KAFKA_CLUSTER_ID",
       ...KAFKA_TIERED_STORAGE_KEYS,
       "METRIC_STREAM_LEGACY_TOPIC",
@@ -304,13 +306,14 @@ const DEPLOY_SERVICE_ENVIRONMENT_POLICIES: Record<
       "PEERDB_STAGE_S3_ACCESS_KEY_ID",
       "PEERDB_STAGE_S3_BUCKET",
       "PEERDB_STAGE_S3_ENDPOINT",
-      "POSTGRES_PASSWORD",
+      "PEERDB_STAGE_S3_SECRET_ACCESS_KEY",
       "POSTHOG_API_HOST",
       "POSTHOG_PERSONAL_API_KEY",
       "POSTHOG_PROJECT_ID",
       "SENTRY_API_HOST",
       "SENTRY_AUTH_TOKEN",
       "SENTRY_ORG",
+      "THECRAG_CATALOGUE",
     ],
     requiredKeys: [
       "KAFKA_CLUSTER_ID",
@@ -320,7 +323,7 @@ const DEPLOY_SERVICE_ENVIRONMENT_POLICIES: Record<
       "AXIOM_API_TOKEN",
       "CLICKHOUSE_PASSWORD",
       ...METRIC_STREAM_ENVIRONMENT_KEYS,
-      "POSTGRES_PASSWORD",
+      "PEERDB_STAGE_S3_SECRET_ACCESS_KEY",
       "POSTHOG_PERSONAL_API_KEY",
       "POSTHOG_PROJECT_ID",
       "SENTRY_AUTH_TOKEN",
@@ -460,6 +463,8 @@ export function renderDeployServiceEnvironmentFiles(
   const source = readFileSync(sourcePath, "utf8");
   const environment = parseEnv(source);
   const assignments = readRawAssignments(source);
+  const theCragSetting = environment.THECRAG_CATALOGUE;
+  parseTheCragCatalogueConfig(theCragSetting);
   const ghostMapLabelsEnabled = readGhostRouteLabelsWorkerConfig(environment) !== undefined;
   const searchEnabled = environment.ACTIVITY_SEARCH_ENABLED;
   if (searchEnabled !== undefined && searchEnabled !== "true" && searchEnabled !== "false") {
@@ -470,13 +475,13 @@ export function renderDeployServiceEnvironmentFiles(
   );
 
   for (const serviceName of DEPLOY_SERVICE_NAMES) {
-    const { requiredKeys, activitySearchKeys = [] } =
-      DEPLOY_SERVICE_ENVIRONMENT_POLICIES[serviceName];
+    const { requiredKeys } = DEPLOY_SERVICE_ENVIRONMENT_POLICIES[serviceName];
     const requireSearchKeys =
-      searchEnabled === "true" || (serviceName === "worker" && searchErasureConfigured);
-    const missingKeys = [...requiredKeys, ...(requireSearchKeys ? activitySearchKeys : [])].filter(
-      (key) => !environment[key]?.trim(),
-    );
+      serviceName === "worker" && (searchEnabled === "true" || searchErasureConfigured);
+    const missingKeys = [
+      ...requiredKeys,
+      ...(requireSearchKeys ? ACTIVITY_SEARCH_ERASURE_KEYS : []),
+    ].filter((key) => !environment[key]?.trim());
     if (missingKeys.length > 0) {
       throw new Error(
         `${serviceName} deploy environment is missing required keys: ${missingKeys.join(", ")}`,
@@ -496,12 +501,9 @@ export function renderDeployServiceEnvironmentFiles(
   const paths = resolvePaths(outputDirectory);
 
   for (const serviceName of DEPLOY_SERVICE_NAMES) {
-    const {
-      allowedKeys,
-      activitySearchKeys = [],
-      metricStreamRoute: route,
-    } = DEPLOY_SERVICE_ENVIRONMENT_POLICIES[serviceName];
-    const keys = [...allowedKeys, ...activitySearchKeys];
+    const { allowedKeys, metricStreamRoute: route } =
+      DEPLOY_SERVICE_ENVIRONMENT_POLICIES[serviceName];
+    const keys = [...allowedKeys];
     if (serviceName === "worker" && ghostMapLabelsEnabled) keys.push("GEOAPIFY_API_KEY");
     const lines = keys.flatMap((key) => {
       if (key === "KAFKA_CLUSTER_ID") {

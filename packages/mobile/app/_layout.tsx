@@ -1,7 +1,7 @@
 import * as Sentry from "@sentry/react-native";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import * as Device from "expo-device";
-import { Stack, usePathname, useRouter } from "expo-router";
+import { Stack, usePathname, useRouter, useSegments } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -41,6 +41,7 @@ import {
   teardownBackgroundWatchInertialMeasurementUnitSync,
 } from "../lib/background-watch-inertial-measurement-unit-sync";
 import { retryWhoopBleConnection, syncWhoopBle } from "../lib/background-whoop-ble-sync";
+import type { HealthKitSyncOperation } from "../lib/health-kit-auth-rejection";
 import { HealthKitManualSyncController } from "../lib/health-kit-manual-sync";
 import { HealthKitManualSyncProvider } from "../lib/health-kit-manual-sync-context";
 import type { SyncTrpcClient } from "../lib/health-kit-sync-types";
@@ -67,6 +68,7 @@ import { useCollectionNotifications } from "../lib/useCollectionNotifications";
 import { useWhoopBleSync } from "../lib/useWhoopBleSync";
 import { getVersionHeaders } from "../lib/version-headers";
 import { configureWhoopUploads } from "../lib/whoop-upload-session";
+import { recordHangTelemetryPhase, recordHangTelemetryRoute } from "../modules/app-hang-telemetry";
 import { addBackgroundRefreshListener } from "../modules/background-refresh";
 import {
   confirmSamplesDrain as confirmHeartRateSamplesDrain,
@@ -112,7 +114,10 @@ const whoopDeps = {
   configureUpload: configureWhoopUploads,
   flushUploads,
   addCaptureErrorListener,
-  getDataPathStats: getWhoopDataPathStats,
+  getDataPathStats: () =>
+    getWhoopDataPathStats((error) =>
+      captureException(error, { source: "whoop-ble-history-summary" }),
+    ),
   findWhoop,
   connect: whoopConnect,
   startImuStreaming,
@@ -126,22 +131,25 @@ function WhoopBleSyncManager({
   userId,
   token,
   serverURL,
+  diagnosticId,
 }: {
   userId: string;
   token: string;
   serverURL: string;
+  diagnosticId: string | null;
 }) {
   const context = useMemo(
     () => ({
       userId,
       token,
       serverURL,
+      ...(diagnosticId ? { diagnosticId } : {}),
       headers: {
         ...getVersionHeaders(),
         "x-timezone": Intl.DateTimeFormat().resolvedOptions().timeZone,
       },
     }),
-    [userId, token, serverURL],
+    [userId, token, serverURL, diagnosticId],
   );
   useWhoopBleSync(context, whoopDeps);
   return null;
@@ -175,18 +183,24 @@ function BleHeartRateSyncManager({
 }
 
 function TelemetryRouteSync({
-  isAuthenticated,
-  isLoading,
+  screenOverride,
 }: {
-  isAuthenticated: boolean;
-  isLoading: boolean;
+  screenOverride?: "/login" | "/account-deletion" | "/bootstrap";
 }) {
   const pathname = usePathname();
-  const telemetryRoute = isLoading || isAuthenticated ? pathname : "/login";
+  const segments = useSegments();
+  const telemetryRoute = screenOverride ?? pathname;
+  // File-template segments only (never a concrete pathname); overrides
+  // record the effective screen, matching telemetryRoute.
+  const routeTemplate = screenOverride ? screenOverride.slice(1) : segments.join("/") || "/";
 
   useEffect(() => {
     setTelemetryRoute(telemetryRoute);
   }, [telemetryRoute]);
+
+  useEffect(() => {
+    recordHangTelemetryRoute(routeTemplate);
+  }, [routeTemplate]);
 
   return null;
 }
@@ -200,7 +214,9 @@ function AuthGate() {
     serverUrl,
     isLoading,
     sessionToken,
+    whoopUploadDiagnosticId,
     bootstrapError,
+    healthKitAuthRejectionTracker,
     logout,
     retryBootstrap,
   } = useAuth();
@@ -238,12 +254,6 @@ function AuthGate() {
     isCurrentSessionOwner,
   });
 
-  const [queryClient] = useState(createAppQueryClient);
-
-  useEffect(() => {
-    return registerSleepWidgetPublisher({ queryClient }).dispose;
-  }, [queryClient]);
-
   useEffect(() => {
     finishStartupPhase("javascript", "ready");
   }, []);
@@ -269,30 +279,94 @@ function AuthGate() {
     });
   }, [serverUrl, sessionToken]);
 
-  const healthKitSyncClient: SyncTrpcClient = useMemo(
-    () => ({
+  const [billingQueryClient] = useState(createAppQueryClient);
+  useEffect(() => {
+    billingQueryClient.mount();
+    return () => billingQueryClient.unmount();
+  }, [billingQueryClient]);
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const billingStatus = useQuery(
+    {
+      queryKey: ["history-access", userId, accountSessionOwnerNonce, timezone],
+      queryFn: () => trpcClient.billing.status.query(),
+      enabled: Boolean(userId && sessionToken && !localCleanupBlocksSession),
+      refetchOnWindowFocus: "always",
+      refetchOnReconnect: "always",
+      refetchInterval: 60_000,
+      meta: { persist: false },
+    },
+    billingQueryClient,
+  );
+  const access = billingStatus.isError ? undefined : billingStatus.data?.access;
+  const historyScope =
+    access?.kind === "limited"
+      ? `${timezone}:${access.startDate}:${access.endDateExclusive}`
+      : access?.kind;
+  const historyCacheOwner = `${userId ?? "signed-out"}:${historyScope ?? "unverified"}`;
+  const scopedCache = useMemo(
+    () => ({ owner: historyCacheOwner, queryClient: createAppQueryClient() }),
+    [historyCacheOwner],
+  );
+  const { queryClient } = scopedCache;
+
+  useEffect(() => {
+    return registerSleepWidgetPublisher({ queryClient }).dispose;
+  }, [queryClient]);
+
+  const healthKitSyncClient: SyncTrpcClient = useMemo(() => {
+    // Bound to the render values at client creation: the tracker compares
+    // this identity against the live refs at dispatch, so a call through a
+    // client captured for a previous session is superseded and can neither
+    // record nor recover another session's rejection.
+    const track = <T,>(operation: HealthKitSyncOperation, run: () => Promise<T>): Promise<T> =>
+      healthKitAuthRejectionTracker.wrap(operation, run, {
+        userId: userId ?? null,
+        sessionToken,
+        sessionOwnerNonce: accountSessionOwnerNonce,
+      });
+    return {
       healthKitSync: {
-        recordSync: { mutate: (input) => trpcClient.healthKitSync.recordSync.mutate(input) },
+        recordSync: {
+          mutate: (input) =>
+            track("recordSync", () => trpcClient.healthKitSync.recordSync.mutate(input)),
+        },
         deleteQuantitySamples: {
-          mutate: (input) => trpcClient.healthKitSync.deleteQuantitySamples.mutate(input),
+          mutate: (input) =>
+            track("deleteQuantitySamples", () =>
+              trpcClient.healthKitSync.deleteQuantitySamples.mutate(input),
+            ),
         },
         pushQuantitySamples: {
-          mutate: (input) => trpcClient.healthKitSync.pushQuantitySamples.mutate(input),
+          mutate: (input) =>
+            track("pushQuantitySamples", () =>
+              trpcClient.healthKitSync.pushQuantitySamples.mutate(input),
+            ),
         },
         pushRunningStepSamples: {
-          mutate: (input) => trpcClient.healthKitSync.pushRunningStepSamples.mutate(input),
+          mutate: (input) =>
+            track("pushRunningStepSamples", () =>
+              trpcClient.healthKitSync.pushRunningStepSamples.mutate(input),
+            ),
         },
-        pushWorkouts: { mutate: (input) => trpcClient.healthKitSync.pushWorkouts.mutate(input) },
+        pushWorkouts: {
+          mutate: (input) =>
+            track("pushWorkouts", () => trpcClient.healthKitSync.pushWorkouts.mutate(input)),
+        },
         pushWorkoutRoutes: {
-          mutate: (input) => trpcClient.healthKitSync.pushWorkoutRoutes.mutate(input),
+          mutate: (input) =>
+            track("pushWorkoutRoutes", () =>
+              trpcClient.healthKitSync.pushWorkoutRoutes.mutate(input),
+            ),
         },
         pushSleepSamples: {
-          mutate: (input) => trpcClient.healthKitSync.pushSleepSamples.mutate(input),
+          mutate: (input) =>
+            track("pushSleepSamples", () =>
+              trpcClient.healthKitSync.pushSleepSamples.mutate(input),
+            ),
         },
       },
-    }),
-    [trpcClient],
-  );
+    };
+  }, [trpcClient, healthKitAuthRejectionTracker, sessionToken, userId, accountSessionOwnerNonce]);
 
   const appStoreBillingService = useMemo(
     () => new AppStoreBillingService({ queryClient, trpcClient }),
@@ -412,7 +486,16 @@ function AuthGate() {
     )
       return;
     startStartupPhase("service-bootstrap");
+    recordHangTelemetryPhase("service-bootstrap", "start");
     let serviceBootstrapFailed = false;
+    let serviceMarkerFinished = false;
+    const finishServiceMarker = () => {
+      if (serviceMarkerFinished) {
+        return;
+      }
+      serviceMarkerFinished = true;
+      recordHangTelemetryPhase("service-bootstrap", "end");
+    };
     const controller = new HealthKitManualSyncController({
       userId,
       trpcClient: healthKitSyncClient,
@@ -457,10 +540,12 @@ function AuthGate() {
 
     void Promise.all([healthKitBootstrap, accelerometerBootstrap, watchBootstrap])
       .then(() => {
+        finishServiceMarker();
         finishStartupPhase("service-bootstrap", serviceBootstrapFailed ? "error" : "ready");
       })
       .catch((error: unknown) => {
         captureException(error, { source: "startup-service-bootstrap-telemetry" });
+        finishServiceMarker();
         finishStartupPhase("service-bootstrap", "error");
       });
 
@@ -498,6 +583,7 @@ function AuthGate() {
     }, refreshDiagnostics.report);
 
     return () => {
+      finishServiceMarker();
       refreshDiagnostics.remove();
       healthKitObserverLifetime.abort();
       teardownBackgroundHealthKitSync(controller);
@@ -523,7 +609,7 @@ function AuthGate() {
   if (isLoading) {
     return (
       <>
-        <TelemetryRouteSync isAuthenticated={Boolean(user)} isLoading />
+        <TelemetryRouteSync />
         <View style={styles.loading}>
           <ActivityIndicator color={colors.accent} size="large" />
         </View>
@@ -533,17 +619,20 @@ function AuthGate() {
 
   if (accountErasureCleanupInProgress) {
     return (
-      <View style={styles.loading}>
-        <ActivityIndicator color={colors.accent} size="large" />
-        <Text style={styles.authErrorMessage}>Finishing account deletion cleanup…</Text>
-      </View>
+      <>
+        <TelemetryRouteSync screenOverride="/account-deletion" />
+        <View style={styles.loading}>
+          <ActivityIndicator color={colors.accent} size="large" />
+          <Text style={styles.authErrorMessage}>Finishing account deletion cleanup…</Text>
+        </View>
+      </>
     );
   }
 
   if (bootstrapError) {
     return (
       <>
-        <TelemetryRouteSync isAuthenticated={Boolean(user)} isLoading={false} />
+        <TelemetryRouteSync screenOverride={user ? undefined : "/login"} />
         <View style={styles.authError}>
           <Text style={styles.authErrorTitle}>Could not verify your session</Text>
           <Text style={styles.authErrorMessage}>{bootstrapError}</Text>
@@ -574,9 +663,12 @@ function AuthGate() {
 
   if (!deletionRecoveryReady) {
     return (
-      <View style={styles.loading}>
-        <ActivityIndicator color={colors.accent} size="large" />
-      </View>
+      <>
+        <TelemetryRouteSync screenOverride="/bootstrap" />
+        <View style={styles.loading}>
+          <ActivityIndicator color={colors.accent} size="large" />
+        </View>
+      </>
     );
   }
 
@@ -592,6 +684,7 @@ function AuthGate() {
     return (
       <trpc.Provider client={trpcClient} queryClient={queryClient}>
         <QueryClientProvider client={queryClient}>
+          <TelemetryRouteSync screenOverride="/account-deletion" />
           <AccountDeletionStatusScreen
             onForget={showLogin}
             onLocalCleanupComplete={() => {
@@ -609,7 +702,7 @@ function AuthGate() {
   if (!user) {
     return (
       <>
-        <TelemetryRouteSync isAuthenticated={false} isLoading={false} />
+        <TelemetryRouteSync screenOverride="/login" />
         <LoginScreen />
       </>
     );
@@ -618,14 +711,24 @@ function AuthGate() {
   // Step 3: Authenticated — show the app
   return (
     <trpc.Provider client={trpcClient} queryClient={queryClient}>
-      <TelemetryRouteSync isAuthenticated isLoading={false} />
+      <TelemetryRouteSync />
       <HealthKitManualSyncProvider controller={manualSyncController}>
-        <MobileQueryPersistenceProvider key={user.id} queryClient={queryClient} userId={user.id}>
+        <MobileQueryPersistenceProvider
+          key={scopedCache.owner}
+          historyScope={historyScope}
+          queryClient={queryClient}
+          userId={user.id}
+        >
           {(Platform.OS !== "ios" || Device.isDevice) &&
             backgroundSyncReady &&
             userId &&
             sessionToken && (
-              <WhoopBleSyncManager userId={userId} token={sessionToken} serverURL={serverUrl} />
+              <WhoopBleSyncManager
+                userId={userId}
+                token={sessionToken}
+                serverURL={serverUrl}
+                diagnosticId={whoopUploadDiagnosticId}
+              />
             )}
           {backgroundSyncReady && <BleHeartRateSyncManager trpcClient={trpcClient} />}
           <Stack screenOptions={rootStackScreenOptions}>

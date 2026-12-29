@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   whoopConnect: vi.fn(),
   whoopDisconnect: vi.fn(),
   whoopFind: vi.fn(),
+  whoopSetFullHistoryRecordingEnabled: vi.fn(),
   whoopSetManagedHistoryEnabled: vi.fn(),
   whoopStartImuStreaming: vi.fn(),
   whoopStopImuStreaming: vi.fn(),
@@ -46,6 +47,7 @@ vi.mock("../modules/whoop-ble", () => ({
   connect: mocks.whoopConnect,
   disconnect: mocks.whoopDisconnect,
   findWhoop: mocks.whoopFind,
+  setFullHistoryRecordingEnabled: mocks.whoopSetFullHistoryRecordingEnabled,
   setManagedHistoryEnabled: mocks.whoopSetManagedHistoryEnabled,
   startImuStreaming: mocks.whoopStartImuStreaming,
   stopImuStreaming: mocks.whoopStopImuStreaming,
@@ -77,6 +79,14 @@ const whoop = {
   diagnostics: { imuBufferedSamples: 12, realtimeBufferedSamples: 4 },
 } satisfies BluetoothDevice;
 
+// React Native's Switch is a controlled checkbox-like input: activating it
+// flips its checked value, which produces the change that invokes
+// onValueChange with the next value. (fireEvent.change alone does not
+// dispatch through React's controlled-checkbox handling.)
+function fireSwitchValueChange(toggle: HTMLElement) {
+  fireEvent.click(toggle);
+}
+
 describe("BluetoothDeviceDetailScreen", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -88,6 +98,7 @@ describe("BluetoothDeviceDetailScreen", () => {
     mocks.whoopConnect.mockResolvedValue(true);
     mocks.whoopStartImuStreaming.mockResolvedValue(true);
     mocks.whoopStopImuStreaming.mockResolvedValue(true);
+    mocks.whoopSetFullHistoryRecordingEnabled.mockResolvedValue(undefined);
     mocks.whoopSetManagedHistoryEnabled.mockResolvedValue(undefined);
   });
 
@@ -230,19 +241,21 @@ describe("BluetoothDeviceDetailScreen", () => {
     const { default: BluetoothDeviceDetailScreen } = await import("../app/bluetooth-devices/[id]");
     render(<BluetoothDeviceDetailScreen />);
 
-    fireEvent.click(
-      await screen.findByRole("button", {
-        name: "Start WHOOP inertial measurement unit (IMU) streaming",
-      }),
-    );
+    const toggle = await screen.findByRole("switch", {
+      name: "Live IMU streaming",
+      checked: false,
+    });
+    // A real Switch input with a stable visible label, not a Start/Stop button.
+    expect(toggle.tagName).toBe("INPUT");
+    expect(toggle.getAttribute("type")).toBe("checkbox");
+    expect(screen.getByText("Live IMU streaming")).toBeTruthy();
+    expect(screen.queryByText("Start inertial measurement unit (IMU) streaming")).toBeNull();
+    fireSwitchValueChange(toggle);
 
     await waitFor(() => expect(mocks.whoopStartImuStreaming).toHaveBeenCalledOnce());
+    expect(mocks.whoopStopImuStreaming).not.toHaveBeenCalled();
     expect(screen.getByText("streaming")).toBeTruthy();
-    expect(
-      screen.getByRole("button", {
-        name: "Stop WHOOP inertial measurement unit (IMU) streaming",
-      }),
-    ).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "Live IMU streaming", checked: true })).toBeTruthy();
   });
 
   it("stops WHOOP IMU streaming and shows the specific native error", async () => {
@@ -254,17 +267,48 @@ describe("BluetoothDeviceDetailScreen", () => {
     const { default: BluetoothDeviceDetailScreen } = await import("../app/bluetooth-devices/[id]");
     render(<BluetoothDeviceDetailScreen />);
 
-    fireEvent.click(
-      await screen.findByRole("button", {
-        name: "Stop WHOOP inertial measurement unit (IMU) streaming",
-      }),
-    );
+    const toggle = await screen.findByRole("switch", {
+      name: "Live IMU streaming",
+      checked: true,
+    });
+    // A real Switch input with a stable visible label, not a Start/Stop button.
+    expect(toggle.tagName).toBe("INPUT");
+    expect(toggle.getAttribute("type")).toBe("checkbox");
+    expect(screen.getByText("Live IMU streaming")).toBeTruthy();
+    expect(screen.queryByText("Stop inertial measurement unit (IMU) streaming")).toBeNull();
+    fireSwitchValueChange(toggle);
 
     expect(await screen.findByText(streamingError.message)).toBeTruthy();
+    expect(mocks.whoopStopImuStreaming).toHaveBeenCalledOnce();
     expect(mocks.captureException).toHaveBeenCalledWith(streamingError, {
       source: "bluetooth-device-detail-stop-streaming",
       deviceKind: "whoop",
     });
+    // Controlled: a failed stop preserves the streaming state.
+    expect(screen.getByRole("switch", { name: "Live IMU streaming", checked: true })).toBeTruthy();
+  });
+
+  it("stops WHOOP IMU streaming and renders the updated non-streaming status", async () => {
+    const streamingWhoop = { ...whoop, connectionState: "streaming" };
+    mocks.params.id = "whoop";
+    mocks.getBluetoothDevices.mockResolvedValueOnce([streamingWhoop]).mockResolvedValue([whoop]);
+    const { default: BluetoothDeviceDetailScreen } = await import("../app/bluetooth-devices/[id]");
+    render(<BluetoothDeviceDetailScreen />);
+
+    const toggle = await screen.findByRole("switch", {
+      name: "Live IMU streaming",
+      checked: true,
+    });
+    expect(screen.getByText("streaming")).toBeTruthy();
+    fireSwitchValueChange(toggle);
+
+    expect(
+      await screen.findByRole("switch", { name: "Live IMU streaming", checked: false }),
+    ).toBeTruthy();
+    expect(screen.getByText("ready")).toBeTruthy();
+    expect(screen.queryByText("streaming")).toBeNull();
+    expect(mocks.whoopStopImuStreaming).toHaveBeenCalledOnce();
+    expect(mocks.whoopStartImuStreaming).not.toHaveBeenCalled();
   });
 
   it("finds and connects the native WHOOP peripheral from a disconnected snapshot", async () => {
@@ -339,7 +383,24 @@ describe("BluetoothDeviceDetailScreen", () => {
 
     expect(await screen.findByText("Connection timed out")).toBeTruthy();
     expect(mocks.captureException).toHaveBeenCalledWith(failure, {
-      source: "bluetooth-device-detail-connect",
+      source: "whoop-ble-manual-connect",
+      deviceKind: "whoop",
+    });
+  });
+
+  it("shows the error panel and reports a DISCONNECTED WHOOP manual connect interruption", async () => {
+    const failure = Object.assign(new Error("Peripheral disconnected"), { code: "DISCONNECTED" });
+    mocks.params.id = "whoop";
+    mocks.getBluetoothDevices.mockResolvedValue([{ ...whoop, connectionState: "disconnected" }]);
+    mocks.whoopConnect.mockRejectedValueOnce(failure);
+    const { default: BluetoothDeviceDetailScreen } = await import("../app/bluetooth-devices/[id]");
+    render(<BluetoothDeviceDetailScreen />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect WHOOP" }));
+
+    expect(await screen.findByText("Peripheral disconnected")).toBeTruthy();
+    expect(mocks.captureException).toHaveBeenCalledWith(failure, {
+      source: "whoop-ble-manual-connect",
       deviceKind: "whoop",
     });
   });
@@ -402,10 +463,20 @@ describe("BluetoothDeviceDetailScreen", () => {
     const { default: BluetoothDeviceDetailScreen } = await import("../app/bluetooth-devices/[id]");
     render(<BluetoothDeviceDetailScreen />);
 
-    fireEvent.click(
-      await screen.findByRole("switch", { name: "Dofek-managed history", checked: false }),
-    );
+    const toggle = await screen.findByRole("switch", {
+      name: "Dofek-managed history",
+      checked: false,
+    });
+    // A real Switch input with a static visible label, not an Enable/Disable button.
+    expect(toggle.tagName).toBe("INPUT");
+    expect(toggle.getAttribute("type")).toBe("checkbox");
+    expect(screen.getByText("Dofek-managed history")).toBeTruthy();
+    fireSwitchValueChange(toggle);
     expect(mocks.whoopSetManagedHistoryEnabled).not.toHaveBeenCalled();
+    // Controlled: cancelling the confirmation preserves the current preference.
+    expect(
+      screen.getByRole("switch", { name: "Dofek-managed history", checked: false }),
+    ).toBeTruthy();
     const buttons = vi.mocked(Alert.alert).mock.lastCall?.[2];
     expect(buttons?.find((button) => button.text === "Cancel")?.style).toBe("cancel");
     const confirm = buttons?.find((button) => button.text === "Enable")?.onPress;
@@ -427,7 +498,7 @@ describe("BluetoothDeviceDetailScreen", () => {
     const { default: BluetoothDeviceDetailScreen } = await import("../app/bluetooth-devices/[id]");
     render(<BluetoothDeviceDetailScreen />);
 
-    fireEvent.click(
+    fireSwitchValueChange(
       await screen.findByRole("switch", { name: "Dofek-managed history", checked: true }),
     );
     expect(
@@ -445,6 +516,184 @@ describe("BluetoothDeviceDetailScreen", () => {
 
     expect(await screen.findByText("WHOOP")).toBeTruthy();
     expect(screen.queryByRole("switch", { name: "Dofek-managed history" })).toBeNull();
+  });
+
+  it("toggles full-resolution motion history and shows its confirmation status", async () => {
+    const strap = {
+      ...whoop,
+      peripheralId: "whoop-native",
+      managedHistoryEnabled: true,
+      fullHistoryRecordingEnabled: false,
+      fullHistoryRecordingStatus: "waiting" as const,
+    };
+    mocks.params.id = "whoop";
+    mocks.getBluetoothDevices.mockResolvedValueOnce([strap]).mockResolvedValue([
+      {
+        ...strap,
+        fullHistoryRecordingEnabled: true,
+        fullHistoryRecordingStatus: "accepted" as const,
+      },
+    ]);
+    const { default: BluetoothDeviceDetailScreen } = await import("../app/bluetooth-devices/[id]");
+    render(<BluetoothDeviceDetailScreen />);
+
+    const toggle = await screen.findByRole("switch", {
+      name: "Record full-resolution motion history",
+      checked: false,
+    });
+    // A real Switch input with a static visible label, not an Enable/Disable button.
+    expect(toggle.tagName).toBe("INPUT");
+    expect(toggle.getAttribute("type")).toBe("checkbox");
+    expect(screen.getByText("Record full-resolution motion history")).toBeTruthy();
+    expect(screen.getByText(/Experimental/)).toBeTruthy();
+    expect(
+      screen.getByText(/recovery across Bluetooth disconnects is still being tested/),
+    ).toBeTruthy();
+    expect(screen.getByText("Waiting for strap confirmation")).toBeTruthy();
+    // The independent managed-history switch is unaffected.
+    expect(
+      screen.getByRole("switch", { name: "Dofek-managed history", checked: true }),
+    ).toBeTruthy();
+
+    fireSwitchValueChange(toggle);
+
+    expect(
+      await screen.findByRole("switch", {
+        name: "Record full-resolution motion history",
+        checked: true,
+      }),
+    ).toBeTruthy();
+    expect(mocks.whoopSetFullHistoryRecordingEnabled).toHaveBeenCalledWith("whoop-native", true);
+    expect(mocks.whoopSetManagedHistoryEnabled).not.toHaveBeenCalled();
+    expect(screen.getByText("Recording enabled by strap")).toBeTruthy();
+  });
+
+  it("toggles full-resolution motion history off and shows the confirmed-disabled caption", async () => {
+    const strap = {
+      ...whoop,
+      peripheralId: "whoop-native",
+      fullHistoryRecordingEnabled: true,
+      fullHistoryRecordingStatus: "waiting" as const,
+    };
+    mocks.params.id = "whoop";
+    mocks.getBluetoothDevices.mockResolvedValueOnce([strap]).mockResolvedValue([
+      {
+        ...strap,
+        fullHistoryRecordingEnabled: false,
+        fullHistoryRecordingStatus: "accepted" as const,
+      },
+    ]);
+    const { default: BluetoothDeviceDetailScreen } = await import("../app/bluetooth-devices/[id]");
+    render(<BluetoothDeviceDetailScreen />);
+
+    const toggle = await screen.findByRole("switch", {
+      name: "Record full-resolution motion history",
+      checked: true,
+    });
+
+    fireSwitchValueChange(toggle);
+
+    expect(
+      await screen.findByRole("switch", {
+        name: "Record full-resolution motion history",
+        checked: false,
+      }),
+    ).toBeTruthy();
+    expect(mocks.whoopSetFullHistoryRecordingEnabled).toHaveBeenCalledWith("whoop-native", false);
+    expect(screen.getByText("Recording disabled by strap")).toBeTruthy();
+  });
+
+  it("shows a queued full-resolution recording as applying on reconnect", async () => {
+    const strap = {
+      ...whoop,
+      peripheralId: "whoop-native",
+      fullHistoryRecordingEnabled: true,
+      fullHistoryRecordingStatus: "queued" as const,
+    };
+    mocks.params.id = "whoop";
+    mocks.getBluetoothDevices.mockResolvedValue([strap]);
+    const { default: BluetoothDeviceDetailScreen } = await import("../app/bluetooth-devices/[id]");
+    render(<BluetoothDeviceDetailScreen />);
+
+    expect(
+      await screen.findByRole("switch", {
+        name: "Record full-resolution motion history",
+        checked: true,
+      }),
+    ).toBeTruthy();
+    expect(screen.getByText("Will apply when the strap reconnects")).toBeTruthy();
+    expect(screen.queryByText("Waiting for strap confirmation")).toBeNull();
+  });
+
+  it("shows the native full-resolution recording error while the switch reflects the preference", async () => {
+    const strap = {
+      ...whoop,
+      peripheralId: "whoop-native",
+      fullHistoryRecordingEnabled: true,
+      fullHistoryRecordingStatus: "failed" as const,
+      fullHistoryRecordingError: "Strap did not confirm motion history recording",
+    };
+    mocks.params.id = "whoop";
+    mocks.getBluetoothDevices.mockResolvedValue([strap]);
+    const { default: BluetoothDeviceDetailScreen } = await import("../app/bluetooth-devices/[id]");
+    render(<BluetoothDeviceDetailScreen />);
+
+    expect(
+      await screen.findByRole("switch", {
+        name: "Record full-resolution motion history",
+        checked: true,
+      }),
+    ).toBeTruthy();
+    expect(screen.getByText("Not confirmed by strap")).toBeTruthy();
+    expect(await screen.findByText("Bluetooth action failed")).toBeTruthy();
+    expect(screen.getByText("Strap did not confirm motion history recording")).toBeTruthy();
+  });
+
+  it("shows a full-resolution recording setter failure in the existing error panel", async () => {
+    const strap = {
+      ...whoop,
+      peripheralId: "whoop-native",
+      fullHistoryRecordingEnabled: false,
+      fullHistoryRecordingStatus: "off" as const,
+    };
+    const failure = new Error("Motion history preference could not be saved");
+    mocks.params.id = "whoop";
+    mocks.getBluetoothDevices.mockResolvedValue([strap]);
+    mocks.whoopSetFullHistoryRecordingEnabled.mockRejectedValueOnce(failure);
+    const { default: BluetoothDeviceDetailScreen } = await import("../app/bluetooth-devices/[id]");
+    render(<BluetoothDeviceDetailScreen />);
+
+    fireSwitchValueChange(
+      await screen.findByRole("switch", {
+        name: "Record full-resolution motion history",
+        checked: false,
+      }),
+    );
+
+    expect(await screen.findByText(failure.message)).toBeTruthy();
+    expect(mocks.captureException).toHaveBeenCalledWith(failure, {
+      source: "bluetooth-device-detail-toggle-full-history-recording",
+      deviceKind: "whoop",
+    });
+    // Controlled: a failed setter preserves the current preference.
+    expect(
+      screen.getByRole("switch", {
+        name: "Record full-resolution motion history",
+        checked: false,
+      }),
+    ).toBeTruthy();
+  });
+
+  it("hides full-resolution motion history when the native snapshot omits support", async () => {
+    mocks.params.id = "whoop";
+    mocks.getBluetoothDevices.mockResolvedValue([{ ...whoop, peripheralId: "whoop-native" }]);
+    const { default: BluetoothDeviceDetailScreen } = await import("../app/bluetooth-devices/[id]");
+    render(<BluetoothDeviceDetailScreen />);
+
+    expect(await screen.findByText("WHOOP")).toBeTruthy();
+    expect(
+      screen.queryByRole("switch", { name: "Record full-resolution motion history" }),
+    ).toBeNull();
   });
 
   it("shows the specific initial catalog failure rather than a missing-device state", async () => {

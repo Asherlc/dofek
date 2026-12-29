@@ -10,6 +10,10 @@ extension WhoopBleModule {
         connectionManager.syncOnBleQueue {
             captureSuspended = true
             stopManagedHistory()
+            fullHistoryRecording = WhoopBleFullHistoryRecording()
+            historyObserver.reset()
+            dropRetainedHistorySummaries()
+            captureDiagnostics.discardCaptureKind()
             watchdog.stop()
         }
         telemetry.record("disconnect")
@@ -20,7 +24,7 @@ extension WhoopBleModule {
                 currentCacheWritePages = { uploader.sqliteCacheWritePages }
                 telemetry.record("uploader_disable")
                 let cutoff = UserDefaults.standard.object(forKey: Self.deviceErasureCutoffKey) as? Date
-                try uploader.disable(cutoff: cutoff) { nextStage in
+                try uploader.disable(cutoff: cutoff, removeBodies: self.removeUploadBodies) { nextStage in
                     telemetry.record(
                         nextStage.name,
                         attributes: nextStage.attributes,
@@ -36,5 +40,16 @@ extension WhoopBleModule {
             SentrySDK.capture(error: error) { scope in scope.setUser(nil) }
             throw error
         }
+    }
+
+    /// Erasure cutoff strings arrive from JavaScript in either ISO8601 form.
+    internal func parseIsoDate(_ value: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let parsed = formatter.date(from: value) {
+            return parsed
+        }
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.date(from: value)
     }
 }

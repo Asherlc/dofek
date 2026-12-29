@@ -3,16 +3,28 @@ import * as SecureStore from "expo-secure-store";
 import {
   configureUpload as configureNativeWhoopUploads,
   disableUploads as disableNativeWhoopUploads,
+  logWhoopUploadAuth as logNativeWhoopUploadAuth,
   purgeAccountState as purgeNativeWhoopAccountState,
+  type WhoopUploadAuthEvent,
   type WhoopUploadContext,
 } from "../modules/whoop-ble";
 import { readSecureStoreItem, writeSecureStoreItem } from "./secure-store-access";
+import { captureException } from "./telemetry";
 
 const WHOOP_CLEANUP_INTENT_KEY = "dofek_whoop_cleanup_intent_v1";
 let liveCleanupIntentId: string | null = null;
 let uploadConfigurationGeneration = 0;
 let cleanupIntentTail: Promise<void> = Promise.resolve();
 let cleanupRecovery: Promise<void> | null = null;
+
+/** Emit WHOOP upload-auth lifecycle evidence via the native module; report failures without throwing. */
+export function logWhoopUploadAuth(event: WhoopUploadAuthEvent, diagnosticId: string | null): void {
+  try {
+    logNativeWhoopUploadAuth(event, diagnosticId);
+  } catch (error) {
+    captureException(error, { source: "whoop-upload-auth-log" });
+  }
+}
 
 /** Keep intent comparison/deletion atomic with respect to a replacement intent. */
 function serializeCleanupIntent<T>(operation: () => Promise<T>): Promise<T> {
@@ -69,15 +81,15 @@ async function requireWhoopCleanupToBeResolved(generation: number): Promise<void
 }
 
 /** Configure account-bound native uploads after enforcing the app cleanup fence. */
-export async function configureWhoopUploads(context: WhoopUploadContext): Promise<void> {
+export async function configureWhoopUploads(
+  context: WhoopUploadContext,
+): Promise<"configured" | "superseded"> {
   const generation = ++uploadConfigurationGeneration;
   await requireWhoopCleanupToBeResolved(generation);
-  if (generation !== uploadConfigurationGeneration) {
-    throw new Error(
-      "WHOOP upload configuration was superseded by a newer session or account cleanup.",
-    );
-  }
+  if (generation !== uploadConfigurationGeneration) return "superseded";
   await configureNativeWhoopUploads(context);
+  if (generation !== uploadConfigurationGeneration) return "superseded";
+  return "configured";
 }
 
 /** Revoke app upload ownership and await the native cleanup operation. */

@@ -81,7 +81,9 @@ vi.mock("../../components/ChartDescriptionTooltip.tsx", () => ({
     </button>
   ),
 }));
-vi.mock("../../components/EstimatedMaxChart.tsx", () => ({ EstimatedMaxChart: () => <div /> }));
+vi.mock("../../components/StrengthExerciseOrder.tsx", () => ({
+  StrengthExerciseOrder: () => <div />,
+}));
 vi.mock("../../components/HrvBaselineChart.tsx", () => ({ HrvBaselineChart: () => <div /> }));
 vi.mock("../../components/HrvVariabilityChart.tsx", () => ({
   HrvVariabilityChart: () => <div />,

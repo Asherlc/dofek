@@ -4,6 +4,8 @@ import type {
 } from "@dofek/nutrition/selected-date-summary";
 import type { Database } from "dofek/db";
 import { sql } from "drizzle-orm";
+import { type AccessWindow, dateAccessPredicate } from "../billing/entitlement.ts";
+import { dateWindowStartString } from "../lib/date-window.ts";
 import { executeWithSchema } from "../lib/typed-sql.ts";
 import {
   DailyNutritionSummary,
@@ -32,10 +34,17 @@ const DOFEK_PROVIDER_ID = "dofek";
 export class FoodReadRepository {
   readonly #db: Pick<Database, "execute">;
   readonly #userId: string;
+  readonly #accessWindow: AccessWindow | undefined;
 
-  constructor(db: Pick<Database, "execute">, userId: string, _timezone: string) {
+  constructor(
+    db: Pick<Database, "execute">,
+    userId: string,
+    _timezone: string,
+    accessWindow?: AccessWindow,
+  ) {
     this.#db = db;
     this.#userId = userId;
+    this.#accessWindow = accessWindow;
   }
 
   /** List food entries for a date range, optionally filtered by meal. */
@@ -50,6 +59,7 @@ export class FoodReadRepository {
               AND date >= ${startDate}::date
               AND date <= ${endDate}::date
               AND meal = ${meal}
+              ${dateAccessPredicate(this.#accessWindow, sql`date`)}
             ORDER BY date ASC, meal ASC, food_name ASC`,
       );
       return rows.map((row) => new FoodEntry(row));
@@ -62,6 +72,7 @@ export class FoodReadRepository {
             AND confirmed = true
             AND date >= ${startDate}::date
             AND date <= ${endDate}::date
+            ${dateAccessPredicate(this.#accessWindow, sql`date`)}
           ORDER BY date ASC, meal ASC, food_name ASC`,
     );
     return rows.map((row) => new FoodEntry(row));
@@ -76,6 +87,7 @@ export class FoodReadRepository {
           WHERE user_id = ${this.#userId}
             AND confirmed = true
             AND date = ${date}::date
+            ${dateAccessPredicate(this.#accessWindow, sql`date`)}
           ORDER BY meal ASC, food_name ASC`,
     );
     return rows.map((row) => new FoodEntry(row));
@@ -102,6 +114,27 @@ export class FoodReadRepository {
     summary: SelectedDateNutritionTotals | null;
     resolution: NutritionSourceResolution;
   }> {
+    const access = this.#accessWindow;
+    if (
+      access?.kind === "limited" &&
+      (date < access.startDate || date >= access.endDateExclusive)
+    ) {
+      return {
+        summary: null,
+        resolution: {
+          status: "access_restricted",
+          message: "Free accounts can view nutrition from the most recent seven days.",
+          sourceProviders: [],
+          contributingProviders: [],
+          excludedProviders: [],
+          sourceLabels: [],
+          contributingSourceLabels: [],
+          excludedSourceLabels: [],
+          contributionGrain: null,
+          contributionLabel: null,
+        },
+      };
+    }
     const rows = await executeWithSchema(
       this.#db,
       selectedDateNutritionTotalsRowSchema,
@@ -113,6 +146,7 @@ export class FoodReadRepository {
             FROM fitness.v_nutrition_canonical_nutrient nutrient
             WHERE nutrient.user_id = ${this.#userId}
               AND nutrient.date = ${date}::date
+              ${dateAccessPredicate(this.#accessWindow, sql`nutrient.date`)}
             GROUP BY COALESCE(nutrient.meal, 'other')
           ),
           meals AS (
@@ -143,7 +177,8 @@ export class FoodReadRepository {
           FROM fitness.v_nutrition_daily daily
           CROSS JOIN meals
           WHERE daily.user_id = ${this.#userId}
-            AND daily.date = ${date}::date`,
+            AND daily.date = ${date}::date
+            ${dateAccessPredicate(this.#accessWindow, sql`daily.date`)}`,
     );
     const row = rows[0];
     if (!row) {
@@ -210,6 +245,7 @@ export class FoodReadRepository {
           FROM fitness.v_nutrition_daily
           WHERE user_id = ${this.#userId}
             AND date > CURRENT_DATE - ${days}::int
+            ${dateAccessPredicate(this.#accessWindow, sql`date`)}
           ORDER BY date ASC`,
     );
     return rows.map((row) => new DailyTotals(row));
@@ -217,6 +253,12 @@ export class FoodReadRepository {
 
   /** Daily nutrition totals inside an exact inclusive date range. */
   async dailyTotalsRange(startDate: string, endDate: string): Promise<DailyNutritionSummary[]> {
+    if (this.#accessWindow?.kind === "limited") {
+      const lastAllowedDate = dateWindowStartString(this.#accessWindow.endDateExclusive, 1);
+      if (startDate < this.#accessWindow.startDate) startDate = this.#accessWindow.startDate;
+      if (endDate > lastAllowedDate) endDate = lastAllowedDate;
+      if (startDate > endDate) return [];
+    }
     const rows = await executeWithSchema(
       this.#db,
       dailyNutritionSummaryRowSchema,
@@ -343,6 +385,7 @@ export class FoodReadRepository {
             AND fe.confirmed = true
             AND fe.food_name IS NOT NULL
             AND fe.food_name ILIKE ${searchPattern}
+            ${dateAccessPredicate(this.#accessWindow, sql`fe.date`)}
           ORDER BY fe.food_name ASC
           LIMIT ${limit}`,
     );
@@ -369,6 +412,7 @@ export class FoodReadRepository {
             AND entry.confirmed = true
             AND entry.date >= ${startDate}::date
             AND entry.date <= ${endDate}::date
+            ${dateAccessPredicate(this.#accessWindow, sql`entry.date`)}
           GROUP BY entry.id
           ORDER BY entry.date ASC, entry.food_name ASC, entry.id ASC`,
     );

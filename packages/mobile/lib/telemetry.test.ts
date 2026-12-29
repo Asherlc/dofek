@@ -1,6 +1,8 @@
+import { SeverityNumber } from "@opentelemetry/api-logs";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
 import { resourceFromAttributes } from "@opentelemetry/resources";
 import type { LogRecordExporter, ReadableLogRecord } from "@opentelemetry/sdk-logs";
+import { TRPCClientError } from "@trpc/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => {
@@ -153,6 +155,9 @@ describe("ios telemetry", () => {
     new Error("HTTP 403"),
     new SyntaxError("Invalid JSON"),
     new Error("Failed to write value."),
+    TRPCClientError.from({
+      error: { code: -32603, message: "fetch failed: The request timed out." },
+    }),
   ])("reports unexpected outcome %# to both error trackers", async (error) => {
     vi.stubGlobal("__DEV__", false);
     process.env.EXPO_PUBLIC_SENTRY_DSN = "https://key@sentry.example/789";
@@ -167,9 +172,58 @@ describe("ios telemetry", () => {
     [new Error("fetch failed: cancelled"), "cancelled"],
     [new Error("fetch failed: The Internet connection appears to be offline."), "offline"],
     [
+      Object.assign(new Error("The connection has timed out unexpectedly."), {
+        code: "WHOOP_BLE_CONNECTION_TIMEOUT",
+      }),
+      "bluetooth_link_timeout",
+      "whoop-ble-init-sync",
+    ],
+    [
+      Object.assign(new Error("Peripheral disconnected"), { code: "DISCONNECTED" }),
+      "bluetooth_disconnected",
+      "whoop-ble-manual-connect",
+    ],
+    [
       new Error("fetch failed: The network connection was lost."),
       "connection_lost",
       "auth-state-restore",
+    ],
+    [
+      new Error("TRPCClientError: fetch failed: The network connection was lost.", {
+        cause: new Error("fetch failed: The network connection was lost."),
+      }),
+      "connection_lost",
+      "react-query",
+    ],
+    [
+      TRPCClientError.from(new Error("fetch failed: The request timed out.")),
+      "network_timeout",
+      "react-query",
+    ],
+    [
+      TRPCClientError.from(new Error("fetch failed: The request timed out.")),
+      "network_timeout",
+      "bg-healthkit-sync",
+    ],
+    [
+      "Push workout routes: fetch failed: A server with the specified hostname could not be found.",
+      "background_transport",
+      "bg-healthkit-sync",
+    ],
+    [
+      new Error(
+        "TRPCClientError: fetch failed: UnexpectedException: The network connection was lost.",
+        {
+          cause: new Error("fetch failed: UnexpectedException: The network connection was lost."),
+        },
+      ),
+      "connection_lost",
+      "react-query",
+    ],
+    [
+      new Error("fetch failed: UnexpectedException: The network connection was lost."),
+      "connection_lost",
+      "login-screen-password-auth",
     ],
     [
       Object.assign(new Error("Check credentials"), {
@@ -186,6 +240,7 @@ describe("ios telemetry", () => {
       const mod = await import("./telemetry");
       mod.initTelemetry();
       mod.captureException(error, { source });
+      expect(posthogMocks.capture).toHaveBeenCalledOnce();
       expect(posthogMocks.capture).toHaveBeenCalledWith("handled_failure", { kind });
       expect(mocks.mockCaptureException).not.toHaveBeenCalled();
       expect(posthogMocks.captureException).not.toHaveBeenCalled();
@@ -634,6 +689,32 @@ describe("ios telemetry", () => {
     });
   });
 
+  it("suppresses account, route, and runtime attribution for anonymous records", async () => {
+    process.env.EXPO_PUBLIC_SENTRY_DSN = "https://key@sentry.example/789";
+    process.env.EXPO_PUBLIC_OTEL_ENDPOINT = "https://api.axiom.co/v1/logs";
+    const mod = await import("./telemetry");
+    mod.initTelemetry();
+    mod.identifyUser({ id: "first-account", email: null, name: "First User" });
+    mod.setTelemetryRoute("/settings");
+
+    mod.logger.info("health-kit-auth", "healthkit_auth_rejected", {
+      event: "healthkit_auth_rejected",
+      healthKitRejectionId: "550e8400-e29b-41d4-a716-446655440000",
+      anonymous: true,
+    });
+
+    expect(mocks.mockAddBreadcrumb).not.toHaveBeenCalled();
+    const attributes = mocks.mockEmit.mock.lastCall?.[0].attributes;
+    expect(attributes).not.toHaveProperty("userId");
+    expect(attributes).not.toHaveProperty("route");
+    expect(attributes).not.toHaveProperty("runtimeId");
+    expect(attributes).toMatchObject({
+      event: "healthkit_auth_rejected",
+      healthKitRejectionId: "550e8400-e29b-41d4-a716-446655440000",
+      anonymous: true,
+    });
+  });
+
   it("reports retired lifetime failures anonymously without borrowing the next account's identity or route", async () => {
     process.env.EXPO_PUBLIC_SENTRY_DSN = "https://key@sentry.example/789";
     process.env.EXPO_PUBLIC_OTEL_ENDPOINT = "https://api.axiom.co/v1/logs";
@@ -888,21 +969,37 @@ describe("ios telemetry", () => {
     );
   });
 
-  it("still reports transient network errors from non-HealthKit sources", async () => {
+  it("keeps PostHog and OTel while skipping Sentry for an already-reported error", async () => {
+    vi.stubGlobal("__DEV__", false);
     process.env.EXPO_PUBLIC_SENTRY_DSN = "https://key@sentry.example/789";
+    process.env.EXPO_PUBLIC_OTEL_ENDPOINT = "https://api.axiom.co/v1/logs";
 
     const mod = await import("./telemetry");
     mod.initTelemetry();
 
-    const connectionLostError = new Error(
-      "fetch failed: UnexpectedException: The network connection was lost.",
+    const error = new Error("Unable to Complete Request");
+    mod.captureException(
+      error,
+      { source: "app-store-billing-subscribe" },
+      { sentryAlreadyReported: true },
     );
-    mod.captureException(connectionLostError, { source: "react-query" });
 
-    expect(mocks.mockCaptureException).toHaveBeenCalledWith(connectionLostError, {
-      tags: { source: "react-query" },
-      extra: { ...runtimeContext, source: "react-query" },
+    expect(mocks.mockCaptureException).not.toHaveBeenCalled();
+    expect(posthogMocks.captureException).toHaveBeenCalledWith(error, {
+      ...runtimeContext,
+      source: "app-store-billing-subscribe",
     });
+    expect(mocks.mockEmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        severityText: "ERROR",
+        body: `[exception] ${error.message}`,
+        attributes: {
+          ...runtimeContext,
+          source: "app-store-billing-subscribe",
+          errorName: "Error",
+        },
+      }),
+    );
   });
 
   it("captureException emits an OTel ERROR record when OTel is configured", async () => {
@@ -1151,5 +1248,36 @@ describe("ios telemetry", () => {
 
     // No OTel calls
     expect(mocks.mockGetLogger).not.toHaveBeenCalled();
+  });
+
+  it("emits client_display_wait with only the allowlisted attributes", async () => {
+    process.env.EXPO_PUBLIC_SENTRY_DSN = "https://key@sentry.example/789";
+    process.env.EXPO_PUBLIC_OTEL_ENDPOINT = "https://api.axiom.co/v1/logs";
+    const mod = await import("./telemetry");
+    mod.initTelemetry();
+
+    const event = {
+      surface: "overview" as const,
+      state: "waiting" as const,
+      outcome: "ready" as const,
+      duration: "1-2s" as const,
+      userId: "private-user",
+      route: "/private-route",
+    };
+    mod.captureDisplayWait(event);
+
+    expect(mocks.mockGetLogger).toHaveBeenCalledExactlyOnceWith("client_display_wait");
+    expect(mocks.mockEmit).toHaveBeenCalledExactlyOnceWith({
+      severityNumber: SeverityNumber.INFO,
+      severityText: "INFO",
+      body: "client_display_wait",
+      attributes: {
+        surface: "overview",
+        state: "waiting",
+        outcome: "ready",
+        duration: "1-2s",
+      },
+    });
+    expect(mocks.mockAddBreadcrumb).not.toHaveBeenCalled();
   });
 });

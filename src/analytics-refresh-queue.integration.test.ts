@@ -466,4 +466,67 @@ describe("awaited analytics refresh", () => {
       await queue.close();
     }
   }, 15_000);
+
+  it("tracks abort through retries, terminal history, and queue completion", async () => {
+    const abortMessage = "Analytics refresh aborted before completion";
+    const connection = getRedisConnection();
+    const innerName = `test-inner-${randomUUID()}`;
+    const innerQueue = new Queue<AnalyticsRefreshJobData>(innerName, { connection });
+    const innerEvents = new QueueEvents(innerName, { connection });
+    const followQueue = new Queue(`${innerName}-follow`, { connection });
+    const failedErrors: string[] = [];
+    const failedFinished: boolean[] = [];
+    const innerWorker = new Worker<AnalyticsRefreshJobData>(
+      innerName,
+      async () => {
+        throw new DOMException(abortMessage, "AbortError");
+      },
+      { connection },
+    );
+    const followWorker = new Worker(
+      followQueue.name,
+      async (job) => {
+        if (job.attemptsMade === 0) {
+          await enqueueAnalyticsRefreshAndWait(
+            innerQueue,
+            innerEvents,
+            new AbortController().signal,
+          );
+        } else if (job.attemptsMade === 1) {
+          throw new Error("synthetic-follow-error");
+        }
+      },
+      { connection },
+    );
+    let completedAfterAbort = false;
+    followWorker.on("failed", (job, error) => {
+      failedErrors.push(error.message);
+      failedFinished.push(Boolean(job?.finishedOn));
+    });
+    followWorker.on("completed", (job) => {
+      completedAfterAbort = job.stacktrace?.[0]?.startsWith(`Error: ${abortMessage}\n`) === true;
+    });
+    try {
+      await innerEvents.waitUntilReady();
+      const completed = once(followWorker, "completed");
+      await followQueue.add("retrying-job", {}, { attempts: 3 });
+      await completed;
+
+      const failed = once(followWorker, "failed");
+      await followQueue.add("terminal-job", {}, { attempts: 1 });
+      await failed;
+
+      expect(failedErrors).toEqual([abortMessage, "synthetic-follow-error", abortMessage]);
+      expect(failedFinished).toEqual([false, false, true]);
+      expect(completedAfterAbort).toBe(true);
+    } finally {
+      await followWorker.close();
+      await innerWorker.close();
+      await innerEvents.close();
+      await innerQueue.obliterate();
+      await innerQueue.close();
+      await followQueue.obliterate();
+      await followQueue.close();
+    }
+  }, 15_000);
 });

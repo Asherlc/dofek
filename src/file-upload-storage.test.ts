@@ -1,5 +1,5 @@
 import { Readable } from "node:stream";
-import { S3Client } from "@aws-sdk/client-s3";
+import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -34,6 +34,20 @@ beforeEach(() => {
 });
 
 describe("R2ImportUploadStorage", () => {
+  it("stores the supplied FIT bytes under the requested key and content type", async () => {
+    const { client, send } = clientWithResponses({});
+    const storage = new R2ImportUploadStorage(client, "imports");
+    const body = Buffer.from([12, 0, 1, 255]);
+    await storage.putObject("user/source.fit", body, "application/octet-stream");
+    expect(send).toHaveBeenCalledExactlyOnceWith(expect.any(PutObjectCommand));
+    expect(send.mock.calls[0]?.[0].input).toEqual({
+      Bucket: "imports",
+      Key: "user/source.fit",
+      Body: body,
+      ContentType: "application/octet-stream",
+    });
+  });
+
   it("creates multipart uploads with the configured bucket and content type", async () => {
     const { client, send } = clientWithResponses({ UploadId: "upload-1" });
     const storage = new R2ImportUploadStorage(client, "imports");

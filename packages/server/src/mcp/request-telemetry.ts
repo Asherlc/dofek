@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
-import { SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/server";
+import { type McpServer, SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/server";
 import { z } from "zod";
 
 const protocolVersions = new Set(SUPPORTED_PROTOCOL_VERSIONS);
@@ -43,7 +43,6 @@ const mcpToolNames = new Set([
   "list_providers",
   "render_health_explorer",
   "restore_food_entry",
-  "search_activities",
   "search_food_entries",
   "start_provider_sync",
   "update_food_entry",
@@ -100,6 +99,63 @@ export interface McpToolsListResponseTelemetry {
   has_next_page?: boolean;
   tool_definition_fingerprint?: string;
   tool_schema_valid?: boolean;
+}
+
+export interface McpToolCallbackTiming {
+  startedAt: number;
+  endedAt?: number;
+  climbing_list_ms?: number;
+  climbing_logs_ms?: number;
+  climbing_observations_ms?: number;
+  details?: ActivityDetailsTiming;
+}
+
+export interface ActivityDetailsTiming {
+  details_lookup_ms?: number;
+  details_preference_ms?: number;
+  details_strength_ms?: number;
+  details_climbing_ms?: number;
+  details_finger_loading_ms?: number;
+  details_prepare_ms?: number;
+}
+
+// One stateless McpServer is created per POST, so the server instance keys this request's timing.
+const mcpToolCallbackTimings = new WeakMap<McpServer, McpToolCallbackTiming>();
+
+/** Records the monotonic callback start and returns the timing object to mark the end. */
+export function startMcpToolTiming(server: McpServer): McpToolCallbackTiming {
+  const timing: McpToolCallbackTiming = { startedAt: performance.now() };
+  mcpToolCallbackTimings.set(server, timing);
+  return timing;
+}
+
+/** Derives only the tool timing stages reached before the terminal timestamp. */
+export function mcpToolTiming(
+  server: McpServer | undefined,
+  requestStartedAt: number,
+  endedAt: number,
+) {
+  if (!server) return {};
+  const timing = mcpToolCallbackTimings.get(server);
+  if (!timing) return {};
+  const end = timing.endedAt ?? endedAt;
+  return {
+    pre_tool_ms: Math.round(timing.startedAt - requestStartedAt),
+    tool_ms: Math.round(end - timing.startedAt),
+    ...(timing.endedAt !== undefined ? { post_tool_ms: Math.round(endedAt - timing.endedAt) } : {}),
+    ...timing.details,
+    ...climbingSessionTiming(timing),
+  };
+}
+
+function climbingSessionTiming(timing: McpToolCallbackTiming) {
+  return {
+    ...(timing.climbing_list_ms === undefined ? {} : { climbing_list_ms: timing.climbing_list_ms }),
+    ...(timing.climbing_logs_ms === undefined ? {} : { climbing_logs_ms: timing.climbing_logs_ms }),
+    ...(timing.climbing_observations_ms === undefined
+      ? {}
+      : { climbing_observations_ms: timing.climbing_observations_ms }),
+  };
 }
 
 /** Creates a replica-lifetime diagnostic correlation key without retaining client identifiers. */

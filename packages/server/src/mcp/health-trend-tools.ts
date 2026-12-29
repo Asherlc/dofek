@@ -146,6 +146,7 @@ export function registerHealthTrendTools(server: McpServer, context: DofekMcpCon
       context.userId,
       requestedTimezone,
       context.sensorStore,
+      context.accessWindow,
     );
     const [restingHeartRateCte, baselineRows] = await Promise.all([
       fetchRestingHeartRateValuesCte({
@@ -155,10 +156,11 @@ export function registerHealthTrendTools(server: McpServer, context: DofekMcpCon
         endDate: input.end_date,
         days: daysBetween(input.start_date, input.end_date) + 1,
       }),
-      new RecoveryBaselineRepository(context.userId, context.sensorStore).listRange(
-        input.start_date,
-        input.end_date,
-      ),
+      new RecoveryBaselineRepository(
+        context.userId,
+        context.sensorStore,
+        context.accessWindow,
+      ).listRange(input.start_date, input.end_date),
     ]);
     const rows = await repository.listRange(input.start_date, input.end_date, restingHeartRateCte);
     return healthTrends(rows, baselineRows, input.metrics, input.granularity);
@@ -177,6 +179,7 @@ export function registerHealthTrendTools(server: McpServer, context: DofekMcpCon
       context.sensorStore,
       context.userId,
       timezone,
+      context.accessWindow,
     ).list();
     const requestedMetricSet = new Set(input.metrics);
     const firstAvailableDates = coverage.flatMap((row) =>

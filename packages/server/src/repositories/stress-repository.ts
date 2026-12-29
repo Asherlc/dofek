@@ -98,8 +98,7 @@ export class StressRepository extends BaseRepository {
       rawRowSchema,
       `SELECT
         toString(recovery_inputs.date) AS date,
-        hrv_z_score,
-        resting_hr_z_score,
+        ${this.accessWindow.kind === "limited" ? "NULL AS hrv_z_score, NULL AS resting_hr_z_score" : "hrv_z_score, resting_hr_z_score"},
         efficiency_pct
       FROM analytics.daily_recovery AS recovery_inputs FINAL
       WHERE recovery_inputs.user_id = {userId:UUID}
@@ -127,7 +126,10 @@ export class StressRepository extends BaseRepository {
       queryOptions,
     );
 
-    const storedParams = await loadPersonalizedParams(this.db, this.userId);
+    const storedParams =
+      this.accessWindow.kind === "limited"
+        ? null
+        : await loadPersonalizedParams(this.db, this.userId);
     const effective = getEffectiveParams(storedParams);
 
     const daily: DailyStressRow[] = rows.map((row) => {

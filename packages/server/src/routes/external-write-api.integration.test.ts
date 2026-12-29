@@ -1233,11 +1233,25 @@ describe("external write API network contract", { concurrent: false }, () => {
 
     const response = await request({ entries: [entry] });
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ entries: [{ externalId: entry.externalId }] });
+    expect(await response.json()).toMatchObject({
+      entries: [{ externalId: entry.externalId }],
+      dailyIntake: {
+        state: "unavailable",
+        summary: null,
+        resolution: { status: "access_restricted" },
+      },
+    });
 
     const replay = await request({ entries: [entry] });
     expect(replay.status).toBe(200);
-    expect(await replay.json()).toMatchObject({ entries: [{ externalId: entry.externalId }] });
+    expect(await replay.json()).toMatchObject({
+      entries: [{ externalId: entry.externalId }],
+      dailyIntake: {
+        state: "unavailable",
+        summary: null,
+        resolution: { status: "access_restricted" },
+      },
+    });
 
     const reused = await request(
       { entries: [{ ...entry, foodName: "Different lunch" }] },

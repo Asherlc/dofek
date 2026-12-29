@@ -516,9 +516,15 @@ export class HealthKitManualSyncController implements HealthKitManualSyncOwner {
       try {
         await this.#deps.recordOutcome(result, null, Date.now() - startedAt);
       } catch (error) {
-        captureException(error, { source: "apple-health-sync-log", origin: "manual" });
+        captureException(error, {
+          source: "apple-health-sync-log",
+          origin: "manual",
+          syncLogOutcome: result.errors.length > 0 ? "degraded" : "success",
+        });
         throw new Error(
-          `Apple Health data synced, but sync history could not be saved: ${error instanceof Error ? error.message : String(error)}`,
+          result.errors.length > 0
+            ? "Apple Health sync was incomplete and sync history could not be saved."
+            : "Apple Health data synced, but sync history could not be saved.",
         );
       }
       this.#assertCanContinue(attempt);
@@ -570,8 +576,12 @@ export class HealthKitManualSyncController implements HealthKitManualSyncOwner {
           try {
             await this.#deps.recordOutcome(null, error, Date.now() - startedAt);
           } catch (recordError) {
-            captureException(recordError, { source: "apple-health-sync-log", origin: "manual" });
-            visibleError = `Apple Health sync failed: ${visibleError}. Sync history could not be saved: ${recordError instanceof Error ? recordError.message : String(recordError)}`;
+            captureException(recordError, {
+              source: "apple-health-sync-log",
+              origin: "manual",
+              syncLogOutcome: "error",
+            });
+            visibleError = `Apple Health sync failed: ${visibleError}. Sync history could not be saved.`;
           }
         }
         if (this.#attempt === attempt && !this.#retired && !attempt.interrupted) {

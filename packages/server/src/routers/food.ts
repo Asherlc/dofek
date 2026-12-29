@@ -7,15 +7,20 @@ import {
   selectedDateNutritionSummarySchema,
 } from "@dofek/nutrition/selected-date-summary";
 import { TRPCError } from "@trpc/server";
-import type { Database } from "dofek/db";
 import { z } from "zod";
-import { logger } from "../logger.ts";
 import { FoodRepository, foodEntryRowSchema } from "../repositories/food-repository.ts";
 import {
   type CalorieGoalContext,
   SettingsRepository,
 } from "../repositories/settings-repository.ts";
-import { CacheTTL, cachedProtectedQuery, protectedProcedure, router } from "../trpc.ts";
+import {
+  type AuthenticatedContext,
+  CacheTTL,
+  cachedProtectedQuery,
+  protectedProcedure,
+  router,
+} from "../trpc.ts";
+import { activeProcedure } from "../trpc-timing.ts";
 
 const mealValues = ["breakfast", "lunch", "dinner", "snack", "other"] as const;
 
@@ -30,17 +35,34 @@ const foodByDateV2OutputSchema = z.object({
   intakeContext: selectedDateNutritionIntakeContextSchema.nullable(),
 });
 
-async function loadFoodByDate(db: Database, userId: string, timezone: string, date: string) {
-  const repo = new FoodRepository(db, userId, timezone);
+async function loadFoodByDate(
+  { db, userId, timezone, accessWindow }: AuthenticatedContext,
+  date: string,
+) {
+  const repo = new FoodRepository(db, userId, timezone, accessWindow);
   const settingsRepo = new SettingsRepository(db, userId);
-  const calorieGoal = await settingsRepo.getCalorieGoalContext();
+  const state = activeProcedure.getStore();
+  const measure = async <T>(
+    key: "settingsMs" | "entriesMs" | "nutritionMs",
+    operation: () => Promise<T>,
+  ): Promise<T> => {
+    const startedAt = Date.now();
+    try {
+      return await operation();
+    } finally {
+      if (state?.timing) {
+        state.foodByDate = {
+          ...state.foodByDate,
+          [key]: Date.now() - startedAt,
+        };
+      }
+    }
+  };
+  const calorieGoal = await measure("settingsMs", () => settingsRepo.getCalorieGoalContext());
   const [entries, nutrition] = await Promise.all([
-    repo.byDate(date),
-    repo.nutritionByDate(date, calorieGoal.target),
+    measure("entriesMs", () => repo.byDate(date)),
+    measure("nutritionMs", () => repo.nutritionByDate(date, calorieGoal.target)),
   ]);
-  if (entries.length === 0 && nutrition.resolution.sourceProviders.length === 0) {
-    logger.info(`[food] byDate returned 0 rows for userId=${userId} date=${date}`);
-  }
   return {
     entries: entries.map((entry) => entry.toDetail()),
     ...nutrition,
@@ -112,7 +134,7 @@ export const foodRouter = router({
       }),
     )
     .query(async ({ ctx, input }) => {
-      const repo = new FoodRepository(ctx.db, ctx.userId, ctx.timezone);
+      const repo = new FoodRepository(ctx.db, ctx.userId, ctx.timezone, ctx.accessWindow);
       const entries = await repo.list(input.startDate, input.endDate, input.meal);
       return entries.map((entry) => entry.toDetail());
     }),
@@ -121,11 +143,15 @@ export const foodRouter = router({
   byDate: cachedProtectedQuery({ maxAge: CacheTTL.SHORT })
     .input(foodByDateInputSchema)
     .query(async ({ ctx, input }) => {
-      const result = await loadFoodByDate(ctx.db, ctx.userId, ctx.timezone, input.date);
+      const result = await loadFoodByDate(ctx, input.date);
       if (result.summary === null) {
+        const { status, message } = result.resolution;
         throw new TRPCError({
           code: "PRECONDITION_FAILED",
-          message: `${result.resolution.message} Review the overlapping nutrition sources and keep one contribution set for this date, then try again.`,
+          message:
+            status === "source_conflict"
+              ? `${message} Review the overlapping nutrition sources and keep one contribution set for this date, then try again.`
+              : message,
         });
       }
       return {
@@ -142,7 +168,7 @@ export const foodRouter = router({
     .input(foodByDateInputSchema)
     .output(foodByDateV2OutputSchema)
     .query(async ({ ctx, input }) => {
-      const result = await loadFoodByDate(ctx.db, ctx.userId, ctx.timezone, input.date);
+      const result = await loadFoodByDate(ctx, input.date);
       return {
         entries: result.entries,
         summary: result.summary,
@@ -157,7 +183,7 @@ export const foodRouter = router({
   dailyTotals: cachedProtectedQuery({ maxAge: CacheTTL.SHORT })
     .input(z.object({ days: z.number().default(30) }))
     .query(async ({ ctx, input }) => {
-      const repo = new FoodRepository(ctx.db, ctx.userId, ctx.timezone);
+      const repo = new FoodRepository(ctx.db, ctx.userId, ctx.timezone, ctx.accessWindow);
       const totals = await repo.dailyTotals(input.days);
       return totals.map((total) => total.toDetail());
     }),
@@ -171,7 +197,7 @@ export const foodRouter = router({
       }),
     )
     .query(async ({ ctx, input }) => {
-      const repo = new FoodRepository(ctx.db, ctx.userId, ctx.timezone);
+      const repo = new FoodRepository(ctx.db, ctx.userId, ctx.timezone, ctx.accessWindow);
       return repo.healthKitWriteBackEntries(input.startDate, input.endDate);
     }),
 });

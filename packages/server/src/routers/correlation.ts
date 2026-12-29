@@ -241,7 +241,13 @@ export const correlationRouter = router({
     correlationInputSchema("correlation.compute"),
     async ({ ctx, input, range }) => {
       assertDistinctMetrics(input.metricX, input.metricY);
-      const repo = new CorrelationRepository(ctx.db, ctx.userId, ctx.timezone, ctx.sensorStore);
+      const repo = new CorrelationRepository(
+        ctx.db,
+        ctx.userId,
+        ctx.timezone,
+        ctx.sensorStore,
+        ctx.accessWindow,
+      );
       return repo.compute(
         input.metricX,
         input.metricY,
@@ -260,7 +266,13 @@ export const correlationRouter = router({
     correlationInputSchema("correlation.computeV2"),
     async ({ ctx, input, range }) => {
       assertDistinctMetrics(input.metricX, input.metricY);
-      const repo = new CorrelationRepository(ctx.db, ctx.userId, ctx.timezone, ctx.sensorStore);
+      const repo = new CorrelationRepository(
+        ctx.db,
+        ctx.userId,
+        ctx.timezone,
+        ctx.sensorStore,
+        ctx.accessWindow,
+      );
       return repo.computeV2(
         input.metricX,
         input.metricY,
@@ -279,7 +291,13 @@ export const correlationRouter = router({
     correlationObservationsInputSchema,
     async ({ ctx, input, range }) => {
       assertDistinctMetrics(input.metricX, input.metricY);
-      const repo = new CorrelationRepository(ctx.db, ctx.userId, ctx.timezone, ctx.sensorStore);
+      const repo = new CorrelationRepository(
+        ctx.db,
+        ctx.userId,
+        ctx.timezone,
+        ctx.sensorStore,
+        ctx.accessWindow,
+      );
       return repo.listObservations(
         input.metricX,
         input.metricY,

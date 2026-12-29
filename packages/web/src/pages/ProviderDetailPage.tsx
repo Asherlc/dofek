@@ -19,6 +19,7 @@ import { ProviderLogo } from "../components/ProviderLogo.tsx";
 import { ProviderStatsBreakdown } from "../components/ProviderStatsBreakdown.tsx";
 import { QueryStatePanel } from "../components/QueryStatePanel.tsx";
 import { WhoopSensorPanel } from "../components/WhoopSensorDetails.tsx";
+import { useDisplayWait } from "../hooks/useDisplayWait.ts";
 import { useProcessingStatus } from "../hooks/useProcessingStatus.ts";
 import { pollSyncJob } from "../lib/poll-sync-job.ts";
 import { locallyReportedErrorMeta } from "../lib/query-client.ts";
@@ -54,6 +55,7 @@ export function ProviderDetailPage() {
   const { id: providerId } = useParams({ from: "/providers/$id" });
 
   const providers = trpc.sync.providers.useQuery();
+  useDisplayWait("provider-detail", providers, providers.data != null);
   const stats = trpc.sync.providerStats.useQuery();
   const processingStatus = useProcessingStatus({ providerId });
   const trpcUtils = trpc.useUtils();
@@ -62,6 +64,18 @@ export function ProviderDetailPage() {
   const providerStats = (stats.data ?? []).find((s) => s.providerId === providerId);
   const importConfig = getFileImportConfig(providerId);
   const hasFileImportConfig = importConfig !== undefined;
+  const canDisplayProviderDetails =
+    !(providers.isLoading && providers.data === undefined) &&
+    !(providers.error && providers.data === undefined) &&
+    (provider !== undefined || hasFileImportConfig);
+  const visibleStats = canDisplayProviderDetails ? stats : undefined;
+  useDisplayWait("provider-stats", visibleStats, visibleStats?.data != null);
+  const visibleProcessingStatus = canDisplayProviderDetails ? processingStatus : undefined;
+  useDisplayWait(
+    "provider-processing",
+    visibleProcessingStatus,
+    visibleProcessingStatus?.data != null,
+  );
   const activeImports = trpc.sync.activeImports.useQuery(undefined, {
     enabled: hasFileImportConfig,
     staleTime: 0,

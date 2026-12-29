@@ -201,6 +201,14 @@ function SourceTreeNodes({
               {node.description}
             </p>
           ) : null}
+          {node.details?.map((detail) => (
+            <p
+              key={`${detail.label}:${detail.value}`}
+              className="ml-[26px] mt-0.5 text-xs text-muted [overflow-wrap:anywhere]"
+            >
+              <span>{detail.label}</span>: <span>{detail.value}</span>
+            </p>
+          ))}
           <SourceTreeNodes nodes={node.children} connected />
         </li>
       ))}

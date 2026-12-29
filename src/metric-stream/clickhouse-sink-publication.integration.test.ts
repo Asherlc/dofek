@@ -24,10 +24,12 @@ import {
   setupTestDatabase,
   type TestContext,
 } from "../db/test-helpers.ts";
+import { applyMetricStreamEventsToClickHouse } from "./clickhouse-sink.ts";
 import { startPublicationSink } from "./clickhouse-sink-publication-test-helpers.ts";
 import {
   METRIC_STREAM_PROCESSING_ACKNOWLEDGEMENT_TABLE,
   METRIC_STREAM_TABLE,
+  MOTION_SAMPLE_EVIDENCE_TABLE,
 } from "./clickhouse-table.ts";
 import { createMetricStreamBatchCompletedEvent, createMetricStreamEvent } from "./events.ts";
 
@@ -99,7 +101,11 @@ describe("production ClickHouse sink publication boundary", () => {
     await producer.connect();
     for (const query of buildClickHouseBootstrapStatementsForNativeMetricStream(""))
       await client.command({ query, clickhouse_settings: { log_queries: 0 } });
-    for (const table of [METRIC_STREAM_TABLE, METRIC_STREAM_PROCESSING_ACKNOWLEDGEMENT_TABLE])
+    for (const table of [
+      METRIC_STREAM_TABLE,
+      METRIC_STREAM_PROCESSING_ACKNOWLEDGEMENT_TABLE,
+      MOTION_SAMPLE_EVIDENCE_TABLE,
+    ])
       await client.command({
         query: `ALTER TABLE ${table} MODIFY SETTING old_parts_lifetime=1,cleanup_delay_period=1,cleanup_delay_period_random_add=0,max_cleanup_delay_period=1`,
       });
@@ -141,7 +147,7 @@ describe("production ClickHouse sink publication boundary", () => {
     ).json();
     return Number(rows[0]?.count);
   }
-  const row = (owner: string, instant: string) =>
+  const row = (owner: string, instant: string, channel: "heart_rate" | "imu" = "heart_rate") =>
     createMetricStreamEvent(
       {
         userId: owner,
@@ -149,8 +155,8 @@ describe("production ClickHouse sink publication boundary", () => {
         providerId: "publication-fixture",
         externalId: instant,
         sourceType: "api",
-        channel: "heart_rate",
-        scalar: 70,
+        channel,
+        ...(channel === "imu" ? { vector: [1, 2, 3, 4, 5, 6] } : { scalar: 70 }),
       },
       "1000000000000000",
     );
@@ -165,6 +171,26 @@ describe("production ClickHouse sink publication boundary", () => {
     );
 
   it("serializes the actual callback with erasure and consumer replacement before committing offsets", async () => {
+    const insert = client.insert?.bind(client);
+    if (!insert) throw new Error("ClickHouse publication fixture requires inserts");
+    const motionOwners = async () => {
+      const result = await client.query<{ user_id: string }>({
+        query: `SELECT user_id FROM ${MOTION_SAMPLE_EVIDENCE_TABLE} ORDER BY user_id`,
+        format: "JSONEachRow",
+      });
+      return (await result.json()).map((motion) => motion.user_id).sort();
+    };
+    const motionTime = "2026-11-01T00:30:00Z";
+    await applyMetricStreamEventsToClickHouse(
+      {
+        insert,
+        query: (options) => client.query(options),
+        command: (options) => client.command(options),
+      },
+      [row(userId, motionTime, "imu"), row(survivor, motionTime, "imu")],
+    );
+    expect(await motionOwners()).toEqual([userId, survivor].sort());
+
     const sink = startPublicationSink({
       connectionString: context.connectionString,
       topic,
@@ -240,6 +266,7 @@ describe("production ClickHouse sink publication boundary", () => {
       await vi.waitFor(async () => expect(await committedOffset()).toBe(3n), { timeout: 10000 });
       expect(await count(METRIC_STREAM_TABLE, "user_id", userId)).toBe(0);
       expect(await count(METRIC_STREAM_TABLE, "user_id", survivor)).toBe(1);
+      expect(await motionOwners()).toEqual([survivor]);
       expect(
         await count(METRIC_STREAM_PROCESSING_ACKNOWLEDGEMENT_TABLE, "operation_id", operationId),
       ).toBe(0);

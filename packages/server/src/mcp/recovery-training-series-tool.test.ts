@@ -2,6 +2,7 @@ import { CANONICAL_ACTIVITY_TYPES } from "@dofek/training/activity-types";
 import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DofekMcpContext } from "./context.ts";
 import { recoveryTrainingSeriesOutputSchema } from "./recovery-training-series-output.ts";
 
 const mocks = vi.hoisted(() => ({
@@ -28,6 +29,7 @@ import { registerRecoveryTrainingSeriesTool } from "./recovery-training-series-t
 describe("get_recovery_training_series", () => {
   let client: Client;
   let server: McpServer;
+  let context: DofekMcpContext;
   const userId = "00000000-0000-4000-8000-000000000002";
   const range = { start_date: "2026-03-08", end_date: "2026-03-09" };
 
@@ -81,13 +83,15 @@ describe("get_recovery_training_series", () => {
       ],
     });
     server = new McpServer({ name: "recovery-series-test", version: "1.0.0" });
-    registerRecoveryTrainingSeriesTool(server, {
+    context = {
       db: { execute: mocks.execute, select: vi.fn(), transaction: vi.fn() },
       userId,
+      clientId: "recovery-series-test",
       scopes: ["health:read", "nutrition:read", "activity:read"],
       timezone: "UTC",
       sensorStore: { query: mocks.sensorQuery },
-    });
+    };
+    registerRecoveryTrainingSeriesTool(server, context);
     client = new Client({ name: "recovery-series-client", version: "1.0.0" });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);
@@ -105,6 +109,46 @@ describe("get_recovery_training_series", () => {
       arguments: { ...range, ...arguments_ },
     });
   }
+
+  it("uses the free history window for main sleep and nearby body weight", async () => {
+    context.accessWindow = {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2026-03-08",
+      endDateExclusive: "2026-03-15",
+    };
+    const baseline = await mocks.listRange();
+    mocks.listRange.mockClear().mockResolvedValueOnce({
+      ...baseline,
+      range: { start_date: "2026-03-08", end_date: "2026-03-14", timezone: "UTC" },
+      rows: [],
+    });
+
+    const response = await call({
+      start_date: "2026-03-01",
+      end_date: "2026-03-20",
+      grain: "main_sleep",
+      streams: ["body_weight"],
+    });
+
+    expect(response.isError).not.toBe(true);
+    expect(mocks.sensorQuery).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.any(String),
+      expect.objectContaining({ accessStartDate: "2026-03-08", accessEndDate: "2026-03-14" }),
+    );
+    const dependencies = mocks.constructorArgs.mock.calls[0]?.[0];
+    await dependencies.weightObservations.listRange("2026-03-08", "2026-03-14");
+    expect(mocks.sensorQuery).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.stringContaining("nearby-weight:observations"),
+      expect.objectContaining({
+        accessStartDate: "2026-03-08",
+        accessEndDateExclusive: "2026-03-15",
+      }),
+    );
+  });
 
   it.each(["8:00", "24:00", "20:60", "20:0x", "x20:00", "20:00Z"])(
     "rejects invalid local workout cutoff %s",

@@ -2,7 +2,7 @@ import * as Sentry from "@sentry/react-native";
 import { Alert, AppState } from "react-native";
 import { captureException, logger } from "./telemetry";
 import { WhoopBleDiagnostics, type WhoopSyncTrigger } from "./whoop-ble-diagnostics";
-import { isUnsupportedWhoopDevice } from "./whoop-ble-errors";
+import { isExpectedWhoopConnectError } from "./whoop-ble-errors";
 import type { WhoopBleSyncDeps, WhoopUploadContext } from "./whoop-ble-sync-types";
 
 const LOG_CATEGORY = "whoop-ble";
@@ -55,8 +55,12 @@ export async function initBackgroundWhoopBleSync(
   };
   currentSession = session;
   try {
-    await deps.configureUpload(context);
+    const result = await deps.configureUpload(context);
     if (!session.active) return;
+    if (result === "superseded") {
+      teardownBackgroundWhoopBleSync();
+      return;
+    }
     session.uploadsConfigured = true;
     session.captureErrorSubscription = deps.addCaptureErrorListener(({ message }) => {
       if (!session.active) return;
@@ -84,13 +88,12 @@ export async function initBackgroundWhoopBleSync(
       }
       if (!session.active || session.syncing) return;
       session.syncing = true;
-      await connectWhoop(session)
+      await connectWhoop(session, "foreground_settled")
         .catch((error: unknown) => {
-          if (isUnsupportedWhoopDevice(error)) return;
-          captureException(error, {
-            source: "whoop-ble-foreground-sync",
-            retiredLifetime: !session.active,
-          });
+          const retiredLifetime = !session.active;
+          if (!isExpectedWhoopConnectError(error, retiredLifetime)) {
+            captureException(error, { source: "whoop-ble-foreground-sync", retiredLifetime });
+          }
         })
         .finally(() => {
           session.syncing = false;
@@ -100,13 +103,11 @@ export async function initBackgroundWhoopBleSync(
     await deps.flushUploads();
     if (!session.active) return;
     try {
-      await connectWhoop(session);
+      await connectWhoop(session, "initial_settled");
     } catch (error: unknown) {
-      if (!isUnsupportedWhoopDevice(error)) {
-        captureException(error, {
-          source: "whoop-ble-init-sync",
-          retiredLifetime: !session.active,
-        });
+      const retiredLifetime = !session.active;
+      if (!isExpectedWhoopConnectError(error, retiredLifetime)) {
+        captureException(error, { source: "whoop-ble-init-sync", retiredLifetime });
       }
     } finally {
       session.syncing = false;
@@ -120,7 +121,7 @@ export async function initBackgroundWhoopBleSync(
 /** Ask iOS to deliver the current account's durable queue, independently of BLE connection. */
 export async function syncWhoopBle(): Promise<void> {
   const session = currentSession;
-  if (!session?.active) return;
+  if (!session?.active || !session.uploadsConfigured) return;
   void captureSnapshot(session, "background");
   await session.deps.flushUploads();
 }
@@ -134,7 +135,10 @@ export async function retryWhoopBleConnection(): Promise<void> {
 }
 
 /** Authenticated collection continues across app-state changes; retirement stops it. */
-async function connectWhoop(session: WhoopBleSyncSession): Promise<void> {
+async function connectWhoop(
+  session: WhoopBleSyncSession,
+  trigger: "initial_settled" | "foreground_settled",
+): Promise<void> {
   const { deps: whoopDeps } = session;
   // Connect if not already connected.
   //
@@ -149,29 +153,32 @@ async function connectWhoop(session: WhoopBleSyncSession): Promise<void> {
   if (!session.active) return;
 
   if (!session.connected) {
-    logger.info(LOG_CATEGORY, "not connected, searching for WHOOP strap");
-    const device = await whoopDeps.findWhoop();
-    if (!session.active) return;
-    if (!device) {
-      logger.warn(LOG_CATEGORY, "no WHOOP strap found");
+    try {
+      logger.info(LOG_CATEGORY, "not connected, searching for WHOOP strap");
+      const device = await whoopDeps.findWhoop();
+      if (!session.active) return;
+      if (!device) {
+        logger.warn(LOG_CATEGORY, "no WHOOP strap found");
+        Sentry.addBreadcrumb({
+          category: "whoop-ble",
+          message: "No WHOOP strap found",
+          level: "warning",
+        });
+        return;
+      }
+
+      const deviceLabel = device.name ?? device.id;
+      logger.info(LOG_CATEGORY, `connecting to ${deviceLabel}`);
       Sentry.addBreadcrumb({
         category: "whoop-ble",
-        message: "No WHOOP strap found",
-        level: "warning",
+        message: `Connecting to ${deviceLabel}`,
+        level: "info",
       });
-      return;
+      session.connectionIntent = true;
+      await whoopDeps.connect(device.id);
+    } finally {
+      void captureSnapshot(session, trigger);
     }
-    if (!session.active) return;
-
-    const deviceLabel = device.name ?? device.id;
-    logger.info(LOG_CATEGORY, `connecting to ${deviceLabel}`);
-    Sentry.addBreadcrumb({
-      category: "whoop-ble",
-      message: `Connecting to ${deviceLabel}`,
-      level: "info",
-    });
-    session.connectionIntent = true;
-    await whoopDeps.connect(device.id);
     if (!session.active) return;
     logger.info(LOG_CATEGORY, "connected, sending TOGGLE_IMU_MODE");
     // Send TOGGLE_IMU_MODE to keep IMU data flowing even when the WHOOP

@@ -1,7 +1,7 @@
 import { onlineManager } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { AppState } from "react-native";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { useAuth } from "./auth-context";
 import { defaultUser, importAuthApis, waitForAuthLoaded, wrapper } from "./auth-context.test-setup";
 
@@ -42,6 +42,7 @@ vi.mock("./sleep-widget", () => mockSleepWidget);
 const mockCaptureException = vi.hoisted(() => vi.fn());
 const mockIdentifyUser = vi.hoisted(() => vi.fn());
 const mockResetUser = vi.hoisted(() => vi.fn());
+const mockLogInfo = vi.hoisted(() => vi.fn());
 const { mockStartStartupPhase, mockFinishStartupPhase } = vi.hoisted(() => ({
   mockStartStartupPhase: vi.fn(),
   mockFinishStartupPhase: vi.fn(),
@@ -51,6 +52,7 @@ vi.mock("./telemetry", () => ({
   captureException: mockCaptureException,
   identifyUser: mockIdentifyUser,
   resetUser: mockResetUser,
+  logger: { info: mockLogInfo, warn: vi.fn(), error: vi.fn() },
 }));
 vi.mock("./startup-telemetry", () => ({
   startStartupPhase: mockStartStartupPhase,
@@ -386,6 +388,122 @@ describe("auth-context", () => {
       }
     });
 
+    it.each([100, 101, 65_000])(
+      "limits anonymous timing for an inactive failed check at %i ms",
+      async (elapsed) => {
+        const { fetchCurrentUser } = await importAuthApis();
+        let now = 0;
+        const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+        vi.mocked(fetchCurrentUser).mockImplementationOnce(async () => {
+          AppState.currentState = "background";
+          now += elapsed;
+          throw new TypeError("Network request failed");
+        });
+        try {
+          const { result } = renderHook(() => useAuth(), { wrapper });
+          await waitFor(() => expect(fetchCurrentUser).toHaveBeenCalledOnce());
+          expect(result.current.user).toEqual(savedUser);
+          expect(
+            mockLogInfo.mock.calls.filter((call) => call[1] === "mobile_session_validation"),
+          ).toEqual(
+            elapsed === 100
+              ? []
+              : [
+                  [
+                    "auth",
+                    "mobile_session_validation",
+                    {
+                      anonymous: true,
+                      path: "cached_refresh",
+                      foreground: false,
+                      durationMs: elapsed === 101 ? 101 : 60_000,
+                    },
+                  ],
+                ],
+          );
+        } finally {
+          AppState.currentState = "active";
+          clock.mockRestore();
+        }
+      },
+    );
+
+    it("keeps the verified session if timing export fails", async () => {
+      const { fetchCurrentUser } = await importAuthApis();
+      let now = 0;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+      vi.mocked(fetchCurrentUser).mockImplementationOnce(async () => {
+        now += 250;
+        mockLogInfo.mockImplementationOnce(() => {
+          throw new Error("export failed");
+        });
+        return savedUser;
+      });
+      try {
+        const { result } = renderHook(() => useAuth(), { wrapper });
+        await waitFor(() => expect(mockSaveSessionUser).toHaveBeenCalledOnce());
+        expect(result.current.user).toEqual(savedUser);
+        expect(mockCaptureException).toHaveBeenCalledWith(
+          new Error("Session validation logging failed"),
+          { anonymous: true, retiredLifetime: true, source: "session-validation-logging" },
+        );
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    it.each(["sign_in", "uncached_restore", "cached_refresh"] as const)(
+      "measures %s while preserving access to an already restored session",
+      async (path) => {
+        const { fetchCurrentUser, getSessionToken } = await importAuthApis();
+        if (path === "sign_in") {
+          vi.mocked(getSessionToken).mockResolvedValueOnce(null);
+        }
+        if (path === "uncached_restore") {
+          mockGetSavedSessionUser.mockResolvedValueOnce(null);
+        }
+        let finish: ((user: typeof savedUser) => void) | undefined;
+        vi.mocked(fetchCurrentUser).mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              finish = resolve;
+            }),
+        );
+        let now = 10;
+        const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+        try {
+          const { result } = renderHook(() => useAuth(), { wrapper });
+          let login: Promise<void> | undefined;
+          if (path === "sign_in") {
+            await waitForAuthLoaded(result);
+            act(() => {
+              login = result.current.onLoginSuccess("fixture");
+            });
+          }
+          await waitFor(() => expect(fetchCurrentUser).toHaveBeenCalledOnce());
+          expect(result.current.isLoading).toBe(path === "uncached_restore");
+          expect(result.current.user).toEqual(path === "cached_refresh" ? savedUser : null);
+          now += 268;
+          await act(async () => {
+            finish?.(savedUser);
+            await login;
+          });
+          expect(result.current.user).toEqual(savedUser);
+          expect(
+            mockLogInfo.mock.calls.filter((call) => call[1] === "mobile_session_validation"),
+          ).toEqual([
+            [
+              "auth",
+              "mobile_session_validation",
+              { anonymous: true, path, foreground: true, durationMs: 268 },
+            ],
+          ]);
+        } finally {
+          clock.mockRestore();
+        }
+      },
+    );
+
     it.each(["Network request failed", "fetch failed: The network connection was lost."])(
       "keeps the saved session usable after %s",
       async (message) => {
@@ -533,6 +651,8 @@ describe("auth-context", () => {
     it("lets the current restore finish authentication telemetry after an older restore settles", async () => {
       const { fetchCurrentUser } = await importAuthApis();
       mockGetSavedSessionUser.mockResolvedValue(null);
+      let now = 0;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
       let finishOlder: ((user: typeof savedUser) => void) | undefined;
       let finishCurrent: ((user: typeof savedUser) => void) | undefined;
       vi.mocked(fetchCurrentUser)
@@ -557,14 +677,28 @@ describe("auth-context", () => {
       await waitFor(() => expect(fetchCurrentUser).toHaveBeenCalledTimes(2));
 
       try {
+        now += 250;
         await act(async () => finishOlder?.(savedUser));
+        expect(
+          mockLogInfo.mock.calls.filter((call) => call[1] === "mobile_session_validation"),
+        ).toEqual([]);
         expect(mockFinishStartupPhase).not.toHaveBeenCalled();
       } finally {
         await act(async () => {
           finishCurrent?.(savedUser);
           await retry;
         });
+        clock.mockRestore();
       }
+      expect(
+        mockLogInfo.mock.calls.filter((call) => call[1] === "mobile_session_validation"),
+      ).toEqual([
+        [
+          "auth",
+          "mobile_session_validation",
+          { anonymous: true, path: "uncached_restore", foreground: true, durationMs: 250 },
+        ],
+      ]);
       expect(mockFinishStartupPhase).toHaveBeenCalledExactlyOnceWith(
         "authentication",
         "authenticated",
@@ -628,6 +762,194 @@ describe("auth-context", () => {
       } finally {
         await act(async () => failVerification?.(new TypeError("Network request failed")));
       }
+    });
+  });
+
+  describe("health kit auth rejection tracking", () => {
+    const savedUser = { id: "user-1", name: "Test User", email: "test@example.com" };
+    const rejectionId = "123e4567-e89b-42d3-a456-426614174000";
+    const rejectionError = () =>
+      Object.assign(new Error("Unauthorized"), {
+        data: { code: "UNAUTHORIZED", healthKitRejectionId: rejectionId },
+      });
+    const clientIdentity = (auth: ReturnType<typeof useAuth>) => ({
+      userId: auth.user?.id ?? null,
+      sessionToken: auth.sessionToken,
+      sessionOwnerNonce: auth.accountSessionOwnerNonce,
+    });
+
+    beforeEach(async () => {
+      vi.clearAllMocks();
+      AppState.currentState = "active";
+      const { getSessionToken } = await importAuthApis();
+      vi.mocked(getSessionToken).mockResolvedValue("existing-token");
+      mockGetSavedSessionUser.mockResolvedValue(savedUser);
+    });
+
+    it("reports the pending outcome and recovery for the same account after verification", async () => {
+      const { fetchCurrentUser } = await importAuthApis();
+      let finishVerification: ((user: typeof savedUser) => void) | undefined;
+      vi.mocked(fetchCurrentUser).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishVerification = resolve;
+          }),
+      );
+      const { result } = renderHook(() => useAuth(), { wrapper });
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+      const tracker = result.current.healthKitAuthRejectionTracker;
+      await expect(
+        tracker.wrap(
+          "pushQuantitySamples",
+          () => Promise.reject(rejectionError()),
+          clientIdentity(result.current),
+        ),
+      ).rejects.toThrow("Unauthorized");
+      expect(mockLogInfo).toHaveBeenCalledWith(
+        "health-kit-auth",
+        "healthkit_auth_rejected",
+        expect.objectContaining({
+          event: "healthkit_auth_rejected",
+          healthKitRejectionId: rejectionId,
+          operation: "healthKitSync.pushQuantitySamples",
+          anonymous: true,
+        }),
+      );
+
+      await act(async () => finishVerification?.(savedUser));
+      await waitFor(() =>
+        expect(mockLogInfo).toHaveBeenCalledWith(
+          "health-kit-auth",
+          "healthkit_auth_pending_outcome",
+          expect.objectContaining({
+            event: "healthkit_auth_pending_outcome",
+            healthKitRejectionId: rejectionId,
+            outcome: "verified",
+            anonymous: true,
+          }),
+        ),
+      );
+
+      await tracker.wrap(
+        "pushQuantitySamples",
+        () => Promise.resolve({ inserted: 1 }),
+        clientIdentity(result.current),
+      );
+      expect(mockLogInfo).toHaveBeenCalledWith(
+        "health-kit-auth",
+        "healthkit_auth_recovered",
+        expect.objectContaining({
+          event: "healthkit_auth_recovered",
+          healthKitRejectionId: rejectionId,
+          operation: "healthKitSync.pushQuantitySamples",
+          anonymous: true,
+        }),
+      );
+      expect(JSON.stringify(mockLogInfo.mock.calls)).not.toContain("existing-token");
+      expect(JSON.stringify(mockLogInfo.mock.calls)).not.toContain(
+        "11111111-1111-4111-8111-111111111111",
+      );
+    });
+
+    it("drops the pending rejection when a different account signs in", async () => {
+      const { fetchCurrentUser } = await importAuthApis();
+      vi.mocked(fetchCurrentUser).mockResolvedValueOnce(savedUser);
+      const { result } = renderHook(() => useAuth(), { wrapper });
+      await waitFor(() => expect(result.current.user).toEqual(savedUser));
+
+      const tracker = result.current.healthKitAuthRejectionTracker;
+      await expect(
+        tracker.wrap(
+          "pushQuantitySamples",
+          () => Promise.reject(rejectionError()),
+          clientIdentity(result.current),
+        ),
+      ).rejects.toThrow("Unauthorized");
+
+      await act(async () => result.current.logout());
+      expect(mockLogInfo).toHaveBeenCalledWith(
+        "health-kit-auth",
+        "healthkit_auth_pending_outcome",
+        expect.objectContaining({
+          healthKitRejectionId: rejectionId,
+          outcome: "signedOut",
+        }),
+      );
+      vi.mocked(fetchCurrentUser).mockResolvedValueOnce({
+        id: "user-2",
+        name: "Second User",
+        email: null,
+      });
+      await act(async () => result.current.onLoginSuccess("second-token"));
+      expect(result.current.user?.id).toBe("user-2");
+
+      await tracker.wrap(
+        "pushQuantitySamples",
+        () => Promise.resolve({ inserted: 1 }),
+        clientIdentity(result.current),
+      );
+      expect(mockLogInfo).not.toHaveBeenCalledWith(
+        "health-kit-auth",
+        "healthkit_auth_pending_outcome",
+        expect.objectContaining({ healthKitRejectionId: rejectionId, outcome: "verified" }),
+      );
+      expect(mockLogInfo).not.toHaveBeenCalledWith(
+        "health-kit-auth",
+        "healthkit_auth_recovered",
+        expect.objectContaining({ healthKitRejectionId: rejectionId }),
+      );
+    });
+
+    it("does not attribute a failed sign-in with an unknown user to the prior pending account", async () => {
+      const { fetchCurrentUser } = await importAuthApis();
+      vi.mocked(fetchCurrentUser).mockResolvedValueOnce(savedUser);
+      const { result } = renderHook(() => useAuth(), { wrapper });
+      await waitFor(() => expect(result.current.user).toEqual(savedUser));
+
+      const tracker = result.current.healthKitAuthRejectionTracker;
+      await expect(
+        tracker.wrap(
+          "pushQuantitySamples",
+          () => Promise.reject(rejectionError()),
+          clientIdentity(result.current),
+        ),
+      ).rejects.toThrow("Unauthorized");
+
+      vi.mocked(fetchCurrentUser).mockResolvedValueOnce(null);
+      await act(async () => result.current.onLoginSuccess("unknown-token"));
+
+      expect(result.current.user).toBeNull();
+      expect(mockLogInfo).not.toHaveBeenCalledWith(
+        "health-kit-auth",
+        "healthkit_auth_pending_outcome",
+        expect.objectContaining({ healthKitRejectionId: rejectionId, outcome: "rejected" }),
+      );
+    });
+
+    it("completes logout when the telemetry log export throws during the signed-out outcome", async () => {
+      const { fetchCurrentUser } = await importAuthApis();
+      vi.mocked(fetchCurrentUser).mockResolvedValueOnce(savedUser);
+      const { result } = renderHook(() => useAuth(), { wrapper });
+      await waitFor(() => expect(result.current.user).toEqual(savedUser));
+
+      const tracker = result.current.healthKitAuthRejectionTracker;
+      await expect(
+        tracker.wrap(
+          "pushQuantitySamples",
+          () => Promise.reject(rejectionError()),
+          clientIdentity(result.current),
+        ),
+      ).rejects.toThrow("Unauthorized");
+
+      mockLogInfo.mockImplementation(() => {
+        throw new Error("export failed");
+      });
+      await act(async () => result.current.logout());
+      mockLogInfo.mockReset();
+
+      expect(result.current.user).toBeNull();
+      expect(result.current.sessionToken).toBeNull();
     });
   });
 
@@ -1066,5 +1388,150 @@ describe("auth-context", () => {
       mockGetSavedSessionUser.mockReset().mockResolvedValue(null);
       mockSaveSessionUser.mockReset().mockResolvedValue();
     }
+  });
+
+  describe("whoop upload auth telemetry", () => {
+    const uuidPattern =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    let mockLogWhoopUploadAuth: Mock<typeof import("../modules/whoop-ble")["logWhoopUploadAuth"]>;
+
+    beforeEach(async () => {
+      vi.clearAllMocks();
+      AppState.currentState = "active";
+      mockGetSavedSessionUser.mockResolvedValue(null);
+      const whoopBle = await import("../modules/whoop-ble");
+      mockLogWhoopUploadAuth = vi.mocked(whoopBle.logWhoopUploadAuth);
+      mockLogWhoopUploadAuth.mockClear();
+    });
+
+    it("emits restored_cached then verified with the same per-credential diagnostic ID", async () => {
+      const { getSessionToken, fetchCurrentUser } = await importAuthApis();
+      vi.mocked(getSessionToken).mockResolvedValue("token-1");
+      mockGetSavedSessionUser.mockResolvedValue(defaultUser);
+      vi.mocked(fetchCurrentUser).mockResolvedValue(defaultUser);
+
+      const { result } = renderHook(() => useAuth(), { wrapper });
+
+      await waitFor(() => {
+        expect(mockLogWhoopUploadAuth).toHaveBeenCalledWith("verified", expect.any(String));
+      });
+      const diagnosticId = result.current.whoopUploadDiagnosticId;
+      expect(diagnosticId).toMatch(uuidPattern);
+      expect(mockLogWhoopUploadAuth.mock.calls).toEqual([
+        ["restored_cached", diagnosticId],
+        ["verified", diagnosticId],
+      ]);
+    });
+
+    it("emits rejected and clears the diagnostic ID when the server rejects the restored token", async () => {
+      const { getSessionToken, fetchCurrentUser } = await importAuthApis();
+      vi.mocked(getSessionToken).mockResolvedValue("token-1");
+      vi.mocked(fetchCurrentUser).mockResolvedValue(null);
+
+      const { result } = renderHook(() => useAuth(), { wrapper });
+
+      await waitFor(() => {
+        expect(result.current.isLoading).toBe(false);
+      });
+      expect(mockLogWhoopUploadAuth).toHaveBeenCalledWith(
+        "rejected",
+        expect.stringMatching(uuidPattern),
+      );
+      expect(mockLogWhoopUploadAuth).not.toHaveBeenCalledWith("verified", expect.anything());
+      expect(result.current.whoopUploadDiagnosticId).toBeNull();
+    });
+
+    it("keeps the diagnostic ID for the same token and rotates it only on token change", async () => {
+      const { getSessionToken, fetchCurrentUser } = await importAuthApis();
+      vi.mocked(getSessionToken).mockResolvedValue("token-1");
+      vi.mocked(fetchCurrentUser).mockResolvedValue(defaultUser);
+
+      const { result } = renderHook(() => useAuth(), { wrapper });
+      await waitFor(() => {
+        expect(mockLogWhoopUploadAuth).toHaveBeenCalledWith("verified", expect.any(String));
+      });
+      const firstDiagnosticId = result.current.whoopUploadDiagnosticId;
+      expect(firstDiagnosticId).toMatch(uuidPattern);
+
+      await act(async () => result.current.onLoginSuccess("token-1"));
+      expect(result.current.whoopUploadDiagnosticId).toBe(firstDiagnosticId);
+
+      await act(async () => result.current.onLoginSuccess("token-2"));
+      const rotatedDiagnosticId = result.current.whoopUploadDiagnosticId;
+      expect(rotatedDiagnosticId).toMatch(uuidPattern);
+      expect(rotatedDiagnosticId).not.toBe(firstDiagnosticId);
+      expect(mockLogWhoopUploadAuth).toHaveBeenLastCalledWith("verified", rotatedDiagnosticId);
+    });
+
+    it("emits logout with the current diagnostic ID before clearing it", async () => {
+      const { getSessionToken, fetchCurrentUser, logout: authLogout } = await importAuthApis();
+      vi.mocked(getSessionToken).mockResolvedValue("token-1");
+      vi.mocked(fetchCurrentUser).mockResolvedValue(defaultUser);
+
+      const { result } = renderHook(() => useAuth(), { wrapper });
+      await waitFor(() => {
+        expect(mockLogWhoopUploadAuth).toHaveBeenCalledWith("verified", expect.any(String));
+      });
+      const diagnosticId = result.current.whoopUploadDiagnosticId;
+      mockLogWhoopUploadAuth.mockClear();
+      vi.mocked(authLogout).mockClear();
+
+      await act(async () => result.current.logout());
+
+      expect(mockLogWhoopUploadAuth).toHaveBeenCalledWith("logout", diagnosticId);
+      expect(vi.mocked(authLogout).mock.invocationCallOrder[0]).toBeGreaterThan(
+        mockLogWhoopUploadAuth.mock.invocationCallOrder[0] ?? 0,
+      );
+      expect(result.current.whoopUploadDiagnosticId).toBeNull();
+      expect(result.current.sessionToken).toBeNull();
+    });
+
+    it("emits logout before clearing the session token when no token is active", async () => {
+      const { clearSessionToken } = await importAuthApis();
+
+      const { result } = renderHook(() => useAuth(), { wrapper });
+      await waitFor(() => {
+        expect(result.current.isLoading).toBe(false);
+      });
+      mockLogWhoopUploadAuth.mockClear();
+      vi.mocked(clearSessionToken).mockClear();
+
+      await act(async () => result.current.logout());
+
+      expect(mockLogWhoopUploadAuth).toHaveBeenCalledWith("logout", null);
+      expect(vi.mocked(clearSessionToken).mock.invocationCallOrder[0]).toBeGreaterThan(
+        mockLogWhoopUploadAuth.mock.invocationCallOrder[0] ?? 0,
+      );
+    });
+
+    it("does not emit verified for a stale restore superseded by a fresh login", async () => {
+      const { getSessionToken, fetchCurrentUser } = await importAuthApis();
+      vi.mocked(getSessionToken).mockResolvedValue("stale-token");
+      let resolveStaleFetch: ((user: typeof defaultUser) => void) | undefined;
+      vi.mocked(fetchCurrentUser).mockImplementationOnce(
+        () =>
+          new Promise<typeof defaultUser>((resolve) => {
+            resolveStaleFetch = resolve;
+          }),
+      );
+
+      const { result } = renderHook(() => useAuth(), { wrapper });
+      await waitFor(() => {
+        expect(fetchCurrentUser).toHaveBeenCalled();
+      });
+
+      vi.mocked(fetchCurrentUser).mockResolvedValue(defaultUser);
+      await act(async () => result.current.onLoginSuccess("fresh-token"));
+      const freshDiagnosticId = result.current.whoopUploadDiagnosticId;
+      expect(freshDiagnosticId).toMatch(uuidPattern);
+
+      resolveStaleFetch?.(defaultUser);
+      await act(async () => undefined);
+
+      const verifiedCalls = mockLogWhoopUploadAuth.mock.calls.filter(
+        ([event]) => event === "verified",
+      );
+      expect(verifiedCalls).toEqual([["verified", freshDiagnosticId]]);
+    });
   });
 });

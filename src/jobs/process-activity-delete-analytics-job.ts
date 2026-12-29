@@ -1,5 +1,6 @@
 import {
   waitForPeerDbActivityDeletes,
+  waitForPeerDbActivityMembership,
   waitForPeerDbActivityRestores,
   waitForPeerDbProviderDeletes,
 } from "../analytics/activity-read-model-build.ts";
@@ -137,6 +138,21 @@ export async function processActivityDeleteAnalyticsJob(
     }
     const { activityIds } = job.data;
     if (job.data.type === "activity-recompute-analytics-refresh") {
+      if (
+        !(await accountErasureAllowsQueuedUserWork(
+          database,
+          userId,
+          "activity recompute analytics wait",
+        ))
+      ) {
+        return;
+      }
+      await updateActivityAnalyticsProgress(
+        job,
+        20,
+        "Waiting for activity changes to reach analytics...",
+      );
+      await waitForPeerDbActivityMembership(client, database, userId, activityIds);
       await rebuildActivityAnalytics(
         job,
         database,

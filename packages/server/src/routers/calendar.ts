@@ -7,26 +7,21 @@ import {
   ActivityHeatmapDataError,
 } from "@dofek/training/activity-heatmap";
 import { TRPCError } from "@trpc/server";
-import { createActivitySearchIndexFromEnv } from "dofek/activity-search/config";
 import { captureException } from "dofek/lib/error-reporting";
 import { z } from "zod";
-import {
-  calendarActivityEntrySchema,
-  datedCalendarActivityEntrySchema,
-} from "../contracts/calendar-activity-entry.ts";
+import { calendarActivityEntrySchema } from "../contracts/calendar-activity-entry.ts";
 import { selectedChartRangeQuery } from "../lib/chart-range.ts";
 import { endDateSchema } from "../lib/date-window.ts";
 import { dateStringSchema } from "../lib/typed-sql.ts";
 import { ActivitiesCalendarRepository } from "../repositories/activities-calendar-repository.ts";
 import { ActivityOverviewRepository } from "../repositories/activity-overview-repository.ts";
-import { activitySearchCursorSchema } from "../repositories/activity-search-pagination.ts";
-import { searchActivityTitles } from "../repositories/activity-title-search.ts";
 import { CalendarRepository } from "../repositories/calendar-repository.ts";
 import {
   PlannedWorkoutRepository,
   plannedWorkoutDaySchema,
 } from "../repositories/planned-workout-repository.ts";
 import { CacheTTL, cachedProtectedQuery, protectedProcedure, router } from "../trpc.ts";
+import { activeProcedure } from "../trpc-timing.ts";
 import { ensureProvidersRegistered } from "./sync-helpers.ts";
 
 const MAX_PLANNED_RANGE_INCLUSIVE_DAYS = 90;
@@ -70,7 +65,7 @@ const calendarDayActivitiesSchema = z.object({
   activities: z.array(calendarActivityEntrySchema),
 });
 
-const activityListInputSchema = z.object({
+const activityListInputSchema = z.strictObject({
   weeks: z.number().int().min(1).max(52).default(4),
   endDate: endDateSchema,
   activityType: z.string().min(1).optional(),
@@ -104,7 +99,11 @@ export const calendarRouter = router({
     async ({ ctx, range }): Promise<CalendarDay[]> => {
       const repo = new CalendarRepository(ctx.db, ctx.userId, ctx.timezone);
       try {
-        const days = await repo.getCalendarData(range.days);
+        const startedAt = performance.now();
+        const days = await repo.getCalendarData(range.days).finally(() => {
+          const procedure = activeProcedure.getStore();
+          if (procedure) procedure.calendarReadMs = performance.now() - startedAt;
+        });
         return days.map((day) => day.toDetail());
       } catch (error) {
         captureException(error, { tags: { trpcPath: "calendar.calendarData" } });
@@ -118,12 +117,12 @@ export const calendarRouter = router({
         });
       }
     },
-    { keyVersion: "calendar-calendarData-v2", outputSchema: z.array(calendarDaySchema) },
+    { keyVersion: "calendar-calendarData-v3", outputSchema: z.array(calendarDaySchema) },
   ),
 
   weekList: cachedProtectedQuery({
     maxAge: CacheTTL.MEDIUM,
-    keyVersion: "activity-calendar-list-v14",
+    keyVersion: "activity-calendar-list-v16",
   })
     .input(activityListInputSchema)
     .output(z.array(calendarDayActivitiesSchema))
@@ -147,7 +146,7 @@ export const calendarRouter = router({
 
   weekListV2: cachedProtectedQuery({
     maxAge: CacheTTL.MEDIUM,
-    keyVersion: "activity-calendar-page-v6",
+    keyVersion: "activity-calendar-page-v8",
     scopeByAccessWindow: true,
   })
     .input(
@@ -233,61 +232,9 @@ export const calendarRouter = router({
       });
     }),
 
-  searchActivities: protectedProcedure
-    .input(
-      z.object({
-        title: z.string().trim().min(1).max(200),
-        activityType: z.string().min(1).optional(),
-        cursor: activitySearchCursorSchema.nullish(),
-        pageSize: z.number().int().min(1).max(50).default(20),
-      }),
-    )
-    .output(
-      z.object({
-        activities: z.array(datedCalendarActivityEntrySchema),
-        next: activitySearchCursorSchema.nullable(),
-      }),
-    )
-    .query(async ({ ctx, input }) => {
-      try {
-        const index = createActivitySearchIndexFromEnv("ACTIVITY_SEARCH_READ_URL");
-        if (!index) {
-          throw new TRPCError({
-            code: "PRECONDITION_FAILED",
-            message: "Activity search is unavailable in this environment.",
-          });
-        }
-        const calendar = new ActivitiesCalendarRepository(
-          ctx.db,
-          ctx.userId,
-          ctx.timezone,
-          ctx.sensorStore,
-          ctx.accessWindow,
-        );
-        return await searchActivityTitles(
-          index,
-          (ids) => calendar.findByIds(ids, input.activityType),
-          {
-            ...input,
-            cursor: input.cursor ?? undefined,
-            userId: ctx.userId,
-            timezone: ctx.timezone,
-            accessWindow: ctx.accessWindow,
-          },
-        );
-      } catch (error) {
-        if (error instanceof TRPCError) throw error;
-        captureException(error, { tags: { trpcPath: "calendar.searchActivities" } });
-        throw new TRPCError({
-          code: "SERVICE_UNAVAILABLE",
-          message: "Activity search is temporarily unavailable. Try again in a minute.",
-        });
-      }
-    }),
-
   activityOverview: cachedProtectedQuery({
     maxAge: CacheTTL.MEDIUM,
-    keyVersion: "activity-calendar-primary-type-v4",
+    keyVersion: "activity-calendar-overview-v6",
     scopeByAccessWindow: true,
   })
     .input(activityListInputSchema)

@@ -130,6 +130,12 @@ export async function createProviderDataDeletionRequest(
             current_generation = fitness.provider_data_generation.current_generation + 1,
             updated_at = now()
           RETURNING current_generation
+        ), deleted_motion_delivery AS (
+          DELETE FROM fitness.activity_motion_delivery AS delivery
+          USING advanced_generation
+          WHERE delivery.user_id = ${userId}::uuid
+            AND delivery.provider_id = ${providerId}
+            AND delivery.generation < advanced_generation.current_generation
         )
         INSERT INTO fitness.provider_data_deletion_outbox (
           event_id, user_id, provider_id, generation

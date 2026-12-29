@@ -5,7 +5,7 @@ import {
 } from "./analytics-microbatch-bounds.ts";
 
 function clickHouseWithRows(
-  rows: readonly { scalar_begin: string | null }[],
+  rows: readonly { scalar_begin: string | null; motion_begin: string | null }[],
 ): AnalyticsMicrobatchQueryClient {
   return {
     query: vi.fn(async () => ({
@@ -19,6 +19,7 @@ describe("resolveAnalyticsMicrobatchBounds", () => {
     const clickHouse = clickHouseWithRows([
       {
         scalar_begin: "2025-02-03",
+        motion_begin: "2025-03-04",
       },
     ]);
 
@@ -28,6 +29,7 @@ describe("resolveAnalyticsMicrobatchBounds", () => {
       sensor_scalar_sample_begin: "2025-02-03",
       deduped_sensor_begin: "2025-02-03",
       activity_sensor_sample_begin: "2025-02-03",
+      sensor_motion_sample_begin: "2025-03-04",
     });
 
     expect(clickHouse.query).toHaveBeenCalledOnce();
@@ -41,6 +43,7 @@ describe("resolveAnalyticsMicrobatchBounds", () => {
     const clickHouse = clickHouseWithRows([
       {
         scalar_begin: null,
+        motion_begin: null,
       },
     ]);
 
@@ -50,6 +53,7 @@ describe("resolveAnalyticsMicrobatchBounds", () => {
       sensor_scalar_sample_begin: "2026-07-24",
       deduped_sensor_begin: "2026-07-24",
       activity_sensor_sample_begin: "2026-07-24",
+      sensor_motion_sample_begin: "2026-07-24",
     });
   });
 
@@ -57,6 +61,7 @@ describe("resolveAnalyticsMicrobatchBounds", () => {
     const clickHouse = clickHouseWithRows([
       {
         scalar_begin: "2025-06-07",
+        motion_begin: "2025-06-07",
       },
     ]);
 
@@ -66,6 +71,7 @@ describe("resolveAnalyticsMicrobatchBounds", () => {
       sensor_scalar_sample_begin: "2025-06-07",
       deduped_sensor_begin: "2025-06-07",
       activity_sensor_sample_begin: "2025-06-07",
+      sensor_motion_sample_begin: "2025-06-07",
     });
   });
 });

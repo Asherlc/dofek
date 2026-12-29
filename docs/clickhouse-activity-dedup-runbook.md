@@ -8,12 +8,123 @@ including overlapping duplicates from multiple providers or devices.
 Activity titles follow the recording origin resolved by the
 [origin selector](../analytics/macros/activity_origin.sql), separately from the
 analytics representative. Preserve a missing primary title as null and expose
-`primary_canonical_type` so web and mobile can display the primary activity type
-without borrowing another member's title or changing analytics classification.
-Unresolved groups retain their existing field-priority title selection. The
+`primary_canonical_type` as recording provenance. Unresolved groups retain their
+existing field-priority title selection. The
 [Postgres view](../drizzle/_views/01_v_activity.sql) and
 [ClickHouse model](../analytics/models/read_models/deduped_activities.sql) apply
 the same rule.
+
+A user-confirmed cross-type merge stores its original recording in
+`activity_group.confirmed_recording_activity_id`; `fitness.v_activity_group`
+projects it only while that member is still an active member of the group, and
+the `activity_group_type` bridge (migration
+`0139_confirmed_recording_activity_id`) carries it to ClickHouse. When the
+confirmed member is in the group's active members, `deduped_activities` uses it
+ahead of the inferred recording origin for canonical time, local-time context,
+name, and primary source; otherwise it falls back to the existing inference.
+A same-type merge after an active confirmed recording stores
+`manual_merge_canonical_type` to retain the chosen classification. While that
+decision is set, both read models serve the full group span. An active
+confirmed recording still takes precedence. The bridge carries the manual
+type to ClickHouse. The group type and modality come from
+`fitness.v_activity_group`. The analytics
+build reads those values through the `activity_catalog.activity_group_type`
+source and publishes them in `analytics.deduped_activities`. Detail, history,
+sport filters, and analytics use the resolved group type. Sensor selection uses
+the group's source samples. See the [ClickHouse source migration](../src/db/clickhouse-migrations/0137_activity_group_type.ts)
+and [PostgreSQL table engine](https://clickhouse.com/docs/reference/engines/table-engines/integrations/postgresql).
+
+The [deduped activities model](../analytics/models/read_models/deduped_activities.sql)
+joins the live Postgres group catalog by owner and group ID. When a group is
+deleted or merged in Postgres, dbt writes a tombstone for its previously
+published ClickHouse row. The [legacy view](../src/db/clickhouse-activity-origin.ts)
+honors that tombstone while raw CDC catches up. Before the first publication
+of a group, the legacy view exposes its members and title with null
+`canonical_type` and `modality`.
+
+When an activity card and detail page disagree on the sport, compare
+`canonical_type` and `modality` by owner and group ID in `fitness.v_activity_group`
+and `analytics.deduped_activities FINAL`. For a lagging projection, check the last
+successful analytics build and its source connection.
+
+### Rotating the Postgres source-table connection
+
+Use a new versioned ClickHouse migration to replace
+`postgres_fitness.activity_group_type`. The [migrator](../src/db/run-migrate.ts)
+passes the runtime `DATABASE_URL` to ClickHouse migrations. Follow
+[migration 0137](../src/db/clickhouse-migrations/0137_activity_group_type.ts)
+to turn that URL into PostgreSQL table-engine arguments.
+
+1. If the rotation must keep both credentials usable during the swap (for
+   validation and rollback), provision a separately authorized Postgres login
+   through committed configuration/migration before the swap and keep the old
+   login usable. A role has a single password
+   ([ALTER ROLE](https://www.postgresql.org/docs/current/sql-alterrole.html)),
+   so changing one role's password in place cannot overlap old and new
+   credentials. Point the runtime `DATABASE_URL` at the new login for the
+   migration; never hard-code credentials in the migration module.
+2. In the next numbered migration registered in
+   [`registry.ts`](../src/db/clickhouse-migrations/registry.ts), first read
+   `comment` from [`system.tables`](https://clickhouse.com/docs/reference/system-tables/tables)
+   for the live name before creating, dropping, or validating the staged
+   table. If the live table carries this migration's nonsecret marker,
+   return immediately. The prior attempt already completed the exchange and
+   the staged name now holds the retained old definition.
+3. Create the replacement as `postgres_fitness.activity_group_type_next` in
+   the same Atomic database. Keep the live source columns and point the
+   PostgreSQL engine at `fitness.v_activity_group` through the new connection.
+   Set its table `COMMENT` to the migration's marker. Verify that its shape
+   matches the live source and that a bounded read returns the expected
+   owner-scoped rows. A failed validation leaves the live table in place. After
+   verification, exchange the table names atomically.
+
+   ```sql
+   EXCHANGE TABLES postgres_fitness.activity_group_type
+   AND postgres_fitness.activity_group_type_next;
+   ```
+
+   [EXCHANGE TABLES](https://clickhouse.com/docs/reference/statements/exchange)
+   swaps the names atomically in an Atomic database.
+4. Deploy through the normal migrator, then run the scoped analytics build
+   and verification for a known group from the
+   [read-model runbook](clickhouse-read-model-deploy-runbook.md#recording-origin-rollout)
+   (owner-scoped inputs per the
+   [canonical encoder](../analytics/README.md#scoped-activity-input)): the
+   group in `analytics.deduped_activities FINAL` must match
+   `fitness.v_activity_group` for the same owner and group ID.
+5. After the scoped build succeeds, remove the retired definition with a
+   committed cleanup migration. Retire the old login after its other
+   consumers have moved. For a generic credential rotation that keeps the
+   same column shape, if the scoped analytics verification fails after
+   the exchange and before cleanup, restore the old runtime `DATABASE_URL`
+   and deploy a compensating migration. Use its own marker and the same
+   retry guard to exchange the live table with the retained old definition.
+   Repeat the scoped build.
+
+   Migration [`0139_confirmed_recording_activity_id`](../src/db/clickhouse-migrations/0139_confirmed_recording_activity_id.ts)
+   is additive: it exchanges the six-column staged bridge into place and
+   leaves the retired four-column definition staged as
+   `postgres_fitness.activity_group_type_next`. Do not drop that retained
+   definition in 0139 or on a marker retry; remove it only in a later
+   committed cleanup migration after the step 4 known-group scoped analytics
+   verification passes.
+
+   An additive 0139 rollback must not reuse that generic rotation path on
+   its own. The current `deduped_activities` model selects
+   `confirmed_recording_activity_id` and `manual_merge_canonical_type`
+   unconditionally, so a compensating exchange that restores the four-column
+   bridge leaves the current analytics writer incompatible. Keep analytics
+   stopped after the exchange. Before resuming analytics or repeating the
+   scoped verification in step 4, deploy a compatible analytics writer
+   through the [deployment procedure](../deploy/README.md#deployment). Use a
+   revision from before 0139 that includes the 0138 `sensor_replay_at`
+   behavior — for example, the verified main revision immediately after
+   #3673. Image rollback does not undo already-applied Postgres or
+   ClickHouse schemas, so retain them, especially `sensor_replay_at`.
+   Scoped verification can proceed only after that compatible writer is
+   deployed. Do not remove the retained definition during the compensating
+   exchange or the writer rollback; cleanup remains gated on successful
+   known-group scoped verification and a later committed cleanup migration.
 
 ## Required Shape
 

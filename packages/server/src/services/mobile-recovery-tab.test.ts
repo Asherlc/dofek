@@ -1,4 +1,5 @@
 import { captureException } from "dofek/lib/error-reporting";
+import { loadPersonalizedParams } from "dofek/personalization/storage";
 import { sql } from "drizzle-orm";
 import { describe, expect, it, vi } from "vitest";
 import { dateWindowStartString } from "../lib/date-window.ts";
@@ -33,8 +34,32 @@ vi.mock("./health-status.ts", async (importOriginal) => {
   };
 });
 
+const recoveryTestDefaults = {
+  userId: "user-1",
+  timezone: "UTC",
+  loadProcessingStatus: async () => null,
+};
+
 describe("loadMobileRecoveryTab", () => {
+  it("starts body reads while personalization is pending", async () => {
+    const { BodyAnalyticsRepository } = await import(
+      "../repositories/body-analytics-repository.ts"
+    );
+    const pending = Promise.withResolvers<null>();
+    vi.mocked(loadPersonalizedParams).mockReturnValueOnce(pending.promise);
+    await runRecoveryTab(async (ctx, days, endDate) => {
+      const weight = vi.mocked(BodyAnalyticsRepository.prototype.getSmoothedWeight);
+      weight.mockClear();
+      const result = loadMobileRecoveryTab(ctx, days, endDate);
+      const started = weight.mock.calls.length;
+      pending.resolve(null);
+      await result;
+      expect(started).toBe(1);
+      return result;
+    }, []);
+  });
   it("uses canonical recovery baselines for stress", async () => {
+    vi.mocked(loadPersonalizedParams).mockClear();
     const query = vi.fn(async (_schema: unknown, sqlText: unknown) => {
       const sql = String(sqlText);
       if (sql.includes("analytics.daily_recovery")) {
@@ -45,9 +70,8 @@ describe("loadMobileRecoveryTab", () => {
 
     const execute = vi.fn(async () => []);
     const ctx = {
+      ...recoveryTestDefaults,
       db: { execute, transaction: vi.fn() },
-      userId: "user-1",
-      timezone: "UTC",
       accessWindow: { kind: "full" as const, paid: true as const, reason: "paid_grant" as const },
       sensorStore: { query },
     };
@@ -93,6 +117,7 @@ describe("loadMobileRecoveryTab", () => {
     ).mockResolvedValue(null);
 
     const result = await loadMobileRecoveryTab(ctx, 30, "2026-03-28");
+    expect(loadPersonalizedParams).toHaveBeenCalledWith(ctx.db, ctx.userId);
 
     const recoveryQueries = query.mock.calls.filter((call) =>
       String(call[1]).includes("analytics.daily_recovery"),
@@ -106,7 +131,6 @@ describe("loadMobileRecoveryTab", () => {
     bodyRepoWeight.mockRestore();
     bodyRepoPrediction.mockRestore();
   });
-
   it("returns body-fat trend and prediction for the selected range", async () => {
     const result = await runRecoveryTab(loadMobileRecoveryTab, [], {
       bodyFatTrend: [
@@ -140,7 +164,6 @@ describe("loadMobileRecoveryTab", () => {
     expect(result.bodyFatTrend.at(-1)).toMatchObject({ smoothedBodyFatPct: 20.9 });
     expect(result.bodyFatPrediction).toMatchObject({ ratePerWeek: -0.2 });
   });
-
   it("returns server-authored body decision context alongside recovery data", async () => {
     const decisionContext: BodyDecisionContext = {
       latestMeasurement: {
@@ -174,7 +197,6 @@ describe("loadMobileRecoveryTab", () => {
 
     expect(result.decisionContext).toEqual(decisionContext);
   });
-
   it("keeps recovery data when body decision context fails", async () => {
     const error = new Error("body decision context unavailable");
 
@@ -185,8 +207,8 @@ describe("loadMobileRecoveryTab", () => {
     expect(result.decisionContext).toBeNull();
     expect(captureException).toHaveBeenCalledWith(error);
   });
-
   it("passes limited access windows to recovery queries", async () => {
+    vi.mocked(loadPersonalizedParams).mockClear();
     const query = vi.fn(async (_schema: unknown, sqlText: unknown) => {
       if (String(sqlText).includes("analytics.daily_recovery")) {
         return [recoveryRow()];
@@ -195,9 +217,8 @@ describe("loadMobileRecoveryTab", () => {
     });
     const execute = vi.fn(async () => []);
     const ctx = {
+      ...recoveryTestDefaults,
       db: { execute, transaction: vi.fn() },
-      userId: "user-1",
-      timezone: "UTC",
       accessWindow: {
         kind: "limited" as const,
         paid: false as const,
@@ -241,6 +262,7 @@ describe("loadMobileRecoveryTab", () => {
     ).mockResolvedValue(null);
 
     await loadMobileRecoveryTab(ctx, 30, "2026-03-28");
+    expect(loadPersonalizedParams).not.toHaveBeenCalled();
 
     const recoveryQuery = query.mock.calls.find((call) =>
       String(call[1]).includes("analytics.daily_recovery"),
@@ -256,7 +278,6 @@ describe("loadMobileRecoveryTab", () => {
       accessEndDateExclusive: "2026-03-20",
     });
   });
-
   it("passes dashboard priority to recovery dashboard read-model queries", async () => {
     const query = vi.fn(async (_schema: unknown, sqlText: unknown) => {
       if (String(sqlText).includes("analytics.daily_recovery")) {
@@ -266,9 +287,8 @@ describe("loadMobileRecoveryTab", () => {
     });
     const execute = vi.fn(async () => []);
     const ctx = {
+      ...recoveryTestDefaults,
       db: { execute, transaction: vi.fn() },
-      userId: "user-1",
-      timezone: "UTC",
       accessWindow: { kind: "full" as const, paid: true as const, reason: "paid_grant" as const },
       sensorStore: { query },
     };
@@ -312,7 +332,6 @@ describe("loadMobileRecoveryTab", () => {
     );
     expect(recoveryQuery?.[3]).toEqual({ priority: "dashboard" });
   });
-
   it("computes resting heart rate deviation and rounded sleep efficiency in stress", async () => {
     const query = vi.fn(async (_schema: unknown, sqlText: unknown) => {
       if (String(sqlText).includes("analytics.daily_recovery")) {
@@ -328,9 +347,8 @@ describe("loadMobileRecoveryTab", () => {
     });
     const execute = vi.fn(async () => []);
     const ctx = {
+      ...recoveryTestDefaults,
       db: { execute, transaction: vi.fn() },
-      userId: "user-1",
-      timezone: "UTC",
       accessWindow: { kind: "full" as const, paid: true as const, reason: "paid_grant" as const },
       sensorStore: { query },
     };
@@ -372,7 +390,6 @@ describe("loadMobileRecoveryTab", () => {
     expect(result.stress.daily[0]?.restingHrDeviation).toBe(-2);
     expect(result.stress.daily[0]?.sleepEfficiency).toBe(92.3);
   });
-
   it("computes HRV variability after seven consecutive HRV days", async () => {
     const query = vi.fn(async (_schema: unknown, sqlText: unknown) => {
       if (String(sqlText).includes("analytics.daily_recovery")) {
@@ -382,9 +399,8 @@ describe("loadMobileRecoveryTab", () => {
     });
     const execute = vi.fn(async () => []);
     const ctx = {
+      ...recoveryTestDefaults,
       db: { execute, transaction: vi.fn() },
-      userId: "user-1",
-      timezone: "UTC",
       accessWindow: { kind: "full" as const, paid: true as const, reason: "paid_grant" as const },
       sensorStore: { query },
     };
@@ -432,14 +448,12 @@ describe("loadMobileRecoveryTab", () => {
     expect(result.hrvVariability[0]?.rollingMean).toBe(53);
     expect(result.hrvVariability[0]?.rollingCoefficientOfVariation).toBeGreaterThan(0);
   });
-
   it("derives latest SpO2 and skin temperature trends from daily metrics", async () => {
     const query = vi.fn(async () => []);
     const execute = vi.fn(async () => []);
     const ctx = {
+      ...recoveryTestDefaults,
       db: { execute, transaction: vi.fn() },
-      userId: "user-1",
-      timezone: "UTC",
       accessWindow: { kind: "full" as const, paid: true as const, reason: "paid_grant" as const },
       sensorStore: { query },
     };
@@ -488,6 +502,17 @@ describe("loadMobileRecoveryTab", () => {
       latest_skin_temp: 33.4,
     });
     expect(predictionSpy).toHaveBeenCalledWith(90, "2026-03-28", 75.5);
+
+    const refreshNote =
+      "Sensor readings refresh every 15 minutes. After a large sync, changes and deletions can take several cycles to appear.";
+    const spo2Status = result.healthStatus.find((status) => status.metric === "spo2");
+    const skinTemperatureStatus = result.healthStatus.find(
+      (status) => status.metric === "skin_temperature",
+    );
+    const stepsStatus = result.healthStatus.find((status) => status.metric === "steps");
+    expect(spo2Status?.explanation).toContain(refreshNote);
+    expect(skinTemperatureStatus?.explanation).toContain(refreshNote);
+    expect(stepsStatus?.explanation).not.toContain(refreshNote);
   });
 
   describe("mutation killers", () => {
@@ -653,9 +678,8 @@ describe("loadMobileRecoveryTab", () => {
         });
       const query = vi.fn(async () => []);
       const ctx = {
+        ...recoveryTestDefaults,
         db: { execute: vi.fn(async () => []), transaction: vi.fn() },
-        userId: "user-1",
-        timezone: "UTC",
         accessWindow: { kind: "full" as const, paid: true as const, reason: "paid_grant" as const },
         sensorStore: { query },
       };
@@ -710,9 +734,8 @@ describe("loadMobileRecoveryTab", () => {
         )
         .mockResolvedValue([]);
       const ctx = {
+        ...recoveryTestDefaults,
         db: { execute: vi.fn(async () => []), transaction: vi.fn() },
-        userId: "user-1",
-        timezone: "UTC",
         accessWindow: { kind: "full" as const, paid: true as const, reason: "paid_grant" as const },
         sensorStore: { query },
       };
@@ -862,9 +885,8 @@ describe("loadMobileRecoveryTab", () => {
         return [];
       });
       const ctx = {
+        ...recoveryTestDefaults,
         db: { execute: vi.fn(async () => []), transaction: vi.fn() },
-        userId: "user-1",
-        timezone: "UTC",
         accessWindow: { kind: "full" as const, paid: true as const, reason: "paid_grant" as const },
         sensorStore: { query },
       };
@@ -932,9 +954,8 @@ describe("loadMobileRecoveryTab dependent query context", () => {
       });
     const query = vi.fn(async () => []);
     const ctx = {
+      ...recoveryTestDefaults,
       db: { execute: vi.fn(async () => []), transaction: vi.fn() },
-      userId: "user-1",
-      timezone: "UTC",
       accessWindow: { kind: "full" as const, paid: true as const, reason: "paid_grant" as const },
       sensorStore: { query },
     };

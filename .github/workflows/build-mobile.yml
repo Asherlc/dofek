@@ -16,6 +16,9 @@ permissions:
   contents: read
 
 env:
+  # Validation builds use no publication identity or production telemetry.
+  EXPO_APP_ID: ci-mobile
+  EXPO_PUBLIC_SENTRY_DSN: https://public@example.invalid/1
   RCT_REACT_NATIVE_MAVEN_MIRROR_ENABLED: "false"
 
 jobs:
@@ -27,24 +30,25 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.commit_sha || github.sha }}
           persist-credentials: false
       - uses: ./.github/actions/setup-node-pnpm
-      - uses: ./.github/actions/load-infisical-secrets
-        with:
-          keys: |
-            EXPO_APP_ID
-            EXPO_PUBLIC_SENTRY_DSN
-            EXPO_PUBLIC_OTEL_ENDPOINT
-            EXPO_PUBLIC_OTEL_HEADERS
       - name: Verify dependencies match Expo SDK
+        env:
+          EXPO_OFFLINE: "1"
         run: cd packages/mobile && pnpm expo install --check
       - name: Export iOS bundle
-        run: cd packages/mobile && pnpm expo export --platform ios --clear
+        working-directory: packages/mobile
+        env:
+          RELEASE_CHANNEL: staging
+          PREVIEW_CHANNEL: pr-${{ github.event.number }}
+        run: |
+          pnpm expo export --platform ios --dump-sourcemap --clear
+          ./node_modules/.bin/expo-updates runtimeversion:resolve --platform ios --workflow managed |
+            jq -er '.runtimeVersion | strings | select(length > 0)' > dist/preview-runtime.txt
       - name: Validate OTA export path
         run: cd packages/mobile && pnpm expo export --output-dir /tmp/ota-export-validate --platform ios
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -61,7 +65,6 @@ jobs:
     runs-on: xcode-27
     permissions:
       contents: read
-      id-token: write
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       DERIVED_DATA_PATH: ${{ github.workspace }}/DerivedData
@@ -73,13 +76,8 @@ jobs:
       - uses: ./.github/actions/setup-node-pnpm
       - name: Test native Apple diagnostic privacy
         run: pnpm tsx scripts/test-apple-auth-diagnostics.ts
-      - uses: ./.github/actions/load-infisical-secrets
-        with:
-          keys: |
-            EXPO_APP_ID
-            EXPO_PUBLIC_SENTRY_DSN
-            EXPO_PUBLIC_OTEL_ENDPOINT
-            EXPO_PUBLIC_OTEL_HEADERS
+      - name: Test CocoaPods trunk diagnostics
+        run: RUBYOPT="-r$GITHUB_WORKSPACE/packages/mobile/cocoapods-trunk-diagnostics.rb${RUBYOPT:+ $RUBYOPT}" pod ipc podfile packages/mobile/cocoapods-trunk-diagnostics.test.rb
       - uses: ./.github/actions/setup-ccache
         with:
           cache-key-prefix: ccache-ios
@@ -90,16 +88,16 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: packages/mobile/ios/Pods
-          key: pods-v10-${{ hashFiles('packages/mobile/app.json', 'packages/mobile/app.config.js', 'pnpm-lock.yaml') }}
-          restore-keys: pods-v10-
+          key: pods-v11-xcode-27.2-${{ hashFiles('packages/mobile/app.json', 'packages/mobile/app.config.js', 'packages/mobile/plugins/*.podspec', 'pnpm-lock.yaml') }}
+          restore-keys: pods-v11-xcode-27.2-
       - name: Cache DerivedData
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.DERIVED_DATA_PATH }}
-          key: deriveddata-v2-${{ hashFiles('packages/mobile/app.json', 'packages/mobile/app.config.js', 'pnpm-lock.yaml', 'packages/mobile/modules/*/ios/**/*.swift', 'packages/mobile/modules/*/ios/**/*.m', 'packages/mobile/modules/*/ios/**/*.h') }}
+          key: deriveddata-v2-${{ hashFiles('packages/mobile/app.json', 'packages/mobile/app.config.js', 'packages/mobile/plugins/*.podspec', 'pnpm-lock.yaml', 'packages/mobile/modules/*/ios/**/*.swift', 'packages/mobile/modules/*/ios/**/*.m', 'packages/mobile/modules/*/ios/**/*.h') }}
           restore-keys: deriveddata-v2-
       - name: Install CocoaPods dependencies
-        run: cd packages/mobile/ios && pod install
+        run: cd packages/mobile/ios && RUBYOPT="-r$GITHUB_WORKSPACE/packages/mobile/cocoapods-trunk-diagnostics.rb${RUBYOPT:+ $RUBYOPT}" pod install
       - name: Set build number
         if: github.event_name != 'pull_request'
         run: |
@@ -144,7 +142,9 @@ jobs:
         id: bridge-tests
         run: |
           set -o pipefail
-          pnpm --filter dofek-mobile test:ios:bridge 2>&1 | tee "$RUNNER_TEMP/ios-bridge-test.log"
+          SIMULATOR_SDK_VERSION="$(xcrun --sdk iphonesimulator --show-sdk-version)"
+          echo "Selected Xcode iOS Simulator SDK version: $SIMULATOR_SDK_VERSION"
+          pnpm --filter dofek-mobile test:ios:bridge "$SIMULATOR_SDK_VERSION" 2>&1 | tee "$RUNNER_TEMP/ios-bridge-test.log"
       - name: Upload bridge test diagnostics
         if: failure() && steps.bridge-tests.outcome == 'failure'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -184,21 +184,17 @@ jobs:
     if: >-
       inputs.changed &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: macos-latest
+    runs-on: xcode-27
     permissions:
       contents: read
-      id-token: write
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.commit_sha || github.sha }}
           persist-credentials: false
       - uses: ./.github/actions/setup-node-pnpm
-      - uses: ./.github/actions/load-infisical-secrets
-        with:
-          keys: |
-            EXPO_APP_ID
-            EXPO_PUBLIC_SENTRY_DSN
       - uses: ./.github/actions/setup-ccache
         with:
           cache-key-prefix: ccache-watchos
@@ -209,10 +205,10 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: packages/mobile/ios/Pods
-          key: pods-watch-v1-${{ hashFiles('packages/mobile/app.json', 'packages/mobile/app.config.js', 'packages/mobile/targets/DofekWatch/pods.rb', 'pnpm-lock.yaml') }}
-          restore-keys: pods-watch-v1-
+          key: pods-watch-v2-xcode-27.2-${{ hashFiles('packages/mobile/app.json', 'packages/mobile/app.config.js', 'packages/mobile/plugins/*.podspec', 'packages/mobile/targets/DofekWatch/pods.rb', 'pnpm-lock.yaml') }}
+          restore-keys: pods-watch-v2-xcode-27.2-
       - name: Install CocoaPods dependencies
-        run: cd packages/mobile/ios && pod install
+        run: cd packages/mobile/ios && RUBYOPT="-r$GITHUB_WORKSPACE/packages/mobile/cocoapods-trunk-diagnostics.rb${RUBYOPT:+ $RUBYOPT}" pod install
       - name: Validate Watch target
         run: |
           set -euo pipefail

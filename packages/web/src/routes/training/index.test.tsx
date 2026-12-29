@@ -14,16 +14,29 @@ type MockInsightsQueryResult = {
 const mockInsightsQuery = vi.hoisted(() =>
   vi.fn<() => MockInsightsQueryResult>(() => ({ data: [], isLoading: false, error: null })),
 );
+const mockUseDisplayWait = vi.hoisted(() => vi.fn());
+const mockCalendarQuery = vi.hoisted<{
+  data: unknown[] | undefined;
+  isLoading: boolean;
+}>(() => ({ data: [], isLoading: false }));
 const state = vi.hoisted<{
   selectedDays: number | null;
   queryCalls: Array<{ name: string; input: unknown; options?: unknown }>;
+  pmcData: unknown;
+  pmcError: Error | null;
 }>(() => ({
   selectedDays: 90,
   queryCalls: [],
+  pmcData: { data: [], model: null },
+  pmcError: null,
 }));
 
 vi.mock("@tanstack/react-router", () => ({
   createFileRoute: () => () => null,
+}));
+
+vi.mock("../../hooks/useDisplayWait.ts", () => ({
+  useDisplayWait: mockUseDisplayWait,
 }));
 
 vi.mock("../../lib/trainingDaysContext.ts", () => ({
@@ -35,7 +48,14 @@ vi.mock("../../components/TrainingCalendar.tsx", () => ({
 }));
 
 vi.mock("../../components/PmcChart.tsx", () => ({
-  PmcChart: () => <div>PMC chart</div>,
+  PmcChart: ({ trainingLoadWarning }: { trainingLoadWarning?: { totalCount: number } | null }) => (
+    <div>
+      PMC chart
+      {trainingLoadWarning ? (
+        <span>Training load unavailable for {trainingLoadWarning.totalCount} rides</span>
+      ) : null}
+    </div>
+  ),
 }));
 
 vi.mock("../../components/TrainingInsightsPanel.tsx", () => ({
@@ -61,7 +81,7 @@ vi.mock("../../lib/trpc.ts", () => ({
       chart: {
         useQuery: (input: unknown, options?: unknown) => {
           state.queryCalls.push({ name: "pmc", input, options });
-          return { data: { data: [], model: null }, isLoading: false };
+          return { data: state.pmcData, error: state.pmcError, isLoading: false };
         },
       },
     },
@@ -69,7 +89,7 @@ vi.mock("../../lib/trpc.ts", () => ({
       calendarData: {
         useQuery: (input: unknown, options?: unknown) => {
           state.queryCalls.push({ name: "calendarData", input, options });
-          return { data: [], isLoading: false };
+          return mockCalendarQuery;
         },
       },
     },
@@ -103,12 +123,48 @@ describe("TrainingOverview training insights", () => {
   beforeEach(() => {
     mockInsightsQuery.mockClear();
     mockInsightsQuery.mockReturnValue({ data: [], isLoading: false, error: null });
+    mockUseDisplayWait.mockClear();
+    mockCalendarQuery.data = [];
+    mockCalendarQuery.isLoading = false;
     state.selectedDays = 90;
     state.queryCalls.length = 0;
+    state.pmcData = { data: [], model: null };
+    state.pmcError = null;
   });
 
   afterEach(() => {
     cleanup();
+  });
+
+  it("tracks the training calendar as usable when an empty result arrives", async () => {
+    mockCalendarQuery.data = undefined;
+    mockCalendarQuery.isLoading = true;
+    const TrainingOverview = await importTrainingOverview();
+    const view = render(<TrainingOverview />);
+
+    expect(mockUseDisplayWait).toHaveBeenCalledWith("training-calendar", mockCalendarQuery, false);
+
+    mockCalendarQuery.data = [];
+    mockCalendarQuery.isLoading = false;
+    view.rerender(<TrainingOverview />);
+
+    expect(mockUseDisplayWait).toHaveBeenCalledWith("training-calendar", mockCalendarQuery, true);
+  });
+
+  it("tracks the PMC chart wait and treats existing query data as usable", async () => {
+    state.pmcData = undefined;
+    const TrainingOverview = await importTrainingOverview();
+    const view = render(<TrainingOverview />);
+    const pmcQuery = expect.objectContaining({ data: undefined });
+    expect(mockUseDisplayWait).toHaveBeenCalledWith("training-chart", pmcQuery, false);
+
+    state.pmcData = { data: [], model: null };
+    view.rerender(<TrainingOverview />);
+    expect(mockUseDisplayWait).toHaveBeenCalledWith(
+      "training-chart",
+      expect.objectContaining({ data: state.pmcData }),
+      true,
+    );
   });
 
   it("shows skeleton cards while insights are loading", async () => {
@@ -211,6 +267,37 @@ describe("TrainingOverview training insights", () => {
         gcTime: TRAINING_OVERVIEW_QUERY_OPTIONS.gcTime,
       }),
     );
+  });
+
+  it("shows a blocking error when PMC fails without cached data", async () => {
+    state.pmcData = undefined;
+    state.pmcError = new Error("Training load service unavailable");
+
+    const TrainingOverview = await importTrainingOverview();
+    render(<TrainingOverview />);
+
+    expect(screen.getByText("Training load service unavailable")).toBeTruthy();
+    expect(screen.queryByText("PMC chart")).toBeNull();
+  });
+
+  it("keeps the cached PMC warning visible beside a refetch error", async () => {
+    state.pmcData = {
+      data: [],
+      model: null,
+      trainingLoadWarning: {
+        totalCount: 1,
+        missingPowerCount: 1,
+        missingFtpCount: 0,
+        otherCount: 0,
+      },
+    };
+    state.pmcError = new Error("Training load service unavailable");
+
+    const TrainingOverview = await importTrainingOverview();
+    render(<TrainingOverview />);
+
+    expect(screen.getByText(/Training load unavailable for 1 rides/)).toBeTruthy();
+    expect(screen.getByText("Training load service unavailable")).toBeTruthy();
   });
 });
 

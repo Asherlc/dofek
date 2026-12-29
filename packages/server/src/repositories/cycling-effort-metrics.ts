@@ -11,6 +11,7 @@ import { cyclingPowerCoveragePolicy } from "dofek/analytics/cycling-power-policy
 import type { Database } from "dofek/db";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
+import type { AccessWindow } from "../billing/entitlement.ts";
 import { executeWithSchema, timestampStringSchema } from "../lib/typed-sql.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
 import { evaluateCyclingPowerWindows } from "./cycling-power-window-metrics.ts";
@@ -566,6 +567,7 @@ export async function loadCyclingEffortMetrics(
   timezone: string,
   activities: CyclingEffortRequest[],
   durationsSeconds: number[],
+  accessWindow: AccessWindow | undefined,
 ) {
   if (activities.length > 25) throw new Error("At most 25 cycling activities may be calculated");
   if (activities.length === 0) return [];
@@ -601,7 +603,7 @@ export async function loadCyclingEffortMetrics(
         AND is_deleted = 0`,
       { userId, activityIds },
     ),
-    loadDirectWeightObservations(store, userId, timezone, firstDate, lastDate),
+    loadDirectWeightObservations(store, userId, timezone, firstDate, lastDate, { accessWindow }),
     new CyclingThresholdRepository(db, store, userId, timezone).getForActivities(activityIds),
   ]);
   const preparations = activities.map((activity) => {

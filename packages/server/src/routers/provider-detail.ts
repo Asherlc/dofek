@@ -177,7 +177,10 @@ export const providerDetailRouter = router({
     .input(z.object({ providerId: z.string() }))
     .output(z.array(dataTypeEnum))
     .query(async ({ ctx, input }) => {
-      const repo = new ProviderDetailRepository(ctx.db, ctx.userId, ctx.sensorStore);
+      const repo = new ProviderDetailRepository(ctx.db, ctx.userId, ctx.sensorStore, {
+        timezone: ctx.timezone,
+        accessWindow: ctx.accessWindow,
+      });
       return repo.getAvailableDataTypes(input.providerId);
     }),
 
@@ -193,7 +196,10 @@ export const providerDetailRouter = router({
       }),
     )
     .query(async ({ ctx, input }) => {
-      const repo = new ProviderDetailRepository(ctx.db, ctx.userId, ctx.sensorStore);
+      const repo = new ProviderDetailRepository(ctx.db, ctx.userId, ctx.sensorStore, {
+        timezone: ctx.timezone,
+        accessWindow: ctx.accessWindow,
+      });
       const rows = await repo.getRecords(
         input.providerId,
         input.dataType,
@@ -217,7 +223,10 @@ export const providerDetailRouter = router({
       }),
     )
     .query(async ({ ctx, input }) => {
-      const repo = new ProviderDetailRepository(ctx.db, ctx.userId, ctx.sensorStore);
+      const repo = new ProviderDetailRepository(ctx.db, ctx.userId, ctx.sensorStore, {
+        timezone: ctx.timezone,
+        accessWindow: ctx.accessWindow,
+      });
       return repo.getRecordFilterOptions(input.providerId, input.dataType);
     }),
 
@@ -237,7 +246,10 @@ export const providerDetailRouter = router({
     )
     .output(recordDetailOutputSchema)
     .query(async ({ ctx, input }) => {
-      const repo = new ProviderDetailRepository(ctx.db, ctx.userId, ctx.sensorStore);
+      const repo = new ProviderDetailRepository(ctx.db, ctx.userId, ctx.sensorStore, {
+        timezone: ctx.timezone,
+        accessWindow: ctx.accessWindow,
+      });
       const record = await repo.getRecordDetail(input.providerId, input.dataType, input.recordId);
       return input.dataType === "climbingLogEntries" && record !== null
         ? serializeClimbingLogEntryDetailResponse(

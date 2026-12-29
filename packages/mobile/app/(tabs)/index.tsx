@@ -5,7 +5,7 @@ import { isConnectionFailure, userFacingErrorMessage } from "@dofek/format/user-
 import { shouldShowBlockingLoading } from "@dofek/scoring/loading-policy";
 import { useQueryClient } from "@tanstack/react-query";
 import { getQueryKey } from "@trpc/react-query";
-import { useFocusEffect, useRouter } from "expo-router";
+import { useFocusEffect, useIsFocused, useRouter } from "expo-router";
 import { useCallback, useEffect } from "react";
 import {
   AppState,
@@ -26,6 +26,7 @@ import { getQueryErrorMessage, QueryStatePanel } from "../../components/QuerySta
 import { refetchStaleDashboardV2 } from "../../lib/sleep-widget";
 import { trpc } from "../../lib/trpc";
 import { useUnitConverter } from "../../lib/units";
+import { useDisplayWait } from "../../lib/useDisplayWait";
 import { useProcessingStatus } from "../../lib/useProcessingStatus";
 import { useProviderGuide } from "../../lib/useProviderGuide";
 import { useRefresh } from "../../lib/useRefresh";
@@ -33,6 +34,7 @@ import { useTodayQueryDate } from "../../lib/useTodayQueryDate";
 import { colors, duration } from "../../theme";
 
 export default function OverviewScreen() {
+  const isFocused = useIsFocused();
   const router = useRouter();
   const units = useUnitConverter();
   const providerGuide = useProviderGuide();
@@ -92,7 +94,10 @@ export default function OverviewScreen() {
     trendsQuery.dataUpdatedAt,
     utils,
   ]);
-  const heartRateQuery = trpc.dailyMetrics.hrvBaseline.useQuery(overviewInput, overviewOptions);
+  const heartRateQuery = trpc.dailyMetrics.hrvBaseline.useQuery(overviewInput, {
+    ...overviewOptions,
+    enabled: isFocused,
+  });
 
   // Consolidated dashboard data fetch
   const dashboardQuery = trpc.mobileDashboard.dashboardV2.useQuery(
@@ -103,13 +108,22 @@ export default function OverviewScreen() {
     datasets: ["activity", "sleep", "recovery", "training", "body"],
   });
   const dashboardData = dashboardQuery.data;
-  const findingsQuery = trpc.insights.findings.useQuery(undefined, {
-    meta: { persist: false },
-    staleTime: 0,
-    refetchOnMount: "always",
-    refetchOnWindowFocus: "always",
-    refetchInterval: (query) => nextFindingsRefreshMs(query.state.data?.timezone),
-  });
+  const findingsQuery = trpc.insights.findings.useQuery(
+    {},
+    {
+      meta: { persist: false },
+      staleTime: 0,
+      refetchOnMount: "always",
+      refetchOnWindowFocus: "always",
+      enabled: isFocused,
+      refetchInterval: (query) => nextFindingsRefreshMs(query.state.data?.timezone),
+    },
+  );
+  useDisplayWait("overview", dashboardQuery, dashboardData != null);
+  useDisplayWait("overview-trends", trends, trends.data != null || !trends.isLoading);
+  useDisplayWait("overview-insights", insightsQuery, insightsQuery.data != null);
+  useDisplayWait("overview-baseline", heartRateQuery, heartRateQuery.data != null);
+  useDisplayWait("overview-findings", findingsQuery, findingsQuery.data != null);
 
   const queryClient = useQueryClient();
   useFocusEffect(

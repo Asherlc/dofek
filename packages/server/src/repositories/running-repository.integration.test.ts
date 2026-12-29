@@ -172,6 +172,38 @@ describe("running summary query", () => {
       },
     ]);
   });
+  it("filters unbounded running pace and form queries to the limited access window", async () => {
+    const limited = new RunningRepository(context.db, userId, "UTC", store, {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2026-10-02",
+      endDateExclusive: "2026-10-09",
+    });
+
+    expect((await limited.getPaceTrend(null)).map((row) => row.toDetail().date)).toEqual([
+      "2026-10-02",
+    ]);
+    const dynamics = (await limited.getDynamics(null)).map((row) => row.toDetail());
+    expect(dynamics.map((row) => row.activityName)).toContain("Tempo Run");
+    expect(dynamics.every((row) => row.date >= "2026-10-02")).toBe(true);
+    const earlierWindow = new RunningRepository(context.db, userId, "UTC", store, {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2026-09-25",
+      endDateExclusive: "2026-10-02",
+    });
+    expect((await earlierWindow.getPaceTrend(null)).map((row) => row.toDetail().date)).toEqual([
+      "2026-10-01",
+    ]);
+    expect((await earlierWindow.getDynamics(null)).map((row) => row.toDetail().date)).toEqual([
+      "2026-10-01",
+      "2026-10-01",
+      "2026-10-01",
+      "2026-10-01",
+    ]);
+  });
   it("retains named running dynamics alongside unnamed and form-only runs", async () => {
     const data = (await repository.getDynamics(null)).map((row) => row.toDetail());
     expect(data.find((row) => row.activityId === ids[3])).toEqual({

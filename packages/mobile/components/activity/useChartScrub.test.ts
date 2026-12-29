@@ -30,14 +30,14 @@ function recording(seconds: number[]) {
     })),
   );
 }
-function touch(locationX: number) {
+function touch(locationX: number, locationY = 70) {
   const event: GestureResponderEvent = {
     nativeEvent: {
       changedTouches: [],
       touches: [],
       identifier: 0,
       locationX,
-      locationY: 0,
+      locationY,
       pageX: locationX,
       pageY: 0,
       target: 1,
@@ -82,6 +82,31 @@ function touch(locationX: number) {
 }
 
 describe("useChartScrub", () => {
+  it("locks scrolling once per horizontal scrub and leaves vertical gestures free", () => {
+    const onScrubStart = vi.fn();
+    const onScrubEnd = vi.fn();
+    const series = recording([0, 60]);
+    renderHook(() => useChartScrub({ plotWidth: 280, series, onScrubStart, onScrubEnd }));
+    act(() => {
+      const { event, gesture } = touch(184);
+      native.callbacks.onPanResponderMove?.(event, { ...gesture, dx: 3, dy: 20 });
+      native.callbacks.onPanResponderMove?.(event, { ...gesture, dx: 8, dy: 1 });
+      expect(onScrubStart).not.toHaveBeenCalled();
+
+      native.callbacks.onPanResponderMove?.(event, { ...gesture, dx: 30, dy: 20 });
+      native.callbacks.onPanResponderMove?.(event, { ...gesture, dx: 40, dy: 20 });
+      expect(onScrubStart).toHaveBeenCalledTimes(1);
+      native.callbacks.onPanResponderTerminate?.(event, gesture);
+      expect(onScrubEnd).toHaveBeenCalledTimes(1);
+
+      const next = touch(184);
+      native.callbacks.onPanResponderMove?.(next.event, { ...next.gesture, dx: -20, dy: 1 });
+      expect(onScrubStart).toHaveBeenCalledTimes(2);
+      native.callbacks.onPanResponderRelease?.(next.event, next.gesture);
+      expect(onScrubEnd).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it("reports the touched time independently of the nearest sample and clears it on release", () => {
     const onHoverTime = vi.fn();
     renderHook(() => useChartScrub({ plotWidth: 280, series: recording([0, 60]), onHoverTime }));
@@ -92,6 +117,50 @@ describe("useChartScrub", () => {
     });
     expect(onHoverTime).toHaveBeenLastCalledWith(null);
   });
+  it("commits the exact tapped time on release and treats drags as previews", () => {
+    const onSelectTime = vi.fn();
+    renderHook(() => useChartScrub({ plotWidth: 280, series: recording([0, 60]), onSelectTime }));
+    act(() => {
+      const { event, gesture } = touch(184);
+      native.callbacks.onPanResponderRelease?.(event, gesture);
+    });
+    expect(onSelectTime).toHaveBeenCalledExactlyOnceWith(startedAt + 30_000);
+
+    act(() => {
+      const { event, gesture } = touch(184);
+      native.callbacks.onPanResponderMove?.(event, { ...gesture, dx: 40, dy: 4 });
+      native.callbacks.onPanResponderRelease?.(event, gesture);
+    });
+    expect(onSelectTime).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      const { event, gesture } = touch(184);
+      native.callbacks.onPanResponderTerminate?.(event, gesture);
+    });
+    act(() => {
+      const { event, gesture } = touch(184);
+      native.callbacks.onPanResponderRelease?.(event, { ...gesture, dy: 50 });
+    });
+    expect(onSelectTime).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores taps on the axes and outside the plot", () => {
+    const onSelectTime = vi.fn();
+    renderHook(() => useChartScrub({ plotWidth: 280, series: recording([0, 60]), onSelectTime }));
+    act(() => {
+      for (const [locationX, locationY] of [
+        [20, 70],
+        [335, 70],
+        [184, 10],
+        [184, 165],
+      ]) {
+        const { event, gesture } = touch(locationX, locationY);
+        native.callbacks.onPanResponderRelease?.(event, gesture);
+      }
+    });
+    expect(onSelectTime).not.toHaveBeenCalled();
+  });
+
   it("selects the measured sample nearest the touched time", () => {
     const onHoverIndex = vi.fn();
     const { result } = renderHook(() =>

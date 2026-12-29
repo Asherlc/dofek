@@ -5,6 +5,7 @@ import {
   buildMetricStreamDeleteAcknowledgementTableSql,
   buildMetricStreamDeleteScopeTableSql,
   buildMetricStreamProcessingAcknowledgementTableSql,
+  buildMotionSampleEvidenceTableSql,
   buildProviderDataGenerationTableSql,
   INGEST_DATABASE,
   METRIC_STREAM_TABLE,
@@ -12,6 +13,7 @@ import {
 import { buildIncrementalActivitySummaryStatements } from "./clickhouse-activity-summary.ts";
 import { buildActivityTrendDailyCreateReadModelStatements } from "./clickhouse-activity-trend-read-model.ts";
 import { buildIncrementalDedupedSensorStatements } from "./clickhouse-deduped-sensor.ts";
+import { buildSensorMotionSampleTableSql } from "./clickhouse-motion-sample.ts";
 import { buildPostgresFitnessRawTableStatements } from "./clickhouse-raw-tables.ts";
 import {
   buildAnalyticsFitnessReadModelStatements,
@@ -31,6 +33,7 @@ export function buildClickHouseBootstrapStatementsForNativeMetricStream(
   const metricStreamStatements = [
     `CREATE DATABASE IF NOT EXISTS ${INGEST_DATABASE}`,
     buildIngestMetricStreamCreateTableSql(),
+    buildMotionSampleEvidenceTableSql(),
     buildMetricStreamDeleteAcknowledgementTableSql(),
     buildMetricStreamDeleteScopeTableSql(),
     buildMetricStreamProcessingAcknowledgementTableSql(),
@@ -49,6 +52,7 @@ export function buildClickHouseBootstrapStatementsForNativeMetricStream(
     ...buildIncrementalDedupedSensorStatements(),
     buildRestingHeartRateSleepWindowTableSql(),
     ...buildDedupedLocationReadModelStatements(),
+    buildSensorMotionSampleTableSql(),
     buildCyclingPowerObservationRowsTableSql(),
     ...buildIncrementalActivitySummaryStatements(),
     ...cyclingPowerSchemaStatements(),

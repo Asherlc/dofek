@@ -20,7 +20,11 @@ it("shows the BoardSesh icon even without an external climb link", () => {
   );
 });
 
-vi.mock("../lib/telemetry", () => ({ captureException: vi.fn(), logger: { warn: vi.fn() } }));
+vi.mock("../lib/telemetry", () => ({
+  captureDisplayWait: vi.fn(),
+  captureException: vi.fn(),
+  logger: { warn: vi.fn() },
+}));
 const links = [
   {
     providerId: "mountain-project",

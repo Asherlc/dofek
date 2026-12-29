@@ -18,7 +18,7 @@
  */
 
 import { formatDateYmd } from "@dofek/format/format";
-import ReactECharts from "echarts-for-react";
+import ReactECharts, { type EChartsInstance } from "echarts-for-react";
 import { createContext, type ReactNode, useContext, useMemo, useState } from "react";
 import { useTodayQueryDate } from "../hooks/useTodayQueryDate.ts";
 import { useFetchingCount } from "../lib/FetchingContext.tsx";
@@ -68,6 +68,8 @@ interface DofekChartProps {
   notMerge?: boolean;
   /** Component types to replace during merging; applies only when notMerge is false. */
   replaceMerge?: string[];
+  /** Receives the ECharts instance for callers that draw plot-relative overlays. */
+  onChartReady?: (instance: EChartsInstance) => void;
 }
 
 export function DofekChart({
@@ -82,6 +84,7 @@ export function DofekChart({
   dataDisclosure,
   notMerge = true,
   replaceMerge,
+  onChartReady,
 }: DofekChartProps) {
   const fetchingCount = useFetchingCount();
   const range = useContext(ChartRangeContext);
@@ -117,6 +120,7 @@ export function DofekChart({
           replaceMerge={replaceMerge}
           opts={opts}
           onEvents={onEvents}
+          onChartReady={onChartReady}
         />
       </div>
       {dataDisclosure ?? <ChartDataDisclosure option={chartOption} summary={chartSummary} />}

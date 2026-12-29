@@ -1,6 +1,6 @@
 import { getOAuthRedirectUri } from "dofek/auth/oauth";
 import { ProviderConnectionError } from "dofek/providers/auth-errors";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   getMobileAuthExchangeStoreRef,
   getPendingEmailSignupStoreRef,
@@ -68,13 +68,8 @@ vi.mock("../auth/session.ts", () => ({
   validateSession: vi.fn(() => Promise.resolve(null)),
 }));
 
-vi.mock("../auth/account-linking.ts", () => ({
-  MissingEmailForSignupError: class MissingEmailForSignupError extends Error {
-    constructor(providerName: string) {
-      super(`Email is required to finish signing up with ${providerName}`);
-      this.name = "MissingEmailForSignupError";
-    }
-  },
+vi.mock(import("../auth/account-linking.ts"), async (importOriginal) => ({
+  ...(await importOriginal()),
   resolveOrCreateUser: vi.fn(() => Promise.resolve({ userId: "user-1", isNewUser: false })),
   findExistingUserId: vi.fn(() => Promise.resolve("user-1")),
 }));
@@ -202,6 +197,7 @@ import {
   setPostLoginRedirectCookie,
   setSessionCookie,
 } from "../auth/cookies.ts";
+import { revokeIdentityCredentials } from "../auth/identity-credential-revocation.ts";
 import {
   getIdentityProvider,
   isNativeAppleConfigured,
@@ -516,20 +512,38 @@ describe("createAuthRouter", () => {
 
   describe("POST /auth/login/password", () => {
     it("creates a session for valid credentials", async () => {
-      const { app } = createTestApp();
-      const res = await request(app, "post", "/auth/login/password", {
-        headers: { Accept: "application/json" },
-        jsonBody: {
-          email: "new@example.com",
-          password: "password123",
-        },
+      const app = express();
+      let bodyStartedAt: unknown;
+      let elapsed = 1_000;
+      app.use((_req, res, next) => {
+        elapsed = 1_050;
+        res.on("finish", () => {
+          bodyStartedAt = res.locals.passwordBodyStartedAt;
+        });
+        next();
       });
+      app.use(createAuthRouter(createDatabaseFromEnv()));
+      const performanceSpy = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+      const dateSpy = vi.spyOn(Date, "now").mockReturnValue(100);
+      try {
+        const res = await request(app, "post", "/auth/login/password", {
+          headers: { Accept: "application/json" },
+          jsonBody: {
+            email: "new@example.com",
+            password: "password123",
+          },
+        });
 
-      expect(res.status).toBe(200);
-      const data = JSON.parse(res.body);
-      expect(data.session).toBe("sess-1");
-      expect(data.isNewUser).toBe(false);
-      expect(setSessionCookie).toHaveBeenCalled();
+        expect(res.status).toBe(200);
+        const data = JSON.parse(res.body);
+        expect(data.session).toBe("sess-1");
+        expect(data.isNewUser).toBe(false);
+        expect(setSessionCookie).toHaveBeenCalled();
+        expect(bodyStartedAt).toBe(1_050);
+      } finally {
+        dateSpy.mockRestore();
+        performanceSpy.mockRestore();
+      }
     });
   });
 
@@ -1498,9 +1512,6 @@ describe("createAuthRouter", () => {
   describe("identity callback error handling", () => {
     it("does not emit a fenced identity when orphan credential cleanup fails", async () => {
       const cleanupError = new Error("credential cleanup unavailable");
-      const { revokeIdentityCredentials } = await import(
-        "../auth/identity-credential-revocation.ts"
-      );
       vi.mocked(revokeIdentityCredentials).mockRejectedValueOnce(cleanupError);
       vi.mocked(withAccountErasureUserAndIdentityWriteFence).mockRejectedValueOnce(
         new AccountErasureIdentityFencedError(),
@@ -1589,6 +1600,44 @@ describe("createAuthRouter", () => {
   });
 
   describe("GET /auth/callback/:provider (link flow)", () => {
+    it("explains when the Google account belongs to a different Dofek account", async () => {
+      const accountLinking = await vi.importActual<typeof import("../auth/account-linking.ts")>(
+        "../auth/account-linking.ts",
+      );
+      vi.mocked(resolveOrCreateUser).mockImplementationOnce(accountLinking.resolveOrCreateUser);
+      vi.mocked(getLinkUserCookie).mockReturnValueOnce("user-1");
+      vi.mocked(getIdentityProvider).mockReturnValueOnce({
+        createAuthorizationUrl: vi.fn(() => new URL("https://accounts.google.com/authorize")),
+        validateCallback: vi.fn().mockResolvedValue({
+          tokens: {},
+          user: { sub: "google-linked-elsewhere", email: "owner@example.test" },
+        }),
+      });
+      vi.mocked(getOAuthFlowCookies).mockReturnValueOnce({
+        state: "google:link-conflict-state",
+        codeVerifier: "verifier",
+      });
+
+      // A guarded upsert on an identity owned by another user returns no row.
+      const { app, fakeDb } = createTestApp();
+      vi.mocked(fakeDb.execute).mockResolvedValueOnce([]);
+      const res = await request(
+        app,
+        "get",
+        "/auth/callback/google?code=authcode&state=google:link-conflict-state",
+      );
+
+      expect(res.status).toBe(409);
+      expect(res.headers["content-type"]).toContain("text/plain");
+      expect(res.body).toContain("This Google account is already linked to another Dofek account.");
+      expect(res.body).toContain("try linking a different Google account");
+      expect(createSession).not.toHaveBeenCalled();
+      expect(revokeIdentityCredentials).not.toHaveBeenCalled();
+      expect(logger.warn).toHaveBeenCalledWith(
+        "[auth] Google account link rejected because the identity is already linked to another Dofek account",
+      );
+    });
+
     it("redirects to /settings on successful link callback", async () => {
       const mockValidate = vi.fn(() =>
         Promise.resolve({
@@ -1607,13 +1656,19 @@ describe("createAuthRouter", () => {
       // Simulate link cookie present
       const { getLinkUserCookie } = await import("../auth/cookies.ts");
       vi.mocked(getLinkUserCookie).mockReturnValue("user-1");
-      const { app } = createTestApp();
+      const accountLinking = await vi.importActual<typeof import("../auth/account-linking.ts")>(
+        "../auth/account-linking.ts",
+      );
+      vi.mocked(resolveOrCreateUser).mockImplementationOnce(accountLinking.resolveOrCreateUser);
+      const { app, fakeDb } = createTestApp();
+      vi.mocked(fakeDb.execute).mockResolvedValueOnce([{ user_id: "user-1" }]);
       const res = await request(
         app,
         "get",
         "/auth/callback/google?code=authcode&state=google:link-state",
       );
       expect(res.status).toBe(302);
+      expect(res.headers.location).toBe("/settings");
     });
   });
 
@@ -3876,13 +3931,16 @@ describe("createAuthRouter", () => {
 
     it("returns 500 when validateNativeAppleCallback throws", async () => {
       vi.mocked(isNativeAppleConfigured).mockReturnValue(true);
-      vi.mocked(validateNativeAppleCallback).mockRejectedValue(new Error("Invalid code"));
+      const testError = new Error("Invalid code with sensitive data");
+      vi.mocked(validateNativeAppleCallback).mockRejectedValueOnce(testError);
       const { app } = createTestApp();
       const res = await request(app, "post", "/auth/apple/native", {
         formBody: { authorizationCode: "bad-code" },
       });
       expect(res.status).toBe(500);
       expect(res.body).toContain("Apple Sign In failed");
+      expect(vi.mocked(logger.error).mock.calls).toEqual([["[auth] Native Apple Sign In failed"]]);
+      expect(vi.mocked(captureException).mock.calls).toEqual([[testError]]);
       vi.mocked(isNativeAppleConfigured).mockReturnValue(false);
     });
 
@@ -3895,6 +3953,83 @@ describe("createAuthRouter", () => {
       });
       expect(res.status).toBe(400);
       expect(res.body).toContain("authorizationCode");
+      vi.mocked(isNativeAppleConfigured).mockReturnValue(false);
+    });
+
+    it.each([
+      {
+        name: "slow Apple validation",
+        appleValidationMs: 1000.4,
+        identityLookupMs: 10,
+        transactionNonSessionMs: 30,
+        sessionCreationMs: 20.6,
+        transactionMs: 51,
+      },
+      {
+        name: "slow local processing",
+        appleValidationMs: 10,
+        identityLookupMs: 500,
+        transactionNonSessionMs: 500,
+        sessionCreationMs: 300,
+        transactionMs: 800,
+      },
+    ])("logs timing breakdown with $name", async (profile) => {
+      vi.mocked(isNativeAppleConfigured).mockReturnValue(true);
+
+      let currentTime = 1000;
+      const performanceNow = vi.spyOn(performance, "now").mockImplementation(() => currentTime);
+      onTestFinished(() => {
+        performanceNow.mockRestore();
+      });
+
+      vi.mocked(validateNativeAppleCallback).mockImplementationOnce(async () => {
+        currentTime += profile.appleValidationMs;
+        return {
+          revocationCredential: { clientId: "id", refreshToken: "ref" },
+          user: {
+            sub: "apple-1",
+            email: "alice@icloud.com",
+            emailVerified: true,
+            name: null,
+            groups: null,
+          },
+        };
+      });
+
+      vi.mocked(findExistingUserId).mockImplementationOnce(async () => {
+        currentTime += profile.identityLookupMs;
+        return "user-1";
+      });
+
+      vi.mocked(resolveOrCreateUser).mockImplementationOnce(async () => {
+        currentTime += profile.transactionNonSessionMs;
+        return { userId: "user-1", isNewUser: false };
+      });
+
+      vi.mocked(createSession).mockImplementationOnce(async () => {
+        currentTime += profile.sessionCreationMs;
+        return { sessionId: "sess-1", userId: "user-1", expiresAt: new Date("2027-01-01") };
+      });
+
+      const { app } = createTestApp();
+      const res = await request(app, "post", "/auth/apple/native", {
+        formBody: { authorizationCode: "native-code" },
+      });
+
+      expect(res.status).toBe(200);
+      expect(JSON.parse(res.body)).toEqual({ session: "sess-1", isNewUser: false });
+      expect(vi.mocked(logger.info).mock.calls).toEqual([
+        [
+          "[auth] Native Apple Sign In succeeded",
+          {
+            appleValidationMs: Math.round(profile.appleValidationMs),
+            identityLookupMs: profile.identityLookupMs,
+            transactionMs: profile.transactionMs,
+            sessionCreationMs: Math.round(profile.sessionCreationMs),
+          },
+        ],
+      ]);
+
       vi.mocked(isNativeAppleConfigured).mockReturnValue(false);
     });
   });

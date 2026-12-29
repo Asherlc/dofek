@@ -11,6 +11,7 @@ describe("invalidateSyncedHealthData", () => {
     ["trainingProgression", "cycling"],
     ["activity", "byId"],
     ["cycling", "decoupling"],
+    ["recovery", "workloadRatio"],
     ["insights", "compute"],
     ["insights", "findings"],
   ])(
@@ -38,12 +39,39 @@ describe("invalidateSyncedHealthData", () => {
     },
   );
 
+  it("cancels an in-flight cold workloadRatio fetch so sync refetches it", async () => {
+    const queryClient = new QueryClient();
+    const queryKey = [
+      ["recovery", "workloadRatio"],
+      { input: { days: 7, endDate: "2026-12-08" }, type: "query" },
+    ];
+    const initial = Promise.withResolvers<string>();
+    const queryFn = vi.fn().mockReturnValueOnce(initial.promise).mockResolvedValue("after sync");
+    const observer = new QueryObserver(queryClient, { queryKey, queryFn });
+    const unsubscribe = observer.subscribe(() => {});
+
+    try {
+      expect(observer.getCurrentResult()).toMatchObject({ data: undefined, isFetching: true });
+      const refresh = invalidateSyncedHealthData(queryClient);
+      // The replacement fetch must start while the pre-sync fetch is still pending.
+      await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2));
+      initial.resolve("before sync");
+      await refresh;
+
+      expect(observer.getCurrentResult().data).toBe("after sync");
+    } finally {
+      unsubscribe();
+      queryClient.clear();
+    }
+  });
+
   it("invalidates only query families derived from synchronized health data", async () => {
     const queryClient = new QueryClient();
     const syncedKeys = [
       [["mobileDashboard", "dashboardV2"], { type: "query" }],
       [["mobileDashboard", "recovery"], { type: "query" }],
       [["mobileDashboard", "trainingV2"], { type: "query" }],
+      [["recovery", "workloadRatio"], { input: { days: 7, endDate: "2026-12-08" }, type: "query" }],
       [["cycling", "decoupling"], { type: "query" }],
       [["climbing", "volumeIncrease"], { type: "query" }],
       [["climbing", "attemptIncrease"], { type: "query" }],
@@ -74,6 +102,7 @@ describe("invalidateSyncedHealthData", () => {
 
     for (const queryKey of syncedKeys) {
       expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryData(queryKey)).toBe("synced");
     }
     expect(queryClient.getQueryState(unrelatedKey)?.isInvalidated).toBe(false);
   });

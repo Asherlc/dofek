@@ -1,11 +1,13 @@
-import { eq } from "drizzle-orm";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { eq, sql } from "drizzle-orm";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import type { SourceClimbingLogEntry } from "../../../../src/db/climbing-log-sync.ts";
 import { activity } from "../../../../src/db/schema/activity.ts";
 import { area, climb, climbingLogEntry } from "../../../../src/db/schema/climbing.ts";
 import { TEST_USER_ID } from "../../../../src/db/schema/core.ts";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
 import { ensureProvider } from "../../../../src/db/tokens.ts";
+import { executeWithSchema } from "../lib/typed-sql.ts";
 import {
   buildClimbingStrengths,
   type ClimbingStrengthsObservation,
@@ -421,6 +423,57 @@ describe("climbing strengths PostgreSQL", () => {
         "UTC",
       ).getObservations(30),
     ).toEqual([]);
+  });
+  it("ranks only activities within the explicit date window and keeps all-time results", async () => {
+    const endDate = await climbingTestDate(context.db, 0);
+    const inWindowActivity = await seedClimbingActivity(
+      context.db,
+      "mountain-project",
+      "in-window",
+    );
+    const inWindowLog = await write("in-window-log", {
+      activityId: inWindowActivity.id,
+      climbedOn: endDate,
+    });
+    const oldActivity = await seedClimbingActivity(
+      context.db,
+      "mountain-project",
+      "old-activity",
+      new Date(Date.now() - 40 * 86400000),
+    );
+    const oldActivityLog = await write("old-activity-log", {
+      activityId: oldActivity.id,
+      climbedOn: await climbingTestDate(context.db, 40),
+    });
+
+    const executeSpy = vi.spyOn(context.db, "execute");
+    try {
+      const observations = await repo().getObservations(30, {}, endDate);
+      expect(observations).toHaveLength(1);
+      expect(observations[0]?.example).toMatchObject({
+        logEntryId: inWindowLog,
+        activityId: inWindowActivity.groupId,
+      });
+
+      expect(executeSpy).toHaveBeenCalledTimes(1);
+      const query = executeSpy.mock.calls[0]?.[0];
+      if (!query || typeof query === "string") throw new Error("Expected climbing strengths SQL");
+      const plan = await executeWithSchema(
+        context.db,
+        z.object({ "QUERY PLAN": z.string() }),
+        sql`EXPLAIN (ANALYZE, TIMING OFF) ${query}`,
+      );
+      const lines = plan.map((row) => row["QUERY PLAN"].trim());
+      const ranked = lines.indexOf("CTE ranked");
+      expect(ranked).toBeGreaterThanOrEqual(0);
+      expect(lines[ranked + 1]).toMatch(/actual rows=1(?:\.0+)? loops=1[)]/);
+    } finally {
+      executeSpy.mockRestore();
+    }
+    const allTimeLogIds = (await repo().getObservations(null, {}, endDate)).map(
+      (entry) => entry.example.logEntryId,
+    );
+    expect(allTimeLogIds).toEqual([inWindowLog, oldActivityLog]);
   });
   it("retains supplementary canonical traits from a second source for the same attached climb", async () => {
     const outing = await seedClimbingActivity(context.db, "mountain-project", "trait-outing");

@@ -60,11 +60,13 @@ extension WhoopBleSampleStore {
         onStage(WhoopCleanupStage("store_delete_samples"))
         try execute("DELETE FROM samples")
         // Whole purge drops staged summaries without decoding or copying them.
-        try execute("DELETE FROM incoming_samples")
+        try clearAllChunksLocked()
         onStage(WhoopCleanupStage("store_delete_batches"))
         try execute("DELETE FROM batches")
         onStage(WhoopCleanupStage("store_clear_binding"))
-        try execute("DELETE FROM metadata WHERE key = ? OR key LIKE ?", ["binding", Self.managedHistoryKeyPrefix + "%"])
+        try execute("DELETE FROM metadata WHERE key = ? OR key LIKE ? OR key LIKE ?", [
+            "binding", Self.managedHistoryKeyPrefix + "%", Self.fullHistoryKeyPrefix + "%"
+        ])
         onStage(WhoopCleanupStage("store_rotate_generation"))
         try setMetadata("generation", UUID().uuidString)
     }

@@ -320,11 +320,12 @@ describe("ClickHouse account erasure (integration)", () => {
             const queryId = randomUUID();
             seedQueries.push(queryId);
             // Existing synthetic-query evidence policy; production erasure retains log_queries=0.
+            // Each fixture batch is awaited separately, so the async queue only adds a flush wait.
             await client.command({
               query,
               query_id: queryId,
               query_params: parameters,
-              clickhouse_settings: { log_queries: 1, max_threads: 1 },
+              clickhouse_settings: { log_queries: 1, max_threads: 1, async_insert: 0 },
             });
           }
         };

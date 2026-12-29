@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { buildActivityTrendDailySelectSql } from "../../../../src/db/clickhouse-activity-trend-read-model.ts";
+import { type AccessWindow, clickHouseAccessParams } from "../billing/entitlement.ts";
 import { dateStringSchema } from "../lib/typed-sql.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
 
@@ -109,14 +111,43 @@ function mapRow(row: z.infer<typeof trendDbSchema>): TrendRow {
 export class TrendsRepository {
   readonly #userId: string;
   readonly #sensorStore: Pick<ActivitySensorStore, "query">;
+  readonly #accessWindow: AccessWindow | undefined;
+  readonly #timezone: string;
 
-  constructor(userId: string, sensorStore: Pick<ActivitySensorStore, "query">) {
+  constructor(
+    userId: string,
+    sensorStore: Pick<ActivitySensorStore, "query">,
+    history?: { timezone: string; accessWindow: AccessWindow },
+  ) {
     this.#userId = userId;
     this.#sensorStore = sensorStore;
+    this.#accessWindow = history?.accessWindow;
+    this.#timezone = history?.timezone ?? "UTC";
+  }
+
+  #source(days: number) {
+    const common = { userId: this.#userId, days };
+    if (this.#accessWindow?.kind !== "limited") {
+      return {
+        query: "analytics.activity_trend_daily",
+        range: "bucket_date > today() - toIntervalDay({days:UInt32})",
+        params: common,
+      };
+    }
+    return {
+      query: `(${buildActivityTrendDailySelectSql(true)}) AS allowed_trend_days`,
+      range: "bucket_date >= subtractDays(toDate({accessEndDateExclusive:String}), {days:UInt32})",
+      params: {
+        ...common,
+        timezone: this.#timezone,
+        ...clickHouseAccessParams(this.#accessWindow, this.#timezone),
+      },
+    };
   }
 
   /** Daily activity metrics from the ClickHouse trend read model. */
   async getDaily(days: number): Promise<TrendRow[]> {
+    const source = this.#source(days);
     const rows = await this.#sensorStore.query(
       trendDbSchema,
       `
@@ -132,12 +163,12 @@ export class TrendsRepository {
           hr_samples,
           power_samples,
           activity_count
-        FROM analytics.activity_trend_daily
+        FROM ${source.query}
         WHERE user_id = {userId:UUID}
-          AND bucket_date > today() - toIntervalDay({days:UInt32})
+          AND ${source.range}
         ORDER BY bucket_date ASC
       `,
-      { userId: this.#userId, days },
+      source.params,
     );
 
     return rows.map(mapRow);
@@ -145,7 +176,7 @@ export class TrendsRepository {
 
   /** Weekly activity metrics rolled up from the ClickHouse daily trend read model. */
   async getWeekly(weeks: number): Promise<TrendRow[]> {
-    const days = weeks * 7;
+    const source = this.#source(weeks * 7);
     const rows = await this.#sensorStore.query(
       trendDbSchema,
       `
@@ -176,14 +207,14 @@ export class TrendsRepository {
             sum(cadence_samples) AS weekly_cadence_samples,
             sum(speed_samples) AS weekly_speed_samples,
             sum(activity_count) AS weekly_activity_count
-          FROM analytics.activity_trend_daily
+          FROM ${source.query}
           WHERE user_id = {userId:UUID}
-            AND bucket_date > today() - toIntervalDay({days:UInt32})
+            AND ${source.range}
           GROUP BY week_start
         )
         ORDER BY week_start ASC
       `,
-      { userId: this.#userId, days },
+      source.params,
     );
 
     return rows.map(mapRow);

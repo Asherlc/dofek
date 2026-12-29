@@ -16,6 +16,11 @@ export async function* listAccountErasurePostgresIdentifierPages(
     { family: "activity", table: sql`fitness.activity`, column: sql`group_id` },
     { family: "activity", table: sql`fitness.activity_group`, column: sql`id` },
     { family: "activity", table: sql`fitness.activity_group`, column: sql`anchor_activity_id` },
+    {
+      family: "activity",
+      table: sql`fitness.activity_group`,
+      column: sql`confirmed_recording_activity_id`,
+    },
     { family: "activity", table: sql`fitness.activity_group_alias`, column: sql`alias_id` },
     { family: "activity", table: sql`fitness.activity_group_alias`, column: sql`group_id` },
     { family: "sleep", table: sql`fitness.sleep_session`, column: sql`id` },

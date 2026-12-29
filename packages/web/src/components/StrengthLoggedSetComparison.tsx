@@ -1,7 +1,7 @@
 import { formatDateMedium } from "@dofek/format/format";
 import { formatMeasurementText } from "@dofek/format/units";
 import { providerLabel } from "@dofek/providers/providers";
-import type { LoggedSetComparison } from "dofek-server/types";
+import type { CachedLoggedSetComparison } from "dofek-server/types";
 import { useState } from "react";
 import {
   type StrengthProgressionRow,
@@ -10,6 +10,7 @@ import {
 } from "../lib/training-progression.ts";
 import { useUnitConverter } from "../lib/unitContext.ts";
 import { QueryStatePanel } from "./QueryStatePanel.tsx";
+import { StrengthLoggedSetTrend } from "./StrengthLoggedSetTrend.tsx";
 import { StrengthProgressionEvidence } from "./StrengthProgressionEvidence.tsx";
 import { TrainingProgressionStatusCard } from "./TrainingProgressionStatusCard.tsx";
 export function StrengthLoggedSetComparison({
@@ -18,14 +19,14 @@ export function StrengthLoggedSetComparison({
   error,
   progressionRows,
 }: {
-  data?: LoggedSetComparison;
+  data?: CachedLoggedSetComparison;
   loading?: boolean;
   error?: { message: string } | null;
   progressionRows?: StrengthProgressionRow[];
 }) {
   const units = useUnitConverter();
   const [exerciseKey, setExerciseKey] = useState<string | null>(null);
-  const [reps, setReps] = useState<number | null>(null);
+  const [view, setView] = useState<"estimate" | "loads">("estimate");
   const exercise =
     data?.exercises.find(
       (item) =>
@@ -38,8 +39,15 @@ export function StrengthLoggedSetComparison({
           row.exerciseId === exercise.exerciseId || exercise.exerciseIds?.includes(row.exerciseId),
       )
     : undefined;
-  const comparison =
-    exercise?.comparisons.find((item) => item.reps === reps) ?? exercise?.comparisons[0];
+  const effectiveView = exercise?.estimateTrend ? view : "loads";
+  const histories =
+    exercise?.comparisons.map((comparison) => ({
+      reps: comparison.reps,
+      points:
+        comparison.history ??
+        (comparison.latest ? [comparison.first, comparison.latest] : [comparison.first]),
+    })) ?? [];
+  const repLabel = (value: number) => (value === 1 ? "1 rep" : `${value} reps`);
   const weight = (value: number) => formatMeasurementText(units.formatWeight(value));
   return (
     <section className="card p-4 space-y-4">
@@ -61,7 +69,6 @@ export function StrengthLoggedSetComparison({
                 value={exercise.exerciseId}
                 onChange={(event) => {
                   setExerciseKey(event.target.value);
-                  setReps(null);
                 }}
               >
                 {data.exercises.map((item) => (
@@ -77,20 +84,6 @@ export function StrengthLoggedSetComparison({
                 {exercise.equipment ? ` · ${exercise.equipment}` : ""}
               </h3>
             )}
-            {exercise.comparisons.length > 1 ? (
-              <select
-                aria-label="Rep count"
-                className="min-h-11 max-w-full rounded-lg bg-surface border border-border px-3"
-                value={comparison?.reps}
-                onChange={(event) => setReps(Number(event.target.value))}
-              >
-                {exercise.comparisons.map((item) => (
-                  <option key={item.reps} value={item.reps}>
-                    {item.reps} reps
-                  </option>
-                ))}
-              </select>
-            ) : null}
           </div>
           {progressionRow ? (
             <TrainingProgressionStatusCard
@@ -100,87 +93,80 @@ export function StrengthLoggedSetComparison({
               details={<StrengthProgressionEvidence row={progressionRow} />}
             />
           ) : null}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="rounded-lg bg-surface p-3">
-              <p>Logged sets with load and reps</p>
-              <strong className="text-2xl">{exercise.totalLoggedSets}</strong>
-              <p className="text-xs text-muted">
-                Across {exercise.sessions.length} recorded sessions
-              </p>
-            </div>
-            {comparison ? (
-              <div className="rounded-lg bg-surface p-3">
-                <p>Heaviest set of {comparison.reps} reps</p>
-                <strong className="text-2xl">
-                  {weight(comparison.first.weightKg)}
-                  {comparison.latest ? ` → ${weight(comparison.latest.weightKg)}` : ""}
-                </strong>
-                <p className="text-xs text-muted">
-                  {formatDateMedium(comparison.first.date, { timeZone: "UTC" })}
-                  {comparison.latest
-                    ? ` to ${formatDateMedium(comparison.latest.date, { timeZone: "UTC" })}`
-                    : " · One recorded date"}
-                </p>
-              </div>
-            ) : null}
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <caption className="sr-only">Recorded sessions</caption>
-              <thead>
-                <tr>
-                  <th scope="col" className="text-left">
-                    Session
-                  </th>
-                  <th scope="col">Logged sets</th>
-                  <th scope="col">Heaviest set{comparison ? ` of ${comparison.reps} reps` : ""}</th>
-                  <th scope="col">Source</th>
-                </tr>
-              </thead>
-              <tbody>
-                {exercise.sessions.map((session) => {
-                  const observed = session.heaviestSets.find(
-                    (item) => item.reps === comparison?.reps,
-                  );
-                  return (
-                    <tr key={session.activityId} className="border-b border-border">
-                      <th scope="row" className="py-2 text-left">
-                        {formatDateMedium(session.date, { timeZone: "UTC" })}
-                      </th>
-                      <td className="text-center">{session.loggedSets}</td>
-                      <td className="text-center">
-                        {observed
-                          ? weight(observed.weightKg)
-                          : comparison
-                            ? `No ${comparison.reps}-rep set`
-                            : "No comparable rep observation"}
-                      </td>
-                      <td className="text-center">
-                        {session.sourceProviders.map(providerLabel).join(", ")}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </>
-      ) : null}
-      {data ? (
-        <details className="text-sm">
-          <summary className="cursor-pointer text-accent">About this comparison</summary>
-          <p className="text-muted mt-2">
-            {data.research.summary}{" "}
-            <a
-              href={data.research.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-accent"
-            >
-              Read the study
-            </a>
+          <p className="text-sm text-muted">
+            <strong>{exercise.totalLoggedSets}</strong> logged{" "}
+            {exercise.totalLoggedSets === 1 ? "set" : "sets"} across {exercise.sessions.length}{" "}
+            recorded {exercise.sessions.length === 1 ? "session" : "sessions"}
           </p>
-        </details>
+          {exercise.estimateTrend ? (
+            <div className="flex flex-wrap gap-2 text-sm">
+              <button
+                type="button"
+                aria-pressed={effectiveView === "estimate"}
+                onClick={() => setView("estimate")}
+                className="min-h-11 rounded-lg border border-border bg-surface px-3 aria-pressed:border-accent aria-pressed:bg-accent/10 aria-pressed:text-accent"
+              >
+                Estimated 1RM
+              </button>
+              <button
+                type="button"
+                aria-pressed={effectiveView === "loads"}
+                onClick={() => setView("loads")}
+                className="min-h-11 rounded-lg border border-border bg-surface px-3 aria-pressed:border-accent aria-pressed:bg-accent/10 aria-pressed:text-accent"
+              >
+                Load by rep count
+              </button>
+            </div>
+          ) : null}
+          <StrengthLoggedSetTrend
+            view={effectiveView}
+            estimateTrend={exercise.estimateTrend}
+            histories={histories}
+            key={`${exercise.exerciseId}:${effectiveView}`}
+          />
+          <details className="border-t border-border text-sm">
+            <summary className="min-h-11 cursor-pointer content-center text-accent">
+              Recorded sessions ({exercise.sessions.length})
+            </summary>
+            <div className="mt-4 space-y-4">
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <caption className="sr-only">Recorded sessions</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col" className="text-left">
+                        Session
+                      </th>
+                      <th scope="col">Logged sets</th>
+                      <th scope="col">Heaviest sets</th>
+                      <th scope="col">Source</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {exercise.sessions.map((session) => (
+                      <tr key={session.activityId} className="border-b border-border">
+                        <th scope="row" className="py-2 text-left">
+                          {formatDateMedium(session.date, { timeZone: "UTC" })}
+                        </th>
+                        <td className="text-center">{session.loggedSets}</td>
+                        <td className="text-center">
+                          {session.heaviestSets.length > 0
+                            ? session.heaviestSets
+                                .map((set) => `${weight(set.weightKg)} × ${repLabel(set.reps)}`)
+                                .join(", ")
+                            : "—"}
+                        </td>
+                        <td className="text-center">
+                          {session.sourceProviders.map(providerLabel).join(", ")}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </details>
+        </>
       ) : null}
     </section>
   );

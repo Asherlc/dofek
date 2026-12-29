@@ -143,7 +143,7 @@ describe("cyclingRouter", () => {
     expect(cachedQueryOptions).toContainEqual({
       maxAge: 3_600_000,
       expiresAt: "localDayBoundary",
-      keyVersion: "manual-ftp-power-stress-v6",
+      keyVersion: "manual-ftp-power-stress-v7",
     });
   });
 
@@ -186,6 +186,12 @@ describe("cyclingRouter", () => {
           unavailableReason: "No computed cycling training stress is available.",
           data: [],
           model: { ftp: null },
+          trainingLoadWarning: {
+            totalCount: 1,
+            missingPowerCount: 0,
+            missingFtpCount: 1,
+            otherCount: 0,
+          },
         },
         availability: {
           powerCurve: {

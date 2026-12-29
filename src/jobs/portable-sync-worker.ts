@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import { createDatabaseFromEnv } from "../db/index.ts";
 import { startInstrumentation } from "../instrumentation.ts";
+import { captureException } from "../lib/error-reporting.ts";
 import { initProductionSentry } from "../lib/sentry.ts";
 import { logger } from "../logger.ts";
 import { getEnabledSyncProviders } from "../providers/index.ts";
@@ -35,20 +36,34 @@ if (allowed.length === 0) throw new Error("SYNC_WORKER_PROVIDERS is required");
 if (!process.env.REDIS_URL) throw new Error("REDIS_URL is required");
 
 const sdk = startInstrumentation(process.env, { shutdownOnSignal: false, exportPostHog: false });
-initProductionSentry(process.env.SENTRY_DSN || process.env.SENTRY_DSN_unencrypted);
+initProductionSentry(process.env.SENTRY_DSN || process.env.SENTRY_DSN_unencrypted, {
+  exitOnUncaughtException: true,
+});
 const db = createDatabaseFromEnv();
 const workLockPool = createAccountErasureWorkLockPoolFromEnv();
 const shutdown = new AbortController();
 const readiness = createServer((_request, response) => {
   response.writeHead(shutdown.signal.aborted ? 503 : 200).end();
 });
+let readinessClosing: Promise<void> | undefined;
+const closeReadiness = () => {
+  readinessClosing ??= new Promise<void>((resolve, reject) => {
+    readiness.close((error?: NodeJS.ErrnoException) => {
+      if (error && error.code !== "ERR_SERVER_NOT_RUNNING") reject(error);
+      else resolve();
+    });
+  });
+  return readinessClosing;
+};
 const stop = () => {
-  readiness.close();
+  // Stop serving immediately. Final cleanup awaits this same close promise.
+  void closeReadiness().catch(() => undefined);
   shutdown.abort();
 };
 process.once("SIGTERM", stop);
 process.once("SIGINT", stop);
 
+let failure: { error: unknown } | undefined;
 try {
   await prepareProviderWorker(db);
   const providerIds = eligibleProviderIds(allowed);
@@ -61,11 +76,32 @@ try {
     slot: createPortableSyncSlot(await getSharedRedisConnection().client),
     onReady: () => readiness.listen(3002, "::"),
   });
-} finally {
-  readiness.close();
-  try {
-    await Promise.all([closeAllQueueResources(), workLockPool.close(), db.$client.end()]);
-  } finally {
-    await sdk?.shutdown();
-  }
+} catch (error) {
+  failure = { error };
 }
+
+const closeResource = async (phase: string, close: () => unknown) => {
+  try {
+    await close();
+  } catch (error) {
+    if (failure) {
+      try {
+        captureException(error, { tags: { source: "portable-sync-worker", phase } });
+      } catch {
+        // Redis errors can carry command arguments and server-provided text.
+        logger.error("[portable-sync-worker] Failed to report cleanup error", { phase });
+      }
+    } else {
+      failure = { error };
+    }
+  }
+};
+
+await Promise.all([
+  closeResource("close-readiness", closeReadiness),
+  closeResource("close-queue-connections", closeAllQueueResources),
+  closeResource("close-work-lock-pool", () => workLockPool.close()),
+  closeResource("close-database", () => db.$client.end()),
+]);
+await closeResource("shutdown-telemetry", () => sdk?.shutdown());
+if (failure) throw failure.error;

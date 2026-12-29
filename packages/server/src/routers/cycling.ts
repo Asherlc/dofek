@@ -1,6 +1,7 @@
 import { activityDataStateSchema } from "@dofek/format/activity-data-state";
 import { formatDateYmdInTimeZone, shiftDateYmd } from "@dofek/format/format";
 import { ACTIVITY_MODALITIES } from "@dofek/training/activity-types";
+import { pmcTrainingLoadWarningSchema } from "@dofek/training/pmc";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import {
@@ -80,6 +81,7 @@ const pmcSchema = z.object({
   model: z.object({
     ftp: z.number().nullable(),
   }),
+  trainingLoadWarning: pmcTrainingLoadWarningSchema.nullable(),
 });
 const performanceOutputSchema = z.object({
   powerCurve: z.object({ recent: powerCurveSchema, season: powerCurveSchema }),
@@ -104,6 +106,7 @@ const activityItemSchema = z.object({
   started_at: z.string(),
   ended_at: z.string().nullable(),
   canonical_type: z.string(),
+  /** Recording origin type for source provenance. */
   primary_canonical_type: z.string().nullable(),
   name: z.string().nullable(),
   provider_id: z.string(),
@@ -264,7 +267,7 @@ export const cyclingRouter = router({
     CacheTTL.LONG,
     async ({ ctx, range }) =>
       performanceOutputSchema.parse(await requireRepository(ctx).getPerformance(range)),
-    { expiresAt: "localDayBoundary", keyVersion: "manual-ftp-power-stress-v6" },
+    { expiresAt: "localDayBoundary", keyVersion: "manual-ftp-power-stress-v7" },
   ),
   activities: selectedChartCustomRangeQuery(
     "cycling.activities",
@@ -279,6 +282,6 @@ export const cyclingRouter = router({
     async ({ ctx, input, range }) =>
       activitiesOutputSchema.parse(await requireRepository(ctx).getActivities(range, input)),
     activitiesOutputSchema,
-    { keyVersion: "cycling-activity-manual-ftp-ascent-v5" },
+    { keyVersion: "cycling-activity-manual-ftp-ascent-v6" },
   ),
 });

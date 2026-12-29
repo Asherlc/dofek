@@ -10,13 +10,14 @@ import { shouldShowBlockingLoading } from "@dofek/scoring/loading-policy";
 import { aggregateWeeklyVolume } from "@dofek/scoring/scoring";
 import type { ClimbingFilters as ClimbingFilterValues } from "@dofek/training/climbing-filters";
 import { climbingStrengthsSchema } from "@dofek/training/climbing-strengths";
+import { formatPmcTrainingLoadWarning, pmcTrainingLoadWarningSchema } from "@dofek/training/pmc";
 import { TRAINING_TERMINOLOGY } from "@dofek/training/terminology";
 import {
   collapseWeeklyVolumeActivityTypes,
   formatActivityTypeLabel,
 } from "@dofek/training/training";
 import { cyclingPowerProfileSchema } from "dofek-server/cycling-power-profile";
-import { useIsFocused } from "expo-router";
+import { useIsFocused, useRouter } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { ChartTitleWithTooltip } from "../components/ChartTitleWithTooltip";
@@ -29,7 +30,6 @@ import { CyclingPowerProfile } from "../components/CyclingPowerProfile";
 import { CyclingDecouplingChart } from "../components/charts/CyclingDecouplingChart";
 import { VerticalAscentChart } from "../components/charts/VerticalAscentChart";
 import { DaySelector } from "../components/DaySelector";
-import { EstimatedStrengthCard } from "../components/EstimatedStrengthCard";
 import { InsightsFindingsFeed } from "../components/InsightsFindingsFeed";
 import { ProcessingStatusWidget } from "../components/ProcessingStatusWidget";
 import { ProgressiveOverloadCards } from "../components/ProgressiveOverloadCards";
@@ -37,6 +37,7 @@ import { getQueryErrorMessage, QueryStatePanel } from "../components/QueryStateP
 import { RouteComparisonCard } from "../components/RouteComparisonCard";
 import { RunningTrainingCard } from "../components/RunningTrainingCard";
 import { SportVolumeChart } from "../components/SportVolumeChart";
+import { StrengthExerciseOrder } from "../components/StrengthExerciseOrder";
 import { StrengthLoggedSetComparison } from "../components/StrengthLoggedSetComparison";
 import { TrainingChartEmptyState } from "../components/TrainingChartEmptyState";
 import { TrainingDistributionCards } from "../components/TrainingDistributionCards";
@@ -47,6 +48,7 @@ import { captureException } from "../lib/telemetry";
 import type { TrainingSection } from "../lib/training-sections";
 import { trpc } from "../lib/trpc";
 import { useUnitConverter } from "../lib/units";
+import { useDisplayWait } from "../lib/useDisplayWait";
 import { useProcessingStatus } from "../lib/useProcessingStatus";
 import { useRefresh } from "../lib/useRefresh";
 import { useTimeRangePreference } from "../lib/useTimeRangePreference";
@@ -83,12 +85,14 @@ export function TrainingAnalysis({
   isFocused: boolean;
 }) {
   const show = (target: TrainingSection) => section == null || section === target;
+  const isOverview = section === "overview";
   const showLoad = show("overview") || show("recovery");
   const showTrainingData = showLoad || show("cycling") || show("strength") || show("climbing");
   const [climbingFilters, setClimbingFilters] = useState<ClimbingFilterValues>({});
   const [strengthsAllTime, setStrengthsAllTime] = useState(false);
   const [includeAreaMetadata, setIncludeAreaMetadata] = useState(true);
   const utils = trpc.useUtils();
+  const router = useRouter();
   const { days, isHydrated, setDays } = useTimeRangePreference("training");
   const units = useUnitConverter();
   const endDate = useTodayQueryDate();
@@ -114,6 +118,13 @@ export function TrainingAnalysis({
       placeholderData: preservePreviousRangeData ? (previousData) => previousData : undefined,
     },
   );
+  const workloadQuery = trpc.recovery.workloadRatio.useQuery(
+    { days, endDate },
+    {
+      enabled: isHydrated && isOverview,
+      placeholderData: preservePreviousRangeData ? (previousData) => previousData : undefined,
+    },
+  );
   const runningQuery = trpc.running.dynamicsV2.useQuery(
     { days, responseVersion: 2 },
     {
@@ -130,6 +141,14 @@ export function TrainingAnalysis({
     },
   );
   useReportQueryError(cyclingPowerProfile);
+  const pmcQuery = trpc.pmc.chart.useQuery(
+    { days },
+    {
+      enabled: isHydrated && section === "cycling",
+      placeholderData: preservePreviousRangeData ? (previousData) => previousData : undefined,
+    },
+  );
+  useReportQueryError(pmcQuery);
   const parsedCyclingPowerProfile = useMemo(
     () =>
       cyclingPowerProfile.data === undefined
@@ -141,6 +160,17 @@ export function TrainingAnalysis({
           ),
     [cyclingPowerProfile.data],
   );
+  const parsedTrainingLoadWarning = useMemo(() => {
+    const rawWarning = pmcQuery.data?.trainingLoadWarning;
+    if (pmcQuery.data == null || rawWarning === undefined) {
+      return { data: null, error: null };
+    }
+    return safeParseData(
+      pmcTrainingLoadWarningSchema.nullable(),
+      rawWarning,
+      "PMC training load warning",
+    );
+  }, [pmcQuery.data]);
   const climbingStrengthsQuery = trpc.climbing.strengths.useQuery(
     {
       days: strengthsAllTime ? null : days,
@@ -258,6 +288,7 @@ export function TrainingAnalysis({
   const processingStatus = useProcessingStatus({ datasets: ["activity", "recovery", "training"] });
 
   useReportQueryError(trainingQuery);
+  useReportQueryError(workloadQuery);
   useReportQueryError(climbingLocationMapQuery);
   useReportQueryError(climbingDemonstratedGradeQuery);
   useReportQueryError(climbingStrengthsQuery);
@@ -266,7 +297,7 @@ export function TrainingAnalysis({
 
   const trainingData = isHydrated ? trainingQuery.data : undefined;
 
-  const workloadResult = trainingData?.workloadRatio;
+  const workloadResult = isOverview ? workloadQuery.data : trainingData?.workloadRatio;
   const workloadData = workloadResult?.timeSeries ?? [];
   const recentLoadLabel =
     workloadResult == null ? "Recent load" : `Recent ${workloadResult.context.recentDays}-day load`;
@@ -283,9 +314,45 @@ export function TrainingAnalysis({
   );
   const weeklyVolume = weeklyVolumeParsed.data;
   const verticalAscent = trainingData?.verticalAscent ?? [];
+  const trainingLoadWarning =
+    section === "cycling" ? (parsedTrainingLoadWarning.data ?? null) : null;
+  const trainingLoadWarningError = section === "cycling" ? parsedTrainingLoadWarning.error : null;
+  const formattedTrainingLoadWarning = trainingLoadWarning
+    ? formatPmcTrainingLoadWarning(trainingLoadWarning)
+    : null;
   const hasCachedTrainingData = trainingData != null;
+  useDisplayWait(
+    "training",
+    isHydrated && showTrainingData ? trainingQuery : undefined,
+    hasCachedTrainingData,
+  );
+  useDisplayWait(
+    "training-load",
+    isHydrated && isOverview ? workloadQuery : undefined,
+    workloadQuery.data != null,
+  );
+  useDisplayWait(
+    "climbing-strengths",
+    isHydrated && show("climbing")
+      ? {
+          status: climbingStrengths.error ? "error" : climbingStrengthsQuery.status,
+          fetchStatus: climbingStrengthsQuery.fetchStatus,
+          isPlaceholderData: climbingStrengthsQuery.isPlaceholderData,
+        }
+      : undefined,
+    climbingStrengths.data != null,
+  );
   const hasCachedClimbingData = trainingData?.climbing != null;
   const shouldShowTrainingQueryError = trainingQuery.isError && !hasCachedTrainingData;
+  const shouldShowOverviewWorkloadLoading =
+    isOverview &&
+    shouldShowBlockingLoading({
+      data: workloadQuery.data,
+      isFetching: workloadQuery.isFetching,
+      isLoading: workloadQuery.isLoading,
+    });
+  const shouldShowOverviewWorkloadError =
+    isOverview && workloadQuery.isError && workloadQuery.data == null;
   const shouldShowClimbingSection = !trainingQuery.isError || hasCachedClimbingData;
   const collapsedWeeklyVolume = collapseWeeklyVolumeActivityTypes(weeklyVolume, 6);
   const activityTypeTotalsMap = new Map<string, number>();
@@ -303,6 +370,40 @@ export function TrainingAnalysis({
   const chronicLoad = todayWorkload?.chronicLoad ?? 0;
   const workloadRatio = todayWorkload?.workloadRatio;
   const verticalAscentAvailability = trainingData?.chartAvailability?.verticalAscent;
+  const trainingLoadCard = (
+    <View style={styles.card}>
+      <ChartTitleWithTooltip
+        title="Training Load"
+        description={
+          workloadResult == null
+            ? "Daily training load and recent-versus-baseline comparison."
+            : `Technical name: ${TRAINING_TERMINOLOGY.workloadRatio.technicalName}. ${TRAINING_TERMINOLOGY.workloadRatio.details}`
+        }
+        textStyle={styles.cardTitle}
+      />
+      <View style={styles.loadGrid}>
+        <View style={styles.loadItem}>
+          <Text style={styles.loadValue}>{formatTrainingLoad(acuteLoad)}</Text>
+          <Text style={styles.loadLabel}>{recentLoadLabel}</Text>
+        </View>
+        <View style={styles.loadItem}>
+          <Text style={styles.loadValue}>{formatTrainingLoad(chronicLoad)}</Text>
+          <Text style={styles.loadLabel}>{baselineLoadLabel}</Text>
+        </View>
+        <View style={styles.loadItem}>
+          <Text style={styles.loadValue}>
+            {workloadRatio != null ? formatNumber(workloadRatio, 2) : "--"}
+          </Text>
+          <Text style={styles.loadLabel}>
+            {workloadResult == null ? "Ratio" : workloadResult.context.label}
+          </Text>
+        </View>
+      </View>
+      {workloadResult == null ? null : (
+        <Text style={styles.ratioHint}>{workloadResult.context.description}</Text>
+      )}
+    </View>
+  );
 
   const isLoading = shouldShowBlockingLoading({
     data: trainingData,
@@ -313,7 +414,9 @@ export function TrainingAnalysis({
     invalidate: () =>
       Promise.all([
         utils.mobileDashboard.trainingV2.invalidate(),
+        ...(isOverview ? [utils.recovery.workloadRatio.invalidate()] : []),
         utils.cycling.decoupling.invalidate(),
+        utils.pmc.chart.invalidate(),
         utils.running.dynamicsV2.invalidate(),
         utils.climbing.locationMap.invalidate(),
         utils.climbing.demonstratedGrade.invalidate(),
@@ -359,10 +462,31 @@ export function TrainingAnalysis({
         loading={processingStatus.isLoading}
       />
 
-      {showTrainingData &&
-        (isLoading ? (
+      {showLoad && isOverview ? (
+        shouldShowOverviewWorkloadLoading ? (
           <QueryStatePanel variant="loading" minHeight={200} />
-        ) : shouldShowTrainingQueryError ? (
+        ) : shouldShowOverviewWorkloadError ? (
+          <QueryStatePanel
+            variant="error"
+            title="Could not load training load"
+            message={
+              workloadQuery.error
+                ? userFacingErrorMessage(
+                    workloadQuery.error,
+                    "Training load could not be loaded. Please try again.",
+                  )
+                : undefined
+            }
+          />
+        ) : (
+          trainingLoadCard
+        )
+      ) : null}
+
+      {showTrainingData &&
+        (isLoading && !isOverview ? (
+          <QueryStatePanel variant="loading" minHeight={200} />
+        ) : shouldShowTrainingQueryError && !isOverview ? (
           <QueryStatePanel
             variant="error"
             title="Could not load training data"
@@ -377,40 +501,7 @@ export function TrainingAnalysis({
           />
         ) : (
           <>
-            {showLoad ? (
-              <View style={styles.card}>
-                <ChartTitleWithTooltip
-                  title="Training Load"
-                  description={
-                    workloadResult == null
-                      ? "Daily training load and recent-versus-baseline comparison."
-                      : `Technical name: ${TRAINING_TERMINOLOGY.workloadRatio.technicalName}. ${TRAINING_TERMINOLOGY.workloadRatio.details}`
-                  }
-                  textStyle={styles.cardTitle}
-                />
-                <View style={styles.loadGrid}>
-                  <View style={styles.loadItem}>
-                    <Text style={styles.loadValue}>{formatTrainingLoad(acuteLoad)}</Text>
-                    <Text style={styles.loadLabel}>{recentLoadLabel}</Text>
-                  </View>
-                  <View style={styles.loadItem}>
-                    <Text style={styles.loadValue}>{formatTrainingLoad(chronicLoad)}</Text>
-                    <Text style={styles.loadLabel}>{baselineLoadLabel}</Text>
-                  </View>
-                  <View style={styles.loadItem}>
-                    <Text style={styles.loadValue}>
-                      {workloadRatio != null ? formatNumber(workloadRatio, 2) : "--"}
-                    </Text>
-                    <Text style={styles.loadLabel}>
-                      {workloadResult == null ? "Ratio" : workloadResult.context.label}
-                    </Text>
-                  </View>
-                </View>
-                {workloadResult == null ? null : (
-                  <Text style={styles.ratioHint}>{workloadResult.context.description}</Text>
-                )}
-              </View>
-            ) : null}
+            {showLoad && !isOverview ? trainingLoadCard : null}
 
             {show("cycling") ? (
               <View style={styles.card}>
@@ -436,6 +527,54 @@ export function TrainingAnalysis({
             ) : null}
           </>
         ))}
+
+      {section === "cycling" && pmcQuery.isLoading && pmcQuery.data == null ? (
+        <QueryStatePanel variant="loading" />
+      ) : null}
+
+      {section === "cycling" && pmcQuery.isError ? (
+        <QueryStatePanel
+          variant="error"
+          title="Could not load training load"
+          message={
+            pmcQuery.error
+              ? userFacingErrorMessage(
+                  pmcQuery.error,
+                  "Training load could not be loaded. Please try again.",
+                )
+              : undefined
+          }
+        />
+      ) : null}
+
+      {section === "cycling" && trainingLoadWarningError ? (
+        <View style={styles.card}>
+          <Text style={styles.warningText}>
+            Training load warning could not be read. Pull to refresh to reload it.
+          </Text>
+        </View>
+      ) : null}
+
+      {section === "cycling" && formattedTrainingLoadWarning ? (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>{formattedTrainingLoadWarning.heading}</Text>
+          {formattedTrainingLoadWarning.reasons.map((reason) => (
+            <View key={reason.kind}>
+              <Text style={styles.warningText}>{reason.text}</Text>
+              {reason.kind === "missingFtp" ? (
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel="Open Cycling FTP settings"
+                  onPress={() => router.push("/settings?tab=models-units&section=cycling-ftp")}
+                >
+                  <Text style={styles.warningLink}>Open Cycling FTP settings</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+          ))}
+          <Text style={styles.warningText}>{formattedTrainingLoadWarning.scopeNote}</Text>
+        </View>
+      ) : null}
 
       {section === "cycling" ? (
         <CyclingDurability days={days} enabled={isHydrated} units={units} />
@@ -509,7 +648,7 @@ export function TrainingAnalysis({
           ) : null}
           <StrengthLoggedSetComparison
             data={loggedSetsQuery.data}
-            loading={loggedSetsQuery.isLoading}
+            loading={loggedSetsQuery.isPending}
             error={loggedSetsQuery.error}
             units={units}
             progressionRows={strengthProgressionQuery.data}
@@ -523,9 +662,9 @@ export function TrainingAnalysis({
           {strengthVolumeQuery.data ? (
             <TrainingVolumeChart sport="strength" data={strengthVolumeQuery.data} />
           ) : null}
-          <EstimatedStrengthCard
+          <StrengthExerciseOrder
             rows={strengthHistoryQuery.data ?? []}
-            loading={strengthHistoryQuery.isLoading}
+            loading={strengthHistoryQuery.isPending}
             error={strengthHistoryQuery.error?.message ?? null}
           />
         </>
@@ -625,9 +764,25 @@ export function TrainingAnalysis({
         />
       ) : null}
 
-      {show("overview") && !isLoading && !shouldShowTrainingQueryError && (
+      {show("overview") && (isOverview || (!isLoading && !shouldShowTrainingQueryError)) && (
         <>
           {/* Weekly volume summary */}
+          {isOverview && shouldShowTrainingQueryError && !weeklyVolumeParsed.error ? (
+            <QueryStatePanel
+              variant="error"
+              title="Could not load weekly volume"
+              message={
+                trainingQuery.error
+                  ? userFacingErrorMessage(
+                      trainingQuery.error,
+                      "Weekly volume could not be loaded. Please try again.",
+                    )
+                  : undefined
+              }
+            />
+          ) : isOverview && isLoading && !weeklyVolumeParsed.error ? (
+            <QueryStatePanel variant="loading" minHeight={120} />
+          ) : null}
           {weeklyVolumeParsed.error && (
             <View style={styles.card}>
               <Text style={styles.cardTitle}>Weekly Volume</Text>
@@ -816,5 +971,16 @@ const styles = StyleSheet.create({
     fontSize: 13,
     textAlign: "center",
     paddingVertical: 24,
+  },
+  warningText: {
+    color: colors.textSecondary,
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  warningLink: {
+    color: colors.accent,
+    fontSize: 13,
+    fontWeight: "600",
+    paddingVertical: 6,
   },
 });

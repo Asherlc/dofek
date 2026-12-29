@@ -1,5 +1,3 @@
-import { EventEmitter } from "node:events";
-import { PassThrough, Writable } from "node:stream";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockSpawn = vi.hoisted(() => vi.fn());
@@ -10,63 +8,14 @@ vi.mock("node:child_process", () => ({
 }));
 vi.mock("node:fs", () => ({ existsSync: (path: string) => mockExistsSync(path) }));
 
-import { FitDecoderError, type FitStreamConsumer, streamFitFile } from "./stream-decoder.ts";
+import {
+  FitDecoderError,
+  type FitStreamConsumer,
+  InvalidFitInputError,
+  streamFitFile,
+} from "./stream-decoder.ts";
 
-interface SimulatedDecoder {
-  acknowledgements: string[];
-  child: EventEmitter & {
-    stdin: Writable;
-    stdout: PassThrough;
-    stderr: PassThrough;
-    kill: CallableVitestMock;
-  };
-  finish: (code?: number) => void;
-  send: (message: unknown) => void;
-  sendLine: (line: string) => void;
-  waitForAcknowledgement: (count: number) => Promise<void>;
-}
-
-function simulatedDecoder(acknowledgementError?: Error): SimulatedDecoder {
-  const stdout = new PassThrough();
-  const stderr = new PassThrough();
-  const acknowledgementEvents = new EventEmitter();
-  const acknowledgements: string[] = [];
-  const stdin = new Writable({
-    write(chunk, _encoding, callback) {
-      acknowledgements.push(chunk.toString());
-      acknowledgementEvents.emit("acknowledgement");
-      callback(acknowledgementError);
-    },
-  });
-  stdin.on("error", () => undefined);
-  const child = Object.assign(new EventEmitter(), {
-    stdin,
-    stdout,
-    stderr,
-    kill: vi.fn(() => {
-      stdout.end();
-      queueMicrotask(() => child.emit("exit", null, "SIGKILL"));
-      return true;
-    }),
-  });
-  return {
-    acknowledgements,
-    child,
-    finish: (code = 0) => {
-      stdout.end();
-      queueMicrotask(() => child.emit("exit", code, null));
-    },
-    send: (message) => stdout.write(`${JSON.stringify(message)}\n`),
-    sendLine: (line) => stdout.write(`${line}\n`),
-    waitForAcknowledgement: async (count) => {
-      while (acknowledgements.length < count) {
-        await new Promise<void>((resolvePromise) => {
-          acknowledgementEvents.once("acknowledgement", resolvePromise);
-        });
-      }
-    },
-  };
-}
+import { simulatedDecoder } from "./stream-decoder-test-helpers.ts";
 
 function metadataMessage(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -229,6 +178,8 @@ describe("streamFitFile", () => {
   });
 
   it("passes raw workout structure to the consumer before acknowledging the batch", async () => {
+    vi.resetModules();
+    const { streamFitFile: streamFitFileUnderTest } = await import("./stream-decoder.ts");
     const decoder = simulatedDecoder();
     mockSpawn.mockReturnValue(decoder.child);
     const messages = [
@@ -239,6 +190,14 @@ describe("streamFitFile", () => {
       },
       { messageType: "lap", raw: { wkt_step_index: 0, total_elapsed_time: 360 } },
       { messageType: "zones_target", raw: { max_heart_rate: 190 } },
+      {
+        messageType: "split",
+        raw: { message_index: 0, split_type: 9, climb_send: 0, num_falls: 1, total_timer_time: 12 },
+      },
+      {
+        messageType: "split",
+        raw: { message_index: 1, split_type: 9, climb_send: 1, num_falls: 0, total_timer_time: 18 },
+      },
     ];
     let started: (() => void) | undefined;
     const workoutBatchStarted = new Promise<void>((resolvePromise) => {
@@ -261,7 +220,10 @@ describe("streamFitFile", () => {
       decoder.finish();
     });
 
-    const result = streamFitFile("activity.fit", noopConsumer({ onWorkoutStructureBatch }));
+    const result = streamFitFileUnderTest(
+      "activity.fit",
+      noopConsumer({ onWorkoutStructureBatch }),
+    );
     try {
       await Promise.race([workoutBatchStarted, result]);
       expect(decoder.acknowledgements).toHaveLength(1);
@@ -269,7 +231,7 @@ describe("streamFitFile", () => {
     } finally {
       release?.();
     }
-    await expect(result).resolves.toEqual({ messageCount: 4 });
+    await expect(result).resolves.toEqual({ messageCount: 6 });
   });
 
   it("counts workout structure for consumers that do not request it", async () => {
@@ -580,57 +542,50 @@ describe("streamFitFile", () => {
     expect(decoder.acknowledgements).toEqual(["continue\n", "continue\n"]);
   });
 
-  it("reports a native decoder failure as a FIT decoder error", async () => {
-    const decoder = simulatedDecoder();
-    mockSpawn.mockReturnValue(decoder.child);
-    queueMicrotask(async () => {
-      decoder.send({
-        type: "metadata",
-        fileType: null,
-        fileTypeName: null,
-        fileId: null,
-        recoveryError: null,
-        hasWeightMessages: false,
-        session: null,
-        sportName: null,
-        subSportName: null,
-        fieldOccurrences: [],
+  it.each([
+    {
+      exitCode: 1,
+      stderr: "FIT decode failed: invalid header\n",
+      invalidInput: false,
+      message: "Native FIT decoder failed: FIT decode failed: invalid header",
+    },
+    {
+      exitCode: 2,
+      stderr: "",
+      invalidInput: false,
+      message: "Native FIT decoder failed: terminated by exit code 2",
+    },
+    {
+      exitCode: 3,
+      stderr: "FIT decode failed: invalid header\n",
+      invalidInput: true,
+      message: "Native FIT decoder failed: FIT decode failed: invalid header",
+    },
+  ])(
+    "classifies native decoder exit code $exitCode",
+    async ({ exitCode, stderr, invalidInput, message }) => {
+      const decoder = simulatedDecoder();
+      mockSpawn.mockReturnValue(decoder.child);
+      queueMicrotask(async () => {
+        decoder.send(metadataMessage());
+        await decoder.waitForAcknowledgement(1);
+        if (stderr) {
+          decoder.child.stderr.write(stderr);
+        }
+        decoder.finish(exitCode);
       });
-      await decoder.waitForAcknowledgement(1);
-      decoder.child.stderr.write("FIT decode failed: invalid header\n");
-      decoder.finish(1);
-    });
 
-    const streamPromise = streamFitFile("broken.fit", {
-      onMetadata: async () => undefined,
-      onRecordBatch: async () => undefined,
-      onWeightBatch: async () => undefined,
-      onDeviceInfoBatch: async () => undefined,
-    });
-
-    const caughtError: unknown = await streamPromise.catch((error: unknown) => error);
-    expect(caughtError).toBeInstanceOf(FitDecoderError);
-    if (!(caughtError instanceof FitDecoderError)) {
-      throw new Error("Expected FIT decoder error");
-    }
-    expect(caughtError.message).toBe(
-      "Native FIT decoder failed: FIT decode failed: invalid header",
-    );
-  });
-
-  it("reports the exit code when the decoder fails without stderr", async () => {
-    const decoder = simulatedDecoder();
-    mockSpawn.mockReturnValue(decoder.child);
-    queueMicrotask(async () => {
-      decoder.send(metadataMessage());
-      await decoder.waitForAcknowledgement(1);
-      decoder.finish(2);
-    });
-
-    await expect(streamFitFile("broken.fit", noopConsumer())).rejects.toThrow(
-      "Native FIT decoder failed: terminated by exit code 2",
-    );
-  });
+      const caughtError: unknown = await streamFitFile("broken.fit", noopConsumer()).catch(
+        (error: unknown) => error,
+      );
+      expect(caughtError).toBeInstanceOf(FitDecoderError);
+      expect(caughtError instanceof InvalidFitInputError).toBe(invalidInput);
+      if (!(caughtError instanceof Error)) {
+        throw new Error("Expected FIT decoder error");
+      }
+      expect(caughtError.message).toBe(message);
+    },
+  );
 
   it("bounds stderr retained from a failed decoder", async () => {
     const decoder = simulatedDecoder();
@@ -777,9 +732,9 @@ describe("streamFitFile", () => {
       decoder.send({ type: "records", messages: [{ timestamp: "not-a-date" }] });
     });
 
-    await expect(streamFitFile("activity.fit", noopConsumer({ onRecordBatch }))).rejects.toThrow(
-      "FIT record message is missing a valid timestamp",
-    );
+    const result = streamFitFile("activity.fit", noopConsumer({ onRecordBatch }));
+    await expect(result).rejects.toBeInstanceOf(InvalidFitInputError);
+    await expect(result).rejects.toThrow("FIT record message is missing a valid timestamp");
     expect(onRecordBatch).not.toHaveBeenCalled();
   });
 
@@ -867,9 +822,9 @@ describe("streamFitFile", () => {
       decoder.send({ type: "weights", messages: [{ timestamp: "not-a-date", weight: 80 }] });
     });
 
-    await expect(streamFitFile("weight.fit", noopConsumer({ onWeightBatch }))).rejects.toThrow(
-      "FIT weight message is missing a valid timestamp",
-    );
+    const result = streamFitFile("weight.fit", noopConsumer({ onWeightBatch }));
+    await expect(result).rejects.toBeInstanceOf(InvalidFitInputError);
+    await expect(result).rejects.toThrow("FIT weight message is missing a valid timestamp");
     expect(onWeightBatch).not.toHaveBeenCalled();
   });
 

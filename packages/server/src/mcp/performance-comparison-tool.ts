@@ -15,7 +15,7 @@ import type { DofekMcpContext } from "./context.ts";
 import { performanceComparisonOutputSchema } from "./performance-comparison-output.ts";
 import { requireMcpScope } from "./token-repository.ts";
 import { jsonToolResult } from "./tool-result.ts";
-import { assertDateRange } from "./tool-utils.ts";
+import { restrictHistoryRange } from "./tool-utils.ts";
 
 export const performanceComparisonEquivalenceInputSchema = z.union([
   identityEquivalenceSchema,
@@ -150,7 +150,7 @@ export function registerPerformanceComparisonTool(
       limit,
     }) => {
       requireMcpScope(context.scopes, "activity:read");
-      assertDateRange(start_date, end_date);
+      ({ start_date, end_date } = restrictHistoryRange(start_date, end_date, context.accessWindow));
       if (!reference_activity_id && !equivalence) {
         throw new Error("compare_performances requires reference_activity_id or equivalence");
       }
@@ -164,6 +164,7 @@ export function registerPerformanceComparisonTool(
           context.userId,
           context.timezone,
           await loadClimbingGradePreference(context.db, context.userId),
+          context.accessWindow,
         ).compare({
           startDate: start_date,
           endDate: end_date,

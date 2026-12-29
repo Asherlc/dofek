@@ -1,6 +1,7 @@
 import type { Database } from "dofek/db";
 import { type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
+import type { AccessWindow } from "../billing/entitlement.ts";
 import { dateWindowEnd } from "../lib/date-window.ts";
 import { dateStringSchema, executeWithSchema } from "../lib/typed-sql.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
@@ -290,17 +291,20 @@ export class AnomalyDetectionRepository {
   readonly #userId: string;
   readonly #timezone: string;
   readonly #sensorStore: Pick<ActivitySensorStore, "query">;
+  readonly #accessWindow?: AccessWindow;
 
   constructor(
     db: Pick<Database, "execute">,
     userId: string,
     timezone: string,
     sensorStore: Pick<ActivitySensorStore, "query">,
+    accessWindow?: AccessWindow,
   ) {
     this.#db = db;
     this.#userId = userId;
     this.#timezone = timezone;
     this.#sensorStore = sensorStore;
+    this.#accessWindow = accessWindow;
   }
 
   /**
@@ -315,6 +319,8 @@ export class AnomalyDetectionRepository {
       includeRawZScore?: boolean;
     } = {},
   ): Promise<AnomalyCheckResult> {
+    // The free window has fewer days than the minimum qualifying baseline.
+    if (this.#accessWindow?.kind === "limited") return { anomalies: [], checkedMetrics: [] };
     const metrics = options.metrics ?? anomalyMetricKeys;
     const needsPostgres = metrics.includes("resting_hr") || metrics.includes("hrv");
     const needsSleep = metrics.includes("sleep_duration");
@@ -449,6 +455,7 @@ export class AnomalyDetectionRepository {
    * Returns resting HR and HRV anomalies (no sleep) for dashboard markers.
    */
   async getHistory(days: number, endDate: string): Promise<AnomalyRow[]> {
+    if (this.#accessWindow?.kind === "limited") return [];
     const queryDays = days + BASELINE_WINDOW_DAYS;
     const effectiveEndDate = endDate || new Date().toISOString().slice(0, 10);
     const restingHeartRateCte = await fetchRestingHeartRateValuesCte({

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AccountErasureSnapshotBudgetError } from "../account-erasure/snapshot-budget.ts";
 import type { ClaimedAccountErasureRequest } from "../db/account-erasure-processing.ts";
 import type { Database } from "../db/index.ts";
+import { recordUpstreamHttpFailure } from "../lib/upstream-http-metrics.ts";
 import {
   type AccountErasurePhaseRunner,
   processAccountErasureRequest,
@@ -106,6 +107,21 @@ afterEach(() => {
 });
 
 describe("processAccountErasureRequest", () => {
+  it("persists retry state for a confirmed upstream 5xx without producing a phase alert", async () => {
+    const failure = recordUpstreamHttpFailure(
+      new Error("upstream unavailable"),
+      "cloudflare-r2",
+      "request",
+      503,
+    );
+    accountErasureDatabaseMocks.loadAccountErasureCheckpoints.mockRejectedValueOnce(failure);
+    await expect(
+      processAccountErasureRequest(database, request.id, "worker-1", phaseRunner()),
+    ).rejects.toBe(failure);
+    expect(accountErasureDatabaseMocks.markAccountErasureFailed).toHaveBeenCalled();
+    expect(sentryMocks.captureException).not.toHaveBeenCalled();
+  });
+
   it("reports snapshot admission failure without exposing identifying state and persists its actionable error", async () => {
     const error = new AccountErasureSnapshotBudgetError(
       "Account deletion snapshot exceeds its 2 MiB encrypted size limit. Contact support before retrying.",

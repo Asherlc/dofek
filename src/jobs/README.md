@@ -18,7 +18,7 @@ This directory contains background job processing logic using BullMQ and Redis.
   during a build form the next batch, following BullMQ's
   [deduplication pattern](https://docs.bullmq.io/patterns/deduplication) and
   [global concurrency](https://docs.bullmq.io/guide/queues/global-concurrency).
-- **Provider Data Deletion**: Advances the provider generation fence and tombstones at most 1,000 metric-stream rows per durable continuation job before acknowledging completion.
+- **Provider Data Deletion**: Advances the provider generation fence and processes at most 1,000 sample keys per durable continuation across the metric stream and motion evidence tables before acknowledging completion. See the [provider data deletion runbook](../../docs/provider-data-deletion-runbook.md).
 
 ## Architecture
 
@@ -43,6 +43,31 @@ This directory contains background job processing logic using BullMQ and Redis.
   `sync-provider-execution.ts` executes and records provider results, and
   `sync-provider-failure.ts` applies failure and retry policy. Each module has
   a matching colocated unit test.
+
+## WHOOP cloud alarms
+
+`whoop.alarm.network.failures` is a native OTel counter exposed through the
+existing metrics pipeline (OTLP → collector → Axiom). It counts confirmed
+transport failures during WHOOP cloud alarm requests with phase `queue`
+(confirmed failure while enqueueing/waiting) or `worker` (confirmed failure in
+the worker). The worker records the metric before throwing the typed
+`WhoopAlarmNetworkFailure` marker (`WHOOP alarm request failed due to a network error`).
+BullMQ preserves that marker as the failed-job message. The router maps that
+marker to the existing HTTP 502 and does not recount it. Unknown failures remain
+reportable. The router waits 20 seconds for the job but a worker failure that
+arrives after that wait is still counted by the worker. During compatible
+rollout, an older API replica may still return HTTP 502 and emit its existing
+Sentry exception for the worker marker until replaced. Missing credentials
+still return HTTP 412. Counted scope includes Redis, PostgreSQL, and WHOOP
+transport failures during alarm handling.
+
+[enqueue-whoop-alarm.ts](enqueue-whoop-alarm.ts),
+[worker-queues.ts](worker-queues.ts),
+[worker-events.ts](worker-events.ts),
+[process-whoop-alarm-job.ts](process-whoop-alarm-job.ts),
+[the router](../../packages/server/src/routers/whoop-alarm.ts),
+[collector config](../../deploy/otel-collector-config.yaml), and the colocated
+[classifier test](process-whoop-alarm-job.test.ts).
 
 ## Provider execution ordering
 

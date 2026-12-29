@@ -1,7 +1,7 @@
 import type { inferRouterInputs, inferRouterOutputs } from "@trpc/server";
 import { accountErasureRouter } from "./routers/account-erasure.ts";
 import { activityRouter } from "./routers/activity.ts";
-import { activityLocationRouter } from "./routers/activity-location.ts";
+import { activitySensorRotationRouter } from "./routers/activity-sensor-rotation.ts";
 import { adminRouter } from "./routers/admin.ts";
 import { anomalyDetectionRouter } from "./routers/anomaly-detection.ts";
 import { authRouter } from "./routers/auth.ts";
@@ -19,6 +19,7 @@ import { credentialAuthRouter } from "./routers/credential-auth.ts";
 import { cyclingRouter } from "./routers/cycling.ts";
 import { cyclingAdvancedRouter } from "./routers/cycling-advanced.ts";
 import { dailyMetricsRouter } from "./routers/daily-metrics.ts";
+import { deviceDiagnosticsRouter } from "./routers/device-diagnostics.ts";
 import { durationCurvesRouter } from "./routers/duration-curves.ts";
 import { efficiencyRouter } from "./routers/efficiency.ts";
 import { fileUploadRouter } from "./routers/file-upload.ts";
@@ -67,7 +68,7 @@ const appRouterProcedures = {
   inertialMeasurementUnitSync: inertialMeasurementUnitSyncRouter,
   watchAltitudeSync: watchAltitudeSyncRouter,
   activity: activityRouter,
-  activityLocation: activityLocationRouter,
+  activitySensorRotation: activitySensorRotationRouter,
   anomalyDetection: anomalyDetectionRouter,
   billing: billingRouter,
   bleHeartRateSync: bleHeartRateSyncRouter,
@@ -75,6 +76,7 @@ const appRouterProcedures = {
   auth: authRouter,
   sleep: sleepRouter,
   dailyMetrics: dailyMetricsRouter,
+  deviceDiagnostics: deviceDiagnosticsRouter,
   body: bodyRouter,
   bodyAnalytics: bodyAnalyticsRouter,
   nutrition: nutritionRouter,

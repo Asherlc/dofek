@@ -9,7 +9,10 @@ import {
   createActivityLocationMemberChangeSql,
   createActivityLocationMemberChangeViewSql,
 } from "./activity-payload-dbt-microbatch-test-helpers.ts";
-import { createSensorScalarSampleSql } from "./activity-payload-dbt-source-test-helpers.ts";
+import {
+  createActivityGroupTypeSql,
+  createSensorScalarSampleSql,
+} from "./activity-payload-dbt-source-test-helpers.ts";
 import {
   buildPostgresFitnessProviderFieldPriorityRawTableStatement,
   buildPostgresFitnessRawTableStatements,
@@ -35,6 +38,11 @@ export async function seedProductionDbtFixture(
   const statements = [
     `DROP DATABASE IF EXISTS ${database} SYNC`,
     `CREATE DATABASE ${database}`,
+    createActivityGroupTypeSql(database),
+    `INSERT INTO ${database}.activity_group_type VALUES
+      ('${wahooActivityId}', '${TEST_USER_ID}', 'other', NULL, NULL, NULL),
+      ('${pelotonActivityId}', '${TEST_USER_ID}', 'cycling', 'indoor', NULL, NULL),
+      ('${unrelatedActivityId}', '${TEST_USER_ID}', 'cycling', NULL, NULL, NULL)`,
     buildPostgresFitnessProviderFieldPriorityRawTableStatement().replaceAll(
       "postgres_fitness.",
       `${database}.`,
@@ -261,7 +269,7 @@ export async function bootstrapActivityIntegrityIdentityModels(): Promise<void> 
         "--threads",
         "1",
         "--select",
-        "activity_source_records activity_duplicate_matches activity_duplicate_groups deduped_activities deduped_activity_members",
+        "activity_source_records activity_duplicate_matches activity_duplicate_groups activity_member_sensor_counts deduped_activities deduped_activity_members",
       ],
       {
         env: {

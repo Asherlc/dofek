@@ -300,7 +300,12 @@ export class CyclingAnalyticsRepository {
   }
 
   async getPerformance(range: ChartRange) {
-    const pmcParameters = await loadPmcChartParameters(this.#db, this.#userId, range);
+    const pmcParameters = await loadPmcChartParameters(
+      this.#db,
+      this.#userId,
+      range,
+      this.#accessWindow,
+    );
     const comparisonRows = await this.#sensorStore.query(
       powerComparisonRowSchema,
       `SELECT
@@ -398,10 +403,14 @@ export class CyclingAnalyticsRepository {
       this.#timezone,
       this.#accessWindow,
     ).getForActivities(activityRows.map((row) => row.id));
-    const normalizedPowerRows = activityRows.map((row) => ({
-      activity_id: row.id,
-      power_tss: activityPowerMetrics.get(row.id)?.power_tss ?? null,
-    }));
+    const normalizedPowerRows = [...activityPowerMetrics.entries()].map(
+      ([activityId, metrics]) => ({
+        activity_id: activityId,
+        power_tss: metrics.power_tss,
+        normalized_power: metrics.normalized_power,
+        ftp: metrics.ftp,
+      }),
+    );
     const currentThreshold = await new CyclingThresholdRepository(
       this.#db,
       this.#sensorStore,
@@ -534,9 +543,7 @@ export class CyclingAnalyticsRepository {
           {
             activityId: row.id,
             date: row.date,
-            activityName:
-              row.activity_name ??
-              formatActivityTypeLabel(row.primary_canonical_type ?? row.canonical_type),
+            activityName: row.activity_name ?? formatActivityTypeLabel(row.canonical_type),
             normalizedPower: row.normalized_power,
             averagePower: row.average_power,
           },
@@ -554,9 +561,7 @@ export class CyclingAnalyticsRepository {
         new VerticalAscentModel({
           activityId: row.id,
           date: row.date,
-          activityName:
-            row.activity_name ??
-            formatActivityTypeLabel(row.primary_canonical_type ?? row.canonical_type),
+          activityName: row.activity_name ?? formatActivityTypeLabel(row.canonical_type),
           activityType: row.canonical_type,
           modality: row.modality ?? null,
           elevationGainMeters: row.elevation_gain_meters ?? 0,
@@ -578,9 +583,7 @@ export class CyclingAnalyticsRepository {
       .map((row) => ({
         date: row.date,
         activityType: row.canonical_type,
-        name:
-          row.activity_name ??
-          formatActivityTypeLabel(row.primary_canonical_type ?? row.canonical_type),
+        name: row.activity_name ?? formatActivityTypeLabel(row.canonical_type),
         avgPowerZ2: row.avg_power_z2 ?? 0,
         avgHrZ2: row.avg_hr_z2 ?? 0,
         efficiencyFactor: row.efficiency_factor ?? 0,

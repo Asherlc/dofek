@@ -4,7 +4,7 @@ import {
   persistClimbingLogEntries,
   type SourceClimbingLogEntry,
 } from "../../../../src/db/climbing-log-sync.ts";
-import { activity } from "../../../../src/db/schema/activity.ts";
+import { activity, activityGroup } from "../../../../src/db/schema/activity.ts";
 import { climbingLogEntry } from "../../../../src/db/schema/climbing.ts";
 import { TEST_USER_ID as userId } from "../../../../src/db/schema/core.ts";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
@@ -169,7 +169,8 @@ describe("ClimbingLogEntryAssociator PostgreSQL behavior", () => {
       )
       .returning();
     const selected = rows.find((row) => row.externalId === "offset-choice");
-    if (!selected) throw new Error("Expected source-local activity fixture");
+    const foreign = rows.find((row) => row.externalId === "foreign-choice");
+    if (!selected || !foreign) throw new Error("Expected activity option fixtures");
     expect(await repo().getAttachmentActivities("2026-01-02")).toEqual([
       {
         id: selected.groupId,
@@ -180,6 +181,18 @@ describe("ClimbingLogEntryAssociator PostgreSQL behavior", () => {
       },
     ]);
     expect(await repo().getAttachmentActivities("2026-01-01")).toHaveLength(2);
+    const offsetLog = await log("offset-attach", "2026-01-02");
+    await repo().attachLogEntry({ climbingLogEntryId: offsetLog, activityId: selected.id });
+    expect(
+      await context.db.select().from(climbingLogEntry).where(eq(climbingLogEntry.id, offsetLog)),
+    ).toEqual([expect.objectContaining({ activityId: selected.id, climbedOn: "2026-01-02" })]);
+    const foreignActivityLog = await log("foreign-activity-attach", "2026-01-01");
+    await expect(
+      repo().attachLogEntry({
+        climbingLogEntryId: foreignActivityLog,
+        activityId: foreign.groupId,
+      }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
     const restricted = new ClimbingLogEntryAssociator(context.db, userId, "America/Los_Angeles", {
       kind: "limited",
       startDate: "2026-01-03",
@@ -197,6 +210,39 @@ describe("ClimbingLogEntryAssociator PostgreSQL behavior", () => {
     await expect(
       repo().attachLogEntry({ climbingLogEntryId: localId, activityId: groupId }),
     ).rejects.toMatchObject({ code: "CONFLICT" });
+  });
+  it("rejects attachment when the activity is outside the caller access window", async () => {
+    const restricted = new ClimbingLogEntryAssociator(context.db, userId, "America/Los_Angeles", {
+      kind: "limited",
+      startDate: "2026-01-03",
+      endDateExclusive: "2026-02-01",
+      paid: false,
+      reason: "free_recent_week",
+    });
+    await expect(
+      restricted.attachLogEntry({ climbingLogEntryId: localId, activityId: runningId }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+  it("rejects an activity whose manual group classification overrides climbing", async () => {
+    const [manualMember] = await context.db
+      .insert(activity)
+      .values({
+        userId,
+        providerId: "openbeta",
+        externalId: "manual-classification",
+        canonicalType: "climbing",
+        providerType: "climbing",
+        startedAt: new Date("2026-01-02T00:30:00Z"),
+      })
+      .returning();
+    if (!manualMember) throw new Error("Expected manual classification activity fixture");
+    await context.db
+      .update(activityGroup)
+      .set({ manualMergeCanonicalType: "running" })
+      .where(eq(activityGroup.id, manualMember.groupId));
+    await expect(
+      repo().attachLogEntry({ climbingLogEntryId: localId, activityId: manualMember.groupId }),
+    ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
   });
   it("allows only one concurrent attachment", async () => {
     const results = await Promise.allSettled([

@@ -155,6 +155,7 @@ export function suuntoOAuthConfig(host?: string): OAuthConfig | null {
   if (!clientId || !clientSecret) return null;
 
   return {
+    providerId: "suunto",
     clientId,
     clientSecret,
     authorizeUrl: "https://cloudapi-oauth.suunto.com/oauth/authorize",

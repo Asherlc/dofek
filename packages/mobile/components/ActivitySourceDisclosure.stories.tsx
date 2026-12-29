@@ -120,6 +120,31 @@ export const RecordingDeviceExpanded: Story = {
     );
   },
 };
+export const RecordingTypeMismatch: Story = {
+  args: {
+    tree: {
+      ...garminActivitySourceTree,
+      primary: garminActivitySourceTree.primary
+        ? {
+            ...garminActivitySourceTree.primary,
+            details: [{ label: "Recording type", value: "Running" }],
+          }
+        : null,
+    },
+    hardware: garminActivitySourceHardware,
+  },
+  play: async ({ canvasElement, userEvent }) => {
+    const canvas = within(canvasElement);
+    await userEvent.click(await canvas.findByRole("button", { name: "Lineage: Garmin Edge 530" }));
+    await waitFor(async () => {
+      const dialog = within(
+        within(canvasElement.ownerDocument.body).getByRole("dialog", { name: "Lineage" }),
+      );
+      await expect(dialog.getByText("Recording type")).toBeVisible();
+      await expect(dialog.getByText("Running")).toBeVisible();
+    });
+  },
+};
 export const HardwareOnly: Story = {
   args: { tree: { primary: null, otherSources: [] }, hardware: garminActivitySourceHardware },
   play: async ({ canvasElement, userEvent }) => {

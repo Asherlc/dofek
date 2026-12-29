@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { AccessWindow } from "../billing/entitlement.ts";
 import { dateWindowInput, endDateSchema } from "../lib/date-window.ts";
 import { logger } from "../logger.ts";
+import { activityChartReadTiming } from "../repositories/activity-chart-read-timing.ts";
 import type { ActivitySensorStore } from "../repositories/activity-repository.ts";
 import type { AnomalyCheckResult } from "../repositories/anomaly-detection-repository.ts";
 import { ProcessingRepository } from "../repositories/processing-repository.ts";
@@ -22,6 +23,7 @@ import {
   mobileTrainingTabV2OutputSchema,
 } from "../services/mobile-training-tab.ts";
 import { CacheTTL, cachedProtectedQuery, router } from "../trpc.ts";
+import { activeProcedure, type SensorQueryTiming } from "../trpc-timing.ts";
 
 const MOBILE_TRAINING_CACHE_KEY_VERSION = "training-vertical-ascent-links-v9";
 const MOBILE_TRAINING_V2_CACHE_KEY_VERSION = "training-combined-climbing-ascent-links-v3";
@@ -113,7 +115,7 @@ export const mobileDashboardRouter = router({
         userId: ctx.userId,
       });
       logger.info(
-        `[mobile-dashboard] dashboard timings userId=${ctx.userId} endDate=${endDate} total=${Math.round(performance.now() - dashboardStart)}ms`,
+        `[mobile-dashboard] dashboard timings total=${Math.round(performance.now() - dashboardStart)}ms`,
       );
       return result;
     }),
@@ -129,15 +131,20 @@ export const mobileDashboardRouter = router({
       const sensorStore = requireSensorStore(ctx.sensorStore, "mobileDashboard.dashboardV2");
       const accessWindow = ctx.accessWindow ?? { kind: "full" as const };
       const dashboardStart = performance.now();
-      const result = await loadDashboardOverview({
-        accessWindow,
-        endDate,
-        sensorStore,
-        timezone: ctx.timezone ?? "UTC",
-        userId: ctx.userId,
-      });
+      const queryTiming: SensorQueryTiming = {};
+      const procedure = activeProcedure.getStore();
+      if (procedure) procedure.dashboardV2Read = queryTiming;
+      const result = await activityChartReadTiming.run({ queryTiming }, () =>
+        loadDashboardOverview({
+          accessWindow,
+          endDate,
+          sensorStore,
+          timezone: ctx.timezone ?? "UTC",
+          userId: ctx.userId,
+        }),
+      );
       logger.info(
-        `[mobile-dashboard] dashboardV2 timings userId=${ctx.userId} endDate=${endDate} total=${Math.round(performance.now() - dashboardStart)}ms`,
+        `[mobile-dashboard] dashboardV2 timings total=${Math.round(performance.now() - dashboardStart)}ms`,
       );
       return result;
     }),
@@ -151,9 +158,6 @@ export const mobileDashboardRouter = router({
     .query(async ({ ctx, input }) => {
       const sensorStore = requireSensorStore(ctx.sensorStore, "mobileDashboard.recovery");
       const tabStart = performance.now();
-      const processingSnapshot = await new ProcessingRepository(ctx.db, ctx.userId).status({
-        datasets: ["recovery"],
-      });
       const result = await loadMobileRecoveryTab(
         {
           db: ctx.db,
@@ -161,7 +165,12 @@ export const mobileDashboardRouter = router({
           timezone: ctx.timezone ?? "UTC",
           accessWindow: requireAccessWindow(ctx.accessWindow, "mobileDashboard.recovery"),
           sensorStore,
-          processingStatus: baselineProcessingStatus(processingSnapshot, "recovery"),
+          loadProcessingStatus: async () => {
+            const processingSnapshot = await new ProcessingRepository(ctx.db, ctx.userId).status({
+              datasets: ["recovery"],
+            });
+            return baselineProcessingStatus(processingSnapshot, "recovery");
+          },
         },
         input.days,
         input.endDate,
@@ -206,8 +215,7 @@ export const mobileDashboardRouter = router({
     .output(mobileTrainingTabV2OutputSchema)
     .query(async ({ ctx, input }) => {
       const sensorStore = requireSensorStore(ctx.sensorStore, "mobileDashboard.trainingV2");
-      const tabStart = performance.now();
-      const result = await loadMobileTrainingTabV2(
+      return loadMobileTrainingTabV2(
         {
           db: ctx.db,
           userId: ctx.userId,
@@ -219,9 +227,5 @@ export const mobileDashboardRouter = router({
         input.endDate,
         input.climbingFilters,
       );
-      logger.info(
-        `[mobile-dashboard] trainingV2 timings userId=${ctx.userId} endDate=${input.endDate} days=${input.days} total=${Math.round(performance.now() - tabStart)}ms`,
-      );
-      return result;
     }),
 });

@@ -13,9 +13,6 @@ import {
 const queryFixtureClient = new QueryClient();
 export const routerPush = vi.fn();
 export const mockImagesQuery = vi.fn();
-export const titleSearchQuery = vi.fn();
-export const placeLookupQuery = vi.fn();
-export const locationSearchQuery = vi.fn();
 export const activityMocks: {
   mockQuery: MockWeekListQuery;
   liveQueryClient: QueryClient | undefined;
@@ -39,19 +36,26 @@ export const activityMocks: {
   weekListInput: unknown;
   weekListOptions: WeekListQueryOptions | undefined;
   calendarDataInput: unknown;
-  calendarDataOptions: { placeholderData?: (previousData: unknown) => unknown } | undefined;
+  calendarDataOptions:
+    | { enabled?: boolean; placeholderData?: (previousData: unknown) => unknown }
+    | undefined;
+  calendarDataFetch: ((input: { days?: number }) => Promise<unknown>) | undefined;
+  refreshInvalidate: (() => Promise<void> | void) | null | undefined;
   overviewInput: unknown;
   overviewOptions:
     | { enabled?: boolean; placeholderData?: (previousData: unknown) => unknown }
     | undefined;
   bulkDeleteMutateAsync: CallableVitestMock;
   mergeMutateAsync: CallableVitestMock;
+  mergePreviewQuery: CallableVitestMock;
   mockMergeShouldFail: boolean;
+  mockMergeResult: { success: true; groupId: string; analyticsJobId: string | null };
   invalidateWeekList: CallableVitestMock;
   invalidateActivityOverview: CallableVitestMock;
   invalidateUpcoming: CallableVitestMock;
   invalidateCalendarData: CallableVitestMock;
   invalidateActivityList: CallableVitestMock;
+  invalidateMergePreview: CallableVitestMock;
   resetTrainingProgressionStrength: CallableVitestMock;
   resetTrainingProgressionCycling: CallableVitestMock;
   invalidateDataHealth: CallableVitestMock;
@@ -82,16 +86,25 @@ export const activityMocks: {
   weekListOptions: undefined,
   calendarDataInput: undefined,
   calendarDataOptions: undefined,
+  calendarDataFetch: undefined,
+  refreshInvalidate: undefined,
   overviewInput: undefined,
   overviewOptions: undefined,
   bulkDeleteMutateAsync: vi.fn(),
   mergeMutateAsync: vi.fn(),
+  mergePreviewQuery: vi.fn(),
   mockMergeShouldFail: false,
+  mockMergeResult: {
+    success: true,
+    groupId: "merged-activity-1",
+    analyticsJobId: "merge-job-1",
+  },
   invalidateWeekList: vi.fn(),
   invalidateActivityOverview: vi.fn(),
   invalidateUpcoming: vi.fn(),
   invalidateCalendarData: vi.fn(),
   invalidateActivityList: vi.fn(),
+  invalidateMergePreview: vi.fn(),
   resetTrainingProgressionStrength: vi.fn(),
   resetTrainingProgressionCycling: vi.fn(),
   invalidateDataHealth: vi.fn(),
@@ -100,29 +113,35 @@ export const activityMocks: {
 };
 
 export function mockActivityImages(images: unknown[]): void {
-  mockImagesQuery.mockReturnValue({
-    data: { images, coverage: [], acquisition: [] },
-    error: null,
-    isLoading: false,
-    isFetching: false,
-    refetch: vi.fn(),
-  });
+  // Enabled-aware like TanStack Query: a disabled (off-screen) preview
+  // performs no lookup and exposes no data until it becomes viewable.
+  mockImagesQuery.mockImplementation((_input: unknown, options?: { enabled?: boolean }) =>
+    options?.enabled === false
+      ? {
+          data: undefined,
+          error: null,
+          isLoading: false,
+          isFetching: false,
+          refetch: vi.fn(),
+        }
+      : {
+          data: { images, coverage: [], acquisition: [] },
+          error: null,
+          isLoading: false,
+          isFetching: false,
+          refetch: vi.fn(),
+        },
+  );
 }
 
 vi.mock("expo-router", () => ({
   useRouter: () => ({ push: routerPush }),
-  Link: ({ href, children }: { href: string; children: ReactNode }) =>
-    createElement("a", { href }, children),
+  useIsFocused: () => true,
 }));
 
 vi.mock("../../lib/trpc", () => ({
   trpc: {
-    activityLocation: {
-      places: { useQuery: placeLookupQuery },
-      search: { useInfiniteQuery: locationSearchQuery },
-    },
     calendar: {
-      searchActivities: { useInfiniteQuery: titleSearchQuery },
       weekListV2: {
         useQuery: (
           input: {
@@ -206,11 +225,24 @@ vi.mock("../../lib/trpc", () => ({
       },
       calendarData: {
         useQuery: (
-          input: unknown,
-          options: { placeholderData?: (previousData: unknown) => unknown } | undefined,
+          input: { days?: number },
+          options:
+            | { enabled?: boolean; placeholderData?: (previousData: unknown) => unknown }
+            | undefined,
         ) => {
           activityMocks.calendarDataInput = input;
           activityMocks.calendarDataOptions = options;
+          const liveQuery = useLiveQuery(
+            {
+              queryKey: ["calendar-data", input],
+              queryFn: () => activityMocks.calendarDataFetch?.(input),
+              enabled: Boolean(activityMocks.calendarDataFetch) && (options?.enabled ?? true),
+              retry: false,
+              placeholderData: options?.placeholderData,
+            },
+            activityMocks.liveQueryClient ?? queryFixtureClient,
+          );
+          if (activityMocks.calendarDataFetch) return liveQuery;
           return activityMocks.mockCalendarQuery;
         },
       },
@@ -232,14 +264,22 @@ vi.mock("../../lib/trpc", () => ({
     },
     activity: {
       images: { useQuery: mockImagesQuery },
+      mergePreview: {
+        useQuery: (input: unknown, options: unknown) =>
+          activityMocks.mergePreviewQuery(input, options),
+      },
       merge: {
         useMutation: (options?: {
-          onSuccess?: () => Promise<void> | void;
+          onSuccess?: (data: {
+            success: true;
+            groupId: string;
+            analyticsJobId: string | null;
+          }) => Promise<void> | void;
           onError?: (error: Error) => void;
         }) => ({
           mutate: activityMocks.mergeMutateAsync.mockImplementation(async () => {
             if (activityMocks.mockMergeShouldFail) options?.onError?.(new Error("Merge failed"));
-            else await options?.onSuccess?.();
+            else await options?.onSuccess?.(activityMocks.mockMergeResult);
           }),
           isPending: false,
           error: null,
@@ -266,7 +306,6 @@ vi.mock("../../lib/trpc", () => ({
       dismiss: { useMutation: () => ({ mutate: vi.fn(), isPending: false, error: null }) },
     },
     useUtils: () => ({
-      activityLocation: { search: { invalidate: vi.fn() } },
       trainingProgression: {
         strength: { reset: activityMocks.resetTrainingProgressionStrength },
         cycling: { reset: activityMocks.resetTrainingProgressionCycling },
@@ -279,14 +318,24 @@ vi.mock("../../lib/trpc", () => ({
         },
         activityOverview: { invalidate: activityMocks.invalidateActivityOverview },
         upcomingWorkouts: { invalidate: activityMocks.invalidateUpcoming },
-        searchActivities: { invalidate: vi.fn() },
-        calendarData: { invalidate: activityMocks.invalidateCalendarData },
+        calendarData: {
+          invalidate: () => {
+            activityMocks.invalidateCalendarData();
+            return (activityMocks.liveQueryClient ?? queryFixtureClient).invalidateQueries({
+              queryKey: ["calendar-data"],
+            });
+          },
+        },
       },
       activity: {
         list: { invalidate: activityMocks.invalidateActivityList },
+        mergePreview: { invalidate: activityMocks.invalidateMergePreview },
       },
       processing: {
         status: { invalidate: activityMocks.invalidateDataHealth },
+      },
+      insights: {
+        findings: { invalidate: vi.fn() },
       },
     }),
   },
@@ -302,7 +351,10 @@ vi.mock("../../lib/units", () => ({
 }));
 
 vi.mock("../../lib/useRefresh", () => ({
-  useRefresh: () => ({ refreshing: false, onRefresh: vi.fn() }),
+  useRefresh: (input: { invalidate?: (() => Promise<void> | void) | null }) => {
+    activityMocks.refreshInvalidate = input.invalidate;
+    return { refreshing: false, onRefresh: vi.fn() };
+  },
 }));
 
 vi.mock("react-native-svg", () => ({
@@ -332,12 +384,6 @@ beforeEach(() => {
     refetch: vi.fn(),
   });
   activityMocks.mockQuery = { data: [], isLoading: false, isError: false, error: null };
-  titleSearchQuery.mockReset();
-  titleSearchQuery.mockReturnValue({ data: undefined, isPending: false });
-  placeLookupQuery.mockReset();
-  placeLookupQuery.mockReturnValue({});
-  locationSearchQuery.mockReset();
-  locationSearchQuery.mockReturnValue({});
   activityMocks.mockCalendarQuery = { data: [], isLoading: false, isError: false, error: null };
   activityMocks.mockOverviewQuery = emptyActivityOverviewQuery();
   activityMocks.mockUpcomingQuery = {
@@ -355,15 +401,30 @@ beforeEach(() => {
   activityMocks.weekListInput = undefined;
   activityMocks.calendarDataInput = undefined;
   activityMocks.calendarDataOptions = undefined;
+  activityMocks.calendarDataFetch = undefined;
+  activityMocks.refreshInvalidate = undefined;
   activityMocks.overviewInput = undefined;
   activityMocks.overviewOptions = undefined;
   activityMocks.bulkDeleteMutateAsync = vi.fn();
   activityMocks.mergeMutateAsync = vi.fn();
   activityMocks.mockMergeShouldFail = false;
+  activityMocks.mockMergeResult = {
+    success: true,
+    groupId: "merged-activity-1",
+    analyticsJobId: "merge-job-1",
+  };
+  activityMocks.mergePreviewQuery = vi.fn();
+  activityMocks.mergePreviewQuery.mockReturnValue({
+    data: undefined,
+    isLoading: false,
+    isError: false,
+    error: null,
+  });
   activityMocks.invalidateWeekList = vi.fn();
   activityMocks.invalidateActivityOverview = vi.fn();
   activityMocks.invalidateCalendarData = vi.fn();
   activityMocks.invalidateActivityList = vi.fn();
+  activityMocks.invalidateMergePreview = vi.fn();
   activityMocks.resetTrainingProgressionStrength = vi.fn();
   activityMocks.resetTrainingProgressionCycling = vi.fn();
   activityMocks.mockDataHealthQuery = { data: undefined, isLoading: false, error: null };

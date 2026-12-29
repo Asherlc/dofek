@@ -402,7 +402,9 @@ describe("HealthKitManualSyncController", () => {
     harness.deps.runSync.mockResolvedValue(success);
     harness.deps.recordOutcome.mockRejectedValue(new Error("Sync history unavailable"));
 
-    await expect(harness.controller.start(7)).rejects.toThrow("Sync history unavailable");
+    await expect(harness.controller.start(7)).rejects.toThrow(
+      /^Apple Health data synced, but sync history could not be saved\.$/,
+    );
 
     expect(harness.deps.runSync).toHaveBeenCalledOnce();
     expect(harness.saved()).toBeNull();
@@ -411,6 +413,24 @@ describe("HealthKitManualSyncController", () => {
       error: expect.stringContaining("history"),
     });
     expect(harness.deps.completeNative).toHaveBeenCalledWith("id-2", false);
+  });
+
+  it("keeps private sync history errors out of a resumed sync rejection", async () => {
+    const harness = makeHarness({
+      requestId: "durable-request",
+      userId: "user-1",
+      startDate: "2026-11-01T00:00:00.000Z",
+      endDate: "2026-11-02T00:00:00.000Z",
+      nextStage: "sleep",
+      requiresResume: true,
+    });
+    harness.deps.runSync.mockResolvedValue(success);
+    harness.deps.recordOutcome.mockRejectedValue(new Error("private"));
+    await harness.controller.ready;
+    await expect(harness.controller.resume()).rejects.toMatchObject({
+      message: "Apple Health data synced, but sync history could not be saved.",
+    });
+    expect(harness.deps.recordOutcome).toHaveBeenCalledOnce();
   });
 
   it("settles native failure when terminal error recording also fails", async () => {
@@ -423,7 +443,16 @@ describe("HealthKitManualSyncController", () => {
     expect(harness.deps.completeNative).toHaveBeenCalledWith("id-2", false);
     expect(harness.controller.getSnapshot()).toMatchObject({
       status: "error",
-      error: expect.stringContaining("Sync history unavailable"),
+      error: "Apple Health sync failed: HealthKit upload failed. Sync history could not be saved.",
+    });
+  });
+
+  it("does not report success for partial work when history fails", async () => {
+    const harness = makeHarness();
+    harness.deps.runSync.mockResolvedValue({ ...success, errors: ["private"] });
+    harness.deps.recordOutcome.mockRejectedValue(new Error("private"));
+    await expect(harness.controller.start(7)).rejects.toMatchObject({
+      message: "Apple Health sync was incomplete and sync history could not be saved.",
     });
   });
 
@@ -460,10 +489,12 @@ describe("HealthKitManualSyncController", () => {
     harness.expire(harness.starts[0] ?? "");
     recording.reject(new Error("Sync history unavailable"));
 
-    await expect(started).rejects.toThrow("Sync history unavailable");
+    await expect(started).rejects.toThrow(
+      /^Apple Health data synced, but sync history could not be saved\.$/,
+    );
     expect(harness.controller.getSnapshot()).toMatchObject({
       status: "error",
-      error: expect.stringContaining("Sync history unavailable"),
+      error: "Apple Health data synced, but sync history could not be saved.",
     });
     expect(harness.saved()).toBeNull();
     expect(harness.deps.runSync).toHaveBeenCalledOnce();

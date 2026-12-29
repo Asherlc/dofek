@@ -8,6 +8,7 @@ import {
   providerSyncFailureKind,
   shouldReportProviderError,
 } from "../../lib/provider-error-reporting.ts";
+import { isRecordedUpstreamHttpServerError } from "../../lib/upstream-http-metrics.ts";
 import {
   ZivaMcpAuthenticationError,
   ZivaMcpClient,
@@ -461,6 +462,7 @@ describe("ZivaMcpClient", () => {
       userId: null,
       responseBody: "",
     });
+    expect(isRecordedUpstreamHttpServerError(error)).toBe(true);
     expect(String(error)).not.toContain(privateBody);
     expect(JSON.stringify(error)).not.toContain(privateBody);
     expect(telemetryMocks.captureException).not.toHaveBeenCalled();

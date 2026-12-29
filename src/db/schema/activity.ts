@@ -133,6 +133,14 @@ export const activityGroup = fitness.table(
       .$defaultFn(resolveImplicitUserId)
       .references(() => userProfile.id),
     anchorActivityId: uuid("anchor_activity_id"),
+    // No FK: a reverse FK to activity would cycle with activity_user_group_fk
+    // and the account-erasure planner rejects FK cycles. Serving views
+    // validate the stored ID is a live member and ignore it otherwise.
+    confirmedRecordingActivityId: uuid("confirmed_recording_activity_id"),
+    // Classification persisted by a manual span merge that carried a confirmed
+    // original or a prior manual classification; outranks the representative
+    // fallback in the serving views. Null for ordinary groups.
+    manualMergeCanonicalType: canonicalActivityTypeEnum("manual_merge_canonical_type"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     manualMerge: boolean("manual_merge").notNull().default(false),
   },
@@ -242,6 +250,76 @@ export const activityDeviceObservation = fitness.table(
     check(
       "activity_device_observation_message_type",
       sql`${table.messageType} IN ('file_id', 'device_info')`,
+    ),
+  ],
+);
+
+/**
+ * Current processing evidence for raw motion uploads, one row per owned activity,
+ * provider and recording device. Stores identifiers and timestamps only.
+ */
+export const activityMotionDelivery = fitness.table(
+  "activity_motion_delivery",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => userProfile.id, { onDelete: "cascade" }),
+    activityId: uuid("activity_id").notNull(),
+    providerId: text("provider_id").notNull(),
+    deviceId: text("device_id").notNull(),
+    sampleId: uuid("sample_id").notNull(),
+    recordedAt: timestamp("recorded_at", { withTimezone: true }).notNull(),
+    operationRevision: bigint("operation_revision", { mode: "bigint" }).notNull(),
+    generation: bigint("generation", { mode: "number" }).notNull(),
+    deviceType: text("device_type").notNull(),
+    deviceName: text("device_name"),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.userId, table.activityId, table.providerId, table.deviceId],
+    }),
+    foreignKey({
+      name: "activity_motion_delivery_activity_owner_fkey",
+      columns: [table.userId, table.activityId],
+      foreignColumns: [activity.userId, activity.id],
+    }).onDelete("cascade"),
+    index("activity_motion_delivery_provider_generation_idx").on(
+      table.userId,
+      table.providerId,
+      table.generation,
+    ),
+    check("activity_motion_delivery_generation_nonnegative", sql`${table.generation} >= 0`),
+    check("activity_motion_delivery_device_type_nonempty", sql`${table.deviceType} <> ''`),
+    check(
+      "activity_motion_delivery_device_name_nonempty",
+      sql`${table.deviceName} IS NULL OR ${table.deviceName} <> ''`,
+    ),
+  ],
+);
+
+// ============================================================
+// Activity IMU reconciliation outbox
+// ============================================================
+export interface ActivityImuReplayCursor {
+  candidateAfter: { recordedAt: string; id: string } | null;
+  archiveAfter: { prefix: string; key: string | null; continuationToken?: string } | null;
+}
+
+export const activityImuReconciliationOutbox = fitness.table(
+  "activity_imu_reconciliation_outbox",
+  {
+    activityId: uuid("activity_id")
+      .notNull()
+      .primaryKey()
+      .references(() => activity.id, { onDelete: "cascade" }),
+    revision: uuid("revision").notNull().defaultRandom(),
+    replayCursor: jsonb("replay_cursor").$type<ActivityImuReplayCursor>(),
+    lastAttemptedAt: timestamp("last_attempted_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("activity_imu_reconciliation_outbox_last_attempted_at_idx").on(
+      table.lastAttemptedAt,
+      table.activityId,
     ),
   ],
 );

@@ -20,6 +20,7 @@ public final class AppStoreBillingModule: Module {
             guard self.isTargetProduct(productID, promise: promise) else {
                 return
             }
+            self.service.beginEnvironmentObservation()
             Task {
                 do {
                     let product = try await self.service.loadProduct(productID: productID)
@@ -30,7 +31,7 @@ public final class AppStoreBillingModule: Module {
             }
         }
 
-        AsyncFunction("purchase") { (productID: String, appAccountToken: String, promise: Promise) in
+        AsyncFunction("purchase") { (productID: String, appAccountToken: String, purchaseAttemptId: String?, promise: Promise) in
             guard self.isTargetProduct(productID, promise: promise) else {
                 return
             }
@@ -42,6 +43,7 @@ public final class AppStoreBillingModule: Module {
                 return
             }
             Task {
+                let scene = await MainActor.run { Self.currentSceneState() }
                 do {
                     let result = try await self.service.purchase(
                         productID: productID,
@@ -49,7 +51,13 @@ public final class AppStoreBillingModule: Module {
                     )
                     promise.resolve(Self.purchasePayload(result))
                 } catch {
-                    self.reject(error, operation: "purchase", promise: promise)
+                    self.reject(
+                        error,
+                        operation: "purchase",
+                        purchaseAttemptId: purchaseAttemptId,
+                        scene: scene,
+                        promise: promise
+                    )
                 }
             }
         }
@@ -136,9 +144,26 @@ public final class AppStoreBillingModule: Module {
         return true
     }
 
-    private func reject(_ error: Error, operation: String, promise: Promise) {
+    private func reject(
+        _ error: Error,
+        operation: String,
+        purchaseAttemptId: String? = nil,
+        scene: AppStoreBillingSceneState = .unknown,
+        promise: Promise
+    ) {
+        let environment = self.service.currentEnvironment()
+        var context: [String: Any] = AppStoreBillingDiagnostics.extract(error).fields
+        context["purchase_start_scene"] = scene.rawValue
+        context["storekit_environment"] = environment.value.rawValue
+        context["environment_source"] = environment.source
         SentrySDK.capture(error: error) { scope in
             scope.setTag(value: operation, key: "app_store_billing.operation")
+            if let purchaseAttemptId = AppStoreBillingDiagnostics.validatedPurchaseAttemptId(
+                purchaseAttemptId
+            ) {
+                scope.setTag(value: purchaseAttemptId, key: "purchase_attempt_id")
+            }
+            scope.setContext(value: context, key: "app_store_billing")
         }
         promise.reject("APP_STORE_BILLING_ERROR", error.localizedDescription)
     }
@@ -172,6 +197,29 @@ public final class AppStoreBillingModule: Module {
             return ["outcome": "cancelled"]
         case .pending:
             return ["outcome": "pending"]
+        }
+    }
+
+    @MainActor
+    private static func currentSceneState() -> AppStoreBillingSceneState {
+        let states = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .map { sceneState($0.activationState) }
+        return AppStoreBillingDiagnostics.foregroundScene(from: states)
+    }
+
+    private static func sceneState(_ state: UIScene.ActivationState) -> AppStoreBillingSceneState {
+        switch state {
+        case .foregroundActive:
+            return .foregroundActive
+        case .foregroundInactive:
+            return .foregroundInactive
+        case .background:
+            return .background
+        case .unattached:
+            return .unknown
+        @unknown default:
+            return .unknown
         }
     }
 

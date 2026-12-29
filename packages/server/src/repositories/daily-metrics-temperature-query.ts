@@ -1,6 +1,5 @@
 import { type SQL, sql } from "drizzle-orm";
 import { dateWindowStartPredicate } from "../lib/date-window.ts";
-import { whoopTemperatureDailyCte } from "./whoop-sensor-repository.ts";
 
 interface TemperatureDailyRow {
   date: string;
@@ -53,7 +52,7 @@ export function dailyMetricsTemperaturePostgresCte(
 }
 
 export function dailyMetricsTemperatureClickHouseCte(includeWindowStart: boolean): string {
-  return `${whoopTemperatureDailyCte(includeWindowStart)}, temperature_candidates AS (
+  return `temperature_candidates AS (
     SELECT date, provider_id, source_name, toFloat64(skin_temp_c) AS skin_temp_c, 0 AS sample_kind
     FROM postgres_fitness.daily_metrics FINAL
     WHERE user_id = {userId:UUID} AND _peerdb_is_deleted = 0 AND skin_temp_c IS NOT NULL

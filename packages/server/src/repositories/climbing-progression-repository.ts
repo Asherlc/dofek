@@ -20,6 +20,7 @@ import {
 import type { Database } from "dofek/db";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
+import { type AccessWindow, dateAccessPredicate } from "../billing/entitlement.ts";
 import { dateStringSchema, executeWithSchema, timestampStringSchema } from "../lib/typed-sql.ts";
 import { rockClimbingLogProjection } from "./climbing-rock-observations.ts";
 
@@ -478,17 +479,20 @@ export class ClimbingProgressionRepository {
   readonly #userId: string;
   readonly #timezone: string;
   readonly #gradePreference: ClimbingGradePreference;
+  readonly #accessWindow?: AccessWindow;
 
   constructor(
     db: Pick<Database, "execute">,
     userId: string,
     timezone: string,
     gradePreference: ClimbingGradePreference = DEFAULT_CLIMBING_GRADE_PREFERENCE,
+    accessWindow?: AccessWindow,
   ) {
     this.#db = db;
     this.#userId = userId;
     this.#timezone = timezone;
     this.#gradePreference = gradePreference;
+    this.#accessWindow = accessWindow;
   }
 
   #localDateSql() {
@@ -584,6 +588,7 @@ export class ClimbingProgressionRepository {
           WHERE a.user_id = ${this.#userId}::uuid
             AND ${activityPredicate}
             AND ${localDate} BETWEEN ${lookbackStartDate}::date AND ${input.endDate}::date
+            ${dateAccessPredicate(this.#accessWindow, localDate)}
             AND ${providerPredicate}
             AND (${!requiresLog} OR ce.id IS NOT NULL)
             AND ${locationPredicate}
@@ -639,6 +644,7 @@ export class ClimbingProgressionRepository {
           FROM fitness.v_activity AS a
           LEFT JOIN (${projection}) AS ce ON ce.activity_id = ANY(a.member_activity_ids) AND ce.user_id = a.user_id
           WHERE a.user_id = ${this.#userId}::uuid
+            ${dateAccessPredicate(this.#accessWindow, localDate)}
             AND ${activityPredicate}
             AND ${providerPredicate}
             AND (${!requiresLog} OR ce.id IS NOT NULL)
@@ -656,6 +662,7 @@ export class ClimbingProgressionRepository {
               WHERE a.user_id = ${this.#userId}::uuid
               AND ${activityPredicate}
               AND ${localDate} < ${input.startDate}::date
+              ${dateAccessPredicate(this.#accessWindow, localDate)}
               AND ${providerPredicate}
               AND (${!requiresLog} OR ce.id IS NOT NULL)
                 AND ${locationPredicate}

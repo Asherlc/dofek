@@ -6,6 +6,7 @@ import {
 import type { Database } from "dofek/db";
 import { type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
+import { type AccessWindow, dateAccessPredicate } from "../billing/entitlement.ts";
 import { dateStringSchema, executeWithSchema, timestampStringSchema } from "../lib/typed-sql.ts";
 import {
   postgresActivityDateIsAuthoritative,
@@ -181,6 +182,7 @@ function activitySelect(
   marker: string,
   orderAndLimit: SQL,
   gradePreference: ClimbingGradePreference,
+  accessWindow?: AccessWindow,
 ): SQL {
   const localDate = postgresActivityLocalDate(sql`a`, timezone);
   const authoritativeDate = postgresActivityDateIsAuthoritative(sql`a`);
@@ -237,6 +239,7 @@ function activitySelect(
     ) AS climb_evidence ON true
     WHERE a.user_id = ${userId}::uuid
       AND ${where}
+      ${dateAccessPredicate(accessWindow, localDate)}
     ${orderAndLimit}`;
 }
 
@@ -336,6 +339,7 @@ export class PerformanceComparisonRepository {
   readonly #userId: string;
   readonly #timezone: string;
   readonly #gradePreference: ClimbingGradePreference;
+  readonly #accessWindow?: AccessWindow;
 
   constructor(
     db: Pick<Database, "execute">,
@@ -343,12 +347,14 @@ export class PerformanceComparisonRepository {
     userId: string,
     timezone: string,
     gradePreference: ClimbingGradePreference = DEFAULT_CLIMBING_GRADE_PREFERENCE,
+    accessWindow?: AccessWindow,
   ) {
     this.#db = db;
     this.#store = store;
     this.#userId = userId;
     this.#timezone = timezone;
     this.#gradePreference = gradePreference;
+    this.#accessWindow = accessWindow;
   }
 
   async #reference(activityId: string): Promise<ActivityRow> {
@@ -362,6 +368,7 @@ export class PerformanceComparisonRepository {
         "performance-comparison:reference",
         sql`LIMIT 1`,
         this.#gradePreference,
+        this.#accessWindow,
       ),
     );
     const row = rows[0];
@@ -390,6 +397,7 @@ export class PerformanceComparisonRepository {
         "performance-comparison:cycling-efforts",
         sql`ORDER BY a.started_at, a.id LIMIT ${requested.length}`,
         this.#gradePreference,
+        this.#accessWindow,
       ),
     );
     const activitiesById = new Map(rows.map((activity) => [activity.activity_id, activity]));
@@ -413,6 +421,7 @@ export class PerformanceComparisonRepository {
       this.#timezone,
       completeActivities.map(cyclingEffortRequest),
       durationsSeconds,
+      this.#accessWindow,
     );
   }
 
@@ -453,6 +462,7 @@ export class PerformanceComparisonRepository {
               "performance-comparison:scope",
               sql`ORDER BY a.started_at, a.id LIMIT 2001`,
               this.#gradePreference,
+              this.#accessWindow,
             ),
           )
         : [];
@@ -527,6 +537,7 @@ export class PerformanceComparisonRepository {
         "performance-comparison:baseline",
         sql`ORDER BY a.started_at ASC, a.id ASC LIMIT 1`,
         this.#gradePreference,
+        this.#accessWindow,
       ),
     );
     const baseline = baselineRows[0];
@@ -553,6 +564,7 @@ export class PerformanceComparisonRepository {
         "performance-comparison:candidates",
         sql`ORDER BY a.started_at ASC, a.id ASC LIMIT ${input.limit + 1}`,
         this.#gradePreference,
+        this.#accessWindow,
       ),
     );
     const hasMore = candidateRows.length > input.limit;
@@ -687,6 +699,7 @@ export class PerformanceComparisonRepository {
           this.#timezone,
           cyclingActivities.slice(index, index + 25).map(cyclingEffortRequest),
           [5, 60, 300, 1200],
+          this.#accessWindow,
         )),
       );
     }

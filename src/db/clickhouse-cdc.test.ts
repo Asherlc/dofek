@@ -1,4 +1,6 @@
 import { readFile } from "node:fs/promises";
+import { http } from "msw";
+import { setupServer } from "msw/node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClickHouseCommandClient } from "./clickhouse.ts";
 
@@ -228,6 +230,7 @@ describe("PeerDB ClickHouse CDC setup", () => {
   const originalTemplatePath = process.env.PEERDB_CDC_SQL_TEMPLATE_PATH;
 
   beforeEach(() => {
+    vi.stubEnv("PEERDB_SQL_PASSWORD", "peerdb fixture");
     peerDbClientMocks.Client.mockReset().mockImplementation(function peerDbClientConstructor() {
       return peerDbClientMocks;
     });
@@ -258,6 +261,7 @@ describe("PeerDB ClickHouse CDC setup", () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     if (originalDatabaseUrl === undefined) {
       delete process.env.DATABASE_URL;
@@ -1347,7 +1351,7 @@ describe("PeerDB ClickHouse CDC setup", () => {
       "clickhouse.example:8123",
       "",
     );
-    process.env.POSTGRES_PASSWORD = "peerdb fixture";
+    process.env.POSTGRES_PASSWORD = "unrelated application credential";
 
     await setupClickHouseCdcFromEnv();
 
@@ -1536,6 +1540,44 @@ describe("PeerDB ClickHouse CDC setup", () => {
         includeFlowInfo: true,
       }),
     });
+  });
+
+  it("authenticates bracketed IPv6 localhost PeerDB flow API status requests", async () => {
+    configureFlowApiEnvironment("[::1]");
+    configureExistingFitnessMirrorQuery();
+
+    let invocationCount = 0;
+    let capturedAuthorization: string | null = null;
+    let capturedContentType: string | null = null;
+    let capturedBody: unknown = null;
+    const server = setupServer(
+      http.post("http://127.0.0.1:3001/api/v1/mirrors/status", async ({ request }) => {
+        invocationCount += 1;
+        capturedAuthorization = request.headers.get("authorization");
+        capturedContentType = request.headers.get("content-type");
+        capturedBody = await request.json();
+        return peerDbStatusResponse(
+          "STATUS_RUNNING",
+          canonicalMappingsFor("dofek_fitness_raw_analytics"),
+        );
+      }),
+    );
+    server.listen({ onUnhandledFrame: "error" });
+    try {
+      await setupClickHouseCdcFromEnv();
+
+      expect(invocationCount).toBe(1);
+      expect(capturedAuthorization).toBe(
+        `Basic ${Buffer.from(":peerdb fixture").toString("base64")}`,
+      );
+      expect(capturedContentType).toBe("application/json");
+      expect(capturedBody).toEqual({
+        flowJobName: "dofek_fitness_raw_analytics",
+        includeFlowInfo: true,
+      });
+    } finally {
+      server.close();
+    }
   });
 
   it("surfaces a PeerDB flow API HTTP response body", async () => {
@@ -1889,10 +1931,10 @@ describe("PeerDB ClickHouse CDC setup", () => {
       "clickhouse.example:8123",
       "",
     );
-    delete process.env.POSTGRES_PASSWORD;
+    vi.stubEnv("PEERDB_SQL_PASSWORD", undefined);
 
     await expect(setupClickHouseCdcFromEnv()).rejects.toThrow(
-      "POSTGRES_PASSWORD environment variable is required",
+      "PEERDB_SQL_PASSWORD environment variable is required",
     );
     expect(peerDbClientMocks.Client).not.toHaveBeenCalled();
   });

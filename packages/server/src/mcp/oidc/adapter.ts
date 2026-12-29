@@ -3,6 +3,7 @@ import type { Database } from "dofek/db";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { executeWithSchema } from "../../lib/typed-sql.ts";
+import { measureOidcPersistence } from "./timing.ts";
 
 /**
  * Postgres-backed adapter for oidc-provider.
@@ -86,8 +87,9 @@ export class McpOidcAdapter {
   async upsert(id: string, payload: AdapterPayload, expiresIn?: number): Promise<void> {
     const expiresAt = resolveExpiresAt(expiresIn);
     const userId = resolveAdapterUserId(payload.accountId);
-    await this.#db.execute(
-      sql`INSERT INTO fitness.mcp_oidc_adapter (model, id, payload, uid, user_id, user_code, grant_id, expires_at)
+    await measureOidcPersistence(() =>
+      this.#db.execute(
+        sql`INSERT INTO fitness.mcp_oidc_adapter (model, id, payload, uid, user_id, user_code, grant_id, expires_at)
           VALUES (
             ${this.model}, ${storedId(this.model, id)}, ${payload},
             ${payload.uid ?? null}, ${userId}, ${payload.userCode ?? null}, ${payload.grantId ?? null},
@@ -100,6 +102,7 @@ export class McpOidcAdapter {
               user_code = EXCLUDED.user_code,
               grant_id = EXCLUDED.grant_id,
               expires_at = EXCLUDED.expires_at`,
+      ),
     );
   }
 
@@ -130,29 +133,37 @@ export class McpOidcAdapter {
       query = sql`SELECT payload, expires_at FROM fitness.mcp_oidc_adapter
                   WHERE model = ${this.model} AND user_code = ${value} LIMIT 1`;
     }
-    const rows = await executeWithSchema(this.#db, adapterRowSchema, query);
+    const rows = await measureOidcPersistence(() =>
+      executeWithSchema(this.#db, adapterRowSchema, query),
+    );
     const row = rows[0];
     if (!row || isExpired(row.expires_at)) return undefined;
     return row.payload;
   }
 
   async consume(id: string): Promise<void> {
-    await this.#db.execute(
-      sql`UPDATE fitness.mcp_oidc_adapter
+    await measureOidcPersistence(() =>
+      this.#db.execute(
+        sql`UPDATE fitness.mcp_oidc_adapter
           SET payload = jsonb_set(payload, '{consumed}', to_jsonb(${nowEpoch()}::bigint))
           WHERE model = ${this.model} AND id = ${storedId(this.model, id)}`,
+      ),
     );
   }
 
   async destroy(id: string): Promise<void> {
-    await this.#db.execute(
-      sql`DELETE FROM fitness.mcp_oidc_adapter WHERE model = ${this.model} AND id = ${storedId(this.model, id)}`,
+    await measureOidcPersistence(() =>
+      this.#db.execute(
+        sql`DELETE FROM fitness.mcp_oidc_adapter WHERE model = ${this.model} AND id = ${storedId(this.model, id)}`,
+      ),
     );
   }
 
   async revokeByGrantId(grantId: string): Promise<void> {
-    await this.#db.execute(
-      sql`DELETE FROM fitness.mcp_oidc_adapter WHERE model = ${this.model} AND grant_id = ${grantId}`,
+    await measureOidcPersistence(() =>
+      this.#db.execute(
+        sql`DELETE FROM fitness.mcp_oidc_adapter WHERE model = ${this.model} AND grant_id = ${grantId}`,
+      ),
     );
   }
 }

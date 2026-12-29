@@ -137,9 +137,11 @@ vi.mock("../repositories/processing-repository.ts", () => ({
 }));
 
 import { logger } from "../logger.ts";
+import { activityChartReadTiming } from "../repositories/activity-chart-read-timing.ts";
 import { isRecent, loadDashboardOverview } from "../services/dashboard-overview.ts";
 import * as mobileRecoveryTab from "../services/mobile-recovery-tab.ts";
 import * as mobileTrainingTab from "../services/mobile-training-tab.ts";
+import { activeProcedure, type ProcedureTiming } from "../trpc-timing.ts";
 import { mobileDashboardRouter } from "./mobile-dashboard.ts";
 
 const createCaller = createTestCallerFactory(mobileDashboardRouter);
@@ -175,6 +177,45 @@ describe("mobileDashboard.dashboardV2", () => {
     );
   });
 
+  it("opts only dashboardV2 into generic query timing", async () => {
+    const loader = vi.mocked(loadDashboardOverview);
+    const original = loader.getMockImplementation();
+    if (!original) throw new Error("Expected the dashboard overview loader implementation");
+    let dashboardQueryTiming: unknown;
+    let dashboardV2QueryTiming: unknown;
+    let dashboardV2ProcedureState: ProcedureTiming | undefined;
+    loader
+      .mockImplementationOnce(async (input) => {
+        dashboardQueryTiming = activityChartReadTiming.getStore()?.queryTiming;
+        return original(input);
+      })
+      .mockImplementationOnce(async (input) => {
+        dashboardV2QueryTiming = activityChartReadTiming.getStore()?.queryTiming;
+        dashboardV2ProcedureState = activeProcedure.getStore();
+        return original(input);
+      });
+    const caller = createCaller({
+      db: { execute: vi.fn() },
+      userId: "user-1",
+      timezone: "UTC",
+      sensorStore: makeSensorStore(),
+    });
+
+    const dashboardV2Procedure: ProcedureTiming = {
+      path: "mobileDashboard.dashboardV2",
+      startedAt: Date.now(),
+      isQuery: true,
+    };
+    await caller.dashboard({ endDate: "2026-03-28" });
+    await activeProcedure.run(dashboardV2Procedure, () =>
+      caller.dashboardV2({ endDate: "2026-03-28" }),
+    );
+
+    expect(dashboardQueryTiming).toBeUndefined();
+    expect(dashboardV2QueryTiming).toEqual({});
+    expect(dashboardV2ProcedureState?.dashboardV2Read).toBe(dashboardV2QueryTiming);
+  });
+
   it("logs the elapsed dashboardV2 time", async () => {
     vi.mocked(logger.info).mockClear();
     const performanceNow = vi
@@ -192,7 +233,7 @@ describe("mobileDashboard.dashboardV2", () => {
       await caller.dashboardV2({ endDate: "2026-03-28" });
 
       expect(vi.mocked(logger.info)).toHaveBeenCalledWith(
-        "[mobile-dashboard] dashboardV2 timings userId=user-1 endDate=2026-03-28 total=246ms",
+        "[mobile-dashboard] dashboardV2 timings total=246ms",
       );
     } finally {
       performanceNow.mockRestore();
@@ -205,15 +246,8 @@ describe("mobileDashboard.dashboard", () => {
     const execute = vi.fn();
     execute.mockResolvedValueOnce([metricRow({ date: "2026-03-28" })]);
     const sleepRows = [
-      sleepBaselineRow("2026-03-28", 480, 80),
       sleepBaselineRow("2026-03-27", 420, 80, 50),
-      sleepBaselineRow("2026-03-26", 450, 80),
-      sleepBaselineRow("2026-03-25", 480, 80),
-      sleepBaselineRow("2026-03-24", 510, 80),
-      sleepBaselineRow("2026-03-23", 540, 80),
-      sleepBaselineRow("2026-03-22", 570, 80),
-      sleepBaselineRow("2026-03-21", 600, 80),
-      sleepBaselineRow("2026-03-20", 630, 80),
+      sleepBaselineRow("2026-03-28", 480, 80),
     ];
 
     const sensorStore = makeSensorStore(sleepRows);
@@ -340,7 +374,7 @@ describe("mobileDashboard.dashboard", () => {
       await caller.dashboard({ endDate: "2026-03-28" });
 
       expect(vi.mocked(logger.info)).toHaveBeenCalledWith(
-        "[mobile-dashboard] dashboard timings userId=user-1 endDate=2026-03-28 total=246ms",
+        "[mobile-dashboard] dashboard timings total=246ms",
       );
     } finally {
       performanceNow.mockRestore();
@@ -434,9 +468,79 @@ describe("mobileDashboard.recovery", () => {
     });
   });
 
-  it("requests processing status for the recovery dataset", async () => {
+  it("starts recovery sensor reads while processing status is pending", async () => {
     processingStatusMock.mockClear();
+    const status = Promise.withResolvers<ProcessingStatusResult>();
+    const sensorRead = Promise.withResolvers<never[]>();
+    const started = Promise.withResolvers<void>();
+    processingStatusMock.mockImplementationOnce(() => {
+      started.resolve();
+      return status.promise;
+    });
+    const sensorStore = makeSensorStore();
+    vi.mocked(sensorStore.query).mockImplementationOnce(() => {
+      started.resolve();
+      return sensorRead.promise;
+    });
+    const caller = createCaller({
+      db: { execute: vi.fn().mockResolvedValue([]), transaction: vi.fn() },
+      userId: "user-1",
+      timezone: "UTC",
+      accessWindow: fullAccessWindow,
+      sensorStore,
+    });
 
+    const resultPromise = caller.recovery({ days: 30, endDate: "2026-03-28" });
+    await started.promise;
+    const statusCallCount = processingStatusMock.mock.calls.length;
+    const sensorReadCount = vi.mocked(sensorStore.query).mock.calls.length;
+
+    status.resolve({
+      overallStatus: "active",
+      datasets: [{ key: "recovery", status: "active" }],
+    });
+    sensorRead.resolve([]);
+    const result = await resultPromise;
+
+    expect(statusCallCount).toBe(1);
+    expect(sensorReadCount).toBeGreaterThan(0);
+    expect(result.healthStatus.some((item) => item.baselineProgress.blocker === "syncing")).toBe(
+      true,
+    );
+    expect(processingStatusMock).toHaveBeenCalledWith({ datasets: ["recovery"] });
+  });
+
+  it.each([
+    { rawStatus: "active" as const, normalizedStatus: "syncing" as const },
+    { rawStatus: "failed" as const, normalizedStatus: "sync_error" as const },
+  ])(
+    "returns the normalized $normalizedStatus blocker",
+    async ({ rawStatus, normalizedStatus }) => {
+      processingStatusMock.mockClear();
+      processingStatusMock.mockResolvedValueOnce({
+        overallStatus: rawStatus,
+        datasets: [{ key: "recovery", status: rawStatus }],
+      });
+      const sensorStore = makeSensorStore();
+      const caller = createCaller({
+        db: { execute: vi.fn().mockResolvedValue([]), transaction: vi.fn() },
+        userId: "user-1",
+        timezone: "UTC",
+        accessWindow: fullAccessWindow,
+        sensorStore,
+      });
+
+      const result = await caller.recovery({ days: 30, endDate: "2026-03-28" });
+
+      expect(
+        result.healthStatus.some((item) => item.baselineProgress.blocker === normalizedStatus),
+      ).toBe(true);
+    },
+  );
+
+  it("propagates processing status errors", async () => {
+    const error = new Error("status lookup failed");
+    processingStatusMock.mockRejectedValueOnce(error);
     const caller = createCaller({
       db: { execute: vi.fn().mockResolvedValue([]), transaction: vi.fn() },
       userId: "user-1",
@@ -445,42 +549,11 @@ describe("mobileDashboard.recovery", () => {
       sensorStore: makeSensorStore(),
     });
 
-    await caller.recovery({ days: 30, endDate: "2026-03-28" });
-
-    expect(processingStatusMock).toHaveBeenCalledWith({ datasets: ["recovery"] });
+    await expect(caller.recovery({ days: 30, endDate: "2026-03-28" })).rejects.toMatchObject({
+      code: "INTERNAL_SERVER_ERROR",
+      message: error.message,
+    });
   });
-
-  it.each([
-    { rawStatus: "active" as const, normalizedStatus: "syncing" as const },
-    { rawStatus: "failed" as const, normalizedStatus: "sync_error" as const },
-  ])(
-    "passes the normalized $normalizedStatus status to the recovery tab loader",
-    async ({ rawStatus, normalizedStatus }) => {
-      processingStatusMock.mockResolvedValueOnce({
-        overallStatus: rawStatus,
-        datasets: [{ key: "recovery", status: rawStatus }],
-      });
-      const loadSpy = vi
-        .spyOn(mobileRecoveryTab, "loadMobileRecoveryTab")
-        .mockResolvedValue(emptyRecoveryTabResult());
-
-      const caller = createCaller({
-        db: { execute: vi.fn().mockResolvedValue([]), transaction: vi.fn() },
-        userId: "user-1",
-        timezone: "UTC",
-        accessWindow: fullAccessWindow,
-        sensorStore: makeSensorStore(),
-      });
-
-      await caller.recovery({ days: 30, endDate: "2026-03-28" });
-
-      expect(loadSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ processingStatus: normalizedStatus }),
-        30,
-        "2026-03-28",
-      );
-    },
-  );
 
   it("returns consolidated recovery tab data", async () => {
     const query = vi.fn(async (_schema: unknown, sqlText: unknown) => {
@@ -558,33 +631,9 @@ describe("mobileDashboard.recovery", () => {
   });
 
   it("defaults timezone when omitted", async () => {
-    const loadSpy = vi.spyOn(mobileRecoveryTab, "loadMobileRecoveryTab").mockResolvedValue({
-      hrvVariability: [],
-      hrvBaseline: [],
-      restingHeartRateTrendDirection: null,
-      stress: { daily: [], weekly: [], latestScore: null, trend: "stable" },
-      trends: null,
-      dailyMetrics: [],
-      baselineRelative: [],
-      weight: [],
-      bodyFatTrend: [],
-      bodyFatPrediction: {
-        ratePerWeek: null,
-        rateConfidence: null,
-        periodDeltas: { days7: null, days14: null, days30: null },
-        projectionLine: [],
-      },
-      decisionContext: null,
-      weightPrediction: {
-        ratePerWeek: null,
-        rateConfidence: null,
-        impliedDailyCalories: null,
-        periodDeltas: { days7: null, days14: null, days30: null },
-        goal: null,
-        projectionLine: [],
-      },
-      healthStatus: [],
-    });
+    const loadSpy = vi
+      .spyOn(mobileRecoveryTab, "loadMobileRecoveryTab")
+      .mockResolvedValue(emptyRecoveryTabResult());
 
     const caller = createCaller({
       db: { execute: vi.fn(), transaction: vi.fn() },
@@ -602,7 +651,7 @@ describe("mobileDashboard.recovery", () => {
         timezone: "UTC",
         accessWindow: fullAccessWindow,
         sensorStore: expect.anything(),
-        processingStatus: null,
+        loadProcessingStatus: expect.any(Function),
       },
       30,
       "2026-03-28",
@@ -610,47 +659,27 @@ describe("mobileDashboard.recovery", () => {
   });
 
   it("fails when entitlement access window is missing", async () => {
+    processingStatusMock.mockClear();
+    const sensorStore = makeSensorStore();
     const caller = createCaller({
       db: { execute: vi.fn(), transaction: vi.fn() },
       userId: "user-1",
       timezone: "UTC",
-      sensorStore: makeSensorStore(),
+      sensorStore,
     });
 
     await expect(caller.recovery({ days: 30, endDate: "2026-03-28" })).rejects.toMatchObject({
       code: "PRECONDITION_FAILED",
       message: expect.stringContaining("requires resolved entitlement access window"),
     });
+    expect(processingStatusMock).not.toHaveBeenCalled();
+    expect(vi.mocked(sensorStore.query)).not.toHaveBeenCalled();
   });
 
   it("preserves an explicit timezone when provided", async () => {
-    const loadSpy = vi.spyOn(mobileRecoveryTab, "loadMobileRecoveryTab").mockResolvedValue({
-      hrvVariability: [],
-      hrvBaseline: [],
-      restingHeartRateTrendDirection: null,
-      stress: { daily: [], weekly: [], latestScore: null, trend: "stable" },
-      trends: null,
-      dailyMetrics: [],
-      baselineRelative: [],
-      weight: [],
-      bodyFatTrend: [],
-      bodyFatPrediction: {
-        ratePerWeek: null,
-        rateConfidence: null,
-        periodDeltas: { days7: null, days14: null, days30: null },
-        projectionLine: [],
-      },
-      decisionContext: null,
-      weightPrediction: {
-        ratePerWeek: null,
-        rateConfidence: null,
-        impliedDailyCalories: null,
-        periodDeltas: { days7: null, days14: null, days30: null },
-        goal: null,
-        projectionLine: [],
-      },
-      healthStatus: [],
-    });
+    const loadSpy = vi
+      .spyOn(mobileRecoveryTab, "loadMobileRecoveryTab")
+      .mockResolvedValue(emptyRecoveryTabResult());
 
     const caller = createCaller({
       db: { execute: vi.fn(), transaction: vi.fn() },
@@ -727,6 +756,7 @@ describe.each(["training", "trainingV2"] as const)("mobileDashboard.%s", (proced
       },
     });
 
+    vi.mocked(logger.info).mockClear();
     const result = await caller[procedure]({ days: 30, endDate: "2026-03-28" });
 
     expect(result.workloadRatio.timeSeries).toHaveLength(1);
@@ -756,15 +786,23 @@ describe.each(["training", "trainingV2"] as const)("mobileDashboard.%s", (proced
           ? "training-vertical-ascent-links-v9"
           : "training-combined-climbing-ascent-links-v3",
     });
-    const timingCall = vi
-      .mocked(logger.info)
-      .mock.calls.find((call) =>
-        String(call[0]).includes(`[mobile-dashboard] ${procedure} timings`),
+    if (procedure === "training") {
+      const timingCall = vi
+        .mocked(logger.info)
+        .mock.calls.find((call) =>
+          String(call[0]).includes(`[mobile-dashboard] ${procedure} timings`),
+        );
+      expect(timingCall?.[0]).toEqual(
+        expect.stringContaining(`[mobile-dashboard] ${procedure} timings`),
       );
-    expect(timingCall?.[0]).toEqual(
-      expect.stringContaining(`[mobile-dashboard] ${procedure} timings`),
-    );
-    expect(parseTimingTotalMs(timingCall?.[0])).toBeLessThan(60_000);
+      expect(parseTimingTotalMs(timingCall?.[0])).toBeLessThan(60_000);
+    } else {
+      expect(logger.info).toHaveBeenCalledTimes(1);
+      expect(logger.info).toHaveBeenCalledWith("mobileDashboard.trainingV2.timing", {
+        totalMs: expect.any(Number),
+        phases: expect.any(String),
+      });
+    }
   });
 
   it("defaults timezone when omitted", async () => {

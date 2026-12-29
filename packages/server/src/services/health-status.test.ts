@@ -353,6 +353,49 @@ describe("buildDailyMetricHealthStatuses", () => {
       direction: "unknown",
     });
   });
+
+  it("explains the refresh delay on SpO2 and skin temperature, including a missing reading", () => {
+    const refreshNote =
+      "Sensor readings refresh every 15 minutes. After a large sync, changes and deletions can take several cycles to appear.";
+    const statuses = buildDailyMetricHealthStatuses(
+      {
+        avg_hrv: null,
+        avg_resting_hr: null,
+        avg_spo2: 97,
+        avg_steps: null,
+        avg_skin_temp: null,
+        stddev_hrv: null,
+        stddev_resting_hr: null,
+        stddev_spo2: 1,
+        stddev_steps: null,
+        stddev_skin_temp: null,
+        latest_hrv: null,
+        latest_resting_hr: null,
+        latest_spo2: 98,
+        latest_steps: null,
+        latest_skin_temp: null,
+        sample_count_hrv: 0,
+        sample_count_resting_hr: 0,
+        sample_count_spo2: 1,
+        sample_count_steps: 0,
+        sample_count_skin_temp: 0,
+        latest_date: "2026-07-25",
+        latest_steps_date: null,
+      },
+      [],
+    );
+
+    const spo2 = statuses.find((status) => status.metric === "spo2");
+    const skinTemperature = statuses.find((status) => status.metric === "skin_temperature");
+    const steps = statuses.find((status) => status.metric === "steps");
+
+    expect(spo2?.explanation).toContain(refreshNote);
+    expect(spo2?.label).toBe("Blood Oxygen Saturation (SpO2)");
+    expect(spo2?.statusToken).toBe("notable_deviation");
+    expect(skinTemperature?.explanation).toContain(refreshNote);
+    expect(skinTemperature?.statusToken).toBe("insufficient_data");
+    expect(steps?.explanation).not.toContain(refreshNote);
+  });
 });
 
 describe("buildHealthMetricEvidence", () => {
@@ -541,7 +584,7 @@ describe("buildHealthStatusFromSummary", () => {
       statusLabel: "Current value missing",
       evaluationRule: "Needs a current value to compare with your recorded baseline",
       explanation:
-        "No current Skin Temperature value is available; your recorded baseline is available.",
+        "No current Skin Temperature value is available; your recorded baseline is available. Sensor readings refresh every 15 minutes. After a large sync, changes and deletions can take several cycles to appear.",
       baselineProgress: {
         requirement: "A current value to compare with your recorded baseline.",
         summary: "No current Skin Temperature value is available yet.",

@@ -1,9 +1,104 @@
 import XCTest
 @testable import WhoopBLE
 
-// Fixture: compare the store's synchronous commit + indexing path against the
+// Fixture: compare the store's synchronous chunk capture against the
 // former per-notification direct insert into the indexed `samples` table.
 extension WhoopBleSampleStoreTests {
+    func testRemovingRedundantStreamIndexReducesAppendCacheWritesAfterReopen() throws {
+        let currentDirectory = try directory()
+        let dualIndexDirectory = try directory()
+        let legacyIndex = "CREATE INDEX IF NOT EXISTS sample_chunks_stream ON sample_chunks(stream, id)"
+        do {
+            let current = try WhoopBleSampleStore(directory: currentDirectory)
+            let dualIndex = try WhoopBleSampleStore(directory: dualIndexDirectory)
+            for store in [current, dualIndex] {
+                try store.configure(owner)
+                try store.append(deviceId: "watch", samplesByStream: [.realtime: samples([1, 2, 3])])
+                try store.execute(legacyIndex)
+            }
+        }
+
+        let (reopenedCurrent, currentProbe) = try SQLiteWorkProbe.opening {
+            try WhoopBleSampleStore(directory: currentDirectory)
+        }
+        let (reopenedDualIndex, dualIndexProbe) = try SQLiteWorkProbe.opening {
+            try WhoopBleSampleStore(directory: dualIndexDirectory)
+        }
+        XCTAssertEqual(try reopenedCurrent.queuedCount(stream: .realtime), 3)
+        XCTAssertEqual(try reopenedDualIndex.queuedCount(stream: .realtime), 3)
+        try reopenedDualIndex.execute(legacyIndex)
+        let currentStart = currentProbe.cacheWrites
+        let dualIndexStart = dualIndexProbe.cacheWrites
+        let row = samples([4])
+        for _ in 0..<200 {
+            try reopenedCurrent.append(deviceId: "watch", samplesByStream: [.realtime: row])
+            try reopenedDualIndex.append(deviceId: "watch", samplesByStream: [.realtime: row])
+        }
+        let currentWrites = currentProbe.cacheWrites - currentStart
+        let dualIndexWrites = dualIndexProbe.cacheWrites - dualIndexStart
+        print("WHOOP append cache writes current=\(currentWrites) dual-index=\(dualIndexWrites)")
+        XCTAssertEqual(try reopenedCurrent.queuedCount(stream: .realtime), 203)
+        XCTAssertEqual(try reopenedDualIndex.queuedCount(stream: .realtime), 203)
+        XCTAssertLessThan(
+            currentWrites, dualIndexWrites * 88 / 100,
+            "Expected ≥12% fewer cache writes: current \(currentWrites), dual-index control \(dualIndexWrites)"
+        )
+    }
+
+    func testReservationKeepsFirstQueuedDeviceAcrossPartialErasureAndReopen() throws {
+        let url = try directory()
+        let originalReservation: WhoopReservation
+        do {
+            let store = try WhoopBleSampleStore(directory: url)
+            try store.configure(owner)
+            try store.append(deviceId: "z-device", samplesByStream: [.realtime: samples([1, 3])])
+            try store.append(deviceId: "a-device", samplesByStream: [.realtime: samples([2, 4])])
+            try store.advanceErasureCutoff(to: XCTUnwrap(ISO8601DateFormatter().date(from: "2026-10-28T00:00:02Z")))
+            try store.append(deviceId: "z-device", samplesByStream: [.realtime: samples([5])])
+            try store.append(deviceId: "a-device", samplesByStream: [.realtime: samples([6])])
+            originalReservation = try XCTUnwrap(store.reserve(stream: .realtime, limit: 10))
+        }
+
+        let reopened = try WhoopBleSampleStore(directory: url)
+        let (first, firstBody) = try XCTUnwrap(reopened.reserve(stream: .realtime, limit: 10))
+        XCTAssertEqual(first.id, originalReservation.batch.id)
+        XCTAssertEqual(firstBody, originalReservation.body)
+        XCTAssertEqual(first.deviceId, "z-device")
+        XCTAssertEqual(first.sampleCount, 2)
+        let firstPayload = try XCTUnwrap(JSONSerialization.jsonObject(with: firstBody) as? [String: Any])
+        XCTAssertEqual(try XCTUnwrap(firstPayload["samples"] as? [[String: Any]]).compactMap { $0["timestamp"] as? String }, [
+            "2026-10-28T00:00:03.000Z", "2026-10-28T00:00:05.000Z",
+        ])
+        XCTAssertTrue(try reopened.acknowledge(id: first.id, generation: first.generation))
+        let (second, secondBody) = try XCTUnwrap(reopened.reserve(stream: .realtime, limit: 10))
+        XCTAssertEqual(second.deviceId, "a-device")
+        let secondPayload = try XCTUnwrap(JSONSerialization.jsonObject(with: secondBody) as? [String: Any])
+        XCTAssertEqual(try XCTUnwrap(secondPayload["samples"] as? [[String: Any]]).compactMap { $0["timestamp"] as? String }, [
+            "2026-10-28T00:00:04.000Z", "2026-10-28T00:00:06.000Z",
+        ])
+    }
+
+    func testReservationUsesBoundedWorkForLargeSingleDeviceBacklog() throws {
+        let (store, probe) = try SQLiteWorkProbe.opening {
+            try WhoopBleSampleStore(directory: directory())
+        }
+        try store.configure(owner)
+        try store.append(deviceId: "watch", samplesByStream: [.realtime: samples([1])])
+        try probe.executeFixture("""
+            WITH RECURSIVE copies(n) AS (
+                VALUES(1) UNION ALL SELECT n + 1 FROM copies WHERE n < 4000
+            )
+            INSERT INTO sample_chunks(stream, device, count, oldest, newest, payload)
+            SELECT source.stream, source.device, source.count, source.oldest, source.newest, source.payload
+            FROM sample_chunks AS source CROSS JOIN copies WHERE source.id = 1
+            """)
+        let reservation = try probe.withInstructionLimit(20_000) {
+            try XCTUnwrap(store.reserve(stream: .realtime, limit: 1))
+        }
+        XCTAssertEqual(reservation.batch.sampleCount, 1)
+        XCTAssertEqual(try store.queuedCount(stream: .realtime, limit: Int.max), 4001)
+    }
+
     func testLowFanoutCaptureWritesAtLeastThirtyPercentFewerWALBytes() throws {
         let captureDirectory = try directory()
         let baselineDirectory = try directory()
@@ -27,7 +122,6 @@ extension WhoopBleSampleStoreTests {
             let batch: [WhoopUploadStream: [[String: Any]]] = [.sensorRecords: [record], .realtime: realtime]
             try capture.append(deviceId: "watch", samplesByStream: batch)
             try appendDirectIndexed(deviceId: "watch", samplesByStream: batch, probe: baselineProbe)
-            if second % 5 == 0 { try capture.drainInbox() }
         }
 
         for stream in [WhoopUploadStream.sensorRecords, .realtime] {
@@ -38,13 +132,12 @@ extension WhoopBleSampleStoreTests {
         let baselineFrames = try walFrames(in: baselineDirectory, probe: baselineProbe)
         XCTAssertLessThan(
             captureFrames, baselineFrames * 7 / 10,
-            "Low-fanout capture + indexing WAL \(captureFrames) frames should be ≥30% below direct indexed \(baselineFrames)"
+            "Low-fanout chunk capture WAL \(captureFrames) frames should be ≥30% below direct indexed \(baselineFrames)"
         )
     }
 
     // Production-scale fanout: ~100 realistic IMU samples per notification, as
     // observed in Axiom captures (5,800 IMU samples / 58 realtime records in 58 s).
-    // Promotion follows the same five-notification cadence as the low-fanout replay.
     func testHighFanoutCaptureWritesAtLeastFifteenPercentFewerWALBytes() throws {
         let captureDirectory = try directory()
         let baselineDirectory = try directory()
@@ -71,7 +164,6 @@ extension WhoopBleSampleStoreTests {
             ]
             try capture.append(deviceId: "watch", samplesByStream: batch)
             try appendDirectIndexed(deviceId: "watch", samplesByStream: batch, probe: baselineProbe)
-            if notification % 5 == 0 { try capture.drainInbox() }
         }
 
         let expected = total * 100
@@ -83,9 +175,76 @@ extension WhoopBleSampleStoreTests {
         XCTAssertLessThan(
             captureFrames, baselineFrames * 85 / 100,
             """
-            High-fanout capture + indexing WAL \(captureFrames) frames should be ≥15% below \
+            High-fanout chunk capture WAL \(captureFrames) frames should be ≥15% below \
             direct indexed \(baselineFrames); observed \(String(format: "%.1f%%", reduction))
             """
+        )
+    }
+
+    func testCaptureThroughAcknowledgmentStaysWithinWriteBudget() throws {
+        let queueDirectory = try directory()
+        let (store, probe) = try SQLiteWorkProbe.opening {
+            try WhoopBleSampleStore(directory: queueDirectory)
+        }
+        try store.configure(owner)
+        try probe.executeFixture("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA wal_autocheckpoint = 0")
+        let pageSize = try probe.integer("PRAGMA page_size")
+        let formatter = timestampFormatter()
+        let notifications = 120
+        var acknowledged = 0
+        var bodies = 0
+        var bodyBytes = 0
+
+        func deliver(_ stream: WhoopUploadStream) throws {
+            let (batch, bodyData) = try XCTUnwrap(store.reserve(stream: stream))
+            let (file, _, uploadBytes) = try WhoopUploadBody.write(
+                bodyData, to: queueDirectory.appendingPathComponent(batch.id),
+                gzipSupported: true, writeIntervalBegin: nil, reportCompressionError: { XCTFail($0.localizedDescription) }
+            )
+            let fileSize = try XCTUnwrap(file.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+            XCTAssertEqual(fileSize, uploadBytes)
+            bodyBytes += fileSize
+            let didAcknowledge = try store.acknowledge(id: batch.id, generation: batch.generation)
+            try XCTUnwrap(didAcknowledge ? () : nil, "Expected acknowledgment for batch \(batch.id)")
+            try FileManager.default.removeItem(at: file)
+            acknowledged += batch.sampleCount
+            bodies += 1
+        }
+
+        for notification in 1...notifications {
+            try store.append(deviceId: "watch", samplesByStream: [
+                .imu: imuSamples(notification, count: 100),
+                .realtime: [realtimeSample(notification, formatter: formatter)],
+                .sensorRecords: [rawRecord(notification, formatter: formatter)],
+            ])
+            guard notification.isMultiple(of: 5) else { continue }
+            for stream in WhoopUploadStream.allCases where try store.queuedCount(stream: stream) >= stream.batchLimit {
+                try deliver(stream)
+            }
+        }
+        for stream in WhoopUploadStream.allCases {
+            while try store.queuedCount(stream: stream) > 0 { try deliver(stream) }
+        }
+
+        XCTAssertEqual(acknowledged, notifications * 102)
+        XCTAssertEqual(bodies, 33)
+        let wal = try Data(contentsOf: queueDirectory.appendingPathComponent("samples.sqlite-wal"))
+        let frameSize = pageSize + 24
+        XCTAssertEqual((wal.count - 32) % frameSize, 0)
+        // A checkpoint writes the newest frame per database page. SQLite's
+        // checkpointed counter includes older frames superseded on the same page.
+        let pageNumbers = Set(stride(from: 32, to: wal.count, by: frameSize).map { offset in
+            wal[offset..<(offset + 4)].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+        })
+        let checkpoint = try XCTUnwrap(store.rows("PRAGMA wal_checkpoint(PASSIVE)").first)
+        XCTAssertEqual(try store.field("busy", in: checkpoint) as Int, 0)
+        XCTAssertEqual(try store.field("checkpointed", in: checkpoint) as Int, (wal.count - 32) / frameSize)
+        let checkpointBytes = pageNumbers.count * pageSize
+        let totalBytes = wal.count + checkpointBytes + bodyBytes
+        // The indexed queue used 17.19 MB for this workload. Require at least a 10% reduction.
+        XCTAssertLessThanOrEqual(
+            totalBytes, 15_450_000,
+            "\(acknowledged) samples in \(bodies) uploads; WAL \(wal.count), checkpoint \(checkpointBytes), bodies \(bodyBytes) bytes"
         )
     }
 

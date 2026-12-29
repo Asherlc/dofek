@@ -81,6 +81,28 @@ export const Expanded: Story = {
     await expect(within(flyout).getAllByText("Apple Health")).toHaveLength(2);
   },
 };
+export const RecordingTypeMismatch: Story = {
+  args: {
+    tree: {
+      ...branchingSourceTree,
+      primary: branchingSourceTree.primary
+        ? {
+            ...branchingSourceTree.primary,
+            details: [{ label: "Recording type", value: "Running" }],
+          }
+        : null,
+    },
+  },
+  play: async ({ canvasElement, userEvent }) => {
+    const canvas = within(canvasElement);
+    await userEvent.click(canvas.getByRole("button", { name: "Garmin Connect Lineage" }));
+    const flyout = within(canvasElement.ownerDocument.body).getByRole("dialog", {
+      name: "Lineage",
+    });
+    await expect(within(flyout).getByText("Recording type")).toBeVisible();
+    await expect(within(flyout).getByText("Running")).toBeVisible();
+  },
+};
 export const StrongViaAppleHealth: Story = { args: { tree: strongSourceTree } };
 export const UnresolvedSources: Story = {
   args: { tree: { primary: null, otherSources: branchingSourceTree.otherSources } },

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
   createProcessingOperation,
   recordRelationalCanonicalCommits,
@@ -9,6 +10,7 @@ import { reconcileActivityGroups } from "./activity-group-reconciliation.ts";
 import { persistClimbingLogSnapshot } from "./climbing-log-snapshot.ts";
 import { persistClimbingLogEntries } from "./climbing-log-sync.ts";
 import { setupTestDatabase, type TestContext } from "./test-helpers.ts";
+import { executeWithSchema } from "./typed-sql.ts";
 
 describe("transactional activity group reconciliation", () => {
   let context: TestContext;
@@ -44,6 +46,44 @@ describe("transactional activity group reconciliation", () => {
       VALUES (${id}, ${groupId}, ${userId}, ${provider}, ${id}, ${canonicalType}, ${canonicalType}, ${start}, ${end}, ${created})`);
     return { id, groupId };
   }
+  async function sourcedActivity(options: {
+    provider?: string;
+    start?: string;
+    end?: string | null;
+    created?: string;
+    canonicalType?: "yoga" | "stretching";
+    sourceName?: string | null;
+    name?: string | null;
+    raw?: Record<string, unknown>;
+  }) {
+    const id = randomUUID();
+    const groupId = randomUUID();
+    const canonicalType = options.canonicalType ?? "yoga";
+    await context.db.execute(sql`INSERT INTO fitness.activity
+      (id, group_id, user_id, provider_id, external_id, canonical_type, provider_type, started_at, ended_at, created_at, source_name, name, raw)
+      VALUES (${id}, ${groupId}, ${userId}, ${options.provider ?? "group-test-a"}, ${id}, ${canonicalType}, ${canonicalType}, ${options.start ?? "2026-09-01T08:00:00Z"}, ${options.end === undefined ? "2026-09-01T08:06:00Z" : options.end}, ${options.created ?? "2026-09-01T10:00:00Z"}, ${options.sourceName ?? null}, ${options.name ?? null}, ${JSON.stringify(options.raw ?? {})}::jsonb)`);
+    return { id, groupId };
+  }
+  const recordingRaw = (protocolType?: string) => ({
+    sourceBundle: "com.synthetic.alpha",
+    ...(protocolType ? { metadata: { protocolType } } : {}),
+  });
+  const malformedRecordingRaw = {
+    sourceBundle: "com.synthetic.alpha",
+    sourceName: 42,
+    protocolType: "prewod",
+    metadata: { protocolType: 42 },
+  };
+  const malformedImportedRaw = {
+    sourceName: 42,
+    protocolType: "activation",
+    metadata: { protocolType: 42 },
+  };
+  const expectSeparate = async (first: { id: string }, second: { id: string }) => {
+    expect((await membership(first.id))[0]?.group_id).not.toBe(
+      (await membership(second.id))[0]?.group_id,
+    );
+  };
   const reconcile = () =>
     context.db.transaction((transaction) => reconcileActivityGroups(transaction, userId));
   const membership = (id: string) =>
@@ -337,6 +377,639 @@ describe("transactional activity group reconciliation", () => {
     expect(targetGroup?.manual_merge).toBe(true);
   });
 
+  it("transfers a single confirmed original when its group merges into an overlap component", async () => {
+    const olderGroup = await activity(
+      "group-test-b",
+      "2026-09-01T08:05:00Z",
+      "2026-09-01T08:55:00Z",
+      "2026-09-01T09:00:00Z",
+      "stretching",
+    );
+    const firstManualMember = await activity(
+      "group-test-a",
+      "2026-09-01T08:00:00Z",
+      "2026-09-01T09:00:00Z",
+      "2026-09-01T10:00:00Z",
+      "yoga",
+    );
+    const secondManualMember = await activity(
+      "group-test-a",
+      "2026-09-01T13:00:00Z",
+      "2026-09-01T14:00:00Z",
+      "2026-09-01T11:00:00Z",
+      "stretching",
+    );
+    await context.db.execute(sql`UPDATE fitness.activity SET group_id = ${firstManualMember.groupId}
+      WHERE id = ${secondManualMember.id}`);
+    await context.db.execute(sql`UPDATE fitness.activity_group
+      SET manual_merge = true, confirmed_recording_activity_id = ${firstManualMember.id}
+      WHERE id = ${firstManualMember.groupId}`);
+
+    await reconcile();
+
+    expect(await membership(firstManualMember.id)).toEqual([{ group_id: olderGroup.groupId }]);
+    const [targetGroup] = await executeWithSchema(
+      context.db,
+      z.object({ confirmed_recording_activity_id: z.guid().nullable() }),
+      sql`SELECT confirmed_recording_activity_id FROM fitness.activity_group WHERE id = ${olderGroup.groupId}`,
+    );
+    expect(targetGroup?.confirmed_recording_activity_id).toBe(firstManualMember.id);
+    expect(await aliases()).toContainEqual({
+      alias_id: firstManualMember.groupId,
+      group_id: olderGroup.groupId,
+      reason: "merge",
+    });
+    const [merged] = await executeWithSchema(
+      context.db,
+      z.object({
+        canonical_type: z.string(),
+        started_at: z.string(),
+        ended_at: z.string().nullable(),
+      }),
+      sql`SELECT canonical_type::text AS canonical_type, started_at::text AS started_at, ended_at::text AS ended_at
+        FROM fitness.v_activity WHERE id = ${olderGroup.groupId}`,
+    );
+    expect(merged?.canonical_type).toBe("yoga");
+    expect(new Date(merged?.started_at ?? "").toISOString()).toBe("2026-09-01T08:00:00.000Z");
+    expect(new Date(merged?.ended_at ?? "").toISOString()).toBe("2026-09-01T09:00:00.000Z");
+  });
+
+  it("retains the target group's confirmed original when a merged group carries another", async () => {
+    const olderGroup = await activity(
+      "group-test-b",
+      "2026-09-01T08:05:00Z",
+      "2026-09-01T08:55:00Z",
+      "2026-09-01T09:00:00Z",
+    );
+    const firstManualMember = await activity(
+      "group-test-a",
+      "2026-09-01T08:00:00Z",
+      "2026-09-01T09:00:00Z",
+      "2026-09-01T10:00:00Z",
+    );
+    const secondManualMember = await activity(
+      "group-test-a",
+      "2026-09-01T13:00:00Z",
+      "2026-09-01T14:00:00Z",
+      "2026-09-01T11:00:00Z",
+    );
+    await context.db.execute(sql`UPDATE fitness.activity SET group_id = ${firstManualMember.groupId}
+      WHERE id = ${secondManualMember.id}`);
+    await context.db.execute(sql`UPDATE fitness.activity_group
+      SET manual_merge = true, confirmed_recording_activity_id = ${firstManualMember.id}
+      WHERE id = ${firstManualMember.groupId}`);
+    await context.db.execute(sql`UPDATE fitness.activity_group
+      SET confirmed_recording_activity_id = ${olderGroup.id}
+      WHERE id = ${olderGroup.groupId}`);
+
+    await reconcile();
+
+    expect(await membership(firstManualMember.id)).toEqual([{ group_id: olderGroup.groupId }]);
+    const [targetGroup] = await executeWithSchema(
+      context.db,
+      z.object({ confirmed_recording_activity_id: z.guid().nullable() }),
+      sql`SELECT confirmed_recording_activity_id FROM fitness.activity_group WHERE id = ${olderGroup.groupId}`,
+    );
+    expect(targetGroup?.confirmed_recording_activity_id).toBe(olderGroup.id);
+  });
+
+  it("leaves the target group confirmed original unset when merged groups carry distinct originals", async () => {
+    const olderGroup = await activity(
+      "group-test-b",
+      "2026-09-01T08:05:00Z",
+      "2026-09-01T08:55:00Z",
+      "2026-09-01T09:00:00Z",
+    );
+    const firstManualMember = await activity(
+      "group-test-a",
+      "2026-09-01T08:00:00Z",
+      "2026-09-01T09:00:00Z",
+      "2026-09-01T10:00:00Z",
+    );
+    const secondManualMember = await activity(
+      "group-test-a",
+      "2026-09-01T13:00:00Z",
+      "2026-09-01T14:00:00Z",
+      "2026-09-01T11:00:00Z",
+    );
+    const thirdMember = await activity(
+      "strava",
+      "2026-09-01T08:02:00Z",
+      "2026-09-01T08:58:00Z",
+      "2026-09-01T12:00:00Z",
+    );
+    await context.db.execute(sql`UPDATE fitness.activity SET group_id = ${firstManualMember.groupId}
+      WHERE id = ${secondManualMember.id}`);
+    await context.db.execute(sql`UPDATE fitness.activity_group
+      SET manual_merge = true, confirmed_recording_activity_id = ${firstManualMember.id}
+      WHERE id = ${firstManualMember.groupId}`);
+    await context.db.execute(sql`UPDATE fitness.activity_group
+      SET confirmed_recording_activity_id = ${thirdMember.id}
+      WHERE id = ${thirdMember.groupId}`);
+
+    await reconcile();
+
+    expect(await membership(firstManualMember.id)).toEqual([{ group_id: olderGroup.groupId }]);
+    expect(await membership(thirdMember.id)).toEqual([{ group_id: olderGroup.groupId }]);
+    const [targetGroup] = await executeWithSchema(
+      context.db,
+      z.object({ confirmed_recording_activity_id: z.guid().nullable() }),
+      sql`SELECT confirmed_recording_activity_id FROM fitness.activity_group WHERE id = ${olderGroup.groupId}`,
+    );
+    expect(targetGroup?.confirmed_recording_activity_id).toBeNull();
+  });
+
+  it("transfers a single manual merge classification when its group merges into an overlap component", async () => {
+    const olderGroup = await activity(
+      "group-test-b",
+      "2026-09-01T08:05:00Z",
+      "2026-09-01T08:55:00Z",
+      "2026-09-01T09:00:00Z",
+    );
+    const firstManualMember = await activity(
+      "group-test-a",
+      "2026-09-01T08:00:00Z",
+      "2026-09-01T09:00:00Z",
+      "2026-09-01T10:00:00Z",
+    );
+    const secondManualMember = await activity(
+      "group-test-a",
+      "2026-09-01T13:00:00Z",
+      "2026-09-01T14:00:00Z",
+      "2026-09-01T11:00:00Z",
+    );
+    await context.db.execute(sql`UPDATE fitness.activity SET group_id = ${firstManualMember.groupId}
+      WHERE id = ${secondManualMember.id}`);
+    await context.db.execute(sql`UPDATE fitness.activity_group
+      SET manual_merge = true, manual_merge_canonical_type = 'stretching'
+      WHERE id = ${firstManualMember.groupId}`);
+
+    await reconcile();
+
+    expect(await membership(firstManualMember.id)).toEqual([{ group_id: olderGroup.groupId }]);
+    const [targetGroup] = await executeWithSchema(
+      context.db,
+      z.object({ manual_merge_canonical_type: z.string().nullable() }),
+      sql`SELECT manual_merge_canonical_type FROM fitness.activity_group WHERE id = ${olderGroup.groupId}`,
+    );
+    expect(targetGroup?.manual_merge_canonical_type).toBe("stretching");
+  });
+
+  it("leaves the target group manual classification unset when merged groups carry distinct classifications", async () => {
+    const olderGroup = await activity(
+      "group-test-b",
+      "2026-09-01T08:05:00Z",
+      "2026-09-01T08:55:00Z",
+      "2026-09-01T09:00:00Z",
+    );
+    const firstManualMember = await activity(
+      "group-test-a",
+      "2026-09-01T08:00:00Z",
+      "2026-09-01T09:00:00Z",
+      "2026-09-01T10:00:00Z",
+    );
+    const secondManualMember = await activity(
+      "group-test-a",
+      "2026-09-01T13:00:00Z",
+      "2026-09-01T14:00:00Z",
+      "2026-09-01T11:00:00Z",
+    );
+    const thirdMember = await activity(
+      "strava",
+      "2026-09-01T08:02:00Z",
+      "2026-09-01T08:58:00Z",
+      "2026-09-01T12:00:00Z",
+    );
+    await context.db.execute(sql`UPDATE fitness.activity SET group_id = ${firstManualMember.groupId}
+      WHERE id = ${secondManualMember.id}`);
+    await context.db.execute(sql`UPDATE fitness.activity_group
+      SET manual_merge = true, manual_merge_canonical_type = 'stretching'
+      WHERE id = ${firstManualMember.groupId}`);
+    await context.db.execute(sql`UPDATE fitness.activity_group
+      SET manual_merge = true, manual_merge_canonical_type = 'yoga'
+      WHERE id = ${thirdMember.groupId}`);
+
+    await reconcile();
+
+    expect(await membership(firstManualMember.id)).toEqual([{ group_id: olderGroup.groupId }]);
+    expect(await membership(thirdMember.id)).toEqual([{ group_id: olderGroup.groupId }]);
+    const [targetGroup] = await executeWithSchema(
+      context.db,
+      z.object({ manual_merge_canonical_type: z.string().nullable() }),
+      sql`SELECT manual_merge_canonical_type FROM fitness.activity_group WHERE id = ${olderGroup.groupId}`,
+    );
+    expect(targetGroup?.manual_merge_canonical_type).toBeNull();
+  });
+
+  it("does not transfer a confirmed original superseded by a newer HealthKit revision", async () => {
+    await context.db.execute(sql`INSERT INTO fitness.provider (id, name)
+      VALUES ('apple_health', 'Apple Health') ON CONFLICT (id) DO NOTHING`);
+    const olderGroup = await activity(
+      "group-test-b",
+      "2026-09-01T08:05:00Z",
+      "2026-09-01T08:55:00Z",
+      "2026-09-01T09:00:00Z",
+    );
+    const superseded = await sourcedActivity({
+      provider: "apple_health",
+      canonicalType: "yoga",
+      start: "2026-09-01T08:00:00Z",
+      end: "2026-09-01T09:00:00Z",
+      created: "2026-09-01T10:00:00Z",
+      raw: {
+        metadata: {
+          HKMetadataKeySyncIdentifier: "reconciliation-superseded-sync",
+          HKMetadataKeySyncVersion: "1",
+        },
+      },
+    });
+    const latest = await sourcedActivity({
+      provider: "apple_health",
+      canonicalType: "yoga",
+      start: "2026-09-01T08:00:00Z",
+      end: "2026-09-01T09:00:00Z",
+      created: "2026-09-01T11:00:00Z",
+      raw: {
+        metadata: {
+          HKMetadataKeySyncIdentifier: "reconciliation-superseded-sync",
+          HKMetadataKeySyncVersion: "2",
+        },
+      },
+    });
+    await context.db.execute(sql`UPDATE fitness.activity_group
+      SET manual_merge = true, confirmed_recording_activity_id = ${superseded.id}
+      WHERE id = ${superseded.groupId}`);
+
+    const effective = await executeWithSchema(
+      context.db,
+      z.object({ member_activity_ids: z.array(z.guid()) }),
+      sql`SELECT member_activity_ids FROM fitness.v_activity_group
+      WHERE id IN (${superseded.groupId}, ${latest.groupId})`,
+    );
+    expect(effective.flatMap((row) => row.member_activity_ids)).toEqual([latest.id]);
+
+    await reconcile();
+
+    // Automatic grouping is unchanged: the superseded member still joins the
+    // component, but its stored confirmation must not transfer.
+    expect(await membership(superseded.id)).toEqual([{ group_id: olderGroup.groupId }]);
+    expect(await membership(latest.id)).toEqual([{ group_id: olderGroup.groupId }]);
+    const [targetGroup] = await executeWithSchema(
+      context.db,
+      z.object({ confirmed_recording_activity_id: z.guid().nullable() }),
+      sql`SELECT confirmed_recording_activity_id FROM fitness.activity_group WHERE id = ${olderGroup.groupId}`,
+    );
+    expect(targetGroup?.confirmed_recording_activity_id).toBeNull();
+  });
+
+  it("transfers a live confirmed original when a superseded candidate is also present", async () => {
+    await context.db.execute(sql`INSERT INTO fitness.provider (id, name)
+      VALUES ('apple_health', 'Apple Health') ON CONFLICT (id) DO NOTHING`);
+    const olderGroup = await activity(
+      "group-test-b",
+      "2026-09-01T08:05:00Z",
+      "2026-09-01T08:55:00Z",
+      "2026-09-01T09:00:00Z",
+    );
+    const superseded = await sourcedActivity({
+      provider: "apple_health",
+      canonicalType: "yoga",
+      start: "2026-09-01T08:00:00Z",
+      end: "2026-09-01T09:00:00Z",
+      created: "2026-09-01T10:00:00Z",
+      raw: {
+        metadata: {
+          HKMetadataKeySyncIdentifier: "reconciliation-joint-sync",
+          HKMetadataKeySyncVersion: "1",
+        },
+      },
+    });
+    const latest = await sourcedActivity({
+      provider: "apple_health",
+      canonicalType: "yoga",
+      start: "2026-09-01T08:00:00Z",
+      end: "2026-09-01T09:00:00Z",
+      created: "2026-09-01T11:00:00Z",
+      raw: {
+        metadata: {
+          HKMetadataKeySyncIdentifier: "reconciliation-joint-sync",
+          HKMetadataKeySyncVersion: "2",
+        },
+      },
+    });
+    const live = await activity(
+      "group-test-a",
+      "2026-09-01T08:00:00Z",
+      "2026-09-01T09:00:00Z",
+      "2026-09-01T12:00:00Z",
+    );
+    await context.db.execute(sql`UPDATE fitness.activity_group
+      SET manual_merge = true, confirmed_recording_activity_id = ${superseded.id}
+      WHERE id = ${superseded.groupId}`);
+    await context.db.execute(sql`UPDATE fitness.activity_group
+      SET manual_merge = true, confirmed_recording_activity_id = ${live.id}
+      WHERE id = ${live.groupId}`);
+
+    const effective = await executeWithSchema(
+      context.db,
+      z.object({ member_activity_ids: z.array(z.guid()) }),
+      sql`SELECT member_activity_ids FROM fitness.v_activity_group
+      WHERE id IN (${superseded.groupId}, ${latest.groupId}, ${live.groupId})`,
+    );
+    expect(effective.flatMap((row) => row.member_activity_ids)).toEqual(
+      expect.arrayContaining([latest.id, live.id]),
+    );
+    expect(effective.flatMap((row) => row.member_activity_ids)).not.toContain(superseded.id);
+
+    await reconcile();
+
+    expect(await membership(live.id)).toEqual([{ group_id: olderGroup.groupId }]);
+    expect(await membership(superseded.id)).toEqual([{ group_id: olderGroup.groupId }]);
+    expect(await membership(latest.id)).toEqual([{ group_id: olderGroup.groupId }]);
+    const [targetGroup] = await executeWithSchema(
+      context.db,
+      z.object({ confirmed_recording_activity_id: z.guid().nullable() }),
+      sql`SELECT confirmed_recording_activity_id FROM fitness.activity_group WHERE id = ${olderGroup.groupId}`,
+    );
+    expect(targetGroup?.confirmed_recording_activity_id).toBe(live.id);
+  });
+
+  it("preserves a provider-absent confirmed original through alias consolidation and restoration", async () => {
+    const target = await activity(
+      "group-test-b",
+      "2026-09-01T08:05:00Z",
+      "2026-09-01T08:55:00Z",
+      "2026-09-01T09:00:00Z",
+      "stretching",
+    );
+    const confirmed = await activity(
+      "group-test-a",
+      "2026-09-01T08:10:00Z",
+      "2026-09-01T08:50:00Z",
+      "2026-09-01T10:00:00Z",
+      "yoga",
+    );
+    const imported = await activity(
+      "group-test-a",
+      "2026-09-01T08:00:00Z",
+      "2026-09-01T09:00:00Z",
+      "2026-09-01T11:00:00Z",
+      "stretching",
+    );
+    await context.db.execute(sql`UPDATE fitness.activity SET group_id = ${confirmed.groupId}
+      WHERE id = ${imported.id}`);
+    await context.db.execute(sql`UPDATE fitness.activity_group
+      SET manual_merge = true, confirmed_recording_activity_id = ${confirmed.id}
+      WHERE id = ${confirmed.groupId}`);
+
+    await context.db.execute(
+      sql`UPDATE fitness.activity SET provider_absent_at = NOW() WHERE id = ${confirmed.id}`,
+    );
+    const [absentGroup] = await executeWithSchema(
+      context.db,
+      z.object({ member_activity_ids: z.array(z.guid()) }),
+      sql`SELECT member_activity_ids FROM fitness.v_activity_group WHERE id = ${confirmed.groupId}`,
+    );
+    expect(absentGroup?.member_activity_ids).toEqual(
+      expect.arrayContaining([confirmed.id, imported.id]),
+    );
+
+    await reconcile();
+
+    expect(await membership(confirmed.id)).toEqual([{ group_id: target.groupId }]);
+    expect(await membership(imported.id)).toEqual([{ group_id: target.groupId }]);
+    expect(await aliases()).toContainEqual({
+      alias_id: confirmed.groupId,
+      group_id: target.groupId,
+      reason: "merge",
+    });
+    const [targetGroup] = await executeWithSchema(
+      context.db,
+      z.object({ confirmed_recording_activity_id: z.guid().nullable() }),
+      sql`SELECT confirmed_recording_activity_id FROM fitness.activity_group WHERE id = ${target.groupId}`,
+    );
+    expect(targetGroup?.confirmed_recording_activity_id).toBe(confirmed.id);
+
+    await context.db.execute(
+      sql`UPDATE fitness.activity SET provider_absent_at = NULL WHERE id = ${confirmed.id}`,
+    );
+    await reconcile();
+
+    const [restored] = await executeWithSchema(
+      context.db,
+      z.object({
+        canonical_type: z.string(),
+        started_at: z.string(),
+        ended_at: z.string().nullable(),
+        member_activity_ids: z.array(z.guid()),
+      }),
+      sql`SELECT canonical_type::text AS canonical_type, started_at::text AS started_at,
+        ended_at::text AS ended_at, member_activity_ids
+      FROM fitness.v_activity WHERE id = ${target.groupId}`,
+    );
+    expect(restored?.canonical_type).toBe("yoga");
+    expect(new Date(restored?.started_at ?? "").toISOString()).toBe("2026-09-01T08:10:00.000Z");
+    expect(new Date(restored?.ended_at ?? "").toISOString()).toBe("2026-09-01T08:50:00.000Z");
+    expect(restored?.member_activity_ids).toEqual(
+      expect.arrayContaining([target.id, confirmed.id, imported.id]),
+    );
+  });
+
+  it("preserves a confirmed original restored between the grouping snapshot and alias capture", async () => {
+    const target = await activity(
+      "group-test-b",
+      "2026-09-01T08:05:00Z",
+      "2026-09-01T08:55:00Z",
+      "2026-09-01T09:00:00Z",
+      "stretching",
+    );
+    const confirmed = await activity(
+      "group-test-a",
+      "2026-09-01T08:10:00Z",
+      "2026-09-01T08:50:00Z",
+      "2026-09-01T10:00:00Z",
+      "yoga",
+    );
+    const imported = await activity(
+      "group-test-a",
+      "2026-09-01T08:00:00Z",
+      "2026-09-01T09:00:00Z",
+      "2026-09-01T11:00:00Z",
+      "stretching",
+    );
+    await context.db.execute(sql`UPDATE fitness.activity SET group_id = ${confirmed.groupId}
+      WHERE id = ${imported.id}`);
+    await context.db.execute(sql`UPDATE fitness.activity_group
+      SET manual_merge = true, confirmed_recording_activity_id = ${confirmed.id}
+      WHERE id = ${confirmed.groupId}`);
+    await context.db.execute(
+      sql`UPDATE fitness.activity SET provider_absent_at = NOW() WHERE id = ${confirmed.id}`,
+    );
+
+    let statementCount = 0;
+    let restored = false;
+    await context.db.transaction(async (transaction) => {
+      await reconcileActivityGroups(
+        {
+          async execute(query) {
+            const rows = await transaction.execute(query);
+            statementCount++;
+            if (statementCount === 2) {
+              // Statement 2 is the initial active-member snapshot. Commit the
+              // restore on a separate connection before reconciliation reads
+              // again, so alias capture now sees provider_absent_at cleared.
+              await context.db.execute(sql`UPDATE fitness.activity
+                SET provider_absent_at = NULL WHERE id = ${confirmed.id}`);
+              restored = true;
+            }
+            return rows;
+          },
+        },
+        userId,
+      );
+    });
+
+    expect(restored).toBe(true);
+    expect(await membership(confirmed.id)).toEqual([{ group_id: target.groupId }]);
+    expect(await membership(imported.id)).toEqual([{ group_id: target.groupId }]);
+    expect(await aliases()).toContainEqual({
+      alias_id: confirmed.groupId,
+      group_id: target.groupId,
+      reason: "merge",
+    });
+    const [targetGroup] = await executeWithSchema(
+      context.db,
+      z.object({ confirmed_recording_activity_id: z.guid().nullable() }),
+      sql`SELECT confirmed_recording_activity_id FROM fitness.activity_group WHERE id = ${target.groupId}`,
+    );
+    expect(targetGroup?.confirmed_recording_activity_id).toBe(confirmed.id);
+  });
+
+  it("does not let a superseded provider-absent candidate block a serving dormant original on the same alias target", async () => {
+    await context.db.execute(sql`INSERT INTO fitness.provider (id, name)
+      VALUES ('apple_health', 'Apple Health') ON CONFLICT (id) DO NOTHING`);
+    const target = await activity(
+      "group-test-b",
+      "2026-09-01T08:05:00Z",
+      "2026-09-01T08:55:00Z",
+      "2026-09-01T09:00:00Z",
+      "stretching",
+    );
+    const confirmed = await activity(
+      "group-test-a",
+      "2026-09-01T08:10:00Z",
+      "2026-09-01T08:50:00Z",
+      "2026-09-01T10:00:00Z",
+      "yoga",
+    );
+    const imported = await activity(
+      "group-test-a",
+      "2026-09-01T08:00:00Z",
+      "2026-09-01T09:00:00Z",
+      "2026-09-01T11:00:00Z",
+      "stretching",
+    );
+    await context.db.execute(sql`UPDATE fitness.activity SET group_id = ${confirmed.groupId}
+      WHERE id = ${imported.id}`);
+    await context.db.execute(sql`UPDATE fitness.activity_group
+      SET manual_merge = true, confirmed_recording_activity_id = ${confirmed.id}
+      WHERE id = ${confirmed.groupId}`);
+    await context.db.execute(
+      sql`UPDATE fitness.activity SET provider_absent_at = NOW() WHERE id = ${confirmed.id}`,
+    );
+    const superseded = await sourcedActivity({
+      provider: "apple_health",
+      canonicalType: "yoga",
+      start: "2026-09-01T08:00:00Z",
+      end: "2026-09-01T09:00:00Z",
+      created: "2026-09-01T10:00:00Z",
+      raw: {
+        metadata: {
+          HKMetadataKeySyncIdentifier: "reconciliation-absent-superseded-sync",
+          HKMetadataKeySyncVersion: "1",
+        },
+      },
+    });
+    const latest = await sourcedActivity({
+      provider: "apple_health",
+      canonicalType: "yoga",
+      start: "2026-09-01T08:00:00Z",
+      end: "2026-09-01T09:00:00Z",
+      created: "2026-09-01T11:00:00Z",
+      raw: {
+        metadata: {
+          HKMetadataKeySyncIdentifier: "reconciliation-absent-superseded-sync",
+          HKMetadataKeySyncVersion: "2",
+        },
+      },
+    });
+    await context.db.execute(sql`UPDATE fitness.activity SET group_id = ${superseded.groupId}
+      WHERE id = ${latest.id}`);
+    await context.db.execute(sql`UPDATE fitness.activity_group
+      SET manual_merge = true, confirmed_recording_activity_id = ${superseded.id}
+      WHERE id = ${superseded.groupId}`);
+    await context.db.execute(
+      sql`UPDATE fitness.activity SET provider_absent_at = NOW() WHERE id = ${superseded.id}`,
+    );
+
+    const servingBefore = await executeWithSchema(
+      context.db,
+      z.object({ member_activity_ids: z.array(z.guid()) }),
+      sql`SELECT member_activity_ids FROM fitness.v_activity_group
+        WHERE id IN (${confirmed.groupId}, ${superseded.groupId})`,
+    );
+    const servingBeforeIds = servingBefore.flatMap((row) => row.member_activity_ids);
+    expect(servingBeforeIds).toContain(confirmed.id);
+    expect(servingBeforeIds).not.toContain(superseded.id);
+
+    await reconcile();
+
+    expect(await membership(confirmed.id)).toEqual([{ group_id: target.groupId }]);
+    expect(await membership(superseded.id)).toEqual([{ group_id: target.groupId }]);
+    expect(await membership(latest.id)).toEqual([{ group_id: target.groupId }]);
+    expect(await aliases()).toContainEqual({
+      alias_id: confirmed.groupId,
+      group_id: target.groupId,
+      reason: "merge",
+    });
+    expect(await aliases()).toContainEqual({
+      alias_id: superseded.groupId,
+      group_id: target.groupId,
+      reason: "merge",
+    });
+    const [targetGroup] = await executeWithSchema(
+      context.db,
+      z.object({ confirmed_recording_activity_id: z.guid().nullable() }),
+      sql`SELECT confirmed_recording_activity_id FROM fitness.activity_group WHERE id = ${target.groupId}`,
+    );
+    expect(targetGroup?.confirmed_recording_activity_id).toBe(confirmed.id);
+
+    await context.db.execute(
+      sql`UPDATE fitness.activity SET provider_absent_at = NULL WHERE id = ${confirmed.id}`,
+    );
+    await reconcile();
+
+    const [restored] = await executeWithSchema(
+      context.db,
+      z.object({
+        canonical_type: z.string(),
+        started_at: z.string(),
+        ended_at: z.string().nullable(),
+        member_activity_ids: z.array(z.guid()),
+      }),
+      sql`SELECT canonical_type::text AS canonical_type, started_at::text AS started_at,
+        ended_at::text AS ended_at, member_activity_ids
+      FROM fitness.v_activity WHERE id = ${target.groupId}`,
+    );
+    expect(restored?.canonical_type).toBe("yoga");
+    expect(new Date(restored?.started_at ?? "").toISOString()).toBe("2026-09-01T08:10:00.000Z");
+    expect(new Date(restored?.ended_at ?? "").toISOString()).toBe("2026-09-01T08:50:00.000Z");
+    expect(restored?.member_activity_ids).toEqual(
+      expect.arrayContaining([target.id, confirmed.id, imported.id, latest.id]),
+    );
+    expect(restored?.member_activity_ids).not.toContain(superseded.id);
+  });
+
   it("keeps identity through late provider addition and provider priority changes", async () => {
     const first = await activity();
     await reconcile();
@@ -561,7 +1234,6 @@ describe("transactional activity group reconciliation", () => {
     await reconcile();
     expect(await membership(second.id)).toEqual([{ group_id: first.groupId }]);
   });
-
   it("holds the per-user lock until transaction completion and leaves other users independent", async () => {
     await activity();
     const lock = (id: string) =>
@@ -576,7 +1248,6 @@ describe("transactional activity group reconciliation", () => {
     });
     expect(await lock(userId)).toEqual([{ acquired: true }]);
   });
-
   it("retains inactive members with the original group during a split", async () => {
     const first = await activity();
     const second = await activity("group-test-b", undefined, undefined, "2026-09-02T10:00:00Z");
@@ -592,7 +1263,6 @@ describe("transactional activity group reconciliation", () => {
     expect(await membership(second.id)).toEqual([{ group_id: first.groupId }]);
     expect((await membership(third.id))[0]?.group_id).not.toBe(first.groupId);
   });
-
   it("rolls membership and aliases back with the enclosing canonical transaction", async () => {
     const first = await activity();
     const second = await activity("group-test-b", undefined, undefined, "2026-09-02T10:00:00Z");
@@ -605,5 +1275,415 @@ describe("transactional activity group reconciliation", () => {
     expect(await membership(first.id)).toEqual([{ group_id: first.groupId }]);
     expect(await membership(second.id)).toEqual([{ group_id: second.groupId }]);
     expect(await aliases()).toEqual([]);
+  });
+  it.each([
+    { title: "Synthetic Alpha - Warm-up", protocol: "prewod" },
+    { title: "Synthetic Alpha - Session", protocol: undefined },
+    { title: "Synthetic Alpha - Daily Mobility", protocol: "daily" },
+    { title: "Synthetic Alpha - Bouldering Activation", protocol: "prewod" },
+    { title: "Synthetic Alpha\t-\tBouldering Activation", protocol: "prewod" },
+    { title: "Synthetic Alpha - Deactivation", protocol: "postwod" },
+    { title: "Synthetic Alpha - Warm-up", recordingRaw: malformedRecordingRaw },
+    { title: "Synthetic Alpha - Session", protocol: "prewod", importedRaw: malformedImportedRaw },
+  ])("merges 360s yoga/stretching copies shifted 70s with $title", async (testCase) => {
+    const { title } = testCase;
+    const protocol = "protocol" in testCase ? testCase.protocol : undefined;
+    const recordingRawOverride = "recordingRaw" in testCase ? testCase.recordingRaw : undefined;
+    const importedRaw = "importedRaw" in testCase ? testCase.importedRaw : undefined;
+    const recording = await sourcedActivity({
+      canonicalType: "yoga",
+      created: "2026-09-01T09:00:00Z",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRawOverride ?? recordingRaw(protocol),
+    });
+    const imported = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:01:10Z",
+      end: "2026-09-01T08:07:10Z",
+      canonicalType: "stretching",
+      name: title,
+      raw: importedRaw,
+    });
+    await reconcile();
+    expect(await membership(imported.id)).toEqual([{ group_id: recording.groupId }]);
+    expect(await membership(recording.id)).toEqual([{ group_id: recording.groupId }]);
+  });
+  it("merges swapped types when explicit labels and structured protocols agree after normalization", async () => {
+    const recording = await sourcedActivity({
+      canonicalType: "stretching",
+      created: "2026-09-01T09:00:00Z",
+      sourceName: "Synthetic Alpha",
+      raw: { sourceBundle: "com.synthetic.alpha", protocolType: "activation" },
+    });
+    const imported = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:01:10Z",
+      end: "2026-09-01T08:07:10Z",
+      canonicalType: "yoga",
+      sourceName: "  synthetic   ALPHA ",
+      raw: { metadata: { protocolType: "warm-up" } },
+    });
+    await reconcile();
+    expect(await membership(imported.id)).toEqual([{ group_id: recording.groupId }]);
+  });
+  it("keeps a sport-qualified title protocol that conflicts with the structured protocol separate", async () => {
+    const recording = await sourcedActivity({
+      canonicalType: "yoga",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("daily"),
+    });
+    const imported = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:01:10Z",
+      end: "2026-09-01T08:07:10Z",
+      canonicalType: "stretching",
+      name: "Synthetic Alpha - Bouldering Activation",
+    });
+    await reconcile();
+    await expectSeparate(recording, imported);
+  });
+  it("normalizes leading and trailing tabs in recording labels", async () => {
+    const recording = await sourcedActivity({
+      canonicalType: "yoga",
+      created: "2026-09-01T09:00:00Z",
+      sourceName: "\tSynthetic Alpha\t",
+      raw: recordingRaw("prewod"),
+    });
+    const imported = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:01:10Z",
+      end: "2026-09-01T08:07:10Z",
+      canonicalType: "stretching",
+      sourceName: "synthetic alpha",
+      raw: { metadata: { protocolType: "activation" } },
+    });
+    await reconcile();
+    expect(await membership(imported.id)).toEqual([{ group_id: recording.groupId }]);
+  });
+  it("keeps a different recording brand separate", async () => {
+    const recording = await sourcedActivity({
+      canonicalType: "yoga",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("prewod"),
+    });
+    const imported = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:01:10Z",
+      end: "2026-09-01T08:07:10Z",
+      canonicalType: "stretching",
+      sourceName: "Synthetic Beta",
+      name: "Synthetic Beta - Warm-up",
+    });
+    await reconcile();
+    await expectSeparate(recording, imported);
+  });
+  it("keeps conflicting structured protocols separate", async () => {
+    const recording = await sourcedActivity({
+      canonicalType: "yoga",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("prewod"),
+    });
+    const imported = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:01:10Z",
+      end: "2026-09-01T08:07:10Z",
+      canonicalType: "stretching",
+      sourceName: "Synthetic Alpha",
+      raw: { metadata: { protocolType: "postwod" } },
+    });
+    await reconcile();
+    await expectSeparate(recording, imported);
+  });
+  it("keeps a title protocol that conflicts with the structured protocol separate", async () => {
+    const recording = await sourcedActivity({
+      canonicalType: "yoga",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("daily"),
+    });
+    const imported = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:01:10Z",
+      end: "2026-09-01T08:07:10Z",
+      canonicalType: "stretching",
+      name: "Synthetic Alpha - Recovery / Cool-down",
+    });
+    await reconcile();
+    await expectSeparate(recording, imported);
+  });
+  it.each([
+    { label: "exactly 80% overlap", start: "2026-09-01T08:01:12Z", end: "2026-09-01T08:07:12Z" },
+    { label: "below 80% overlap", start: "2026-09-01T08:01:20Z", end: "2026-09-01T08:07:20Z" },
+    { label: "unequal durations", start: "2026-09-01T08:00:00Z", end: "2026-09-01T08:08:00Z" },
+  ])("keeps $label separate despite matching attribution", async ({ start, end }) => {
+    const recording = await sourcedActivity({
+      canonicalType: "yoga",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("prewod"),
+    });
+    const imported = await sourcedActivity({
+      provider: "group-test-b",
+      start,
+      end,
+      canonicalType: "stretching",
+      name: "Synthetic Alpha - Warm-up",
+    });
+    await reconcile();
+    await expectSeparate(recording, imported);
+  });
+  it("keeps a recording with a missing end separate", async () => {
+    const recording = await sourcedActivity({
+      canonicalType: "yoga",
+      end: null,
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("prewod"),
+    });
+    const imported = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:01:10Z",
+      end: "2026-09-01T08:07:10Z",
+      canonicalType: "stretching",
+      name: "Synthetic Alpha - Warm-up",
+    });
+    await reconcile();
+    await expectSeparate(recording, imported);
+  });
+  it("does not use synthesized one-hour ends as recorded durations", async () => {
+    const recording = await sourcedActivity({
+      canonicalType: "yoga",
+      end: null,
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("prewod"),
+    });
+    const imported = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:10:00Z",
+      end: null,
+      canonicalType: "stretching",
+      name: "Synthetic Alpha - Warm-up",
+    });
+    await reconcile();
+    await expectSeparate(recording, imported);
+  });
+  it.each(["My Synthetic Alpha Session - Warm-up", "Synthetic Alpha - "])(
+    "keeps an incomplete app title claim separate: %s",
+    async (name) => {
+      const recording = await sourcedActivity({
+        canonicalType: "yoga",
+        sourceName: "Synthetic Alpha",
+        raw: recordingRaw("prewod"),
+      });
+      const imported = await sourcedActivity({
+        provider: "group-test-b",
+        start: "2026-09-01T08:01:10Z",
+        end: "2026-09-01T08:07:10Z",
+        canonicalType: "stretching",
+        name,
+        raw: { metadata: { protocolType: "activation" } },
+      });
+      await reconcile();
+      await expectSeparate(recording, imported);
+    },
+  );
+
+  it("keeps contradictory imported explicit labels separate", async () => {
+    const recording = await sourcedActivity({
+      canonicalType: "yoga",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("prewod"),
+    });
+    const imported = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:01:10Z",
+      end: "2026-09-01T08:07:10Z",
+      canonicalType: "stretching",
+      sourceName: "Synthetic Alpha",
+      name: "Synthetic Alpha - Warm-up",
+      raw: { sourceName: "Synthetic Beta" },
+    });
+    await reconcile();
+    await expectSeparate(recording, imported);
+  });
+  it("keeps an import carrying its own writer bundle separate", async () => {
+    const recording = await sourcedActivity({
+      canonicalType: "yoga",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("prewod"),
+    });
+    const imported = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:01:10Z",
+      end: "2026-09-01T08:07:10Z",
+      canonicalType: "stretching",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("activation"),
+    });
+    await reconcile();
+    await expectSeparate(recording, imported);
+  });
+  it("does not merge one recording matching two imports", async () => {
+    const recording = await sourcedActivity({
+      canonicalType: "yoga",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("prewod"),
+    });
+    const firstImport = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:01:00Z",
+      end: "2026-09-01T08:07:00Z",
+      canonicalType: "stretching",
+      name: "Synthetic Alpha - Warm-up",
+    });
+    const secondImport = await sourcedActivity({
+      provider: "strava",
+      start: "2026-09-01T07:59:00Z",
+      end: "2026-09-01T08:05:00Z",
+      canonicalType: "stretching",
+      name: "Synthetic Alpha - Warm-up",
+    });
+    await reconcile();
+    await expectSeparate(recording, firstImport);
+    await expectSeparate(recording, secondImport);
+    await expectSeparate(firstImport, secondImport);
+  });
+  it("keeps grouped same-type recordings separate from an import matching both", async () => {
+    const firstRecording = await sourcedActivity({
+      canonicalType: "yoga",
+      created: "2026-09-01T09:00:00Z",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("prewod"),
+    });
+    const secondRecording = await sourcedActivity({
+      start: "2026-09-01T08:00:20Z",
+      end: "2026-09-01T08:06:20Z",
+      created: "2026-09-01T09:01:00Z",
+      canonicalType: "yoga",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("prewod"),
+    });
+    const imported = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:01:00Z",
+      end: "2026-09-01T08:07:00Z",
+      canonicalType: "stretching",
+      name: "Synthetic Alpha - Warm-up",
+    });
+    await reconcile();
+    expect(await membership(secondRecording.id)).toEqual([{ group_id: firstRecording.groupId }]);
+    await expectSeparate(firstRecording, imported);
+  });
+  it("ignores deleted and other-user matches when deciding uniqueness and eligibility", async () => {
+    const recording = await sourcedActivity({
+      canonicalType: "yoga",
+      created: "2026-09-01T09:00:00Z",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("prewod"),
+    });
+    const deletedDuplicate = await sourcedActivity({
+      start: "2026-09-01T08:01:00Z",
+      end: "2026-09-01T08:07:00Z",
+      canonicalType: "yoga",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("prewod"),
+    });
+    await context.db.execute(
+      sql`UPDATE fitness.activity SET deleted_at = now() WHERE id = ${deletedDuplicate.id}`,
+    );
+    const owner = userId;
+    userId = randomUUID();
+    await context.db.execute(
+      sql`INSERT INTO fitness.user_profile (id, name) VALUES (${userId}, 'Other owner')`,
+    );
+    const otherRecording = await sourcedActivity({
+      canonicalType: "yoga",
+      sourceName: "Synthetic Alpha",
+      raw: recordingRaw("prewod"),
+    });
+    const otherImport = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:01:10Z",
+      end: "2026-09-01T08:07:10Z",
+      canonicalType: "stretching",
+      name: "Synthetic Alpha - Warm-up",
+    });
+    userId = owner;
+    const imported = await sourcedActivity({
+      provider: "group-test-b",
+      start: "2026-09-01T08:01:10Z",
+      end: "2026-09-01T08:07:10Z",
+      canonicalType: "stretching",
+      name: "Synthetic Alpha - Warm-up",
+    });
+    await reconcile();
+    expect(await membership(imported.id)).toEqual([{ group_id: recording.groupId }]);
+    await expectSeparate(otherRecording, otherImport);
+  });
+
+  it("keeps disjoint nested intervals with their outer interval and isolates a touching interval across unchanged re-runs", async () => {
+    const outer = await activity(
+      "group-test-a",
+      "2026-09-01T08:00:00Z",
+      "2026-09-01T11:00:00Z",
+      "2026-09-01T07:00:00Z",
+    );
+    const nestedEarly = await activity(
+      "group-test-b",
+      "2026-09-01T08:10:00Z",
+      "2026-09-01T08:20:00Z",
+      "2026-09-01T09:00:00Z",
+    );
+    const nestedLate = await activity(
+      "group-test-b",
+      "2026-09-01T09:00:00Z",
+      "2026-09-01T09:30:00Z",
+      "2026-09-01T09:01:00Z",
+    );
+    const touching = await activity(
+      "group-test-b",
+      "2026-09-01T11:00:00Z",
+      "2026-09-01T11:30:00Z",
+      "2026-09-01T09:02:00Z",
+    );
+    const expectedGroupById = new Map([
+      [outer.id, outer.groupId],
+      [nestedEarly.id, outer.groupId],
+      [nestedLate.id, outer.groupId],
+      [touching.id, touching.groupId],
+    ]);
+    const expectStableMembership = async () => {
+      for (const [id, groupId] of expectedGroupById) {
+        expect(await membership(id)).toEqual([{ group_id: groupId }]);
+      }
+    };
+    const groupRows = () =>
+      executeWithSchema(
+        context.db,
+        z.object({
+          id: z.guid(),
+          user_id: z.guid(),
+          anchor_activity_id: z.guid().nullable(),
+          manual_merge: z.boolean(),
+          confirmed_recording_activity_id: z.guid().nullable(),
+          manual_merge_canonical_type: z.string().nullable(),
+        }),
+        sql`SELECT id, user_id, anchor_activity_id, manual_merge,
+          confirmed_recording_activity_id, manual_merge_canonical_type
+          FROM fitness.activity_group WHERE user_id = ${userId} ORDER BY id`,
+      );
+
+    await reconcile();
+    await expectStableMembership();
+    const aliasesAfterFirstRun = await aliases();
+    expect(aliasesAfterFirstRun).toEqual(
+      [
+        { alias_id: nestedEarly.groupId, group_id: outer.groupId, reason: "merge" },
+        { alias_id: nestedLate.groupId, group_id: outer.groupId, reason: "merge" },
+      ].sort((left, right) => left.alias_id.localeCompare(right.alias_id)),
+    );
+    const groupsAfterFirstRun = await groupRows();
+
+    await reconcile();
+    await expectStableMembership();
+    expect(await aliases()).toEqual(aliasesAfterFirstRun);
+    expect(await groupRows()).toEqual(groupsAfterFirstRun);
   });
 });

@@ -313,6 +313,19 @@ describe("Predictions router (integration)", () => {
     });
   });
 
+  it("does not train a free account's prediction using older observations", async () => {
+    await testCtx.db.execute(
+      sql`UPDATE fitness.user_billing SET paid_grant_reason = NULL WHERE user_id = ${TEST_USER_ID}`,
+    );
+    try {
+      expect(await query("predictions.predict", { target: "hrv", days: 365 })).toBeNull();
+    } finally {
+      await testCtx.db.execute(
+        sql`UPDATE fitness.user_billing SET paid_grant_reason = 'existing_account' WHERE user_id = ${TEST_USER_ID}`,
+      );
+    }
+  });
+
   describe("predict — unknown target", () => {
     it("returns null for non-existent target", async () => {
       const result = await query("predictions.predict", {

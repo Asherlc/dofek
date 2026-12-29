@@ -18,6 +18,7 @@ public class WhoopBleModule: Module {
     internal var captureFailure: String?
     internal var captureSuspended = true
     var cleanupFailure: String?
+    var removeUploadBodies: (URL) throws -> Void = WhoopUploadBody.removeAll
     internal var uploader: WhoopBleBackgroundUploader {
         get throws { try WhoopBleUploadRuntime.shared() }
     }
@@ -29,8 +30,11 @@ public class WhoopBleModule: Module {
     internal var lastKnownDeviceId: String?
     internal var lastKnownDeviceName: String?
     internal var lastKnownHistorySupported = false
+    internal var lastKnownFullHistorySupported = false
+    internal var fullHistoryRecording = WhoopBleFullHistoryRecording()
     internal var managedHistoryPeripheralId: UUID?
     internal var historyOffload = WhoopBleHistoryOffload()
+    internal lazy var historyObserver = Self.makeHistoryObserver(for: self, queue: connectionManager.bleQueue)
     internal var deviceStatePublicationScheduled = false
 
     // MARK: - Diagnostic counters
@@ -99,13 +103,12 @@ public class WhoopBleModule: Module {
                     return
                 }
 
-                let commandData = WhoopBleFrameParser.buildCommandData(
-                    command: WhoopBleConstants.commandToggleImuMode
-                )
                 NSLog("[WhoopBLE] startImuStreaming: sending TOGGLE_IMU_MODE (0x6A)")
-                self.connectionManager.writeToStrap(commandData)
+                self.sendImuEnableCommand()
 
-                self.watchdog.recordDataReceived()
+                // Start the motion grace on a successful start; sending the command
+                // is intent, not parsed IMU health.
+                self.watchdog.setImuExpected(true)
                 self.orientationProcessor.reset()
                 self.startManagedHistoryIfEnabled()
 
@@ -118,12 +121,14 @@ public class WhoopBleModule: Module {
         AsyncFunction("stopImuStreaming") { (promise: Promise) in
             self.connectionManager.bleQueue.async {
                 self.connectionManager.stopStreaming()
+                self.watchdog.setImuExpected(false)
                 self.stopManagedHistory()
                 if self.connectionManager.cmdCharacteristic != nil {
                     let commandData = WhoopBleFrameParser.buildCommandData(
                         command: WhoopBleConstants.commandStopRawData
                     )
                     self.connectionManager.writeToStrap(commandData)
+                    self.applyFullHistoryRecording()
                 }
 
                 self.emitDeviceState()
@@ -157,6 +162,10 @@ public class WhoopBleModule: Module {
             try self.setManagedHistoryEnabled(peripheralId: peripheralId, enabled: enabled)
         }.runOnQueue(self.moduleQueue)
 
+        AsyncFunction("setFullHistoryRecordingEnabled") { (peripheralId: String, enabled: Bool) in
+            try self.setFullHistoryRecordingEnabled(peripheralId: peripheralId, enabled: enabled)
+        }.runOnQueue(self.moduleQueue)
+
         AsyncFunction("getDataPathStats") { () -> [String: Any] in
             try self.connectionManager.syncOnBleQueue {
                 let packetTypeSummary = self.packetTypeCounts
@@ -188,6 +197,7 @@ public class WhoopBleModule: Module {
                     "coalescedCmdFrames": Int(self.cmdFrameParser.coalescedFrameCount),
                     "buffers": try self.uploader.diagnostics(),
                     "connectionDiagnostics": self.connectionManager.connectionDiagnostics.payload,
+                    "receiver": "iphone",
                 ]
                 stats.merge(self.captureDiagnostics.payload) { _, captured in captured }
                 return stats
@@ -244,9 +254,21 @@ public class WhoopBleModule: Module {
                 self.connectionManager.syncOnBleQueue {
                     self.captureSuspended = true
                     self.stopManagedHistory()
+                    self.historyObserver.reset()
                 }
-                try self.uploader.configure(userId: userId, serverURL: serverURL, token: token, headers: headers)
+                let diagnosticId = context["diagnosticId"] as? String
+                let bindingChanged = try self.uploader.configure(
+                    userId: userId, serverURL: serverURL, token: token, headers: headers,
+                    diagnosticId: diagnosticId
+                )
+                if bindingChanged {
+                    self.connectionManager.syncOnBleQueue {
+                        self.connectionManager.clearHistorySummaries()
+                        self.captureDiagnostics.discardCaptureKind()
+                    }
+                }
                 self.connectionManager.syncOnBleQueue {
+                    if bindingChanged { self.fullHistoryRecording = WhoopBleFullHistoryRecording() }
                     self.captureFailure = nil
                     self.captureSuspended = false
                 }
@@ -255,6 +277,10 @@ public class WhoopBleModule: Module {
                 throw error
             }
         }.runOnQueue(self.moduleQueue)
+
+        Function("logWhoopUploadAuth") { (event: String, diagnosticId: String?) in
+            WhoopBleUploadRuntime.logWhoopUploadAuth(event: event, diagnosticId: diagnosticId)
+        }
 
         AsyncFunction("flushUploads") {
             do { try self.uploader.flush() } catch {
@@ -276,12 +302,21 @@ public class WhoopBleModule: Module {
         // MARK: - Disconnect
 
         Function("disconnect") { [self] in
-            self.connectionManager.bleQueue.async {
-                self.stopManagedHistory()
-                self.connectionManager.disconnect { [weak self] in
+            // Observer finish and managed-history stop run inside the
+            // manager's teardown operation, so an already-queued
+            // notification cannot reopen an observed transfer in between.
+            self.connectionManager.disconnect(
+                beforeTeardown: { [weak self] in
+                    guard let self else { return }
+                    self.historyObserver.finish(reason: .disconnect)
+                    self.stopManagedHistory()
+                    self.fullHistoryRecording = WhoopBleFullHistoryRecording()
+                    self.publishCaptureKindSummary()
+                },
+                completion: { [weak self] in
                     self?.emitDeviceState()
                 }
-            }
+            )
         }
 
         AsyncFunction("purgeAccountState") { [self] (cutoffString: String, promise: Promise) in
@@ -304,6 +339,7 @@ public class WhoopBleModule: Module {
                 try self.connectionManager.syncOnBleQueue {
                     self.captureSuspended = true
                     self.stopManagedHistory()
+                    self.historyObserver.reset()
                     self.watchdog.stop()
                     try WhoopBleUploadRuntime.withUploaderForCleanup { uploader in
                         try uploader.purge(cutoff: retainedCutoff)
@@ -319,9 +355,12 @@ public class WhoopBleModule: Module {
                     self.packetTypeCounts.removeAll()
                     self.lastCommandResponse = "none"
                     self.captureDiagnostics = WhoopBleCaptureDiagnostics()
+                    self.captureDiagnostics.discardCaptureKind()
                     self.lastKnownDeviceId = nil
                     self.lastKnownDeviceName = nil
                     self.lastKnownHistorySupported = false
+                    self.lastKnownFullHistorySupported = false
+                    self.fullHistoryRecording = WhoopBleFullHistoryRecording()
                     self.connectionManager.disconnect { [weak self] in
                         self?.connectionManager.connectionDiagnostics.clear()
                         self?.emitDeviceState()
@@ -363,16 +402,6 @@ public class WhoopBleModule: Module {
         }
     }
 
-    private func parseIsoDate(_ value: String) -> Date? {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let parsed = formatter.date(from: value) {
-            return parsed
-        }
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: value)
-    }
-
     /// Read capture eligibility on the BLE queue, including when a queued request settles.
     private func rejectUnavailableCapture(_ promise: Promise) -> Bool {
         if let captureFailure {
@@ -387,40 +416,6 @@ public class WhoopBleModule: Module {
             return true
         }
         return false
-    }
-
-    private func deviceSummaryPayload() throws -> [String: Any] {
-        try connectionManager.syncOnBleQueue {
-            let connectedPeripheral = connectionManager.connectedPeripheral
-            let rejected = connectionManager.rejectedUnsupportedPeripheral
-            let peripheralId: String?
-            let peripheralName: String?
-            if let rejected {
-                peripheralId = rejected.id.uuidString
-                peripheralName = rejected.name
-            } else {
-                peripheralId = connectedPeripheral?.identifier.uuidString ?? lastKnownDeviceId
-                peripheralName = connectedPeripheral?.name ?? lastKnownDeviceName
-            }
-            let battery = connectionManager.batteryStatus
-            var summary: [String: Any] = [
-                "id": (peripheralId as Any?) ?? NSNull(),
-                "name": (peripheralName as Any?) ?? NSNull(),
-                "connectionState": connectionManager.state.rawValue,
-                "imuBufferedSamples": try uploader.sampleCount(stream: .imu),
-                "realtimeBufferedSamples": try uploader.sampleCount(stream: .realtime),
-                "battery": [
-                    "percentage": (battery.percentage as Any?) ?? NSNull(),
-                    "isCharging": (battery.isCharging as Any?) ?? NSNull(),
-                ],
-                "unsupportedDevice": connectionManager.unsupportedDevice,
-            ]
-            if lastKnownHistorySupported, let peripheralId, peripheralId == lastKnownDeviceId,
-               let identifier = UUID(uuidString: peripheralId) {
-                summary["managedHistoryEnabled"] = try uploader.isManagedHistoryEnabled(for: identifier)
-            }
-            return summary
-        }
     }
 
     internal func emitDeviceState() {
@@ -449,6 +444,8 @@ public class WhoopBleModule: Module {
             guard captureFailure == nil else { return }
             captureFailure = error.localizedDescription
             stopManagedHistory()
+            fullHistoryRecording = WhoopBleFullHistoryRecording()
+            historyObserver.finish(reason: .captureFailure)
             SentrySDK.capture(error: error)
             watchdog.stop()
             connectionManager.disconnect()
@@ -473,10 +470,13 @@ public class WhoopBleModule: Module {
         connectionManager.writeToStrap(
             WhoopBleFrameParser.buildCommandData(command: WhoopBleConstants.commandSendR10R11Realtime)
         )
-        if includeImu {
-            connectionManager.writeToStrap(
-                WhoopBleFrameParser.buildCommandData(command: WhoopBleConstants.commandToggleImuMode)
-            )
-        }
+        if includeImu { sendImuEnableCommand() }
+    }
+
+    internal func sendImuEnableCommand() {
+        // The captured 0x6A payload uses revision 1 and enable 1.
+        connectionManager.writeToStrap(
+            WhoopBleFrameParser.buildCommandData(command: WhoopBleConstants.commandToggleImuMode)
+        )
     }
 }

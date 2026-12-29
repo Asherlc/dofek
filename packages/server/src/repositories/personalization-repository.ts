@@ -11,6 +11,7 @@ import {
 import { refitAllParams } from "dofek/personalization/refit";
 import { loadPersonalizedParams, SETTINGS_KEY } from "dofek/personalization/storage";
 import { sql } from "drizzle-orm";
+import type { AccessWindow } from "../billing/entitlement.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
 
 // ---------------------------------------------------------------------------
@@ -67,8 +68,11 @@ export class PersonalizationRepository {
   }
 
   /** Load current personalization status including learned and effective params. */
-  async getStatus(): Promise<PersonalizationStatus> {
-    const stored = await loadPersonalizedParams(this.#db, this.#userId);
+  async getStatus(accessWindow?: AccessWindow): Promise<PersonalizationStatus> {
+    const stored =
+      accessWindow?.kind === "limited"
+        ? null
+        : await loadPersonalizedParams(this.#db, this.#userId);
     const effective = getEffectiveParams(stored);
 
     return {

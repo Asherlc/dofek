@@ -382,6 +382,9 @@ describe("SettingsPage categories", () => {
     render(<SettingsPage />);
 
     expect(screen.getByText("DataSourcesPanel")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Device Diagnostics" }).getAttribute("href")).toBe(
+      "/settings/device-diagnostics",
+    );
     expect(screen.getByText("Pair your Zepp app")).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Billing" })).toBeNull();
   });
@@ -452,7 +455,7 @@ describe("SettingsPage categories", () => {
 
     expect(loadingContainer.className).toContain("min-h-44");
     expect(loadingContainer.className).toContain("sm:min-h-32");
-    expect(loadingContainer.className).toContain("lg:min-h-28");
+    expect(loadingContainer.className).not.toContain("lg:min-h-28");
 
     mockBillingStatusQuery.mockReturnValue({
       data: {
@@ -470,7 +473,7 @@ describe("SettingsPage categories", () => {
     ).parentElement;
     expect(resolvedContainer?.className).toContain("min-h-44");
     expect(resolvedContainer?.className).toContain("sm:min-h-32");
-    expect(resolvedContainer?.className).toContain("lg:min-h-28");
+    expect(resolvedContainer?.className).not.toContain("lg:min-h-28");
   });
 
   it("explains a limited access window and offers checkout", async () => {
@@ -494,6 +497,9 @@ describe("SettingsPage categories", () => {
     render(<SettingsPage />);
 
     expect(screen.getByText(/Your access is limited to your most recent 7 days/)).toBeTruthy();
+    expect(
+      screen.getByText(/Full Access includes long-term workout, sleep, and nutrition trends/),
+    ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Subscribe to Full Access" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Terms of Service" }).getAttribute("href")).toBe(
       "/terms",

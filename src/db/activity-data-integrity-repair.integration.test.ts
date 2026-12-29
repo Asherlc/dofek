@@ -168,6 +168,11 @@ describe("activity data integrity repair", () => {
       configureDbtEnvironment(database);
       await bootstrapActivityIntegrityIdentityModels();
       const fixture = runningRevisionFixture(TEST_USER_ID);
+      await client.insert({
+        table: `${database}.activity_group_type`,
+        format: "JSONEachRow",
+        values: fixture.initialGroupTypes,
+      });
       const ids = fixture.records.map((record) => record.member);
       await context.db.execute(sql`INSERT INTO fitness.activity
       (id,group_id,user_id,provider_id,external_id,canonical_type,provider_type,started_at,ended_at,raw,local_time_source)

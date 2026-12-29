@@ -22,6 +22,10 @@ export const WhoopDeviceSummarySchema = z.object({
     })
     .default({ percentage: null, isCharging: null }),
   managedHistoryEnabled: z.boolean().optional(),
+  /** Present on current native builds; older payloads omit the fields below. */
+  fullHistoryRecordingEnabled: z.boolean().optional(),
+  fullHistoryRecordingStatus: z.enum(["off", "queued", "waiting", "accepted", "failed"]).optional(),
+  fullHistoryRecordingError: z.string().optional(),
   /** Present on current native builds; older payloads omit the field. */
   unsupportedDevice: z.boolean().optional(),
 });
@@ -137,6 +141,28 @@ export async function setManagedHistoryEnabled(
   await WhoopBleModule.setManagedHistoryEnabled(peripheralId, enabled);
 }
 
+/** Command-confirmation state for full-resolution motion history recording. */
+export type FullHistoryRecordingStatus = WhoopDeviceSummary["fullHistoryRecordingStatus"];
+
+/**
+ * Save whether full-resolution motion history recording is enabled for the
+ * identified WHOOP peripheral.
+ *
+ * Resolves when the preference is saved. Whether the connected strap confirmed
+ * the recording command is reported separately through
+ * `fullHistoryRecordingStatus` and `fullHistoryRecordingError` on the device
+ * summary. Older native builds omit the setting from the summary.
+ *
+ * @param peripheralId — UUID string from `findWhoop()`.
+ * @param enabled — true to opt in to full-resolution motion history recording.
+ */
+export async function setFullHistoryRecordingEnabled(
+  peripheralId: string,
+  enabled: boolean,
+): Promise<void> {
+  await WhoopBleModule.setFullHistoryRecordingEnabled(peripheralId, enabled);
+}
+
 const DiagnosticCountSchema = z.number().int().nonnegative();
 const DiagnosticTimestampSchema = z.iso.datetime({ offset: true });
 
@@ -171,6 +197,62 @@ const WhoopBufferCheckpointSchema = z.object({
       measurementFailureCount: DiagnosticCountSchema,
     })
     .optional(),
+  // Matched append/reserve/acknowledge cache-write totals for one uploader
+  // lifetime; absent on older native builds.
+  queueWriteSummary: z
+    .object({
+      appendTransactionCount: DiagnosticCountSchema,
+      appendSampleCount: DiagnosticCountSchema,
+      appendCompressedInboxBytes: DiagnosticCountSchema.optional(),
+      appendSingleSmallChunkCount: DiagnosticCountSchema.optional(),
+      appendSingleSmallChunkWalPagesWritten: DiagnosticCountSchema.optional(),
+      appendSingleSmallChunkCompressedBytes: DiagnosticCountSchema.optional(),
+      appendSingleLargeChunkCount: DiagnosticCountSchema.optional(),
+      appendSingleLargeChunkWalPagesWritten: DiagnosticCountSchema.optional(),
+      appendSingleLargeChunkCompressedBytes: DiagnosticCountSchema.optional(),
+      appendMultipleChunksCount: DiagnosticCountSchema.optional(),
+      appendMultipleChunksWalPagesWritten: DiagnosticCountSchema.optional(),
+      appendMultipleChunksCompressedBytes: DiagnosticCountSchema.optional(),
+      appendWalPagesWritten: DiagnosticCountSchema,
+      appendWalPagesSpilled: DiagnosticCountSchema,
+      appendMeasurementFailureCount: DiagnosticCountSchema,
+      appendCheckpointFullObservations: DiagnosticCountSchema,
+      appendCheckpointNotFullObservations: DiagnosticCountSchema,
+      appendCheckpointUnavailableReads: DiagnosticCountSchema,
+      appendCheckpointUnsupportedReads: DiagnosticCountSchema.optional(),
+      appendCheckpointEmptyReads: DiagnosticCountSchema.optional(),
+      appendCheckpointErrorReads: DiagnosticCountSchema.optional(),
+      appendCheckpointInvalidReads: DiagnosticCountSchema.optional(),
+      acknowledgeTransactionCount: DiagnosticCountSchema,
+      acknowledgeSampleCount: DiagnosticCountSchema,
+      acknowledgeWalPagesWritten: DiagnosticCountSchema,
+      acknowledgeWalPagesSpilled: DiagnosticCountSchema,
+      acknowledgeMeasurementFailureCount: DiagnosticCountSchema,
+      acknowledgeCheckpointFullObservations: DiagnosticCountSchema,
+      acknowledgeCheckpointNotFullObservations: DiagnosticCountSchema,
+      acknowledgeCheckpointUnavailableReads: DiagnosticCountSchema,
+      acknowledgeCheckpointUnsupportedReads: DiagnosticCountSchema.optional(),
+      acknowledgeCheckpointEmptyReads: DiagnosticCountSchema.optional(),
+      acknowledgeCheckpointErrorReads: DiagnosticCountSchema.optional(),
+      acknowledgeCheckpointInvalidReads: DiagnosticCountSchema.optional(),
+      reservationTransactionCount: DiagnosticCountSchema,
+      reservationWalPagesWritten: DiagnosticCountSchema,
+      reservationWalPagesSpilled: DiagnosticCountSchema,
+      reservationMeasurementFailureCount: DiagnosticCountSchema,
+      reservationCheckpointFullObservations: DiagnosticCountSchema,
+      reservationCheckpointNotFullObservations: DiagnosticCountSchema,
+      reservationCheckpointUnavailableReads: DiagnosticCountSchema,
+      reservationCheckpointUnsupportedReads: DiagnosticCountSchema.optional(),
+      reservationCheckpointEmptyReads: DiagnosticCountSchema.optional(),
+      reservationCheckpointErrorReads: DiagnosticCountSchema.optional(),
+      reservationCheckpointInvalidReads: DiagnosticCountSchema.optional(),
+      newReservationBodyWriteCount: DiagnosticCountSchema.optional(),
+      newReservationBodyBytes: DiagnosticCountSchema.optional(),
+      existingReservationBodyWriteCount: DiagnosticCountSchema.optional(),
+      existingReservationBodyBytes: DiagnosticCountSchema.optional(),
+      nativeBuild: z.string().min(1).optional(),
+    })
+    .optional(),
 });
 
 const WhoopUploadOutcomeSchema = z.object({
@@ -179,16 +261,78 @@ const WhoopUploadOutcomeSchema = z.object({
   route: z.string().min(1),
   stage: z.string().min(1),
   statusCode: z.number().int().optional(),
+  conflictEvidence: z
+    .enum(["unknown", "cloudflare_dns_1001", "cloudflare_error", "trpc_conflict"])
+    .optional(),
   responseOriginValidated: z.boolean().nullable().optional(),
   acknowledgmentValidated: z.boolean(),
   outboxState: z.enum(["pending", "retired", "absent", "unknown"]),
   batchSampleCount: DiagnosticCountSchema.nullable().optional(),
   attempt: DiagnosticCountSchema.optional(),
   taskIdentifier: DiagnosticCountSchema.optional(),
+  taskCreatedAtMs: DiagnosticCountSchema.optional(),
+  fetchStartedAtMs: DiagnosticCountSchema.optional(),
+  requestStartedAtMs: DiagnosticCountSchema.optional(),
   transportPath: z.enum(["background", "live"]).optional(),
   siblingTaskPending: z.boolean().optional(),
   occurredAt: DiagnosticTimestampSchema,
 });
+
+/** One bounded reconnect summary; present only on current native builds. */
+export const WhoopHistoryReconnectSummarySchema = z.object({
+  windowStartedAt: DiagnosticTimestampSchema,
+  windowEndedAt: DiagnosticTimestampSchema,
+  durationMs: DiagnosticCountSchema,
+  managedHistorySupported: z.boolean(),
+  managedHistoryEnabled: z.boolean(),
+  historyRequestAttempted: z.boolean(),
+  replayTerminalStatus: z.enum(["completed", "failed", "unresolved"]),
+  observationEndReason: z.enum([
+    "deadline",
+    "disconnect",
+    "replacement",
+    "captureFailure",
+    "wireCompletion",
+  ]),
+  biometricReplayFrameCount: DiagnosticCountSchema,
+  historicalImuPacketCount: DiagnosticCountSchema,
+  historicalImuDecodedSampleCount: DiagnosticCountSchema,
+  historicalImuQueuedSampleCount: DiagnosticCountSchema,
+  historicalImuQueuedOldestTimestamp: DiagnosticTimestampSchema.nullable().optional(),
+  historicalImuQueuedNewestTimestamp: DiagnosticTimestampSchema.nullable().optional(),
+  // Fields added with observed-transfer telemetry; older retained journals lack them.
+  observationSource: z.enum(["reconnectWindow", "observedTransfer"]).optional(),
+  historyStartMarkerCount: DiagnosticCountSchema.optional(),
+  historyEndMarkerCount: DiagnosticCountSchema.optional(),
+  historyCompleteMarkerCount: DiagnosticCountSchema.optional(),
+  biometricRecordedOldestTimestamp: DiagnosticTimestampSchema.nullable().optional(),
+  biometricRecordedNewestTimestamp: DiagnosticTimestampSchema.nullable().optional(),
+  historicalImuRecordedOldestTimestamp: DiagnosticTimestampSchema.nullable().optional(),
+  historicalImuRecordedNewestTimestamp: DiagnosticTimestampSchema.nullable().optional(),
+});
+
+export type WhoopHistoryReconnectSummary = z.infer<typeof WhoopHistoryReconnectSummarySchema>;
+
+const CaptureKindTimestampSchema = DiagnosticTimestampSchema.nullable().optional();
+const WhoopCaptureReceiverSchema = z.enum(["iphone", "apple_watch"]);
+
+/** Metadata-only live versus historical IMU counts. Older native builds omit it. */
+export const WhoopCaptureKindSummarySchema = z.object({
+  liveImuPacketCount: DiagnosticCountSchema,
+  liveImuSampleCount: DiagnosticCountSchema,
+  historicalImuPacketCount: DiagnosticCountSchema,
+  historicalImuSampleCount: DiagnosticCountSchema,
+  liveImuSourceOldestAt: CaptureKindTimestampSchema,
+  liveImuSourceNewestAt: CaptureKindTimestampSchema,
+  liveImuReceiptOldestAt: CaptureKindTimestampSchema,
+  liveImuReceiptNewestAt: CaptureKindTimestampSchema,
+  historicalImuSourceOldestAt: CaptureKindTimestampSchema,
+  historicalImuSourceNewestAt: CaptureKindTimestampSchema,
+  historicalImuReceiptOldestAt: CaptureKindTimestampSchema,
+  historicalImuReceiptNewestAt: CaptureKindTimestampSchema,
+});
+
+export type WhoopCaptureKindSummary = z.infer<typeof WhoopCaptureKindSummarySchema>;
 
 const WhoopConnectionEventSchema = z.object({
   eventId: z.uuid(),
@@ -199,6 +343,7 @@ const WhoopConnectionEventSchema = z.object({
   connectionState: z.string().min(1),
   centralState: z.string().min(1),
   reconnectIntent: z.boolean(),
+  receiver: WhoopCaptureReceiverSchema.optional(),
   peripheralId: z.string().optional(),
   errorDomain: z.string().optional(),
   errorCode: z.number().int().optional(),
@@ -206,13 +351,45 @@ const WhoopConnectionEventSchema = z.object({
   reason: z.string().optional(),
   previousConnectionState: z.string().optional(),
   restoredPeripheralCount: DiagnosticCountSchema.optional(),
+  serviceDiscoveryResult: z.enum(["unavailable", "empty", "returned"]).optional(),
+  discoveredServiceCount: DiagnosticCountSchema.optional(),
+  discoveredRequestedServiceUUIDs: z.array(z.string().max(36)).max(8).optional(),
+  lastFindSource: z
+    .enum(["active_connection", "retained_peripheral", "system_connected", "scan"])
+    .optional(),
+  scanServiceUUIDs: z.array(z.string().max(36)).max(8).optional(),
+  advertisedWhoopServiceUUIDs: z.array(z.string().max(36)).max(8).optional(),
 });
 
-const WhoopDataPathStatsSchema = z.object({
-  connectionDiagnostics: z.object({
-    events: z.array(WhoopConnectionEventSchema).max(64),
+function connectionDiagnosticsSchema(reportInvalidHistorySummary?: (error: z.ZodError) => void) {
+  const summarySchema = reportInvalidHistorySummary
+    ? z.unknown().transform((value) => {
+        const result = WhoopHistoryReconnectSummarySchema.safeParse(value);
+        if (result.success) return result.data;
+        reportInvalidHistorySummary(result.error);
+        return undefined;
+      })
+    : WhoopHistoryReconnectSummarySchema;
+  const captureSummarySchema = reportInvalidHistorySummary
+    ? z.unknown().transform((value) => {
+        const result = WhoopCaptureKindSummarySchema.safeParse(value);
+        if (result.success) return result.data;
+        reportInvalidHistorySummary(result.error);
+        return undefined;
+      })
+    : WhoopCaptureKindSummarySchema;
+  const eventSchema = WhoopConnectionEventSchema.extend({
+    historySummary: summarySchema.optional(),
+    captureSummary: captureSummarySchema.optional(),
+  });
+  return z.object({
+    events: z.array(eventSchema).max(64),
     overflowCount: DiagnosticCountSchema,
-  }),
+  });
+}
+
+const WhoopDataPathStatsSchema = z.object({
+  connectionDiagnostics: connectionDiagnosticsSchema(),
   dataNotificationCount: DiagnosticCountSchema,
   cmdNotificationCount: DiagnosticCountSchema,
   totalFramesParsed: DiagnosticCountSchema,
@@ -240,11 +417,14 @@ const WhoopDataPathStatsSchema = z.object({
   lastParsedRealtimeAt: DiagnosticTimestampSchema.nullable(),
   /** Latest device timestamp with a positive reported heart rate, not receipt time. */
   lastValidHeartRateAt: DiagnosticTimestampSchema.nullable(),
+  receiver: WhoopCaptureReceiverSchema.optional(),
+  ...WhoopCaptureKindSummarySchema.partial().shape,
   buffers: WhoopBufferCheckpointSchema.extend({
     activeUploadCount: DiagnosticCountSchema,
     blockedUploadStreams: z.array(z.enum(["imu", "realtime", "sensorRecords"])),
     lastUploadError: z.string().nullable(),
     lastUploadOutcome: WhoopUploadOutcomeSchema.nullable().optional(),
+    longestImuUploadTiming: WhoopUploadOutcomeSchema.optional(),
     http5xxResponseCount: DiagnosticCountSchema.optional(),
     http408ResponseCount: DiagnosticCountSchema.optional(),
     http408RecoveredBatchCount: DiagnosticCountSchema.optional(),
@@ -253,9 +433,19 @@ const WhoopDataPathStatsSchema = z.object({
 
 export type WhoopDataPathStats = z.infer<typeof WhoopDataPathStatsSchema>;
 
-/** Get BLE capture, queue, discard, and prior-checkpoint metadata. */
-export async function getDataPathStats(): Promise<WhoopDataPathStats> {
-  return WhoopDataPathStatsSchema.parse(await WhoopBleModule.getDataPathStats());
+/**
+ * Get BLE capture, queue, discard, and prior-checkpoint metadata.
+ * Supply an error reporter to omit malformed optional history summaries.
+ */
+export async function getDataPathStats(
+  reportInvalidHistorySummary?: (error: z.ZodError) => void,
+): Promise<WhoopDataPathStats> {
+  const schema = reportInvalidHistorySummary
+    ? WhoopDataPathStatsSchema.extend({
+        connectionDiagnostics: connectionDiagnosticsSchema(reportInvalidHistorySummary),
+      })
+    : WhoopDataPathStatsSchema;
+  return schema.parse(await WhoopBleModule.getDataPathStats());
 }
 
 /**
@@ -349,6 +539,18 @@ export interface WhoopUploadContext {
   serverURL: string;
   token: string;
   headers: Record<string, string>;
+  /** Random per-credential diagnostic ID for upload-auth telemetry; never sent to the server. */
+  diagnosticId?: string;
+}
+
+export type WhoopUploadAuthEvent = "restored_cached" | "verified" | "rejected" | "logout";
+
+/** Record privacy-safe upload-auth lifecycle evidence through the native Sentry log channel. */
+export function logWhoopUploadAuth(
+  event: WhoopUploadAuthEvent,
+  diagnosticId?: string | null,
+): void {
+  WhoopBleModule.logWhoopUploadAuth(event, diagnosticId ?? null);
 }
 
 /** Configure account-bound native delivery before starting capture. */

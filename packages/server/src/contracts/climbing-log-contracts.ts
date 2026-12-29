@@ -66,12 +66,19 @@ export const climbingLogEntryDetailSchema = climbingLogEntrySchema.extend({
   sourceLinks: z.array(climbingSourceLinkSchema),
   tags: z.array(climbingTagSchema).optional(),
   chartAnnotations: z.array(climbingChartAnnotationSchema).optional(),
+  splitDetails: z
+    .strictObject({
+      activeSeconds: z.number().nonnegative().nullable(),
+      falls: z.number().int().nonnegative().nullable(),
+      outcome: z.enum(["Sent", "Completed", "Attempted"]).nullable(),
+    })
+    .optional(),
 });
 export type ClimbingLogEntryDetail = z.infer<typeof climbingLogEntryDetailSchema>;
 export type ClimbingPitchResult = z.infer<typeof climbingPitchResultSchema>;
 
 export const legacyClimbingLogEntryDetailSchema = climbingLogEntryDetailSchema
-  .omit({ holdTypes: true, tags: true, areaPath: true, areaGroupId: true })
+  .omit({ holdTypes: true, tags: true, areaPath: true, areaGroupId: true, splitDetails: true })
   .extend(climbingLogTraitsV1Schema.shape);
 export const climbingLogEntryDetailResponseSchema = z.union([
   climbingLogEntryDetailSchema,
@@ -83,8 +90,10 @@ export function serializeClimbingLogEntryDetailResponse(
   entry: ClimbingLogEntryDetail,
   version: ClimbingResponseVersion,
 ): z.infer<typeof climbingLogEntryDetailResponseSchema> {
-  if (version === 5) return entry;
-  const { areaGroupId: _areaGroupId, ...version4 } = entry;
+  if (version === 6) return entry;
+  const { splitDetails: _splitDetails, ...version5 } = entry;
+  if (version === 5) return version5;
+  const { areaGroupId: _areaGroupId, ...version4 } = version5;
   if (version === 4) return version4;
   const { areaPath: _areaPath, ...previous } = version4;
   if (version === 3) return previous;

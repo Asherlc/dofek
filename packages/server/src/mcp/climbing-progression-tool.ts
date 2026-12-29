@@ -16,7 +16,7 @@ import { climbingProgressionOutputSchema } from "./climbing-progression-output.t
 import type { DofekMcpContext } from "./context.ts";
 import { requireMcpScope } from "./token-repository.ts";
 import { jsonToolResult } from "./tool-result.ts";
-import { assertDateRange } from "./tool-utils.ts";
+import { restrictHistoryRange } from "./tool-utils.ts";
 
 /** Register exact-range server-computed climbing progression analytics. */
 export function registerClimbingProgressionTool(server: McpServer, context: DofekMcpContext): void {
@@ -63,13 +63,14 @@ export function registerClimbingProgressionTool(server: McpServer, context: Dofe
       response_version,
     }) => {
       requireMcpScope(context.scopes, "activity:read");
-      assertDateRange(start_date, end_date);
+      ({ start_date, end_date } = restrictHistoryRange(start_date, end_date, context.accessWindow));
       const preference = await loadClimbingGradePreference(context.db, context.userId);
       const result = await new ClimbingProgressionRepository(
         context.db,
         context.userId,
         context.timezone,
         preference,
+        context.accessWindow,
       ).listRange({
         startDate: start_date,
         endDate: end_date,
@@ -87,7 +88,8 @@ export function registerClimbingProgressionTool(server: McpServer, context: Dofe
               context.db,
               context.userId,
               context.timezone,
-              await getAccessWindowForUser(context.db, context.userId, context.timezone),
+              context.accessWindow ??
+                (await getAccessWindowForUser(context.db, context.userId, context.timezone)),
               preference,
             ).getDemonstratedGrade({
               endDate: end_date,

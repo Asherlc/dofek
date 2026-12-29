@@ -240,9 +240,10 @@ async function revokeProviderConnections(
         `Provider ${storedTokens.providerId} has no account-erasure revocation policy`,
       );
     }
-    await revokeToken(setup.oauthConfig, tokens.accessToken, fetchFn);
+    const oauthConfig = { ...setup.oauthConfig, providerId: storedTokens.providerId };
+    await revokeToken(oauthConfig, tokens.accessToken, fetchFn);
     if (tokens.refreshToken) {
-      await revokeToken(setup.oauthConfig, tokens.refreshToken, fetchFn);
+      await revokeToken(oauthConfig, tokens.refreshToken, fetchFn);
     }
     dispositions.push({
       disposition: "remote_revoked",

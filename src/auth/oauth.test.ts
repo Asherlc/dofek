@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { isRecordedUpstreamHttpServerError } from "../lib/upstream-http-metrics.ts";
 import {
   buildAuthorizationUrl,
   exchangeCodeForTokens,
@@ -11,6 +12,12 @@ import {
   type TokenSet,
 } from "./oauth.ts";
 
+const upstreamCounter = vi.hoisted(() => vi.fn());
+vi.mock("@opentelemetry/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@opentelemetry/api")>()),
+  metrics: { getMeter: () => ({ createCounter: () => ({ add: upstreamCounter }) }) },
+}));
+
 const config: OAuthConfig = {
   clientId: "test-client-id",
   clientSecret: "test-client-secret",
@@ -21,6 +28,42 @@ const config: OAuthConfig = {
 };
 
 describe("OAuth", () => {
+  it("counts a token endpoint 503 without replacing or hiding a failed body read", async () => {
+    upstreamCounter.mockClear();
+    const bodyFailure = new TypeError("response body truncated");
+    const body = new ReadableStream({ start: (controller) => controller.error(bodyFailure) });
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(new Response(body, { status: 503 }));
+    await expect(
+      exchangeCodeForTokens({ ...config, providerId: "example" }, "code", fetchFn),
+    ).rejects.toBe(bodyFailure);
+    expect(upstreamCounter).toHaveBeenCalledExactlyOnceWith(1, {
+      service: "example",
+      operation: "exchange-token",
+      status_code: 503,
+    });
+    expect(isRecordedUpstreamHttpServerError(bodyFailure)).toBe(false);
+  });
+
+  it.each([
+    ["exchange", (fetchFn: typeof fetch) => exchangeCodeForTokens(config, "code", fetchFn)],
+    ["refresh", (fetchFn: typeof fetch) => refreshAccessToken(config, "refresh", fetchFn)],
+    [
+      "revoke",
+      (fetchFn: typeof fetch) =>
+        revokeToken(
+          { ...config, revokeUrl: "https://api.example.com/oauth/revoke" },
+          "token",
+          fetchFn,
+        ),
+    ],
+  ])("treats a confirmed upstream HTTP 5xx during token %s as a metric", async (_name, request) => {
+    const fetchFn = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response("unavailable", { status: 503 }));
+    const error = await request(fetchFn).catch((failure: unknown) => failure);
+    expect(isRecordedUpstreamHttpServerError(error)).toBe(true);
+  });
+
   describe("getOAuthRedirectUri", () => {
     const originalRedirectUri = process.env.OAUTH_REDIRECT_URI;
 

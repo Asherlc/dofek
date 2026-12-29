@@ -156,8 +156,7 @@ export function ActivityHeader({
         <div className="min-w-0">
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 mb-1">
             <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-foreground">
-              {activity.name ??
-                formatActivityTypeLabel(activity.primaryActivityType ?? activity.activityType)}
+              {activity.name ?? formatActivityTypeLabel(activity.activityType)}
             </h1>
             <span className="text-xs text-subtle">
               {formatActivityTypeLabel(activity.activityType)}

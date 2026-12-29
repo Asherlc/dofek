@@ -1,6 +1,11 @@
 import { formatActivityTypeLabel } from "@dofek/training/training";
 import type { Database } from "dofek/db";
 import { z } from "zod";
+import {
+  type AccessWindow,
+  clickHouseAccessParams,
+  clickHouseAccessPredicate,
+} from "../billing/entitlement.ts";
 import { averageRunPaceSecondsPerKm } from "../lib/average-run-pace.ts";
 import {
   clickHouseIntervalDayLowerBound,
@@ -193,17 +198,20 @@ export class RunningRepository {
   readonly #userId: string;
   readonly #timezone: string;
   readonly #sensorStore: ActivitySensorStore;
+  readonly #accessWindow: AccessWindow | undefined;
 
   constructor(
     db: Pick<Database, "execute">,
     userId: string,
     timezone: string,
     sensorStore: ActivitySensorStore,
+    accessWindow?: AccessWindow,
   ) {
     this.#db = db;
     this.#userId = userId;
     this.#timezone = timezone;
     this.#sensorStore = sensorStore;
+    this.#accessWindow = accessWindow;
   }
 
   /** Running dynamics per activity: cadence, stride length, stance time, vertical oscillation, pace, distance. */
@@ -227,6 +235,7 @@ export class RunningRepository {
       FROM analytics.activity_summary
       WHERE user_id = {userId:UUID}
         ${rangeFilter}
+        ${clickHouseAccessPredicate(this.#accessWindow, "started_at")}
         AND canonical_type IN {runningTypes:Array(String)}
         AND (avg_cadence IS NOT NULL OR avg_stride_length IS NOT NULL
           OR avg_ground_contact_time IS NOT NULL OR avg_stance_time IS NOT NULL OR avg_vertical_osc IS NOT NULL)
@@ -235,6 +244,7 @@ export class RunningRepository {
         userId: this.#userId,
         timezone: this.#timezone,
         ...rangeDaysParams(days),
+        ...clickHouseAccessParams(this.#accessWindow, this.#timezone),
         runningTypes: [...RUNNING_TYPES],
       },
     );
@@ -278,6 +288,7 @@ export class RunningRepository {
       FROM analytics.activity_summary
       WHERE user_id = {userId:UUID}
         ${rangeFilter}
+        ${clickHouseAccessPredicate(this.#accessWindow, "started_at")}
         AND canonical_type IN {runningTypes:Array(String)}
         AND avg_speed > 0
         AND ended_at IS NOT NULL
@@ -286,6 +297,7 @@ export class RunningRepository {
         userId: this.#userId,
         timezone: this.#timezone,
         ...rangeDaysParams(days),
+        ...clickHouseAccessParams(this.#accessWindow, this.#timezone),
         runningTypes: [...RUNNING_TYPES],
       },
     );

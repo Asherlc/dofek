@@ -40,17 +40,15 @@ activity_group_state AS (
         deduped.activity_id AS group_activity_id,
         deduped.user_id AS user_id,
         deduped.started_at AS started_at,
-        deduped.ended_at AS ended_at,
         greatest(
             coalesce(deduped.ended_at, deduped.started_at + INTERVAL 12 HOUR),
             deduped.started_at
         ) AS effective_ended_at,
         deduped.source_synced_at AS source_synced_at,
-        deduped.member_activity_ids AS member_activity_ids,
         deduped.active_member_activity_ids AS active_member_activity_ids,
         deduped.is_deleted AS is_deleted,
         coalesce(deduped.provider_type, '') = 'climbing_log' AS is_point_only,
-        deduped.refreshed_at AS refreshed_at
+        coalesce(deduped.sensor_replay_at, deduped.refreshed_at) AS sensor_replay_at
     FROM {{ ref('deduped_activities') }} AS deduped FINAL
     WHERE 1 = 1
         {% if activity_refresh_scoped %}
@@ -62,24 +60,66 @@ activity_group_state AS (
         {% endif %}
 ),
 
+current_activity AS (
+    SELECT
+        activity_group_state.group_activity_id AS activity_id,
+        activity_group_state.user_id,
+        activity_group_state.started_at,
+        activity_group_state.effective_ended_at,
+        activity_group_state.source_synced_at,
+        activity_group_state.sensor_replay_at,
+        activity_group_state.active_member_activity_ids
+    FROM activity_group_state
+    WHERE activity_group_state.is_deleted = 0 AND NOT activity_group_state.is_point_only
+),
+
+activity_days AS (
+    SELECT
+        activity_id,
+        user_id,
+        started_at,
+        effective_ended_at,
+        source_synced_at,
+        sensor_replay_at,
+        active_member_activity_ids,
+        arrayJoin(arrayMap(
+            day_offset -> addDays(toDate(started_at), day_offset),
+            range(toUInt64(dateDiff('day', started_at, effective_ended_at)) + 1)
+        )) AS recorded_date
+    FROM current_activity
+),
+
 sensor_batch_samples AS (
     SELECT *
     FROM {{ ref('deduped_sensor') }}
+    {% if activity_refresh_scoped %}
+    {% if replay_canonical_changes %}
+    WHERE user_id = toUUID('{{ var("activity_refresh_user_id") }}')
+        AND recorded_date IN (
+            SELECT recorded_date FROM activity_days
+            UNION DISTINCT
+            SELECT published.recorded_date
+            FROM {{ this }} AS published
+            WHERE published.user_id = toUUID('{{ var("activity_refresh_user_id") }}')
+                AND published.activity_id IN (SELECT group_activity_id FROM activity_group_state)
+        )
+    {% endif %}
+    {% endif %}
     ORDER BY refresh_version DESC
     LIMIT 1 BY user_id, channel, recorded_date, recorded_at
 ),
 
 {% if replay_canonical_changes %}
--- A canonical change can affect a published key without a new sensor event.
--- Replay only keys already published for groups changed during this batch.
+-- A sensor-relevant group change can affect a key without a new sensor event.
+-- Replay only published keys of groups whose sensor inputs changed this batch.
 activity_replay_keys AS MATERIALIZED (
     SELECT published.*
     FROM {{ this }} AS published FINAL
     WHERE (published.user_id, published.activity_id) IN (
         SELECT user_id, group_activity_id
         FROM activity_group_state
-        WHERE refreshed_at >= toDateTime64('{{ model.batch.event_time_start.strftime("%Y-%m-%d %H:%M:%S") }}', 9, 'UTC')
-            AND refreshed_at < toDateTime64('{{ model.batch.event_time_end.strftime("%Y-%m-%d %H:%M:%S") }}', 9, 'UTC')
+        WHERE sensor_replay_at >= toDateTime64('{{ model.batch.event_time_start.strftime("%Y-%m-%d %H:%M:%S") }}', 9, 'UTC')
+            AND sensor_replay_at < toDateTime64('{{ model.batch.event_time_end.strftime("%Y-%m-%d %H:%M:%S") }}', 9, 'UTC')
     )
 ),
 {% endif %}
@@ -87,7 +127,7 @@ activity_replay_keys AS MATERIALIZED (
 batch_samples AS {% if replay_canonical_changes %}MATERIALIZED {% endif %}(
     SELECT
         sensor_batch_samples.*,
-        CAST(NULL AS Nullable(UUID)) AS replay_activity_id
+        CAST(NULL, 'Nullable(UUID)') AS replay_activity_id
     FROM sensor_batch_samples
     {% if replay_canonical_changes %}
     UNION ALL
@@ -109,14 +149,24 @@ batch_samples AS {% if replay_canonical_changes %}MATERIALIZED {% endif %}(
 -- next eligible candidate captured at the same timestamp. Candidates use the
 -- same ranking as deduped_sensor and are resolved per group below.
 batch_sample_keys AS (
-    SELECT user_id, channel, recorded_date, recorded_at FROM batch_samples
+    SELECT
+        user_id,
+        channel,
+        recorded_date,
+        recorded_at
+    FROM batch_samples
 ),
 
 fallback_candidate_ids AS (
     SELECT id
     FROM {{ ref('sensor_scalar_sample').render() }}
     WHERE (user_id, channel, recorded_date, recorded_at) IN (
-        SELECT user_id, channel, recorded_date, recorded_at FROM batch_sample_keys
+        SELECT
+            user_id,
+            channel,
+            recorded_date,
+            recorded_at
+        FROM batch_sample_keys
     )
 ),
 
@@ -126,75 +176,47 @@ fallback_source AS (
         SELECT samples.*
         FROM {{ ref('sensor_scalar_sample').render() }} AS samples
         WHERE samples.id IN (SELECT id FROM fallback_candidate_ids)
-        ORDER BY _peerdb_version DESC
-        LIMIT 1 BY id
+        ORDER BY samples._peerdb_version DESC
+        LIMIT 1 BY samples.id
     ) AS current_samples
     WHERE (current_samples.user_id, current_samples.channel,
         current_samples.recorded_date, current_samples.recorded_at) IN (
-        SELECT user_id, channel, recorded_date, recorded_at FROM batch_sample_keys
+        SELECT
+            user_id,
+            channel,
+            recorded_date,
+            recorded_at
+        FROM batch_sample_keys
     )
 ),
 
-fallback_candidates AS (
+fallback_candidates AS {% if replay_canonical_changes %}MATERIALIZED {% endif %}(
     SELECT
-        samples.user_id AS user_id,
-        samples.recorded_date AS recorded_date,
-        samples.recorded_at AS recorded_at,
-        samples.channel AS channel,
+        user_id,
+        recorded_date,
+        recorded_at,
+        channel,
         arraySort(
             candidate -> (candidate.10, candidate.2, candidate.11, candidate.8),
             groupArrayIf(
                 tuple(
-                    samples.scalar,
-                    samples.provider_id,
-                    samples.member_activity_id,
-                    samples.device_id,
-                    samples.source_external_id,
-                    samples.source_type,
-                    samples.measurement_kind,
-                    samples.id,
-                    samples.activity_id,
-                    samples.provider_priority,
-                    samples.channel = 'heart_rate' AND samples.measurement_kind = 'estimated'
+                    scalar,
+                    provider_id,
+                    member_activity_id,
+                    device_id,
+                    source_external_id,
+                    source_type,
+                    measurement_kind,
+                    id,
+                    activity_id,
+                    provider_priority,
+                    channel = 'heart_rate' AND measurement_kind = 'estimated'
                 ),
-                samples._peerdb_is_deleted = 0
+                _peerdb_is_deleted = 0
             )
         ) AS candidates
-    FROM fallback_source AS samples
-    GROUP BY samples.user_id, samples.recorded_date, samples.recorded_at, samples.channel
-),
-
-current_activity AS (
-    SELECT
-        activity_group_state.group_activity_id AS activity_id,
-        activity_group_state.user_id,
-        activity_group_state.started_at,
-        activity_group_state.ended_at,
-        activity_group_state.effective_ended_at,
-        activity_group_state.source_synced_at,
-        activity_group_state.refreshed_at AS group_refreshed_at,
-        activity_group_state.member_activity_ids,
-        activity_group_state.active_member_activity_ids
-    FROM activity_group_state
-    WHERE activity_group_state.is_deleted = 0 AND NOT activity_group_state.is_point_only
-),
-
-activity_days AS (
-    SELECT
-        activity_id,
-        user_id,
-        started_at,
-        ended_at,
-        effective_ended_at,
-        source_synced_at,
-        group_refreshed_at,
-        member_activity_ids,
-        active_member_activity_ids,
-        arrayJoin(arrayMap(
-            day_offset -> addDays(toDate(started_at), day_offset),
-            range(toUInt64(dateDiff('day', started_at, effective_ended_at)) + 1)
-        )) AS recorded_date
-    FROM current_activity
+    FROM fallback_source
+    GROUP BY user_id, recorded_date, recorded_at, channel
 ),
 
 resolved_samples AS (
@@ -212,25 +234,24 @@ resolved_samples AS (
         samples.source_type AS source_type,
         samples.source_metric_stream_id AS source_metric_stream_id,
         samples.measurement_kind AS measurement_kind,
-        samples.source_activity_id AS source_activity_id,
         samples.is_deleted AS is_deleted,
         greatest(
             {% if replay_canonical_changes %}
-            if(samples.replay_activity_id IS NOT null, activity_days.group_refreshed_at, samples.refreshed_at),
+            if(samples.replay_activity_id IS NOT NULL, activity_days.sensor_replay_at, samples.refreshed_at),
             {% endif %}
             samples.refreshed_at,
             activity_days.source_synced_at
         ) AS source_refreshed_at,
-        samples.source_activity_id IS null
+        samples.source_activity_id IS NULL
             OR has(activity_days.active_member_activity_ids, assumeNotNull(samples.source_activity_id))
             AS winner_eligible,
         arrayExists(
-            candidate -> candidate.9 IS null
+            candidate -> candidate.9 IS NULL
                 OR has(activity_days.active_member_activity_ids, assumeNotNull(candidate.9)),
             fallback.candidates
         ) AS has_fallback,
         arrayFirst(
-            candidate -> candidate.9 IS null
+            candidate -> candidate.9 IS NULL
                 OR has(activity_days.active_member_activity_ids, assumeNotNull(candidate.9)),
             fallback.candidates
         ) AS fallback_sample
@@ -250,7 +271,7 @@ resolved_samples AS (
         AND (
             samples.replay_activity_id = activity_days.activity_id
             OR (
-                samples.replay_activity_id IS null
+                samples.replay_activity_id IS NULL
                 AND (samples.user_id, activity_days.activity_id, samples.channel, samples.recorded_date, samples.recorded_at) NOT IN (
                     SELECT user_id, activity_id, channel, recorded_date, recorded_at FROM activity_replay_keys
                 )
@@ -314,18 +335,17 @@ activity_samples AS (
 
 {% if is_incremental() %}
 existing_activity_samples AS (
-    SELECT
+    SELECT existing_samples.*
         {% if replay_canonical_changes %}
-        if(
+        , if(
             (existing_samples.user_id, existing_samples.activity_id, existing_samples.channel,
                 existing_samples.recorded_date, existing_samples.recorded_at) IN (
                 SELECT user_id, activity_id, channel, recorded_date, recorded_at FROM activity_replay_keys
             ),
             toNullable(existing_samples.activity_id),
-            CAST(NULL AS Nullable(UUID))
-        ) AS replay_activity_id,
+            CAST(NULL, 'Nullable(UUID)')
+        ) AS replay_activity_id
         {% endif %}
-        existing_samples.*
     FROM {{ this }} AS existing_samples
     WHERE (existing_samples.user_id, existing_samples.channel, existing_samples.recorded_date, existing_samples.recorded_at) IN (
         SELECT
@@ -336,7 +356,7 @@ existing_activity_samples AS (
         FROM sensor_batch_samples
     )
         {% if replay_canonical_changes %}
-        OR replay_activity_id IS NOT null
+        OR replay_activity_id IS NOT NULL
         {% endif %}
     ORDER BY existing_samples.refresh_version DESC
     LIMIT 1 BY
@@ -362,9 +382,9 @@ stale_activity_samples AS (
         existing_samples.source_type AS stale_source_type,
         existing_samples.source_metric_stream_id AS stale_source_metric_stream_id,
         existing_samples.measurement_kind AS stale_measurement_kind,
-        greatest(existing_samples.refreshed_at, activity_group_state.refreshed_at) AS stale_refreshed_at
+        greatest(existing_samples.refreshed_at, activity_group_state.sensor_replay_at) AS stale_refreshed_at
     FROM existing_activity_samples AS existing_samples
-    INNER ANY JOIN batch_samples AS samples
+    INNER ALL JOIN batch_samples AS samples
         ON samples.user_id = existing_samples.user_id
         AND samples.channel = existing_samples.channel
         AND samples.recorded_date = existing_samples.recorded_date
@@ -373,8 +393,9 @@ stale_activity_samples AS (
         AND isNotDistinctFrom(samples.replay_activity_id, existing_samples.replay_activity_id)
         {% endif %}
     INNER JOIN activity_group_state
-        ON activity_group_state.group_activity_id = existing_samples.activity_id
-        AND activity_group_state.user_id = existing_samples.user_id
+        -- Keep both group key columns together during join planning.
+        ON (activity_group_state.user_id, activity_group_state.group_activity_id)
+        = (existing_samples.user_id, existing_samples.activity_id)
     LEFT JOIN fallback_candidates AS fallback
         ON fallback.user_id = existing_samples.user_id
         AND fallback.channel = existing_samples.channel
@@ -388,13 +409,13 @@ stale_activity_samples AS (
           OR samples.recorded_at < activity_group_state.started_at
           OR samples.recorded_at > activity_group_state.effective_ended_at
           OR (
-              samples.source_activity_id IS NOT null
+              samples.source_activity_id IS NOT NULL
               AND NOT has(
                   activity_group_state.active_member_activity_ids,
                   assumeNotNull(samples.source_activity_id)
               )
               AND NOT arrayExists(
-                  candidate -> candidate.9 IS null
+                  candidate -> candidate.9 IS NULL
                       OR has(
                           activity_group_state.active_member_activity_ids,
                           assumeNotNull(candidate.9)
@@ -422,7 +443,11 @@ SELECT
     activity_samples.measurement_kind,
     toUInt64(toUnixTimestamp64Nano(now64(9))) AS refresh_version,
     activity_samples.is_deleted,
+    {% if replay_canonical_changes %}
+    greatest(activity_samples.source_refreshed_at, published.refreshed_at) AS refreshed_at
+    {% else %}
     activity_samples.source_refreshed_at AS refreshed_at
+    {% endif %}
 FROM activity_samples
 {% if replay_canonical_changes %}
 LEFT JOIN activity_replay_keys AS published
@@ -431,7 +456,7 @@ LEFT JOIN activity_replay_keys AS published
     AND published.channel = activity_samples.channel
     AND published.recorded_date = activity_samples.recorded_date
     AND published.recorded_at = activity_samples.recorded_at
-WHERE published.activity_id IS null OR NOT isNotDistinctFrom(
+WHERE published.activity_id IS NULL OR NOT isNotDistinctFrom(
     tuple(
         activity_samples.scalar,
         activity_samples.provider_id,
@@ -442,7 +467,7 @@ WHERE published.activity_id IS null OR NOT isNotDistinctFrom(
         activity_samples.source_metric_stream_id,
         activity_samples.measurement_kind,
         activity_samples.is_deleted,
-        activity_samples.source_refreshed_at
+        greatest(activity_samples.source_refreshed_at, published.refreshed_at)
     ),
     tuple(
         published.scalar,

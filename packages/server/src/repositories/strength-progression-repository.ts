@@ -1,46 +1,36 @@
 import { createHash } from "node:crypto";
-import { strengthExerciseIdentityKey } from "@dofek/training/training";
+import { loggedStrengthExerciseIdentity } from "@dofek/training/training";
+import type { Database } from "dofek/db";
 import { type SQL, sql } from "drizzle-orm";
+import type { Pool } from "pg";
 import { z } from "zod";
 import type { LoggedSetComparison, LoggedSetExercise } from "../contracts/logged-set-comparison.ts";
+import {
+  type EstimatedOneRepMaxEntry,
+  recordedStrengthWeightSchema,
+} from "../contracts/strength-exercise-history.ts";
 import type { TrainingProgressionStrengthRow } from "../contracts/training-progression-strength.ts";
 import { BaseRepository } from "../lib/base-repository.ts";
 import { ChartRange } from "../lib/chart-range.ts";
 import type { RangeDays } from "../lib/date-window.ts";
-import { dateStringSchema, executeWithSchema, timestampStringSchema } from "../lib/typed-sql.ts";
+import type { SqlExecutor } from "../lib/typed-sql.ts";
+import { dateStringSchema, executeWithSchema } from "../lib/typed-sql.ts";
+import { logger } from "../logger.ts";
+import { activeProcedure } from "../trpc-timing.ts";
 import { selectStrengthProgressionEvidence } from "./strength-progression-evidence.ts";
+import {
+  executeWithPoolTiming,
+  type PoolQueryTiming,
+} from "./strength-progression-query-timing.ts";
+import { rowSchema, summaryRowSchema } from "./strength-progression-rows.ts";
+import { EstimatedOneRepMax } from "./strength-repository.ts";
 import {
   type ConsolidatedSet,
   consolidatedStrengthQualityFlags,
   consolidateSets,
   estimateConsolidatedStrengthSet,
   isWorking,
-  strengthSetRowSchema,
 } from "./strength-set-estimate.ts";
-
-const sourceExternalIdSchema = z.object({
-  providerId: z.string(),
-  externalId: z.string(),
-  memberActivityId: z.string().optional(),
-  subsource: z.string().nullable().optional(),
-});
-
-const rowSchema = strengthSetRowSchema.extend({
-  activity_name: z.string().nullable(),
-  activity_started_at: timestampStringSchema,
-  activity_ended_at: timestampStringSchema.nullable(),
-  session_date: dateStringSchema,
-  source_providers: z.array(z.string()),
-  source_external_ids: z.array(sourceExternalIdSchema).nullable().default(null),
-  member_activity_ids: z.array(z.string().uuid()),
-  timezone: z.string().nullable(),
-  start_utc_offset_minutes: z.coerce.number().int().nullable(),
-  end_utc_offset_minutes: z.coerce.number().int().nullable(),
-  local_time_source: z.string(),
-  muscle_groups: z.array(z.string()).nullable(),
-  exercise_type: z.string().nullable(),
-  movement: z.string().nullable(),
-});
 
 const coverageRowSchema = z.object({ first_observed_date: dateStringSchema.nullable() });
 const cursorSchema = z
@@ -54,35 +44,56 @@ const cursorSchema = z
   .strict();
 
 type Row = z.infer<typeof rowSchema>;
+type SummaryRow = z.infer<typeof summaryRowSchema>;
+type WorkoutEstimate = { entry: EstimatedOneRepMaxEntry; startedAt: number };
 
-function loggedExerciseIdentity(row: Row) {
-  const name = row.exercise_name.trim().replace(/\s+/g, " ");
-  const equipment = row.equipment?.trim().replace(/\s+/g, " ") || null;
-  const normalizedEquipment = equipment?.toLowerCase() ?? null;
-  const delimiter = " - ";
-  const suffixStart = name.lastIndexOf(delimiter);
-  const baseName =
-    suffixStart >= 0 &&
-    name.slice(suffixStart + delimiter.length).toLowerCase() === normalizedEquipment
-      ? name.slice(0, suffixStart)
-      : name;
-  const exerciseName =
-    normalizedEquipment === "dumbbell" && baseName.toLowerCase() === "bench fly"
-      ? "Chest Fly"
-      : baseName;
+function loggedExerciseIdentity(row: SummaryRow) {
   return {
-    key: strengthExerciseIdentityKey({
-      exerciseName: exerciseName.toLowerCase(),
-      equipment: normalizedEquipment,
+    ...loggedStrengthExerciseIdentity({
+      exerciseName: row.exercise_name,
+      equipment: row.equipment,
     }),
     exerciseId: row.exercise_id,
-    exerciseName,
-    equipment: normalizedEquipment === "dumbbell" ? "Dumbbell" : equipment,
-    plainName: exerciseName === name,
   };
 }
 
-function groupLoggedSetRows(rows: Row[]) {
+// Unlike the failure-tagged strength benchmark, this describes logged performance at
+// comparable effort. A single already records the load for one repetition.
+function loggedEstimateTrend(sessions: LoggedSetExercise["sessions"]) {
+  const estimate = ({
+    weightKg,
+    reps,
+  }: LoggedSetExercise["sessions"][number]["heaviestSets"][number]) =>
+    reps === 1 ? weightKg : weightKg * (1 + reps / 30);
+  const estimates = sessions.map(({ activityId, date, heaviestSets }) => {
+    const best = heaviestSets.reduce((previous, set) =>
+      estimate(set) > estimate(previous) ? set : previous,
+    );
+    return {
+      activityId,
+      date,
+      weightKg: best.weightKg,
+      reps: best.reps,
+      estimateKg: estimate(best),
+    };
+  });
+  return {
+    highestKg: Math.max(...estimates.map((point) => point.estimateKg)),
+    points: estimates.map((point, index) => {
+      const previous = estimates[index - 1];
+      const earlier = estimates[index - 2];
+      return {
+        ...point,
+        averageKg:
+          previous && earlier
+            ? (earlier.estimateKg + previous.estimateKg + point.estimateKg) / 3
+            : null,
+      };
+    }),
+  };
+}
+
+function groupLoggedSetRows(rows: SummaryRow[]) {
   type ExerciseGroup = {
     display: ReturnType<typeof loggedExerciseIdentity>;
     exerciseIds: string[];
@@ -161,7 +172,7 @@ function isWarmup(row: Row): boolean {
   return row.set_type === "warmup";
 }
 
-function volumeResult(set: ConsolidatedSet<Row>, flags: string[]) {
+function volumeResult(set: ConsolidatedSet<SummaryRow>, flags: string[]) {
   if (set.conflicting || flags.length > 0) {
     return { status: "unavailable" as const, value_kg_reps: null, reason: "quality_flags" };
   }
@@ -219,7 +230,9 @@ function encodeCursor(row: Row, userId: string, shape: string): string {
 }
 
 /** Exact-range, anomaly-safe strength progression over canonical activity groups. */
-export class StrengthProgressionRepository extends BaseRepository {
+export class StrengthProgressionRepository extends BaseRepository<
+  Pick<Database, "execute"> & { $client?: Pool }
+> {
   #localDateSql() {
     return sql`CASE
       WHEN a.local_time_source IN (
@@ -235,19 +248,54 @@ export class StrengthProgressionRepository extends BaseRepository {
     END`;
   }
 
-  #readRows(predicate: SQL, prior = false) {
+  #strengthMemberJoin() {
+    return sql`CROSS JOIN LATERAL (
+        SELECT DISTINCT unnest(a.member_activity_ids) AS activity_id
+      ) AS member
+      JOIN fitness.strength_set AS strength ON strength.activity_id = member.activity_id`;
+  }
+
+  #fromCanonicalActivities(view: SQL, localDate: SQL, predicate: SQL) {
+    return sql`FROM ${view} AS a
+          ${this.#strengthMemberJoin()}
+          JOIN fitness.activity AS source_activity ON source_activity.id = strength.activity_id
+          JOIN fitness.exercise AS exercise ON exercise.id = strength.exercise_id
+          WHERE a.user_id = ${this.userId}::uuid
+            ${this.dateAccessPredicate(localDate)}
+            ${this.timestampAccessPredicate(sql`a.started_at`)}
+            AND ${predicate}`;
+  }
+
+  #readRows(predicate: SQL) {
     const localDate = this.#localDateSql();
     return executeWithSchema(
       this.db,
       rowSchema,
-      sql`${prior ? sql`/* strength_progression_prior */` : sql``} SELECT
+      sql`SELECT
             a.id::text AS activity_id,
             a.name AS activity_name,
             a.started_at::text AS activity_started_at,
             a.ended_at::text AS activity_ended_at,
             (${localDate})::text AS session_date,
             a.source_providers,
-            a.source_external_ids,
+            -- Matches group_source_external_ids in v_activity_group for requested groups only.
+            (SELECT JSONB_AGG(
+              JSONB_BUILD_OBJECT(
+                'providerId', r.provider_id,
+                'externalId', r.external_id,
+                'memberActivityId', r.id::text,
+                'subsource', COALESCE(
+                  NULLIF(TRIM(r.raw ->> 'sourceName'), ''),
+                  NULLIF(TRIM(r.source_name), '')
+                )
+              )
+              ORDER BY r.provider_id, r.id
+            ) FROM fitness.activity AS r
+            WHERE r.user_id = a.user_id
+              AND r.id = ANY(a.member_activity_ids)
+              AND r.provider_absent_at IS NULL
+              AND r.external_id IS NOT NULL
+              AND r.external_id <> '') AS source_external_ids,
             a.member_activity_ids,
             a.timezone,
             a.start_utc_offset_minutes,
@@ -272,29 +320,61 @@ export class StrengthProgressionRepository extends BaseRepository {
             strength.rpe,
             strength.notes,
             strength.raw
-          FROM fitness.v_activity AS a
-          JOIN fitness.strength_set AS strength
-            ON strength.activity_id = ANY(a.member_activity_ids)
-          JOIN fitness.activity AS source_activity ON source_activity.id = strength.activity_id
-          JOIN fitness.exercise AS exercise ON exercise.id = strength.exercise_id
-          WHERE a.user_id = ${this.userId}::uuid
-            AND ${predicate}
+          ${this.#fromCanonicalActivities(sql`fitness.v_activity`, localDate, predicate)}
+          ORDER BY a.started_at DESC, a.id, strength.exercise_index, strength.set_index,
+            strength.created_at, strength.id`,
+    );
+  }
+
+  #readSummaryRows(
+    predicate: SQL,
+    prior = false,
+    db: SqlExecutor = this.db,
+    source: SQL = sql`fitness.v_activity_group`,
+  ) {
+    const localDate = this.#localDateSql();
+    return executeWithSchema(
+      db,
+      summaryRowSchema,
+      sql`${prior ? sql`/* strength_progression_prior */` : sql``} SELECT
+            a.id::text AS activity_id,
+            a.started_at::text AS activity_started_at,
+            (${localDate})::text AS session_date,
+            strength.id::text AS set_id,
+            strength.activity_id::text AS set_activity_id,
+            source_activity.provider_id AS set_provider,
+            exercise.id::text AS exercise_id,
+            exercise.name AS exercise_name,
+            exercise.equipment,
+            strength.exercise_index,
+            strength.set_index,
+            strength.set_type,
+            strength.weight_kg,
+            strength.reps,
+            strength.distance_meters,
+            strength.duration_seconds,
+            strength.rpe,
+            strength.notes,
+            strength.raw
+          ${this.#fromCanonicalActivities(source, localDate, predicate)}
           ORDER BY a.started_at ${prior ? sql`ASC` : sql`DESC`}, a.id, strength.exercise_index, strength.set_index,
             strength.created_at, strength.id`,
     );
   }
 
   async listLoggedSetComparison(days: RangeDays): Promise<LoggedSetComparison> {
-    const rows = await this.#readRows(sql`true
+    const rows = await this.#readSummaryRows(sql`true
       ${ChartRange.fromDays(days).postgresTimestampAfterNow(sql`a.started_at`)}
-      AND a.started_at <= CURRENT_TIMESTAMP
-      ${this.timestampAccessPredicate(sql`a.started_at`)}`);
+      AND a.started_at <= CURRENT_TIMESTAMP`);
     const exercises = new Map<string, LoggedSetExercise>();
     const sessions = new Map<string, LoggedSetExercise["sessions"][number]>();
+    const startedAt = new Map<string, number>();
+    const estimateWorkouts = new Map<string, Map<string, WorkoutEstimate>>();
     for (const set of consolidateSets(groupLoggedSetRows(rows)).sets) {
-      if (volumeResult(set, consolidatedStrengthQualityFlags(set)).status !== "available") continue;
       const row = set.row;
       if (row.reps === null || row.weight_kg === null) continue;
+      const flags = consolidatedStrengthQualityFlags(set);
+      if (volumeResult(set, flags).status !== "available") continue;
       const key = row.exercise_id;
       let exercise = exercises.get(key);
       if (!exercise) {
@@ -321,12 +401,41 @@ export class StrengthProgressionRepository extends BaseRepository {
           heaviestSets: [],
         };
         exercise.sessions.push(session);
+        startedAt.set(session.activityId, Date.parse(row.activity_started_at));
         sessions.set(sessionKey, session);
       }
       exercise.totalLoggedSets++;
       session.loggedSets++;
       const providers = unique(set.sourceRows.map((source) => source.set_provider));
       session.sourceProviders = unique([...session.sourceProviders, ...providers]);
+      const { source, value } = estimateConsolidatedStrengthSet(set, flags);
+      if (source !== null) {
+        const workouts = estimateWorkouts.get(key) ?? new Map<string, WorkoutEstimate>();
+        const current = workouts.get(session.activityId);
+        if (
+          !current ||
+          value > current.entry.estimatedMax ||
+          (value === current.entry.estimatedMax && source.set_id < current.entry.sourceSetId)
+        ) {
+          workouts.set(session.activityId, {
+            startedAt: Date.parse(row.activity_started_at),
+            entry: {
+              date: session.date,
+              estimatedMax: value,
+              actualWeight: row.weight_kg,
+              actualReps: row.reps,
+              sourceSetId: source.set_id,
+              provider: source.set_provider,
+              fatigueMarker: "Failure",
+              recordedWeight: recordedStrengthWeightSchema.parse({
+                value: source.raw.weight,
+                unit: source.raw.reportedWeightUnit,
+              }),
+            },
+          });
+        }
+        estimateWorkouts.set(key, workouts);
+      }
       const evidence = {
         reps: row.reps,
         weightKg: row.weight_kg,
@@ -345,7 +454,10 @@ export class StrengthProgressionRepository extends BaseRepository {
     }
     for (const exercise of exercises.values()) {
       exercise.sessions.sort(
-        (a, b) => a.date.localeCompare(b.date) || a.activityId.localeCompare(b.activityId),
+        (left, right) =>
+          left.date.localeCompare(right.date) ||
+          (startedAt.get(left.activityId) ?? 0) - (startedAt.get(right.activityId) ?? 0) ||
+          left.activityId.localeCompare(right.activityId),
       );
       const byReps = new Map<
         number,
@@ -358,12 +470,16 @@ export class StrengthProgressionRepository extends BaseRepository {
           byReps.set(set.reps, dates);
           const endpoint = { ...set, activityId: session.activityId, date: session.date };
           const current = dates.get(session.date);
-          // Sessions are ordered by activity ID within each date; keep the first equal load.
-          if (!current || endpoint.weightKg > current.weightKg) {
+          if (
+            !current ||
+            endpoint.weightKg > current.weightKg ||
+            (endpoint.weightKg === current.weightKg && endpoint.activityId < current.activityId)
+          ) {
             dates.set(session.date, endpoint);
           }
         }
       }
+      exercise.estimateTrend = loggedEstimateTrend(exercise.sessions);
       exercise.comparisons = [...byReps]
         .map(([reps, dates]) => {
           const observations = [...dates.values()].sort((a, b) => a.date.localeCompare(b.date));
@@ -374,9 +490,25 @@ export class StrengthProgressionRepository extends BaseRepository {
             observedDates: observations.length,
             first,
             latest: observations.length > 1 ? (observations.at(-1) ?? null) : null,
+            history: observations.map(({ date, weightKg }) => ({ date, weightKg })),
           };
         })
         .sort((a, b) => b.observedDates - a.observedDates || a.reps - b.reps);
+      const workouts = estimateWorkouts.get(exercise.exerciseId);
+      if (workouts && workouts.size >= 3) {
+        const history = [...workouts.entries()]
+          .sort(
+            ([leftId, left], [rightId, right]) =>
+              left.entry.date.localeCompare(right.entry.date) ||
+              left.startedAt - right.startedAt ||
+              leftId.localeCompare(rightId),
+          )
+          .map(([, { entry }]) => ({ ...entry, estimatedMax: round(entry.estimatedMax, 1) }));
+        exercise.estimatedStrength = new EstimatedOneRepMax(
+          { exerciseName: exercise.exerciseName, equipment: exercise.equipment },
+          history,
+        ).toDetail();
+      }
     }
     return {
       exercises: [...exercises.values()].sort(
@@ -416,7 +548,7 @@ export class StrengthProgressionRepository extends BaseRepository {
     const rows = await this.#readRows(
       sql`${localDate} BETWEEN ${input.startDate}::date AND ${input.endDate}::date AND ${providerPredicate} AND ${exercisePredicate}`,
     );
-    const priorRows = await this.#readRows(
+    const priorRows = await this.#readSummaryRows(
       sql`${localDate} < ${input.startDate}::date AND ${providerPredicate} AND ${exercisePredicate}`,
       true,
     );
@@ -425,11 +557,12 @@ export class StrengthProgressionRepository extends BaseRepository {
       this.db,
       coverageRowSchema,
       sql`SELECT MIN(${localDate})::text AS first_observed_date
-          FROM fitness.v_activity AS a
-          JOIN fitness.strength_set AS strength
-            ON strength.activity_id = ANY(a.member_activity_ids)
+          FROM fitness.v_activity_group AS a
+          ${this.#strengthMemberJoin()}
           JOIN fitness.activity AS source_activity ON source_activity.id = strength.activity_id
           WHERE a.user_id = ${this.userId}::uuid
+            ${this.dateAccessPredicate(localDate)}
+            ${this.timestampAccessPredicate(sql`a.started_at`)}
             AND ${providerPredicate}
             AND ${exercisePredicate}`,
     );
@@ -810,10 +943,53 @@ export class StrengthProgressionRepository extends BaseRepository {
    * Epley observation rules used by the existing strength estimate.
    */
   async getStrengthProgression(): Promise<TrainingProgressionStrengthRow[]> {
-    const rows = await this.#readRows(sql`/* training_progression_strength */ true
+    const timed = activeProcedure.getStore()?.path === "insights.findings";
+    const start = timed ? performance.now() : 0;
+    let readEnd: number | undefined;
+    const poolTiming: PoolQueryTiming = {};
+    let validated: number | undefined;
+    let status = "error";
+    const executor: SqlExecutor = timed
+      ? {
+          execute: async (query) => {
+            const pool = this.db.$client;
+            const result = pool
+              ? await executeWithPoolTiming(pool, query, poolTiming)
+              : await this.db.execute(query);
+            readEnd = performance.now();
+            return result;
+          },
+        }
+      : this.db;
+    try {
+      const rows = await this.#readSummaryRows(
+        sql`/* training_progression_strength */ true
       ${ChartRange.fromDays(STRENGTH_EVIDENCE_WINDOW_DAYS).postgresTimestampAfterNow(sql`a.started_at`)}
-      AND a.started_at <= CURRENT_TIMESTAMP
-      ${this.timestampAccessPredicate(sql`a.started_at`)}`);
-    return selectStrengthProgressionEvidence(consolidateSets(rows).sets);
+      AND a.started_at <= CURRENT_TIMESTAMP`,
+        false,
+        executor,
+        sql`fitness.activity_groups_in_window(
+          ${this.userId}::uuid,
+          (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - ${STRENGTH_EVIDENCE_WINDOW_DAYS}::integer,
+          (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date + 1
+        )`,
+      );
+      if (timed) validated = performance.now();
+      const result = selectStrengthProgressionEvidence(consolidateSets(rows).sets);
+      status = "ok";
+      return result;
+    } finally {
+      if (timed) {
+        const end = performance.now();
+        logger.info("insights.findings.strength_timing", {
+          status,
+          totalMs: end - start,
+          dbMs: (readEnd ?? end) - start,
+          ...poolTiming,
+          validationMs: (validated ?? end) - (readEnd ?? end),
+          processingMs: end - (validated ?? end),
+        });
+      }
+    }
   }
 }

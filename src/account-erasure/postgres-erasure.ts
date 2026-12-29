@@ -45,6 +45,7 @@ const LEGACY_USER_AGGREGATE_VIEWS = [
 // Processing history rejects direct child mutations. Deleting the owned
 // operation uses the declared ON DELETE CASCADE path that the trigger permits.
 const PROCESSING_OPERATION_CASCADE_CHILD_TABLES = new Set([
+  "fitness.processing_dataset_state",
   "fitness.processing_flow_marker",
   "fitness.processing_metric_stream_batch",
   "fitness.processing_operation_output",

@@ -210,6 +210,17 @@ Pricing and limits checked November 23, 2026.
   measured from its own start. See the [worker health implementation](../src/analytics-worker.ts).
 - Netdata has a 768 MiB container memory limit and a checked-in `deploy/netdata/netdata.conf` that bounds dbengine retention to two tiers: one day of per-second data capped at 96 MiB and seven days of per-minute data capped at 128 MiB. The stack mounts this file as a Docker Swarm config, so changing it must also rotate the config key in `deploy/docker-compose.yml` (for example `netdata_db_limits_v2`).
 - PeerDB uses an internal catalog Postgres service, Temporal, worker services, and a private SeaweedFS S3 staging bucket (service hostname `peerdb-minio`). Its persistent catalog and staging data live under `/mnt/dofek-data/peerdb-catalog` and `/mnt/dofek-data/peerdb-minio`. The catalog uses the PostgreSQL 18 image layout: mount the host directory at `/var/lib/postgresql`, not `/var/lib/postgresql/data`, so the image can manage its versioned data directory. Production mirrors use 100,000-row CDC batches and single-worker 100,000-row initial snapshot partitions so PeerDB can stay inside its fixed memory limits at the cost of slower catch-up.
+  The [stack](docker-compose.yml#L568) pins the catalog to the official
+  PostgreSQL 18.7 / Alpine 3.25 image index. The deploy prefetch and catalog
+  readiness probe derive that digest from the stack. Runtime preflight checks
+  the rendered stack with any caller-supplied override.
+  [Workflow contract tests](../.github/workflows/deploy-web-stack-catalog.test.ts)
+  protect the literal catalog image in the checked-in apply overlays, including
+  ones added after preflight. The literal reference matches the running catalog
+  and prevents tag updates from replacing the task during unrelated releases.
+  Update the digest explicitly for catalog upgrades.
+  [Official image source](https://github.com/docker-library/postgres/tree/d01214e73b32f5c9795c54fc70ee169fbb9ea03d/18/alpine3.25)
+  · [Swarm image resolution](https://docs.docker.com/reference/cli/docker/stack/deploy/).
 - Kafka stores local `metric_stream` ingest data under `/mnt/dofek-data/kafka-broker/data` and uses R2 for its remote log tier. Redpanda Connect independently archives the three routed source topics to `dofek-metric-stream-archive`; it is not the broker's remote-segment reader. The original `/mnt/dofek-data/redpanda` directory is now an empty read-only worker hold mount. See the [retention and cleanup record](kafka/retention-policy.md) and [Kafka tiering documentation](https://kafka.apache.org/44/operations/tiered-storage/). The ClickHouse sink and R2 archive services must be healthy before any metric-stream writer change is considered deployed safely.
 - The historical Postgres `fitness.metric_stream` hypertable has been retired; metric-stream durability is Redpanda plus the R2 archive, and ClickHouse is the serving copy. The `cdc-health` service alerts on remaining PeerDB slot lag at 16 GiB and fails the check at 32 GiB so operators have headroom before Postgres reaches the 64 GiB per-slot WAL cap.
 - The Oracle override scales Portainer, CloudBeaver, pgAdmin, PeerDB UI, and
@@ -292,6 +303,61 @@ ssh dofek-server 'docker system df'
 
 If direct SSH fails with `Permission denied`, verify you are using the matching host alias and user (`ubuntu` for production OCI) or pass `-i ~/.ssh/id_ed25519_infisical` explicitly.
 
+#### Production SSH host verification
+
+The [SSH action](../.github/actions/setup-ssh-host/action.yml) pins the production Ed25519 host key.
+Obtain a replacement **public** key through the authenticated OCI console of the new instance.
+Verify its fingerprint independently with a second operator before updating the action.
+Review and land that change before deploying. A mismatched host must fail
+[OpenSSH strict checking](https://man.openbsd.org/ssh_config#StrictHostKeyChecking).
+Never enroll a key learned solely from the deployment connection.
+
+#### Infrastructure and application releases
+
+[Terraform](../.github/workflows/deploy-terraform.yml) runs from main. Manual plans
+and applies use the triggering main SHA. A server release can select its validated
+first-parent ancestor for the deploy tree. Credential loaders and the SSH pin come
+from the workflow revision.
+
+Application releases publish the validated image through one Docker Swarm
+stack deployment. They do not run Terraform or load Terraform provider
+credentials. Before creating a pending server publication, admission compares
+the candidate's cumulative primary `deploy/` Terraform declarations with the
+source of the latest verified successful server receipt. An unchanged root
+needs no Terraform lookup. Additive `h1:` and `zh:` package hashes in the
+lockfile are accepted; removals and other declaration changes require matching
+apply evidence. This check compares source declarations only: it excludes
+external inputs and cannot detect a later partial infrastructure mutation or
+prove that an apply or publication completed.
+
+A changed root or server bootstrap requires the latest `terraform-apply`
+[deployment record](https://docs.github.com/en/rest/deployments/deployments)
+to have a successful status and declarations matching the candidate. Lookup
+errors, a missing record, or a non-success status block admission; the release
+does not search back to an older apply. Use **Operations / Terraform** on main
+for drift checks, credential rotations or an explicit apply. Infrastructure
+only releases use the `infra` target. If a new root module reads additional
+files or external inputs, include them in the declaration comparison. Before
+an explicit infrastructure operation, prevent overlapping application
+publication; recheck the affected host, account and non-secret inputs; reconcile
+any interrupted operation; and verify current state before resuming releases.
+
+#### PeerDB credentials
+
+Provision independent random hex values for `PEERDB_CATALOG_PASSWORD`,
+`PEERDB_SQL_PASSWORD` and `PEERDB_STAGE_S3_SECRET_ACCESS_KEY` in production Infisical.
+Keep them distinct from `POSTGRES_PASSWORD`. The [stack workflow](../.github/workflows/deploy-web-stack.yml)
+rejects an older manifest that uses the application password for the catalog
+before draining publishers. It checks both rendered stacks. After deployment,
+it waits for one running catalog task matching the desired service specification,
+then checks that container's configured password and verifies TCP authentication.
+For an existing volume with a stale login, it uses the local PostgreSQL socket and
+[psql password command](https://www.postgresql.org/docs/current/app-psql.html#APP-PSQL-META-COMMAND-PASSWORD)
+before migration and verifies TCP again. On failure, stop and inspect the catalog
+task and volume. Never reinitialize the catalog to change a password.
+Require successful SQL readiness, CDC verification and the staging lifecycle job
+before treating the rotation as complete.
+
 ### Release Unit (Important)
 
 - A web deploy is a **single swarm stack release**, not separate app/ML rollouts.
@@ -358,7 +424,26 @@ Required app, database, ClickHouse, PeerDB, export, and mobile pipeline keys are
 listed in the deploy steps and mobile CI sections below. Missing required keys
 must fail the workflow before rollout.
 
-CI credentials also come directly from Infisical through
+Swarm uses the [GitHub job token for registry login](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
+Keep the app and OTA packages linked to this repository with Actions read
+access. Check both private image pulls during the release. Rerunning the
+canonical release does not refresh registry authorization for the same
+candidate. Server admission in
+[deploy-web-environment.yml](../.github/workflows/deploy-web-environment.yml)
+returns `unchanged` and skips the stack when the requested source and
+digest are already live and verified. A live stack with no verified
+identity blocks promotion. An ordinary forward deploy refreshes
+authorization during its actual stack apply. For the same image, use
+[registry access recovery](#refresh-registry-access).
+
+Keep the server and Expo [Axiom tokens](https://axiom.co/docs/restapi/endpoints/createToken)
+separate. Grant the mobile token ingest only on the log dataset. The server
+needs ingest on logs, traces and host metrics plus dataset metadata access
+for retention verification. Confirm ingestion and retention after release
+before retiring the previous token. Existing mobile binaries need a compatible
+OTA update or new build to receive the new telemetry configuration.
+
+Other CI credentials come directly from Infisical through
 [the shared OIDC action](../.github/actions/load-infisical-secrets/action.yml),
 which masks each selected value before exporting it to subsequent steps.
 Each consuming job and its reusable-workflow callers require
@@ -413,40 +498,16 @@ and deployment workflows:
 
 ### Activities search
 
-`activity-search.tf` adopts the existing `dofek/dofek-opensearch` service.
-The index receives canonical activity titles from the analytics worker. The web
-service ranks matches in OpenSearch and checks current ownership, visibility,
-and history access before returning activity cards.
-
-Set a current Aiven management credential in Infisical production as
-`AIVEN_TOKEN` for Terraform. Grant its application user provisioning permissions
-in the `dofek` project and the `read_only` role required by the service plan
-metadata endpoint. Terraform creates separate index credentials and
-writes `ACTIVITY_SEARCH_READ_URL`, `ACTIVITY_SEARCH_WRITE_URL`, and
-`ACTIVITY_SEARCH_ERASE_URL` to Infisical. Supply
-`ACTIVITY_SEARCH_RETENTION_TOKEN` from a separate Aiven application user granted
-only `read_only` in the `dofek` project. The deploy renderer sends each runtime
-credential only to its owning service. The erasure worker requires its index URL
-and retention token together.
-[Aiven roles and permissions](https://aiven.io/docs/platform/concepts/permissions)
-and [OpenSearch index ACLs](https://aiven.io/docs/products/opensearch/concepts/access_control).
-The [Aiven Go client](https://pkg.go.dev/github.com/aiven/go-client-codegen/handler/project#ProjectHandler.ProjectServicePlanSpecsGet)
-lists the roles accepted by the service plan endpoint.
-
-Before setting `ACTIVITY_SEARCH_ENABLED=true` in Infisical production, verify
-the scoped credentials with synthetic activity documents. Check ranked search,
-replayed updates, account erasure through the index's segment statistics, and
-the backup-list API through the runtime retention token. Verify that the service
-is covered by the [account erasure runbook](../docs/account-erasure-runbook.md#activities-search).
-The scheduled analytics worker starts the history backfill on its next
-publication. Search becomes available after the initial backfill completes.
-Keep both erasure credentials configured while the service holds activity data,
-including periods when search and publishing are paused.
-
-Public place lookup on Activities uses `GEOAPIFY_API_KEY` in Infisical
-production. The environment renderer passes it to the web service. Verify
-setup by looking up a qualified place such as Oakland, California and selecting
-the matching result. [Geoapify API key setup](https://apidocs.geoapify.com/docs/geocoding/#getting-an-api-key)
+Activity title search was retired in [#3867](https://github.com/Asherlc/dofek/pull/3867). The separate [Activities place lookup removal](https://github.com/Asherlc/dofek/pull/3870) covers location search. Builds without that change still use public place lookup. Keep `GEOAPIFY_API_KEY`
+for other map features, including worker map labels when enabled
+([environment mapping](../scripts/deploy-service-environment.ts#L284),
+[worker rendering](../scripts/deploy-service-environment.ts#L507)).
+While legacy activity-search data remains in OpenSearch, keep
+`ACTIVITY_SEARCH_ERASE_URL` and `ACTIVITY_SEARCH_RETENTION_TOKEN` paired for the
+worker. The renderer sends these paired credentials only to the worker; both
+are required there while search-index data remains. Follow the
+[account-erasure runbook](../docs/account-erasure-runbook.md#activities-search)
+for erasure and retention verification.
 
 ### Flow Diagram
 
@@ -460,12 +521,13 @@ CI main push -> resolve exact pushed SHA -> detect changes
              -> upload attempt-scoped job results and immutable build identifiers
              -> CI completes -> Release / Production validates the exact source and attempt
                 |-> server: repository + shared + server checks + immutable image
-                |   -> deploy-server-production lock -> Terraform -> one web/worker Swarm release
+                |   -> deploy-server-production lock -> declaration admission -> one web/worker Swarm release
                 |      -> verify image, schema/CDC, backups and Sentry receipt
                 |-> OTA: repository + shared + mobile checks + OTA build
                 |   -> deploy-ota lock -> publish -> verify manifest/assets -> finalize same receipt
-                |-> TestFlight: repository + shared + mobile checks + native build gate
-                    -> exact signed archive -> deploy-ios lock -> upload -> finalize same receipt
+                |-> iOS: green main CI + exact signed archive
+                    -> deploy-ios lock -> upload -> finalize same receipt
+                    -> App Review -> publish automatically after Apple approval
              -> standalone release summary reports each target separately
 
 Manual Release / Production -> resolve selected source/image before checks
@@ -478,8 +540,9 @@ Production server deployments are serialized and never cancel an in-progress
 deployment. Automatic and manual release jobs route server mutations through the same
 environment workflow and target lock, held from admission through receipt
 finalization. Admission verifies live web and worker identity and writes a
-pending GitHub deployment before Terraform, asset upload, migration, or stack
-mutation. The stack workflow does not acquire a nested copy of that lock. OTA
+pending GitHub deployment only after any required Terraform apply evidence is
+verified, and before asset upload, migration, or stack mutation. Application
+releases never run Terraform. The stack workflow does not acquire a nested copy of that lock. OTA
 and TestFlight publication use their independent `deploy-ota` and `deploy-ios`
 groups. A queued or slow mobile job cannot hold the server lock. GitHub's
 default single pending job means new requests replace pending work while the
@@ -506,7 +569,8 @@ still aggregate all selected checks. Inspect `Deploy Server Production`,
 `Publish Matching OTA`, and `Publish Matching iOS` individually: skipped or
 cancelled publisher jobs do not establish that a target changed. A successful
 server job deploys one immutable image to web and worker after the target lock,
-Terraform, migrations, and existing convergence/receipt checks. GitHub displays
+Terraform declaration admission, migrations, and existing convergence/receipt
+checks. GitHub displays
 the graph through the [Actions visualization](https://docs.github.com/en/actions/how-tos/monitor-workflows/use-the-visualization-graph).
 
 For a reported stale page, compare the live HTML's `web/<tag>/` asset prefix
@@ -566,18 +630,19 @@ and Docker's [service inspect](https://docs.docker.com/reference/cli/docker/serv
 and [container inspect](https://docs.docker.com/reference/cli/docker/container/inspect/)
 references.
 
-Automatic CI runs start the signed iOS build alongside applicable validation and
-image builds. The [release builder](../.github/workflows/build-ios-release.yml)
-compares native changes with the last successful TestFlight upload and returns
-the signed archive's artifact ID, source SHA and build number. Build detection
-uses the last successful receipt, skipping unresolved intents without taking the
-publication lock. Only the publisher enters `deploy-ios` and checks unresolved
-intents immediately before upload; a build cannot replace a pending publisher.
+CI starts the [signed iOS build](../.github/workflows/build-ios-release.yml) on
+every main push alongside applicable validation and image builds. The builder
+uses the tested commit's first-parent count for the patch component in the
+`1.2` series and its commit timestamp for the build number. Both values stay
+stable when CI reruns that commit. The archive verifies the app, Watch app, and
+widget use those values and passes them with the source SHA and artifact ID.
+The [iOS publisher](../.github/workflows/deploy-ios.yml) uses the exact archive
+from a successful main CI attempt and checks unresolved intents under the
+`deploy-ios` lock immediately before upload.
+[Apple's bundle version format](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleshortversionstring).
 GitHub documents [pending-job replacement in concurrency groups](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
-[iOS publisher](../.github/workflows/deploy-ios.yml) requires the selected
-repository/shared/mobile checks, the existing mobile build gate, and the exact
-signed archive. OTA publication requires its own repository/shared/mobile
-checks and validated OTA build. Neither publisher requires server rollout.
+OTA publication requires its own repository/shared/mobile checks and validated
+OTA build. The mobile publishers run independently of server rollout.
 These branches use GitHub's
 [job dependencies](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idneeds),
 [reusable workflow outputs](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-outputs-from-a-reusable-workflow)
@@ -626,7 +691,8 @@ run the selected mobile checks and publisher without server checks, server-image
 builds, or server deployment. Target `all` runs the server release first, then
 the selected mobile publishers. The OTA, signed iOS, and stack workflows are
 reusable only. For a server-only manual rollout, dispatch **Release / Production** with target
-`web` (including infrastructure) or `web-stack` (stack only).
+`web` or `web-stack`; both publish the application stack. Use the `infra`
+target for an explicit Terraform operation.
 Automatic and manual server jobs share the production concurrency group only
 until server deployment completes. Mobile publication uses the independent
 `deploy-ota` and `deploy-ios` groups, using GitHub's
@@ -645,9 +711,9 @@ Superseded OTA summaries keep the requested candidate source/runtime separate
 from the source/runtime/update UUID on the successful record that superseded it.
 Each publisher also writes its own attempt summary, so an admission ID and
 incomplete verification or receipt remain visible when the parent workflow
-cannot receive outputs from a failed reusable workflow. It reports server, OTA, and
-TestFlight outcomes separately, so a failed lane does not hide a different
-target that completed. The manual release path writes the same per-target
+cannot receive outputs from a failed reusable workflow. It reports server, OTA,
+TestFlight upload, and App Review separately. The manual release path writes the
+same per-target
 outcome view for the selected targets. These summaries are navigation aids;
 they do not admit a release or replace target verification. If cancellation
 prevents a summary from being written, inspect the publisher attempt and its
@@ -679,22 +745,44 @@ explicitly reconciled `inactive` record is skipped. The
 GitHub supports multiple statuses on the
 [same deployment](https://docs.github.com/en/rest/deployments/statuses#about-deployment-statuses).
 
-Automatic releases compare native inputs with the latest successfully uploaded
-revision, including rollback targets, and skip an already-uploaded SHA. No prior
-successful receipt selects a first build; unavailable or malformed evidence
-fails the check. Manual `ios` and `all` requests force a signed build after the
-unresolved-attempt check. Apple
-[processing and tester availability](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/)
-follow upload separately. History reads fetch bounded pages in descending
-creation order and inspect each deployment's latest status, stopping at the first
-successful upload or unresolved attempt. Older pages are fetched only when
-needed; the entire history is never collected into one response. See GitHub's
+The uploader skips a source SHA that already has a successful receipt and skips
+an older source superseded by a newer successful upload. The manual `ios` and
+`all` targets support signed TestFlight uploads. Apple
+[processes uploaded builds](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/)
+separately. History reads fetch bounded pages in descending creation order and
+inspect each deployment's latest status. See GitHub's
 [deployment fields and ordering](https://docs.github.com/en/graphql/reference/deployments#deployment)
 and [cursor pagination](https://docs.github.com/en/graphql/guides/using-pagination-in-the-graphql-api).
 Receipt reads use `deployments: read`; the uploader and finalizer receive
 `deployments: write`. GitHub documents deployment
 [creation](https://docs.github.com/en/rest/deployments/deployments#create-a-deployment)
 and [status reporting](https://docs.github.com/en/rest/deployments/statuses#create-a-deployment-status).
+
+### App Store submission
+
+After recording a successful automatic upload, **Submit to App Review** checks
+for the exact processed Dofek iOS version and build in App Store Connect. It
+copies the live listing text, keeps any release notes on the selected draft,
+and supplies the required English update notes when missing. It validates the
+listing and products, then checks that the App Review draft contains only the
+specified version immediately before confirming submission with the automatic
+release option. Other items found in the draft block automatic submission.
+The check and confirmation are separate requests. Finish manual draft edits
+before the submission job runs so those edits cannot race the publisher.
+[Apple's required metadata](https://developer.apple.com/help/app-store-connect/reference/app-information/required-localizable-and-editable-properties/)
+and [release options](https://developer.apple.com/help/app-store-connect/manage-your-apps-availability/select-an-app-store-version-release-option/).
+
+If another version is in review or awaiting distribution, the job reports a
+deferral. The build stays uploaded and the next green main merge attempts
+submission with its own version. When the job fails after a successful upload,
+open the job linked in the release summary, then use **Re-run all jobs** on that
+Release / Production attempt. This rechecks whether the original source has
+been superseded before reusing its processed build. If the summary reports a
+conflicting draft or a rejected version, review it in App Store Connect before
+retrying.
+[Apple's app and submission statuses](https://developer.apple.com/help/app-store-connect/reference/app-information/app-and-submission-statuses/).
+
+### Recovering a TestFlight upload
 
 If upload succeeds but finalizing its receipt fails, rerun only **Record
 successful TestFlight upload**, using `gh run rerun --job <record-job-id>` or the
@@ -725,6 +813,47 @@ a visible release blocker until this reconciliation is complete. Absence from
 App Store Connect while processing is uncertain does not establish that no upload
 occurred; retain the pending record when the evidence is inconclusive.
 
+### Refresh registry access
+
+When a replacement task cannot pull after the
+[job token expires](https://docs.github.com/en/actions/concepts/security/github_token),
+check package linkage and Actions read access. Registry refreshes and
+automatic and manual server releases share one lock with
+[`queue: max`](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idconcurrency).
+A refresh waits behind pending work. GitHub allows up to 100 pending jobs
+in the group and cancels additional arrivals when full.
+Dispatch the canonical workflow from `main` with the image tag and recovery
+ID blank.
+
+```sh
+gh workflow run deploy-web.yml --ref main -f target=refresh-registry
+```
+
+The job uses the newest successful server publication on the first-parent
+history of `main`. It compares the pinned Swarm service images with the receipt
+and the stack file at that revision. This works even with no running tasks.
+Both application and OTA pulls and the application's revision label must
+verify before any service update.
+
+An interrupted finalizer can leave a single older receipt pending after its
+replacement succeeds. Only registry refresh can proceed in that case.
+The successful receipt must explicitly identify the pending predecessor
+through `recovery_from_deployment_id`. Both identities must validate and the
+predecessor must precede the replacement on the first-parent chain. Any
+other unresolved publication blocks refresh. Once tasks recover, complete
+[receipt finalization](#publication-recovery) before another release.
+
+The job [updates registry authorization](https://docs.docker.com/reference/cli/docker/service/update/)
+on all matching services before checking their images again. It reports
+replica counts without waiting for convergence. A successful refresh verifies
+that Swarm accepted the updates and the pinned images stayed unchanged.
+Check for missing replicas and pull errors separately. The job never
+forces a restart, deploys the stack, runs migrations, applies Terraform or
+writes a receipt.
+If interrupted, check which services completed and repeat the same target
+after correcting the failure. On any identity mismatch, stop and escalate.
+Never change services by hand. The refreshed token also expires.
+
 ### Publication Recovery
 
 Server receipts use environment `server-production` and task
@@ -736,7 +865,7 @@ publication. A successful workflow conclusion alone is not target evidence.
 If the full stack job completed and only receipt finalization failed, rerun only
 the **Finalize verified server receipt** job from that run. It reruns the live
 web and worker image/source checks, then finalizes the same deployment record;
-it does not repeat Terraform or stack mutation. If any existing stack
+it does not repeat stack mutation. If any existing stack
 verification failed, keep the intent unresolved until the target is reconciled
 and all required verification gates pass. Do not mark it inactive while either
 service may be running the candidate.
@@ -950,8 +1079,7 @@ and [status reporting](https://docs.github.com/en/rest/deployments/statuses#crea
    `ios` and `ota` do not run server checks, build a server image, or deploy the
    server; only target `all` sequences the server release before both mobile
    publishers.
-2. **Terraform apply** (if infra changed): updates Cloudflare-managed production DNS and storage. `ORACLE_SERVER_HOST` is required for production DNS and deploy targeting.
-3. **Deploy Web Stack** (`deploy-web-stack.yml`):
+2. **Deploy Web Stack** (`deploy-web-stack.yml`):
    1. Install the Infisical CLI, login with OIDC machine identity (`identity-id=46b66f72-0c77-4cfe-be1b-a43395e77be7`), and render `${{ github.workspace }}/.env.<env>` from `.github/templates/infisical-dotenv.tmpl`.
       The template escapes embedded newlines only when `secret.IsMultilineEncodingEnabled` is true.
       After validating the complete export, CI uses
@@ -1266,6 +1394,40 @@ Fitness read models that need incremental updates are maintained in ClickHouse,
 and dbt is responsible for keeping derived analytics tables current. Do not add
 deploy-time Postgres view refreshes or serving-path ClickHouse full refreshes for
 normal releases.
+
+### Postgres Connection Diagnostics
+
+Use `pg_stat_activity` to count current client and replication sessions by
+application and state. Swarm sets `PGAPPNAME` on Dofek database clients so the
+web, worker, analytics, reconciliation, CDC check, and sink sessions can be
+attributed. The worker's account-erasure lock pool has its own application
+name. Include sessions with an unset application name in the connection
+budget. [PostgreSQL session statistics](https://www.postgresql.org/docs/18/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY-VIEW) ·
+[PostgreSQL client environment variables](https://www.postgresql.org/docs/18/libpq-envars.html)
+
+```sql
+SHOW max_connections;
+SHOW superuser_reserved_connections;
+SHOW reserved_connections;
+
+SELECT backend_type,
+       coalesce(nullif(application_name, ''), '(unset)') AS application,
+       state,
+       count(*) AS connections
+FROM pg_stat_activity
+WHERE backend_type IN ('client backend', 'walsender')
+GROUP BY 1, 2, 3
+ORDER BY 1, 4 DESC, 2, 3;
+```
+
+Collect snapshots during simultaneous web requests, sync and ingestion work,
+and a rolling update. Compare client backends with `max_connections` and leave
+room for operator connections. PostgreSQL tracks replication senders against
+`max_wal_senders`. Compare the snapshots with the
+[Axiom pool gauges](../docs/axiom-observability-runbook.md#postgresql-pool-gauges)
+to see whether requests queued for a process pool before a rejection. [PostgreSQL connection settings](https://www.postgresql.org/docs/18/runtime-config-connection.html) ·
+[Replication settings](https://www.postgresql.org/docs/18/runtime-config-replication.html) ·
+[Node-postgres pool sizing](https://node-postgres.com/guides/pool-sizing)
 
 ### Postgres Statement Diagnostics
 

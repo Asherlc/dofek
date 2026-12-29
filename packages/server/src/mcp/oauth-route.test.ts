@@ -1,4 +1,4 @@
-import type { Server } from "node:http";
+import { get as httpGet, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Database } from "dofek/db";
 import express from "express";
@@ -6,20 +6,40 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { MCP_OAUTH_SCOPES } from "./oauth-provider.ts";
 import { createMcpOAuthRouter } from "./oauth-route.ts";
+import { markOidcTimingOutcome } from "./oidc/timing.ts";
 
-const oidcMocks = vi.hoisted(() => ({
-  create: vi.fn(() => ({
-    provider: {
-      callback: () => (_req: unknown, res: { statusCode: number; end: () => void }) => {
-        res.statusCode = 404;
-        res.end();
+type MockOidcHandler = (req: express.Request, res: express.Response) => void | Promise<void>;
+
+const oidcMocks = vi.hoisted(() => {
+  const mocks: {
+    handler: MockOidcHandler | undefined;
+    create: ReturnType<typeof vi.fn>;
+  } = {
+    handler: undefined,
+    create: vi.fn(() => ({
+      provider: {
+        callback: () => (req: express.Request, res: express.Response) => {
+          if (mocks.handler) {
+            void mocks.handler(req, res);
+            return;
+          }
+          res.statusCode = 404;
+          res.end();
+        },
       },
-    },
-  })),
-}));
+    })),
+  };
+  return mocks;
+});
+
+const timingLogger = vi.hoisted(() => ({ info: vi.fn() }));
 
 vi.mock("./oidc/config.ts", () => ({
   createOidcProvider: oidcMocks.create,
+}));
+
+vi.mock("../logger.ts", () => ({
+  logger: { info: timingLogger.info, warn: vi.fn(), error: vi.fn() },
 }));
 
 vi.mock("./oidc/interactions.ts", () => ({
@@ -72,11 +92,19 @@ describe("createMcpOAuthRouter", () => {
 
   beforeEach(() => {
     oidcMocks.create.mockClear();
+    oidcMocks.handler = undefined;
+    timingLogger.info.mockClear();
   });
 
   afterEach(async () => {
     await app?.close();
   });
+
+  function timingLogs(): Array<Record<string, unknown>> {
+    return timingLogger.info.mock.calls
+      .filter((call) => call[0] === "mcp.oidc.timing")
+      .map((call) => call[1]);
+  }
 
   describe("interaction cookie key", () => {
     it("derives a local key from the issuer outside production", () => {
@@ -220,6 +248,138 @@ describe("createMcpOAuthRouter", () => {
       );
 
       expect(responses.map((response) => response.status)).toEqual([200, 200, 200, 200, 200, 200]);
+    });
+  });
+
+  describe("OIDC issuer callback timing", () => {
+    it.each([
+      ["/authorize?code=synthetic-secret", "GET", "interaction_started", "authorize"],
+      ["/authorize/resume-uid?state=synthetic-secret", "GET", "authorization_success", "resume"],
+      ["/token", "POST", "grant_success", "token"],
+      ["/authorize?code=synthetic-secret", "GET", null, "authorize"],
+    ] as const)("logs %s timing without query data", async (path, method, outcome, route) => {
+      oidcMocks.handler = (_req, res) => {
+        if (outcome) markOidcTimingOutcome(outcome);
+        res.statusCode = 200;
+        res.end();
+      };
+      app = await mount();
+
+      const response = await fetch(`${app.baseUrl}${path}`, { method });
+      expect(response.status).toBe(200);
+
+      const logs = timingLogs();
+      expect(logs).toHaveLength(1);
+      expect(logs[0]).toMatchObject({
+        oidc_route: route,
+        oidc_outcome: outcome ?? "other",
+      });
+      expect(Object.keys(logs[0] ?? {}).sort()).toEqual(
+        route === "authorize"
+          ? [
+              "oidc_duration_ms",
+              "oidc_navigation",
+              "oidc_outcome",
+              "oidc_persistence_ms",
+              "oidc_route",
+            ]
+          : ["oidc_duration_ms", "oidc_outcome", "oidc_persistence_ms", "oidc_route"],
+      );
+      const serialized = JSON.stringify(timingLogger.info.mock.calls);
+      expect(serialized).not.toContain("synthetic-secret");
+      expect(serialized).not.toContain("resume-uid");
+    });
+
+    it("does not log timing for non-targeted issuer paths", async () => {
+      oidcMocks.handler = (_req, res) => {
+        markOidcTimingOutcome("grant_success");
+        res.statusCode = 200;
+        res.end();
+      };
+      app = await mount();
+
+      const revoke = await fetch(`${app.baseUrl}/revoke`, { method: "POST" });
+      expect(revoke.status).toBe(200);
+      expect(timingLogs()).toHaveLength(0);
+    });
+  });
+
+  describe("authorize navigation metadata", () => {
+    const browserUserAgent =
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/140.0 Safari/537.36";
+    const navigationHeaders: Record<string, string> = {
+      "user-agent": browserUserAgent,
+      "sec-fetch-mode": "navigate",
+      "sec-fetch-dest": "document",
+      "sec-fetch-user": "?1",
+    };
+
+    async function authorizeWith(headers: Record<string, string>): Promise<void> {
+      oidcMocks.handler = (_req, res) => {
+        res.statusCode = 200;
+        res.end();
+      };
+      app = await mount();
+      const url = new URL(`${app.baseUrl}/authorize?code=synthetic-secret`);
+      const statusCode = await new Promise<number>((resolve, reject) => {
+        const req = httpGet(url, { headers }, (res) => {
+          res.resume();
+          res.on("end", () => resolve(res.statusCode ?? 0));
+        });
+        req.on("error", reject);
+      });
+      expect(statusCode).toBe(200);
+    }
+
+    it("labels matching fetch metadata as navigation without storing raw header values", async () => {
+      await authorizeWith(navigationHeaders);
+
+      const logs = timingLogs();
+      expect(logs).toHaveLength(1);
+      expect(logs[0]).toMatchObject({ oidc_route: "authorize", oidc_navigation: "navigation" });
+      expect(Object.keys(logs[0] ?? {}).sort()).toEqual([
+        "oidc_duration_ms",
+        "oidc_navigation",
+        "oidc_outcome",
+        "oidc_persistence_ms",
+        "oidc_route",
+      ]);
+      const serialized = JSON.stringify(timingLogger.info.mock.calls);
+      expect(serialized).not.toContain(browserUserAgent);
+      expect(serialized).not.toContain("navigate");
+      expect(serialized).not.toContain("?1");
+      expect(serialized).not.toContain("synthetic-secret");
+    });
+
+    it.each([
+      ["crawler user agent", { "user-agent": "ExampleCrawler/1.0" }],
+      ["spider user agent", { "user-agent": "ExampleSpider/2.0" }],
+      ["bot user agent", { "user-agent": "ExampleBot/3.0" }],
+      ["program user agent", { "user-agent": "node/26.0.0" }],
+      ["fetch purpose prefetch", { "sec-purpose": "prefetch" }],
+      ["legacy purpose prefetch", { purpose: "prefetch" }],
+    ])("labels %s as automation even with navigation metadata", async (_name, extra) => {
+      await authorizeWith({ ...navigationHeaders, ...extra });
+
+      expect(timingLogs()[0]).toMatchObject({ oidc_navigation: "automation" });
+    });
+
+    it.each([
+      ["no fetch metadata", { "user-agent": browserUserAgent }],
+      [
+        "missing user gesture",
+        {
+          "user-agent": browserUserAgent,
+          "sec-fetch-mode": "navigate",
+          "sec-fetch-dest": "document",
+        },
+      ],
+      ["wrong destination", { ...navigationHeaders, "sec-fetch-dest": "iframe" }],
+      ["wrong mode", { ...navigationHeaders, "sec-fetch-mode": "cors" }],
+    ])("labels %s as unknown", async (_name, headers) => {
+      await authorizeWith(headers);
+
+      expect(timingLogs()[0]).toMatchObject({ oidc_navigation: "unknown" });
     });
   });
 });

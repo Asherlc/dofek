@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseMetricStreamArchiveObjectKey } from "./r2-replay.ts";
+import { matchesMetricStreamArchiveKey, parseMetricStreamArchiveObjectKey } from "./r2-replay.ts";
 
 describe("parseMetricStreamArchiveObjectKey", () => {
   it("extracts topic, partition, and offset range from archive object keys", () => {
@@ -136,10 +136,68 @@ describe("parseMetricStreamArchiveObjectKey", () => {
 });
 
 function nativeKey({
+  date = "2026-11-05",
   epoch = "epoch/1",
+  hour = "03",
   topic = "persistent://public/default/sensor-partition-2",
   firstHex = "ff",
   lastHex = "00",
 } = {}): string {
-  return `metric-stream/v1/date=2026-11-05/hour=03/pulsar/epoch=${encodeURIComponent(epoch)}/topic=${encodeURIComponent(topic)}/first=${firstHex}/last=${lastHex}.jsonl.gz`;
+  return `metric-stream/v1/date=${date}/hour=${hour}/pulsar/epoch=${encodeURIComponent(epoch)}/topic=${encodeURIComponent(topic)}/first=${firstHex}/last=${lastHex}.jsonl.gz`;
 }
+
+describe("archive coordinate matching", () => {
+  const noon2026 = new Date("2026-06-06T12:00:00.000Z");
+
+  it("matches a row to a Kafka archive key when topic/partition/offset/date/hour all align", () => {
+    const key = parseMetricStreamArchiveObjectKey(
+      "metric-stream/v1/date=2026-06-06/hour=12/metric-stream-v1-2-100-199.jsonl.gz",
+    );
+    const base = { topic: "metric-stream-v1", partition: 2, recordedAt: noon2026 };
+    expect(matchesMetricStreamArchiveKey(key, { ...base, offset: 150n })).toBe(true);
+    // Inclusive endpoints.
+    expect(matchesMetricStreamArchiveKey(key, { ...base, offset: 100n })).toBe(true);
+    expect(matchesMetricStreamArchiveKey(key, { ...base, offset: 199n })).toBe(true);
+  });
+
+  it("rejects wrong-row candidates (offset outside range, wrong partition/topic/hour)", () => {
+    const key = parseMetricStreamArchiveObjectKey(
+      "metric-stream/v1/date=2026-06-06/hour=12/metric-stream-v1-2-100-199.jsonl.gz",
+    );
+    const base = {
+      topic: "metric-stream-v1",
+      partition: 2,
+      offset: 150n,
+      recordedAt: noon2026,
+    };
+    expect(matchesMetricStreamArchiveKey(key, { ...base, offset: 99n })).toBe(false);
+    expect(matchesMetricStreamArchiveKey(key, { ...base, offset: 200n })).toBe(false);
+    expect(matchesMetricStreamArchiveKey(key, { ...base, partition: 3 })).toBe(false);
+    expect(matchesMetricStreamArchiveKey(key, { ...base, topic: "other-topic" })).toBe(false);
+    expect(
+      matchesMetricStreamArchiveKey(key, {
+        ...base,
+        recordedAt: new Date("2026-06-06T13:00:00.000Z"),
+      }),
+    ).toBe(false);
+    // Missing coordinates never match.
+    expect(matchesMetricStreamArchiveKey(key, { ...base, offset: null })).toBe(false);
+    expect(matchesMetricStreamArchiveKey(key, { ...base, recordedAt: null })).toBe(false);
+    expect(matchesMetricStreamArchiveKey(key, { ...base, topic: null })).toBe(false);
+    expect(matchesMetricStreamArchiveKey(key, { ...base, partition: null })).toBe(false);
+  });
+
+  it("never matches Pulsar (native) archive keys from Kafka coordinates", () => {
+    const key = parseMetricStreamArchiveObjectKey(
+      nativeKey({ date: "2026-06-06", epoch: "epoch-1", hour: "12" }),
+    );
+    expect(
+      matchesMetricStreamArchiveKey(key, {
+        topic: "metric-stream-v1",
+        partition: 2,
+        offset: 150n,
+        recordedAt: noon2026,
+      }),
+    ).toBe(false);
+  });
+});

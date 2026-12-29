@@ -281,6 +281,84 @@ describe("KafkaMetricStreamEventPublisher", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it("rejects a single event whose UTF-8 partition key puts it over the produce budget", async () => {
+    const { producer, send } = makeProducer();
+    const publisher = new KafkaMetricStreamEventPublisher(producer, "metric-stream-v1");
+
+    // 225,000 four-byte emojis are 900,000 UTF-8 bytes in the supplied key
+    // alone. The JSON value stays small, so value-only accounting misses it.
+    const multiByteKey = "😀".repeat(225_000);
+
+    // key 900,000 + JSON 398 + batch/record framing 93 = 900,491 bytes. The
+    // exact message proves the size is reported and the full key is omitted.
+    await expect(
+      publisher.publishRows([metricStreamRow], { operationRevision, partitionKey: multiByteKey }),
+    ).rejects.toMatchObject({
+      message: `metric stream message #1 key "${"😀".repeat(60)}" is 900491 bytes, over the 900000-byte produce limit`,
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("rejects a late oversized record before any replace chunk is sent", async () => {
+    const { producer, send } = makeProducer();
+    const publisher = new KafkaMetricStreamEventPublisher(producer, "metric-stream-v1");
+
+    const bigMetadata = { blob: "x".repeat(500_000) };
+    const rows = [0, 1].map((index) => ({
+      ...metricStreamRow,
+      externalId: `hk:preflight-${index}`,
+      metadata: bigMetadata,
+    }));
+    const lateOversized = {
+      ...metricStreamRow,
+      externalId: "hk:preflight-late",
+      metadata: { blob: "x".repeat(1_000_000) },
+    };
+
+    // The delete plus first valid record already form a sendable chunk, and
+    // the second record overflows it, so a streaming loop would publish a
+    // partial replace before noticing the final oversized record.
+    await expect(
+      publisher.replaceRows(
+        { activityId: "20000000-0000-4000-8000-000000000001" },
+        [...rows, lateOversized],
+        operationRevision,
+      ),
+    ).rejects.toThrow(/over the \d+-byte produce limit/);
+
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("splits a batch that goes over-budget only when framing is included", async () => {
+    const { producer, send } = makeProducer();
+    const publisher = new KafkaMetricStreamEventPublisher(producer, "metric-stream-v1");
+
+    // Keys plus values total 899,936 bytes — under the 900,000-byte bound on
+    // their own. The 61-byte batch and two 32-byte record allowances push the
+    // encoded batch over it, so this fixture catches either being omitted.
+    // See https://kafka.apache.org/44/implementation/message-format/.
+    const rows = [0, 1].map((index) => ({
+      ...metricStreamRow,
+      externalId: `hk:framing-${index}`,
+      metadata: { blob: "x".repeat(449_530) },
+    }));
+
+    const events = await publisher.publishRows(rows, { operationRevision });
+    const keyAndValueBytes = events.reduce(
+      (total, event) =>
+        total +
+        Buffer.byteLength(event.id, "utf8") +
+        Buffer.byteLength(JSON.stringify(event), "utf8"),
+      0,
+    );
+    expect(keyAndValueBytes).toBe(899_936);
+
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls.flatMap((call) => call[0].messages)).toEqual(
+      events.map((event) => ({ key: event.id, value: JSON.stringify(event) })),
+    );
+  });
+
   it("keeps the delete event first when a scoped replacement is chunked", async () => {
     const { producer, send } = makeProducer();
     const publisher = new KafkaMetricStreamEventPublisher(producer, "metric-stream-v1");

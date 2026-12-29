@@ -12,6 +12,7 @@ import type {
 import type { ClimbingLogEntryDetail } from "../../../server/src/contracts/climbing-log-contracts.ts";
 import type { CyclingThresholdEvidence } from "../../../server/src/contracts/cycling-threshold.ts";
 import type { ActivityDetail } from "../../../server/src/models/activity.ts";
+import { replay as rotationReplay } from "../components/ActivitySensorRotation.fixtures.ts";
 import type { useAuth } from "../lib/auth-context.tsx";
 import * as maplibreTestHelpers from "../lib/maplibre-test-helpers.ts";
 import { UnitContext } from "../lib/unitContext.ts";
@@ -24,6 +25,7 @@ export const capturedOptions: Array<Record<string, unknown>> = [];
 export const capturedEvents: Array<
   Record<string, (...params: Array<Record<string, unknown>>) => void>
 > = [];
+export const capturedChartReady: Array<(instance: unknown) => void> = [];
 
 vi.mock("maplibre-gl", async () => {
   const helper = await import("../lib/maplibre-test-helpers.ts");
@@ -46,9 +48,11 @@ vi.mock("echarts-for-react", () => ({
   default: (props: {
     option: Record<string, unknown>;
     onEvents?: Record<string, (...params: Array<Record<string, unknown>>) => void>;
+    onChartReady?: (instance: unknown) => void;
   }) => {
     capturedOptions.push(props.option);
     if (props.onEvents) capturedEvents.push(props.onEvents);
+    if (props.onChartReady) capturedChartReady.push(props.onChartReady);
     return <div data-testid="echarts" />;
   },
 }));
@@ -140,6 +144,14 @@ export const mockActivityByIdUseQuery = vi.fn<
   isLoading: false,
 }));
 export const mockGhostSessionsGet = vi.fn(() => ({ data: { availability: "unavailable" } }));
+const emptySensorRotationDevices = () => queryResult({ durationSeconds: 0, devices: [] });
+export const mockSensorRotationDevicesUseQuery = vi.fn<
+  () => MockQueryResult<AppRouterOutputs["activitySensorRotation"]["devices"]>
+>(emptySensorRotationDevices);
+export const mockSensorRotationReplayQuery = vi.fn(
+  async ({ sourceId, offsetSeconds }: { sourceId: string; offsetSeconds: number }) =>
+    rotationReplay(sourceId, offsetSeconds),
+);
 export const mockStrengthExercisesUseQuery = vi.fn(
   (_input?: unknown, _options?: { enabled?: boolean }): MockQueryResult<unknown[]> => ({
     data: [],
@@ -349,7 +361,15 @@ export const mockHardwareUseQuery = vi.fn(
     refetch: () => void;
   } => ({ data: { items: [], power: [] }, isLoading: false, error: null, refetch: vi.fn() }),
 );
-export const mockImagesUseQuery = vi.fn(() => ({
+export const mockImagesUseQuery = vi.fn<
+  () => {
+    data: { images: unknown[]; coverage: unknown[]; acquisition: unknown[] } | undefined;
+    error: Error | null;
+    isLoading: boolean;
+    isFetching: boolean;
+    refetch: () => void;
+  }
+>(() => ({
   data: { images: [], coverage: [], acquisition: [] },
   error: null,
   isLoading: false,
@@ -381,6 +401,9 @@ vi.mock("../lib/trpc.ts", () => ({
     },
     intervals: { plannedByActivity: { useQuery: mockPlannedIntervalsUseQuery } },
     trainingProgression: { cycling: { useQuery: mockTrainingProgressionCyclingUseQuery } },
+    activitySensorRotation: {
+      devices: { useQuery: mockSensorRotationDevicesUseQuery },
+    },
     activity: {
       images: { useQuery: mockImagesUseQuery },
       byId: { useQuery: mockActivityByIdUseQuery },
@@ -448,6 +471,9 @@ vi.mock("../lib/trpc.ts", () => ({
     },
     useUtils: () => ({
       insights: { findings: { invalidate: vi.fn().mockResolvedValue(undefined) } },
+      client: {
+        activitySensorRotation: { replay: { query: mockSensorRotationReplayQuery } },
+      },
       activity: {
         invalidate: mockActivityInvalidate,
         images: { invalidate: mockActivityImagesInvalidate },
@@ -492,6 +518,9 @@ export function resetActivityDetailPageMocks() {
   Object.assign(mockActivity, structuredClone(detailPageActivity));
   mockRestoreProviderAbsentMutate.mockClear();
   mockGhostSessionsGet.mockClear();
+  mockSensorRotationDevicesUseQuery.mockClear();
+  mockSensorRotationDevicesUseQuery.mockImplementation(emptySensorRotationDevices);
+  mockSensorRotationReplayQuery.mockClear();
   mockRestoreResult.mockReturnValue(undefined);
   mockRestoreStatus.mockReturnValue({ data: undefined, error: null });
   mockHardwareUseQuery.mockReset();
@@ -499,6 +528,14 @@ export function resetActivityDetailPageMocks() {
     data: { items: [], power: [] },
     isLoading: false,
     error: null,
+    refetch: vi.fn(),
+  });
+  mockImagesUseQuery.mockReset();
+  mockImagesUseQuery.mockReturnValue({
+    data: { images: [], coverage: [], acquisition: [] },
+    error: null,
+    isLoading: false,
+    isFetching: false,
     refetch: vi.fn(),
   });
   mockMetricSourcesUseQuery.mockReset();
@@ -615,6 +652,7 @@ export function resetActivityDetailPageMocks() {
 export function renderWithUnits(ui: ReactNode, unitSystem: UnitSystem = "metric") {
   capturedOptions.length = 0;
   capturedEvents.length = 0;
+  capturedChartReady.length = 0;
   maplibreTestHelpers.resetMaps();
   mockStrengthExercisesUseQuery.mockClear();
   mockHangboardDetailsUseQuery.mockClear();

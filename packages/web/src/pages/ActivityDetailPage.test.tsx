@@ -1,11 +1,14 @@
 /** @vitest-environment jsdom */
 
+import { formatTimeOnly } from "@dofek/format/format";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { AppRouterOutputs } from "dofek-server/router";
 import type { ComponentType } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ActivityMetricSources } from "../../../server/src/contracts/activity-metric-sources.ts";
 import type { ClimbingLogEntryDetail } from "../../../server/src/contracts/climbing-log-contracts.ts";
+import { devices as rotationDevices } from "../components/ActivitySensorRotation.fixtures.ts";
 import { sourceHardware } from "../components/ActivitySourceDisclosure.fixtures.ts";
 import { UnitContext } from "../lib/unitContext.ts";
 import {
@@ -33,6 +36,7 @@ import {
 } from "./ActivityDetailPage.fixtures.ts";
 import {
   activityRouteParams,
+  capturedChartReady,
   capturedEvents,
   capturedOptions,
   maps,
@@ -59,6 +63,8 @@ import {
   mockRestoreResult,
   mockRestoreStatus,
   mockRouteUseQuery,
+  mockSensorRotationDevicesUseQuery,
+  mockSensorRotationReplayQuery,
   mockStreamPoints,
   mockStreamUseQuery,
   mockStrengthExercisesUseQuery,
@@ -69,6 +75,11 @@ import {
   setCyclingPowerActivity,
   setCyclingPowerZoneResult,
 } from "./ActivityDetailPage.test-helpers.tsx";
+
+const displayWaitMocks = vi.hoisted(() => ({ useDisplayWait: vi.fn() }));
+vi.mock("../hooks/useDisplayWait.ts", () => ({
+  useDisplayWait: displayWaitMocks.useDisplayWait,
+}));
 
 function getQueryEnabledFlag(value: unknown): boolean | undefined {
   if (!value || typeof value !== "object") {
@@ -84,7 +95,11 @@ beforeAll(async () => {
   ActivityDetailPage = (await import("./ActivityDetailPage.tsx")).ActivityDetailPage;
 });
 
-afterEach(resetActivityDetailPageMocks);
+afterEach(() => {
+  resetActivityDetailPageMocks();
+  displayWaitMocks.useDisplayWait.mockClear();
+  vi.useRealTimers();
+});
 
 describe("ActivityDetailPage", () => {
   it("checks Ghost availability for the canonical activity independent of the ordinary GPS map", () => {
@@ -95,12 +110,112 @@ describe("ActivityDetailPage", () => {
     expect(mockGhostSessionsGet).toHaveBeenCalledWith({ activityId }, expect.any(Object));
     expect(screen.queryByRole("heading", { name: "Ghost Sessions" })).toBeNull();
   });
+  it("places Sensor rotation immediately below Performance", () => {
+    mockSensorRotationDevicesUseQuery.mockReturnValue(
+      queryResult<AppRouterOutputs["activitySensorRotation"]["devices"]>(undefined, {
+        isLoading: true,
+      }),
+    );
+    renderWithUnits(<ActivityDetailPage />);
+    const performance = screen.getByRole("heading", { name: "Performance" }).closest("section");
+    const sensorRotation = screen
+      .getByRole("heading", { name: "Sensor rotation" })
+      .closest("section");
+    if (!performance || !sensorRotation) throw new Error("Performance or rotation section missing");
+    expect(performance.nextElementSibling).toBe(sensorRotation);
+  });
+
+  it("syncs a loaded rotation with chart hover without GPS", async () => {
+    mockSensorRotationDevicesUseQuery.mockReturnValue(
+      queryResult<AppRouterOutputs["activitySensorRotation"]["devices"]>(rotationDevices),
+    );
+    mockRouteUseQuery.mockReturnValue(queryResult({ status: "ready", points: [] }));
+    renderWithUnits(
+      <QueryClientProvider client={new QueryClient()}>
+        <ActivityDetailPage />
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByText("Route Map")).toBeNull();
+    const { updateAxisPointer, globalout } =
+      capturedEvents.find((events) => events.legendselectchanged != null) ?? {};
+    if (!updateAxisPointer || !globalout) {
+      throw new Error("Metrics chart pointer events were not registered");
+    }
+    const timestamp = Date.parse(mockActivity.startedAt) + 30_000;
+    act(() => updateAxisPointer({ axesInfo: [{ value: timestamp }] }));
+    expect(mockSensorRotationReplayQuery).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Load rotation" }));
+    const timeline = await screen.findByLabelText("Rotation timeline");
+    const loads = mockSensorRotationReplayQuery.mock.calls.length;
+    act(() => updateAxisPointer({ axesInfo: [{ value: timestamp }] }));
+    expect(screen.getByText(formatTimeOnly(new Date(timestamp), { seconds: true }))).toBeTruthy();
+    expect(timeline).toHaveProperty("value", "30");
+    expect(mockSensorRotationReplayQuery).toHaveBeenCalledTimes(loads);
+    act(() => globalout());
+    expect(screen.queryByText(formatTimeOnly(new Date(timestamp), { seconds: true }))).toBeNull();
+  });
+  it("a chart click selects an exact time, pauses rotation, and leaves the cursor after pointer exit", async () => {
+    mockSensorRotationDevicesUseQuery.mockReturnValue(
+      queryResult<AppRouterOutputs["activitySensorRotation"]["devices"]>(rotationDevices),
+    );
+    mockRouteUseQuery.mockReturnValue(queryResult({ status: "ready", points: [] }));
+    renderWithUnits(
+      <QueryClientProvider client={new QueryClient()}>
+        <ActivityDetailPage />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Load rotation" }));
+    const timeline = await screen.findByLabelText("Rotation timeline");
+    const selected = Date.parse(mockActivity.startedAt) + 30_000;
+    const zrHandlers: Record<string, (event: Record<string, unknown>) => void> = {};
+    const convertToPixel = vi.fn(() => 180);
+    const chart = {
+      containPixel: vi.fn(() => true),
+      convertFromPixel: vi.fn(() => selected),
+      convertToPixel,
+      getZr: () => ({
+        on: (name: string, handler: (event: Record<string, unknown>) => void) => {
+          zrHandlers[name] = handler;
+        },
+        off: (name: string, handler: (event: Record<string, unknown>) => void) => {
+          if (zrHandlers[name] === handler) delete zrHandlers[name];
+        },
+      }),
+      on: vi.fn(),
+      off: vi.fn(),
+    };
+    act(() => capturedChartReady.at(-1)?.(chart));
+    act(() => zrHandlers.click?.({ offsetX: 180, offsetY: 100 }));
+    expect(chart.convertFromPixel).toHaveBeenCalledExactlyOnceWith({ xAxisIndex: 0 }, 180);
+    expect(timeline).toHaveProperty("value", "30");
+    expect(screen.getByRole("button", { name: "Play rotation" })).toBeTruthy();
+    const cursor = screen.getByTestId("rotation-cursor");
+    expect(cursor.style.left).toBe("180px");
+
+    const { globalout } = capturedEvents.find((events) => events.legendselectchanged != null) ?? {};
+    act(() => globalout?.({}));
+    expect(screen.getByTestId("rotation-cursor")).toBe(cursor);
+    expect(cursor.style.display).toBe("block");
+
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole("button", { name: "Play rotation" }));
+    convertToPixel.mockReturnValue(190);
+    act(() => vi.advanceTimersByTime(100));
+    expect(cursor.style.left).toBe("190px");
+  });
+
   it("uses the server's surrounding HR observations for a climbing activity", async () => {
     mockActivityByIdUseQuery.mockReturnValue(
       queryResult({ ...mockActivity, activityType: "climbing" }),
     );
     mockHeartRateContextQuery.mockReturnValue(queryResult(detailPageClimbingHeartRateContext));
+    displayWaitMocks.useDisplayWait.mockClear();
     renderWithUnits(<ActivityDetailPage />);
+    expect(displayWaitMocks.useDisplayWait).toHaveBeenCalledWith(
+      "activity-performance-context",
+      expect.objectContaining({ data: detailPageClimbingHeartRateContext }),
+      true,
+    );
     await waitFor(() =>
       expect(
         capturedOptions.some(
@@ -114,6 +229,26 @@ describe("ActivityDetailPage", () => {
     );
   });
 
+  it.each([
+    ["available", queryResult(mockStreamPoints), false],
+    ["missing", queryResult(undefined, { isLoading: true }), true],
+  ] as const)("tracks pending Performance context with a %s stream", (_state, stream, usable) => {
+    mockActivityByIdUseQuery.mockReturnValue(
+      queryResult({ ...mockActivity, activityType: "climbing" }),
+    );
+    mockStreamUseQuery.mockReturnValue(stream);
+    const pendingContext = queryResult(undefined, { isLoading: true });
+    mockHeartRateContextQuery.mockReturnValue(pendingContext);
+    displayWaitMocks.useDisplayWait.mockClear();
+    renderWithUnits(<ActivityDetailPage />);
+
+    expect(displayWaitMocks.useDisplayWait).toHaveBeenCalledWith(
+      "activity-performance-context",
+      pendingContext,
+      usable,
+    );
+  });
+
   it.each(detailPageActivityTitleCases)(
     "uses the readable title and breadcrumb for $activityType",
     async ({ activityType, primaryActivityType, title, occurrences }) => {
@@ -123,7 +258,6 @@ describe("ActivityDetailPage", () => {
       renderWithUnits(<ActivityDetailPage />);
       expect(screen.getByRole("heading", { level: 1, name: title })).toBeDefined();
       expect(screen.getAllByText(title)).toHaveLength(occurrences);
-      if (activityType === "walking") expect(screen.getByText("Walking")).toBeDefined();
     },
   );
 
@@ -268,19 +402,12 @@ describe("ActivityDetailPage", () => {
     expect(busyStatuses()).toHaveLength(0);
     expect(within(performance()).getByText("Chart controls")).toBeTruthy();
     expect(within(performance()).getByTestId("echarts")).toBeTruthy();
-  });
-  it("does not bind chart hover events when stream points have no GPS coordinates", async () => {
-    mockStreamUseQuery.mockReturnValue(
-      queryResult(mockStreamPoints.map((point) => ({ ...point, lat: null, lng: null }))),
+    expect(displayWaitMocks.useDisplayWait).toHaveBeenCalledWith(
+      "activity-performance",
+      expect.objectContaining({ data: mockStreamPoints }),
+      true,
     );
-    mockRouteUseQuery.mockReturnValue(queryResult({ status: "ready", points: [] }));
-    renderWithUnits(<ActivityDetailPage />);
-
-    expect(screen.queryByText("Route Map")).toBeNull();
-    const metricEvents = capturedEvents.find((events) => events.legendselectchanged != null);
-    expect(metricEvents?.updateAxisPointer).toBeUndefined();
   });
-
   it("shows route processing instead of drawing cached partial GPS", async () => {
     mockRouteUseQuery.mockReturnValue(queryResult({ status: "processing" }));
 
@@ -682,7 +809,14 @@ describe("ActivityDetailPage", () => {
         },
       }),
     );
-    mockStreamUseQuery.mockReturnValue(queryResult<typeof mockStreamPoints>([]));
+    mockStreamUseQuery.mockReturnValue(
+      Object.assign(queryResult<typeof mockStreamPoints>([]), {
+        fetchStatus: "fetching",
+        isFetching: true,
+        status: "success",
+        isPlaceholderData: false,
+      }),
+    );
 
     renderWithUnits(<ActivityDetailPage />);
 
@@ -694,6 +828,70 @@ describe("ActivityDetailPage", () => {
     expect(within(performance).queryByText("Cadence")).toBeNull();
     expect(within(performance).queryByText(/km|mi/)).toBeNull();
     expect(capturedOptions).toHaveLength(0);
+    expect(displayWaitMocks.useDisplayWait).toHaveBeenCalledWith(
+      "activity-performance",
+      undefined,
+      expect.any(Boolean),
+    );
+  });
+
+  it("tracks activity-photos against the images query while it is still pending", () => {
+    const pendingImages = {
+      data: undefined,
+      error: null,
+      isLoading: true,
+      isFetching: true,
+      refetch: vi.fn(),
+    };
+    mockImagesUseQuery.mockReturnValue(pendingImages);
+    displayWaitMocks.useDisplayWait.mockClear();
+    renderWithUnits(<ActivityDetailPage />);
+
+    expect(displayWaitMocks.useDisplayWait).toHaveBeenCalledWith(
+      "activity-photos",
+      pendingImages,
+      false,
+    );
+  });
+
+  it("tracks activity-photos with undefined until the header detail is available", () => {
+    mockActivityByIdUseQuery.mockReturnValue(
+      queryResult<typeof mockActivity>(undefined, { isLoading: true }),
+    );
+    mockImagesUseQuery.mockReturnValue({
+      data: undefined,
+      error: null,
+      isLoading: true,
+      isFetching: true,
+      refetch: vi.fn(),
+    });
+    displayWaitMocks.useDisplayWait.mockClear();
+    renderWithUnits(<ActivityDetailPage />);
+
+    expect(displayWaitMocks.useDisplayWait).toHaveBeenCalledWith(
+      "activity-photos",
+      undefined,
+      false,
+    );
+  });
+
+  it("tracks activity-photos as usable when image data is present, even while polling", () => {
+    const pollingImages = {
+      data: { images: [], coverage: [], acquisition: [] },
+      error: null,
+      isLoading: false,
+      isFetching: true,
+      refetch: vi.fn(),
+    };
+    mockImagesUseQuery.mockReturnValue(pollingImages);
+    displayWaitMocks.useDisplayWait.mockClear();
+    renderWithUnits(<ActivityDetailPage />);
+
+    expect(displayWaitMocks.useDisplayWait).toHaveBeenCalledWith(
+      "activity-photos",
+      pollingImages,
+      true,
+    );
   });
 
   it("shows cadence coverage in Running Form without a duplicate header cadence", () => {
@@ -1152,7 +1350,7 @@ describe("ActivityDetailPage", () => {
           await waitFor(() =>
             expect(mockClimbingEntriesInvalidate).toHaveBeenCalledWith({
               activityId: "test-123",
-              responseVersion: 5,
+              responseVersion: 6,
             }),
           );
         },

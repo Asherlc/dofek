@@ -98,6 +98,8 @@ export async function getActivityMapReadiness(
           ON location.activity_id = activity_members.route_activity_id
          AND location.user_id = activity_members.user_id
          ${historyScope ? "AND location.member_activity_id = activity_members.member_activity_id" : ""}
+        WHERE location.user_id = {userId:UUID}
+          AND location.activity_id IN {routeActivityIds:Array(UUID)}
         GROUP BY activity_members.route_activity_id
       )
       SELECT toString(source_state.activity_id) AS activity_id,

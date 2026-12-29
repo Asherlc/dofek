@@ -1,6 +1,7 @@
 import { linearRegression } from "@dofek/cycling-power/regression";
 import { DURATION_LABELS } from "@dofek/training/power-analysis";
 import { z } from "zod";
+import type { AccessWindow } from "../billing/entitlement.ts";
 import type { ChartRange } from "../lib/chart-range.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
 
@@ -76,11 +77,18 @@ export class DurationCurvesRepository {
   readonly #userId: string;
   readonly #timezone: string;
   readonly #sensorStore?: ActivitySensorStore;
+  readonly #accessWindow: AccessWindow | undefined;
 
-  constructor(userId: string, timezone: string, sensorStore?: ActivitySensorStore) {
+  constructor(
+    userId: string,
+    timezone: string,
+    sensorStore?: ActivitySensorStore,
+    accessWindow?: AccessWindow,
+  ) {
     this.#userId = userId;
     this.#timezone = timezone;
     this.#sensorStore = sensorStore;
+    this.#accessWindow = accessWindow;
   }
 
   #requireSensorStore(): ActivitySensorStore {
@@ -99,7 +107,7 @@ export class DurationCurvesRepository {
     model: CriticalHeartRateModel | null;
   }> {
     const rows = await this.#requireSensorStore()
-      .getHeartRateCurveRows(range.days, this.#userId, this.#timezone)
+      .getHeartRateCurveRows(range.days, this.#userId, this.#timezone, this.#accessWindow)
       .then((curveRows) => curveRows.map((row) => hrCurveRowSchema.parse(row)));
 
     const results = rows.map((r) => ({
@@ -122,7 +130,7 @@ export class DurationCurvesRepository {
    */
   async getPaceCurve(range: ChartRange): Promise<{ points: PaceCurvePoint[] }> {
     const rows = await this.#requireSensorStore()
-      .getPaceCurveRows(range.days, this.#userId, this.#timezone)
+      .getPaceCurveRows(range.days, this.#userId, this.#timezone, this.#accessWindow)
       .then((curveRows) => curveRows.map((row) => paceCurveRowSchema.parse(row)));
 
     const results = rows.map((r) => ({

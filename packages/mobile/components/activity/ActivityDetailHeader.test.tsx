@@ -84,7 +84,7 @@ describe("ActivityDetailHeader", () => {
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("uses the primary activity type as the title when its name is missing", () => {
+  it("uses the group type as the title when its name is missing", () => {
     render(
       <ActivityDetailHeader
         activity={{
@@ -96,8 +96,7 @@ describe("ActivityDetailHeader", () => {
       />,
     );
 
-    expect(screen.getByText("Running")).toBeDefined();
-    expect(screen.getByText("Walking")).toBeDefined();
+    expect(screen.getAllByText("Walking")).toHaveLength(2);
   });
 
   it.each(["running", "hangboard", "archery"])(

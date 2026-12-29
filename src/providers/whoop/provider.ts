@@ -36,6 +36,7 @@ export class WhoopProvider implements SyncProvider {
     const scopedUserId = resolveScopedUserId(run.options.userId);
     await ensureProvider(run.db, this.id, this.name, undefined, scopedUserId);
     const fetchFn = createProviderRateLimitFetch("whoop", this.#baseFetchFn, {
+      deferUpstreamHttpFailure: true,
       scope: "user",
       userId: scopedUserId,
       createRateLimitError: (response, responseBody) =>

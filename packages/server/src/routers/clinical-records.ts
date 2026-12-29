@@ -36,16 +36,20 @@ export const clinicalRecordsRouter = router({
     .input(pageSchema)
     .output(clinicalRecordPageSchema)
     .query(({ ctx, input }) =>
-      new ClinicalRecordsRepository(ctx.db, ctx.userId, ctx.timezone).list(input),
+      new ClinicalRecordsRepository(ctx.db, ctx.userId, ctx.timezone, ctx.accessWindow).list(input),
     ),
 
   detail: cachedProtectedQuery({ maxAge: CacheTTL.SHORT })
     .input(z.object({ id: z.uuid() }))
     .output(clinicalRecordDetailSchema)
     .query(async ({ ctx, input }) => {
-      const record = await new ClinicalRecordsRepository(ctx.db, ctx.userId, ctx.timezone).detail(
-        input.id,
+      const repository = new ClinicalRecordsRepository(
+        ctx.db,
+        ctx.userId,
+        ctx.timezone,
+        ctx.accessWindow,
       );
+      const record = await repository.detail(input.id);
       if (!record) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Clinical record not found." });
       }

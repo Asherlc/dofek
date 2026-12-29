@@ -1,7 +1,10 @@
+import type { DisplayWaitQuery } from "@dofek/telemetry/display-wait";
+import { climbingBestOnsightFixture } from "@dofek/training/fixtures/climbing-best-onsight";
 import type { AppRouterOutputs } from "dofek-server/router";
 import { createElement } from "react";
 import { vi } from "vitest";
 import { defaultMockTrainingData } from "../../app-fixtures/(tabs)/strain-test-helpers";
+import { demonstratedGradeFixture } from "../../components/climbing-demonstrated-grade-fixture";
 import { climbingStrengthsFixture } from "../../components/climbing-strengths-fixtures";
 import { runningData } from "../../components/running-training-test-helpers";
 
@@ -11,7 +14,16 @@ export const mockStrengthsState: {
   isFetching: boolean;
   isError: boolean;
   error: Error | null;
-} = { data: undefined, isLoading: false, isFetching: false, isError: false, error: null };
+} & DisplayWaitQuery = {
+  data: undefined,
+  isLoading: false,
+  isFetching: false,
+  status: "success",
+  fetchStatus: "idle",
+  isPlaceholderData: false,
+  isError: false,
+  error: null,
+};
 export const mockCaptureException = vi.fn();
 export const mockRouterPush = vi.fn();
 export const mockTrainingInvalidate = vi.fn();
@@ -20,6 +32,8 @@ export const mockHrZonesInvalidate = vi.fn();
 export const mockPolarizationInvalidate = vi.fn();
 export const mockProcessingStatusInvalidate = vi.fn();
 export const mockDecouplingInvalidate = vi.fn();
+export const mockPmcChartInvalidate = vi.fn();
+export const mockWorkloadRatioInvalidate = vi.fn();
 const emptyDecoupling = () => ({
   data: { workoutName: null, rides: [] },
   isLoading: false,
@@ -59,6 +73,17 @@ export const mockStrengthProgressionQuery = vi.fn(
     refetch: mockStrengthProgressionRefetch,
   }),
 );
+export const successfulBestOnsightResult = () => ({
+  data: climbingBestOnsightFixture(),
+  isLoading: false,
+  error: null,
+});
+export const successfulDemonstratedGradeResult = () => ({
+  data: demonstratedGradeFixture,
+  isLoading: false,
+  isFetching: false,
+  error: null,
+});
 type MockRangeQueryOptions = {
   enabled?: boolean;
   refetchInterval?: (query: {
@@ -126,6 +151,19 @@ export const mockQueryState: {
   timeRangePreference: { days: 90, isHydrated: true, setDays: vi.fn() },
 };
 
+type MockNarrowQueryCalls = {
+  workloadRatio: Array<{
+    input: { days: number; endDate: string };
+    options: MockRangeQueryOptions;
+  }>;
+};
+
+function emptyNarrowQueryCalls(): MockNarrowQueryCalls {
+  return { workloadRatio: [] };
+}
+
+export const mockNarrowQueryCalls = emptyNarrowQueryCalls();
+
 type MockTrainingData = Record<string, unknown>;
 type MockTrainingState = {
   data: MockTrainingData | undefined;
@@ -136,6 +174,14 @@ type MockTrainingState = {
 };
 
 export const mockTrainingState: MockTrainingState = {
+  data: undefined,
+  isLoading: false,
+  isFetching: false,
+  isError: false,
+  error: null,
+};
+
+export const mockWorkloadRatioState: MockTrainingState = {
   data: undefined,
   isLoading: false,
   isFetching: false,
@@ -167,12 +213,26 @@ export const mockPolarizationState: MockTrainingState = {
   error: null,
 };
 
+export const mockPmcChartState: MockTrainingState = {
+  data: undefined,
+  isLoading: false,
+  isFetching: false,
+  isError: false,
+  error: null,
+};
+export const mockPmcChartQuery = vi.fn<(...args: unknown[]) => unknown>(() => ({
+  ...mockPmcChartState,
+}));
+
 function resetMockTrainingState() {
   mockQueryState.todayQueryDate = "2026-03-28";
   Object.assign(mockStrengthsState, {
     data: structuredClone(climbingStrengthsFixture),
     isLoading: false,
     isFetching: false,
+    status: "success",
+    fetchStatus: "idle",
+    isPlaceholderData: false,
     isError: false,
     error: null,
   });
@@ -182,6 +242,14 @@ function resetMockTrainingState() {
   mockTrainingState.isFetching = false;
   mockTrainingState.isError = false;
   mockTrainingState.error = null;
+  const defaultTrainingData = defaultMockTrainingData();
+  Object.assign(mockWorkloadRatioState, {
+    data: structuredClone(defaultTrainingData.workloadRatio),
+    isLoading: false,
+    isFetching: false,
+    isError: false,
+    error: null,
+  });
   for (const state of [mockHrZonesState, mockPolarizationState]) {
     state.data = undefined;
     state.isLoading = false;
@@ -222,6 +290,9 @@ vi.mock("../../components/providers/provider-record-detail", () => ({
 vi.mock("../../lib/trpc", () => ({
   trpc: {
     insights: { findings: { useQuery: mockFindingsQuery } },
+    pmc: {
+      chart: { useQuery: mockPmcChartQuery },
+    },
     cycling: {
       decoupling: { useQuery: mockDecouplingQuery },
       durability: {
@@ -300,6 +371,23 @@ vi.mock("../../lib/trpc", () => ({
         },
       },
     },
+    recovery: {
+      workloadRatio: {
+        useQuery: (input: { days: number; endDate: string }, options: MockRangeQueryOptions) => {
+          mockNarrowQueryCalls.workloadRatio.push({ input, options });
+          return {
+            data:
+              input.days === mockQueryState.trainingDataDays
+                ? mockWorkloadRatioState.data
+                : options.placeholderData?.(mockWorkloadRatioState.data),
+            isLoading: mockWorkloadRatioState.isLoading,
+            isFetching: mockWorkloadRatioState.isFetching,
+            isError: mockWorkloadRatioState.isError,
+            error: mockWorkloadRatioState.error,
+          };
+        },
+      },
+    },
     mobileDashboard: {
       trainingV2: {
         useQuery: (input: { days: number; endDate?: string }, options: MockRangeQueryOptions) => {
@@ -349,6 +437,7 @@ vi.mock("../../lib/trpc", () => ({
     },
     useUtils: () => ({
       insights: { findings: { invalidate: mockFindingsInvalidate } },
+      pmc: { chart: { invalidate: mockPmcChartInvalidate } },
       cycling: {
         decoupling: { invalidate: mockDecouplingInvalidate },
         powerProfile: { invalidate: vi.fn() },
@@ -371,6 +460,9 @@ vi.mock("../../lib/trpc", () => ({
       },
       mobileDashboard: {
         trainingV2: { invalidate: mockTrainingInvalidate },
+      },
+      recovery: {
+        workloadRatio: { invalidate: mockWorkloadRatioInvalidate },
       },
       training: {
         sportVolume: { invalidate: vi.fn() },
@@ -404,6 +496,7 @@ vi.mock("../../lib/useTodayQueryDate", () => ({
 
 vi.mock("../../lib/telemetry", () => ({
   captureException: mockCaptureException,
+  captureDisplayWait: vi.fn(),
 }));
 
 vi.mock("../../lib/units", () => ({
@@ -424,6 +517,15 @@ vi.mock("../../lib/units", () => ({
 }));
 
 export function resetStrainMocks() {
+  mockPmcChartQuery.mockReset().mockImplementation(() => ({ ...mockPmcChartState }));
+  Object.assign(mockPmcChartState, {
+    data: undefined,
+    isLoading: false,
+    isFetching: false,
+    isError: false,
+    error: null,
+  });
+  mockPmcChartInvalidate.mockReset().mockResolvedValue(undefined);
   mockDecouplingQuery.mockReset();
   mockCyclingPowerProfileQuery.mockReset().mockReturnValue(emptyCyclingPowerProfileQuery);
   mockQueryState.focused = true;
@@ -484,6 +586,8 @@ export function resetStrainMocks() {
   mockQueryState.trainingDataDays = 90;
   mockQueryState.loggedSets = undefined;
   mockQueryState.rangeQueryCalls = emptyRangeQueryCalls();
+  mockNarrowQueryCalls.workloadRatio = [];
+  mockWorkloadRatioInvalidate.mockReset().mockResolvedValue(undefined);
   mockQueryState.timeRangePreference = {
     days: 90,
     isHydrated: true,

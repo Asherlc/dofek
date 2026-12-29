@@ -13,6 +13,10 @@ import { ActivityExportDropdown } from "../components/ActivityExportDropdown.tsx
 import { ActivityMetricSourcePicker } from "../components/ActivityMetricSourcePicker.tsx";
 import { ActivityPerceivedExertion } from "../components/ActivityPerceivedExertion.tsx";
 import { ActivityRouteMap } from "../components/ActivityRouteMap.tsx";
+import {
+  ActivitySensorRotation,
+  type RotationChartBridge,
+} from "../components/ActivitySensorRotation.tsx";
 import { CyclingProgressionEvidence } from "../components/CyclingProgressionEvidence.tsx";
 import { CyclingThresholdDetails } from "../components/CyclingThresholdDetails.tsx";
 import { GhostSessions } from "../components/GhostSessions.tsx";
@@ -23,6 +27,7 @@ import { MapProcessingIndicator } from "../components/MapProcessingIndicator.tsx
 import { PageLayout } from "../components/PageLayout.tsx";
 import { QueryStatePanel } from "../components/QueryStatePanel.tsx";
 import { TrainingProgressionStatusCard } from "../components/TrainingProgressionStatusCard.tsx";
+import { useDisplayWait } from "../hooks/useDisplayWait.ts";
 import { trpc } from "../lib/trpc.ts";
 import { useUnitConverter } from "../lib/unitContext.ts";
 import { ActivityClimbingPanel } from "./activity-detail/components/ActivityClimbingPanel.tsx";
@@ -43,7 +48,10 @@ const EMPTY_ROUTE_POINTS: ComponentProps<typeof ActivityRouteMap>["points"] = []
 
 export function ActivityDetailPage() {
   const { id } = useParams({ from: "/activity/$id" });
+  return <ActivityDetail key={id} id={id} />;
+}
 
+function ActivityDetail({ id }: { id: string }) {
   const units = useUnitConverter();
   const detail = trpc.activity.byId.useQuery({ id });
   const hardware = trpc.activity.hardware.useQuery({ id });
@@ -128,6 +136,44 @@ export function ActivityDetailPage() {
   const handleChartHover = useCallback((position: { lat: number; lng: number } | null) => {
     mapHoverRef.current(position);
   }, []);
+  const rotationHoverRef = useRef<((timestamp: number | null) => void) | null>(null);
+  const handleChartTime = useCallback((timestamp: number | null) => {
+    rotationHoverRef.current?.(timestamp);
+  }, []);
+  // The chart and player share a ref so playback ticks never re-render this page.
+  const rotationBridge = useRef<RotationChartBridge>({
+    timestamp: null,
+    listener: null,
+    select: null,
+  });
+  const hasHr =
+    points.some((p) => p.heartRate != null) ||
+    (isClimbingActivity && (heartRateContext.data?.points.length ?? 0) > 0);
+  const hasSpeed = points.some((p) => p.speed != null);
+  const hasCadence = points.some((p) => p.cadence != null);
+  const hasPerformanceChart =
+    hasHr ||
+    hasPower ||
+    hasSpeed ||
+    hasCadence ||
+    sourceControls.some((metric) => metric.key !== "altitude");
+  useDisplayWait("activity-detail", detail, detail.data != null);
+  useDisplayWait("activity-photos", detail.data != null ? images : undefined, images.data != null);
+  // Keep the stream query on the render where an empty result hides the
+  // Performance section so its ready outcome is not replaced by an interrupt.
+  useDisplayWait(
+    "activity-performance",
+    detail.data != null &&
+      (initialChartPending || hasPerformanceChart || stream.fetchStatus !== "fetching")
+      ? stream
+      : undefined,
+    !initialChartPending && stream.data != null,
+  );
+  useDisplayWait(
+    "activity-performance-context",
+    detail.data != null ? heartRateContext : undefined,
+    !metrics.waitingForContextOnly,
+  );
 
   if (detail.isLoading) {
     return (
@@ -173,18 +219,7 @@ export function ActivityDetailPage() {
   const routePoints = route.data?.status === "ready" ? route.data.points : EMPTY_ROUTE_POINTS;
   const hasGps = routePoints.length > 0;
   const routeProcessing = route.isLoading || route.data?.status === "processing";
-  const hasHr =
-    points.some((p) => p.heartRate != null) ||
-    (isClimbingActivity && (heartRateContext.data?.points.length ?? 0) > 0);
-  const hasSpeed = points.some((p) => p.speed != null);
-  const hasCadence = points.some((p) => p.cadence != null);
   const hasAltitude = points.some((p) => p.altitude != null);
-  const hasPerformanceChart =
-    hasHr ||
-    hasPower ||
-    hasSpeed ||
-    hasCadence ||
-    sourceControls.some((metric) => metric.key !== "altitude");
   const showPerformance =
     hasPerformanceChart || runningFormReadings.length > 0 || initialChartPending;
   const showHrZones = hrZones.error != null || hasHr || zones.length > 0;
@@ -200,8 +235,7 @@ export function ActivityDetailPage() {
           </Link>
           <span>/</span>
           <span className="text-foreground">
-            {activity.name ??
-              formatActivityTypeLabel(activity.primaryActivityType ?? activity.activityType)}
+            {activity.name ?? formatActivityTypeLabel(activity.activityType)}
           </span>
         </div>
         <div className="flex items-center gap-2">
@@ -322,6 +356,8 @@ export function ActivityDetailPage() {
               }}
               units={units}
               onHoverPosition={hasGps ? handleChartHover : undefined}
+              onHoverTime={handleChartTime}
+              rotationBridge={rotationBridge}
             />
           ) : null}
           {hasPerformanceChart &&
@@ -353,6 +389,13 @@ export function ActivityDetailPage() {
         </Section>
       )}
 
+      <ActivitySensorRotation
+        key={`rotation-${id}`}
+        activityId={id}
+        activityStartedAt={activity.startedAt}
+        onRegisterChartTime={rotationHoverRef}
+        rotationBridge={rotationBridge}
+      />
       {metricSources.error && <QueryStatePanel error={metricSources.error} height={72} />}
       {isClimbingActivity && heartRateContext.error && (
         <QueryStatePanel error={heartRateContext.error} height={72} />

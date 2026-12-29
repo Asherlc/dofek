@@ -5,6 +5,10 @@ import { z } from "zod";
 import { TEST_USER_ID } from "../../../../src/db/schema/core.ts";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
 import { executeWithSchema } from "../lib/typed-sql.ts";
+import { foodRouter } from "../routers/food.ts";
+import { nutritionRouter } from "../routers/nutrition.ts";
+import { createTestCallerFactory } from "../routers/test-helpers.ts";
+import { router } from "../trpc.ts";
 import type { BodyClickHouseStore } from "./body-clickhouse.ts";
 import { FoodRepository } from "./food-repository.ts";
 import { NutritionAnalyticsRepository } from "./nutrition-analytics-repository.ts";
@@ -68,7 +72,8 @@ describe("canonical nutrition contribution set", () => {
         ('nutrition-itemized', 'Itemized Nutrition'),
         ('nutrition-aggregate', 'Aggregate Nutrition'),
         ('nutrition-other', 'Other Nutrition'),
-        ('apple_health', 'Apple Health')
+        ('apple_health', 'Apple Health'),
+        ('dofek', 'Dofek')
       ON CONFLICT (id) DO NOTHING
     `);
   });
@@ -130,6 +135,70 @@ describe("canonical nutrition contribution set", () => {
         ${`external:${externalId}`})`);
     return identityId;
   }
+
+  it("serves only dates inside a limited account's nutrition history window", async () => {
+    const before = "2031-11-04";
+    const first = "2031-11-05";
+    const last = "2031-11-11";
+    const endExclusive = "2031-11-12";
+    const dates = [before, first, last, endExclusive];
+    for (const date of dates) {
+      await addEntry({
+        userId: OTHER_USER_ID,
+        providerId: "dofek",
+        date,
+        grain: "itemized",
+        foodName: `Meal on ${date}`,
+        meal: "lunch",
+        nutrients: { calories: 400 },
+      });
+    }
+    const createCaller = createTestCallerFactory(
+      router({ food: foodRouter, nutrition: nutritionRouter }),
+    );
+    const baseContext = { db: context.db, userId: OTHER_USER_ID, timezone: "UTC" };
+    const paid = createCaller({
+      ...baseContext,
+      accessWindow: { kind: "full", paid: true, reason: "paid_grant" },
+    });
+    const limited = createCaller({
+      ...baseContext,
+      accessWindow: {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: first,
+        endDateExclusive: endExclusive,
+      },
+    });
+    const range = { startDate: before, endDate: endExclusive };
+
+    await expect(paid.food.list(range)).resolves.toMatchObject(dates.map((date) => ({ date })));
+    await expect(limited.food.list(range)).resolves.toMatchObject([
+      { date: first },
+      { date: last },
+    ]);
+    await expect(limited.food.byDate({ date: before })).rejects.toMatchObject({
+      code: "PRECONDITION_FAILED",
+      message: "Free accounts can view nutrition from the most recent seven days.",
+    });
+    await expect(limited.food.byDateV2({ date: endExclusive })).resolves.toMatchObject({
+      entries: [],
+      summary: null,
+      resolution: { status: "access_restricted", sourceProviders: [] },
+    });
+    await expect(limited.food.dailyTotals({ days: 30 })).resolves.toMatchObject([
+      { date: first },
+      { date: last },
+    ]);
+    await expect(
+      limited.nutrition.daily({ days: 30, endDate: endExclusive }),
+    ).resolves.toMatchObject([{ date: first }, { date: last }]);
+    await expect(limited.food.healthKitWriteBackEntries(range)).resolves.toMatchObject([
+      { date: first },
+      { date: last },
+    ]);
+  });
 
   async function appendFoodDecision(input: {
     identityId: string;

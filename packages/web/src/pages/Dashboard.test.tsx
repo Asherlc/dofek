@@ -9,17 +9,14 @@ import {
 } from "../components/insights-findings-fixture.ts";
 import { PageLoadProvider } from "../lib/page-load-context.tsx";
 
-type MockInsightsQueryResult = {
-  data: unknown[] | undefined;
-  isLoading: boolean;
-  isFetched: boolean;
-  error: Error | null;
-};
-
 type MockQueryResult<TData> = {
   data: TData | undefined;
   isLoading: boolean;
+  isFetching?: boolean;
   isFetched?: boolean;
+  status?: "pending" | "success" | "error";
+  fetchStatus?: "fetching" | "paused" | "idle";
+  isPlaceholderData?: boolean;
   error: Error | null;
   refetch?: () => Promise<unknown>;
 };
@@ -32,7 +29,7 @@ const mockHeartRateBaselineQuery = vi.hoisted(() =>
   vi.fn<() => MockQueryResult<unknown>>(() => ({ data: undefined, isLoading: false, error: null })),
 );
 const mockInsightsQuery = vi.hoisted(() =>
-  vi.fn<() => MockInsightsQueryResult>(() => ({
+  vi.fn<() => MockQueryResult<unknown[]>>(() => ({
     data: [],
     isLoading: false,
     isFetched: true,
@@ -52,6 +49,12 @@ const mockTrainingProgressionStrengthQuery = vi.hoisted(() =>
 );
 const mockDashboardEvidenceOverview = vi.hoisted(() => vi.fn());
 const mockHealthStatusBar = vi.hoisted(() => vi.fn());
+const mockCaptureDisplayWait = vi.hoisted(() => vi.fn());
+
+vi.mock("../lib/posthog.ts", () => ({
+  captureDisplayWait: mockCaptureDisplayWait,
+  capturePageLoad: vi.fn(),
+}));
 
 vi.mock("../components/DashboardEvidenceOverview.tsx", () => ({
   DashboardEvidenceOverview: (props: {
@@ -793,5 +796,165 @@ describe("Dashboard", () => {
 
     expect(screen.getByText("Health status bar")).toBeTruthy();
     expect(screen.getByText("Health status refresh failed.")).toBeTruthy();
+  });
+
+  it("captures display wait when trends load slowly while visible", () => {
+    mockCaptureDisplayWait.mockClear();
+    let now = 0;
+    vi.stubGlobal("performance", { now: () => now });
+
+    mockTrendsQuery.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      isFetching: true,
+      status: "pending",
+      fetchStatus: "fetching",
+      isPlaceholderData: false,
+      error: null,
+    });
+    const rendered = render(<Dashboard />);
+    now = 1500;
+    mockTrendsQuery.mockReturnValue({
+      data: {
+        avg_hrv: 43.8,
+        avg_resting_hr: 56.2,
+        avg_spo2: null,
+        avg_steps: null,
+        avg_skin_temp: null,
+        stddev_hrv: 7.5,
+        stddev_resting_hr: 3.1,
+        stddev_spo2: null,
+        stddev_steps: null,
+        stddev_skin_temp: null,
+        latest_hrv: 48,
+        latest_resting_hr: 55,
+        latest_spo2: null,
+        latest_steps: null,
+        latest_skin_temp: null,
+        latest_date: "2026-05-27",
+        restingHeartRateTrendLabel: "below average",
+        baselineRelative: [],
+        healthStatus: [],
+      },
+      isLoading: false,
+      isFetching: false,
+      status: "success",
+      fetchStatus: "idle",
+      isPlaceholderData: false,
+      error: null,
+    });
+
+    rendered.rerender(<Dashboard />);
+
+    expect(mockCaptureDisplayWait).toHaveBeenCalledTimes(1);
+    expect(mockCaptureDisplayWait).toHaveBeenCalledWith({
+      surface: "overview",
+      state: "waiting",
+      outcome: "ready",
+      duration: "1-2s",
+    });
+    rendered.unmount();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ["overview-insights", mockInsightsQuery],
+    ["overview-baseline", mockHeartRateBaselineQuery],
+  ] as const)("captures a no-data wait for %s", (surface, query) => {
+    mockCaptureDisplayWait.mockClear();
+    let now = 0;
+    vi.stubGlobal("performance", { now: () => now });
+    const pending = {
+      data: undefined,
+      isLoading: true,
+      isFetching: true,
+      isFetched: false,
+      status: "pending",
+      fetchStatus: "fetching",
+      isPlaceholderData: false,
+      error: null,
+    } as const;
+    const settled: MockQueryResult<unknown[]> = {
+      data: [],
+      isLoading: false,
+      isFetching: false,
+      isFetched: true,
+      status: "success",
+      fetchStatus: "idle",
+      isPlaceholderData: false,
+      error: null,
+    };
+    query.mockReturnValue(pending);
+    const rendered = render(<Dashboard />);
+    now = 1500;
+    query.mockReturnValue(settled);
+    rendered.rerender(<Dashboard />);
+    expect(mockCaptureDisplayWait).toHaveBeenCalledWith({
+      surface,
+      state: "waiting",
+      outcome: "ready",
+      duration: "1-2s",
+    });
+    rendered.unmount();
+    vi.unstubAllGlobals();
+  });
+
+  it("suppresses waits during a cached refresh across all Overview queries", () => {
+    mockCaptureDisplayWait.mockClear();
+    let now = 0;
+    vi.stubGlobal("performance", { now: () => now });
+    const refreshing = {
+      isLoading: false,
+      isFetching: true,
+      status: "success",
+      fetchStatus: "fetching",
+      isPlaceholderData: false,
+      error: null,
+    } as const;
+    mockTrendsQuery.mockReturnValue({ ...refreshing, data: null });
+    mockInsightsQuery.mockReturnValue({ ...refreshing, data: [], isFetched: true });
+    mockHeartRateBaselineQuery.mockReturnValue({ ...refreshing, data: [] });
+    const rendered = render(<Dashboard />);
+    now = 1500;
+    rendered.unmount();
+    expect(mockCaptureDisplayWait).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+
+  it("captures display wait when processing status settles while visible", () => {
+    mockCaptureDisplayWait.mockClear();
+    let now = 0;
+    vi.stubGlobal("performance", { now: () => now });
+
+    mockDataHealthQuery.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      isFetched: false,
+      status: "pending",
+      fetchStatus: "fetching",
+      error: null,
+    });
+    const rendered = render(<Dashboard />);
+    now = 1500;
+    mockDataHealthQuery.mockReturnValue({
+      data: { overallStatus: "ready" },
+      isLoading: false,
+      isFetched: true,
+      status: "success",
+      fetchStatus: "idle",
+      error: null,
+    });
+
+    rendered.rerender(<Dashboard />);
+
+    expect(mockCaptureDisplayWait).toHaveBeenCalledTimes(1);
+    expect(mockCaptureDisplayWait).toHaveBeenCalledWith({
+      surface: "overview-processing",
+      state: "waiting",
+      outcome: "ready",
+      duration: "1-2s",
+    });
+    rendered.unmount();
+    vi.unstubAllGlobals();
   });
 });

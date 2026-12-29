@@ -13,6 +13,7 @@ import {
   getVerticalAscentActivityTypeGroup,
   isCyclingActivity,
   isSameStrengthExercise,
+  loggedStrengthExerciseIdentity,
   OTHER_ACTIVITY_TYPE,
   OURA_ACTIVITY_TYPE_MAP,
   POLAR_SPORT_MAP,
@@ -23,6 +24,93 @@ import {
   strengthExerciseIdentityKey,
   WAHOO_WORKOUT_TYPE_MAP,
 } from "./training";
+
+describe("logged strength exercise identity", () => {
+  it.each([
+    {
+      exerciseName: "  Bench   Press - BARBELL  ",
+      equipment: " BarBell ",
+      displayName: "Bench Press",
+      displayEquipment: "BarBell",
+      key: '["bench press","barbell"]',
+      plainName: false,
+    },
+    {
+      exerciseName: "Seated - Bench   Press  -   FREE   WEIGHT ",
+      equipment: "  Free   Weight ",
+      displayName: "Seated - Bench Press",
+      displayEquipment: "Free Weight",
+      key: '["seated - bench press","free weight"]',
+      plainName: false,
+    },
+    {
+      exerciseName: "Bench Press - Barbell",
+      equipment: "Cable",
+      displayName: "Bench Press - Barbell",
+      displayEquipment: "Cable",
+      key: '["bench press - barbell","cable"]',
+      plainName: true,
+    },
+    {
+      exerciseName: "Bench Press - Barbell",
+      equipment: null,
+      displayName: "Bench Press - Barbell",
+      displayEquipment: null,
+      key: '["bench press - barbell",null]',
+      plainName: true,
+    },
+    {
+      exerciseName: "  Seated   Row ",
+      equipment: "   ",
+      displayName: "Seated Row",
+      displayEquipment: null,
+      key: '["seated row",null]',
+      plainName: true,
+    },
+    {
+      exerciseName: "V-Bar",
+      equipment: "Bar",
+      displayName: "V-Bar",
+      displayEquipment: "Bar",
+      key: '["v-bar","bar"]',
+      plainName: true,
+    },
+    {
+      exerciseName: "  BeNcH  FlY - DUMBBELL ",
+      equipment: "DumbBell",
+      displayName: "Chest Fly",
+      displayEquipment: "Dumbbell",
+      key: '["chest fly","dumbbell"]',
+      plainName: false,
+    },
+    {
+      exerciseName: "Bench Fly",
+      equipment: "BARBELL",
+      displayName: "Bench Fly",
+      displayEquipment: "BARBELL",
+      key: '["bench fly","barbell"]',
+      plainName: true,
+    },
+    {
+      exerciseName: "Shoulder Press",
+      equipment: "DuMBBeLL",
+      displayName: "Shoulder Press",
+      displayEquipment: "Dumbbell",
+      key: '["shoulder press","dumbbell"]',
+      plainName: true,
+    },
+  ])(
+    "groups $exerciseName with $equipment as $key",
+    ({ exerciseName, equipment, displayName, displayEquipment, key, plainName }) => {
+      expect(loggedStrengthExerciseIdentity({ exerciseName, equipment })).toEqual({
+        exerciseName: displayName,
+        equipment: displayEquipment,
+        key,
+        plainName,
+      });
+    },
+  );
+});
 
 describe("strength exercise display labels", () => {
   const separatorVariants = [

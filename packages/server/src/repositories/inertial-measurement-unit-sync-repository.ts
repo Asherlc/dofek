@@ -2,6 +2,7 @@ import type { InertialMeasurementUnitSample } from "@dofek/imu";
 import { SpanStatusCode, trace } from "@opentelemetry/api";
 import type { Database } from "dofek/db";
 import { SOURCE_TYPE_API } from "../../../../src/db/sensor-channels.ts";
+import { createActivityMotionDevicePartitionKey } from "../../../../src/metric-stream/activity-motion-delivery.ts";
 import type { MetricStreamRowInput } from "../../../../src/metric-stream/events.ts";
 import type { MetricStreamEventPublisher } from "../../../../src/metric-stream/publisher.ts";
 import { getDefaultMetricStreamEventPublisher } from "../../../../src/metric-stream/redpanda-producer.ts";
@@ -44,10 +45,21 @@ export class InertialMeasurementUnitSyncRepository {
 
   async insertBatch(
     deviceId: string,
-    _deviceType: string,
+    deviceType: string,
     samples: InertialMeasurementUnitSample[],
+    deviceName?: string,
   ): Promise<number> {
     if (samples.length === 0) return 0;
+
+    const motionMetadata = {
+      motionDeviceType: deviceType,
+      ...(deviceName === undefined ? {} : { motionDeviceName: deviceName }),
+    };
+    const partitionKey = createActivityMotionDevicePartitionKey(
+      this.#userId,
+      PROVIDER_ID,
+      deviceId,
+    );
 
     let totalInserted = 0;
 
@@ -79,6 +91,7 @@ export class InertialMeasurementUnitSyncRepository {
           sourceType: SOURCE_TYPE_API,
           channel,
           vector,
+          metadata: motionMetadata,
         };
       });
 
@@ -94,6 +107,8 @@ export class InertialMeasurementUnitSyncRepository {
             database: this.#database,
             publisher,
             rows,
+            partitionKey,
+            trackActivityMotion: true,
           });
           totalInserted += result.published;
 

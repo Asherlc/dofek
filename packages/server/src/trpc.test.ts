@@ -1,24 +1,33 @@
 import { signInToKaya } from "@dofek/kaya-client";
 import { signInToZepp, ZEPP_REGISTRATION_REDIRECT_URI } from "@dofek/zepp-client";
+import type { AnyRouter } from "@trpc/server";
 import { TRPCError } from "@trpc/server";
 import { fetchRequestHandler } from "@trpc/server/adapters/fetch";
 import { queryCache } from "dofek/lib/cache";
 import { captureException } from "dofek/lib/error-reporting";
 import { ProviderInvalidCredentialsError } from "dofek/providers/auth-errors";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { InvalidCredentialsError } from "./auth/password-credential.ts";
+import { logger } from "./logger.ts";
+import { LimitedActivitySensorStore } from "./repositories/limited-activity-sensor-store.ts";
+import { makeMockSensorStore } from "./routers/test-helpers.ts";
 import {
   CacheTTL,
   type Context,
   cachedProtectedQuery,
+  protectedProcedure,
   publicProcedure,
   requestCacheKey,
   requestCacheTtl,
   router,
 } from "./trpc.ts";
+import { activeProcedure, TrpcTiming } from "./trpc-timing.ts";
 
 vi.mock("dofek/lib/error-reporting", () => ({ captureException: vi.fn() }));
+vi.mock("./logger.ts", () => ({
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+}));
 
 const safeInternalErrorMessage =
   "We couldn't complete this request. Please try again. If the problem continues, contact support.";
@@ -311,6 +320,44 @@ describe("cached query contract versions", () => {
     await expect(caller.dashboard(input)).resolves.toBe("fresh-contract");
     expect(resolver).toHaveBeenCalledOnce();
   });
+  it("scopes cached reads to the current limited access window", async () => {
+    const resolveHistory = vi.fn((window: NonNullable<Context["accessWindow"]>) =>
+      window.kind === "limited" ? window.startDate : "full-history",
+    );
+    const testRouter = router({
+      history: cachedProtectedQuery({ maxAge: CacheTTL.SHORT }).query(({ ctx }) =>
+        resolveHistory(ctx.accessWindow),
+      ),
+    });
+    const context = testContext({ db: {}, sensorStore: {}, userId: "user-1", timezone: "UTC" });
+    const firstWeek = testRouter.createCaller({
+      ...context,
+      accessWindow: {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2026-07-22",
+        endDateExclusive: "2026-07-29",
+      },
+    });
+    const nextWeek = testRouter.createCaller({
+      ...context,
+      accessWindow: {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2026-07-23",
+        endDateExclusive: "2026-07-30",
+      },
+    });
+
+    await expect(testRouter.createCaller(context).history()).resolves.toBe("full-history");
+    await expect(firstWeek.history()).resolves.toBe("2026-07-22");
+    await expect(nextWeek.history()).resolves.toBe("2026-07-23");
+    await expect(firstWeek.history()).resolves.toBe("2026-07-22");
+    expect(resolveHistory).toHaveBeenCalledTimes(3);
+  });
+
   it("rebuilds transient responses even when background completion invalidated before the response returned", async () => {
     const outputSchema = z.object({ pending: z.boolean() });
     let first = true;
@@ -477,4 +524,467 @@ describe("schema-aware cached queries", () => {
       CacheTTL.SHORT,
     );
   });
+});
+
+describe("HealthKit auth rejection telemetry", () => {
+  function expectUuidV4(value: unknown) {
+    expect(z.uuid({ version: "v4" }).safeParse(value).success).toBe(true);
+  }
+  const HEALTHKIT_PROCEDURES = [
+    "healthKitSync.recordSync",
+    "healthKitSync.deleteQuantitySamples",
+    "healthKitSync.pushRunningStepSamples",
+    "healthKitSync.pushQuantitySamples",
+    "healthKitSync.pushWorkouts",
+    "healthKitSync.pushWorkoutRoutes",
+    "healthKitSync.pushSleepSamples",
+  ] as const;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function healthKitRejectionRouter() {
+    const unreachable = () => protectedProcedure.query(() => "unreachable");
+    return router({
+      healthKitSync: router({
+        recordSync: unreachable(),
+        deleteQuantitySamples: unreachable(),
+        pushRunningStepSamples: unreachable(),
+        pushQuantitySamples: unreachable(),
+        pushWorkouts: unreachable(),
+        pushWorkoutRoutes: unreachable(),
+        pushSleepSamples: unreachable(),
+        probe: unreachable(),
+      }),
+      healthKitSyncEvil: router({
+        pushQuantitySamples: unreachable(),
+      }),
+      settings: router({
+        get: unreachable(),
+      }),
+    });
+  }
+
+  async function requestProcedure(
+    path: string,
+    overrides: Partial<Context> = {},
+    testRouter: AnyRouter = healthKitRejectionRouter(),
+  ) {
+    const response = await fetchRequestHandler({
+      endpoint: "/api/trpc",
+      req: new Request(`http://localhost/api/trpc/${path}`),
+      router: testRouter,
+      createContext: () =>
+        testContext({
+          userId: null,
+          timezone: "UTC",
+          db: {},
+          sensorStore: {},
+          ...overrides,
+        }),
+    });
+    const text = await response.text();
+    return { status: response.status, text, body: JSON.parse(text) };
+  }
+
+  function healthKitRejectionLogs() {
+    return vi
+      .mocked(logger.info)
+      .mock.calls.filter(([message]) => message === "healthkit_auth_rejected");
+  }
+
+  it.each(HEALTHKIT_PROCEDURES)(
+    "adds a rejection id and exact structured log for %s",
+    async (path) => {
+      const result = await requestProcedure(path, {
+        healthKitAuthRejectionReason: "expired",
+        healthKitAuthSessionSource: "cookie",
+      });
+
+      expect(result.status).toBe(401);
+      expect(result.body.error.data.code).toBe("UNAUTHORIZED");
+      const rejectionId = result.body.error.data.healthKitRejectionId;
+      expectUuidV4(rejectionId);
+      expect(result.body.error.data.healthKitAuthRejectionReason).toBeUndefined();
+      expect(result.body.error.data.healthKitAuthSessionSource).toBeUndefined();
+      expect(result.text).not.toContain("expired");
+
+      const logs = healthKitRejectionLogs();
+      expect(logs).toHaveLength(1);
+      expect(logs[0]?.[1]).toEqual({
+        event: "healthkit_auth_rejected",
+        healthKitRejectionId: rejectionId,
+        procedure: path,
+        healthKitAuthRejectionReason: "expired",
+        healthKitAuthSessionSource: "cookie",
+      });
+    },
+  );
+
+  it("mints a distinct rejection id for each rejection", async () => {
+    const overrides: Partial<Context> = {
+      healthKitAuthRejectionReason: "unrecognized_or_revoked",
+      healthKitAuthSessionSource: "bearer",
+    };
+
+    const first = await requestProcedure("healthKitSync.pushQuantitySamples", overrides);
+    const second = await requestProcedure("healthKitSync.pushQuantitySamples", overrides);
+
+    const firstId = first.body.error.data.healthKitRejectionId;
+    const secondId = second.body.error.data.healthKitRejectionId;
+    expectUuidV4(firstId);
+    expectUuidV4(secondId);
+    expect(secondId).not.toBe(firstId);
+    expect(
+      healthKitRejectionLogs().map(([, attributes]) => attributes.healthKitRejectionId),
+    ).toEqual([firstId, secondId]);
+  });
+
+  it("stays silent when the context has no rejection reason or is authenticated", async () => {
+    const missingReason = await requestProcedure("healthKitSync.recordSync", {
+      healthKitAuthSessionSource: "none",
+    });
+    expect(missingReason.status).toBe(401);
+    expect(missingReason.body.error.data.healthKitRejectionId).toBeUndefined();
+
+    const authenticated = await requestProcedure("healthKitSync.recordSync", {
+      userId: "user-1",
+      healthKitAuthRejectionReason: "expired",
+      healthKitAuthSessionSource: "cookie",
+    });
+    expect(authenticated.status).toBe(200);
+    expect(healthKitRejectionLogs()).toHaveLength(0);
+  });
+
+  it.each(["settings.get", "healthKitSyncEvil.pushQuantitySamples", "healthKitSync.probe"])(
+    "stays silent for non-allowlisted UNAUTHORIZED procedure %s",
+    async (path) => {
+      const result = await requestProcedure(path, {
+        healthKitAuthRejectionReason: "expired",
+        healthKitAuthSessionSource: "cookie",
+      });
+
+      expect(result.status).toBe(401);
+      expect(result.body.error.data.code).toBe("UNAUTHORIZED");
+      expect(result.body.error.data.healthKitRejectionId).toBeUndefined();
+      expect(healthKitRejectionLogs()).toHaveLength(0);
+    },
+  );
+
+  it("stays silent for allowlisted procedures rejected with a non-UNAUTHORIZED code", async () => {
+    const forbiddenRouter = router({
+      healthKitSync: router({
+        pushQuantitySamples: publicProcedure.query(() => {
+          throw new TRPCError({ code: "FORBIDDEN", message: "Not allowed" });
+        }),
+      }),
+    });
+
+    const result = await requestProcedure(
+      "healthKitSync.pushQuantitySamples",
+      {
+        healthKitAuthRejectionReason: "expired",
+        healthKitAuthSessionSource: "cookie",
+      },
+      forbiddenRouter,
+    );
+
+    expect(result.body.error.data.code).toBe("FORBIDDEN");
+    expect(result.body.error.data.healthKitRejectionId).toBeUndefined();
+    expect(healthKitRejectionLogs()).toHaveLength(0);
+  });
+});
+
+describe("clickhouse.queue_wait procedure attribution", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("attributes queued concurrent siblings and omits procedure outside tRPC", async () => {
+    const delegate = makeMockSensorStore();
+    const limitedStore = new LimitedActivitySensorStore(delegate, 1);
+    const testRouter = router({
+      first: publicProcedure.query(({ ctx }) => ctx.sensorStore.getActivitySummaries([])),
+      second: publicProcedure.query(({ ctx }) => ctx.sensorStore.getActivitySummaries([])),
+    });
+    const caller = testRouter.createCaller(
+      testContext({ userId: "user-1", timezone: "UTC", sensorStore: limitedStore }),
+    );
+
+    await Promise.all([caller.first(), caller.second()]);
+
+    const queueLogs = vi
+      .mocked(logger.info)
+      .mock.calls.filter(([message]) => message === "clickhouse.queue_wait");
+    expect(queueLogs.map(([, attributes]) => attributes?.procedure)).toEqual(["first", "second"]);
+    expect(queueLogs[1]?.[1]?.active).toBe(1);
+
+    vi.mocked(logger.info).mockClear();
+    await limitedStore.getActivitySummaries([]);
+    const directLog = vi.mocked(logger.info).mock.calls[0];
+    expect(directLog?.[0]).toBe("clickhouse.queue_wait");
+    expect(directLog?.[1]).not.toHaveProperty("procedure");
+  });
+});
+
+describe("slow-request timing for overlapping siblings", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await queryCache.invalidateAll();
+  });
+
+  it("records sync.providers cache hit and miss timings without cache keys", async () => {
+    vi.spyOn(Date, "now").mockReturnValueOnce(1000).mockReturnValueOnce(1010).mockReturnValue(1030);
+    const performanceTimes = [0, 10, 17, 20, 30, 40, 45, 50];
+    vi.spyOn(performance, "now").mockImplementation(() => performanceTimes.shift() ?? 50);
+    const timing = new TrpcTiming();
+    await queryCache.set(
+      requestCacheKey("user-1", "sync.providers", { key: "synthetic-private-cache-input" }, "UTC"),
+      "cached-hit",
+      CacheTTL.SHORT,
+    );
+    const resolver = vi.fn(({ input }: { input: { key: string } }) => input.key);
+    const caller = router({
+      sync: router({
+        providers: cachedProtectedQuery({ maxAge: CacheTTL.SHORT })
+          .input(z.object({ key: z.string() }))
+          .query(resolver),
+      }),
+    }).createCaller(
+      testContext({
+        db: {},
+        sensorStore: {},
+        userId: "user-1",
+        timezone: "UTC",
+        trpcTiming: timing,
+      }),
+    );
+
+    await expect(caller.sync.providers({ key: "synthetic-private-cache-input" })).resolves.toBe(
+      "cached-hit",
+    );
+    await expect(caller.sync.providers({ key: "miss" })).resolves.toBe("miss");
+    timing.finish(1000, 200);
+
+    const record = vi
+      .mocked(logger.info)
+      .mock.calls.find(([event]) => event === "trpc.slow_request")?.[1];
+    expect(JSON.parse(String(record?.procedures))).toMatchObject([
+      { providerCache: { hit: true, lookupMs: 7 } },
+      { providerCache: { hit: false, lookupMs: 5 } },
+    ]);
+    expect(JSON.stringify(record)).not.toContain("synthetic-private-cache-input");
+  });
+
+  it("records overlapping cache hits and live calls without input or metadata", async () => {
+    const secret = "synthetic-sensitive-input";
+    const metadata = "synthetic-sensitive-metadata";
+    const input = { secret, metadata };
+    const inputSchema = z.object({ secret: z.string(), metadata: z.string() });
+    await queryCache.set(
+      requestCacheKey("user-1", "cached", input, "UTC"),
+      "cached-value",
+      CacheTTL.SHORT,
+    );
+
+    let now = 1000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timing = new TrpcTiming();
+    now = 1010;
+    timing.finishContext();
+    let releaseLive!: () => void;
+    const liveGate = new Promise<void>((resolve) => {
+      releaseLive = resolve;
+    });
+    const cachedResolver = vi.fn(() => "resolver-ran");
+    const caller = router({
+      cached: cachedProtectedQuery({ maxAge: CacheTTL.SHORT })
+        .input(inputSchema)
+        .query(cachedResolver),
+      live: protectedProcedure.input(inputSchema).query(async () => {
+        now = 1080;
+        await liveGate;
+        now = 1150;
+        return "live-value";
+      }),
+    }).createCaller(
+      testContext({
+        db: {},
+        sensorStore: {},
+        userId: "user-1",
+        timezone: "UTC",
+        trpcTiming: timing,
+      }),
+    );
+
+    const cachedPromise = caller.cached(input);
+    const livePromise = caller.live(input);
+    const pair = Promise.all([cachedPromise, livePromise]);
+    await expect(cachedPromise).resolves.toBe("cached-value");
+    releaseLive();
+    await expect(pair).resolves.toEqual(["cached-value", "live-value"]);
+    expect(cachedResolver).not.toHaveBeenCalled();
+
+    timing.finish(1000, 200);
+
+    const slowLogs = vi
+      .mocked(logger.info)
+      .mock.calls.filter(([message]) => message === "trpc.slow_request");
+    expect(slowLogs).toHaveLength(1);
+    expect(slowLogs[0]?.[1]).toEqual({
+      totalMs: 200,
+      contextMs: 10,
+      sessionMs: 0,
+      tailMs: 50,
+      omittedCount: 0,
+      procedures: JSON.stringify([
+        { procedure: "cached", offsetMs: 10, durationMs: 70, outcome: "ok" },
+        { procedure: "live", offsetMs: 10, durationMs: 140, outcome: "ok" },
+      ]),
+    });
+    const emitted = JSON.stringify(slowLogs[0]?.[1]);
+    expect(emitted).not.toContain(secret);
+    expect(emitted).not.toContain(metadata);
+  });
+
+  it("records a rejected procedure execution as an error", async () => {
+    const timing = new TrpcTiming();
+    const record = vi.spyOn(timing, "recordProcedure");
+    vi.spyOn(activeProcedure, "run").mockRejectedValueOnce(
+      new Error("synthetic execution failure"),
+    );
+    const caller = router({
+      example: publicProcedure.query(() => "unreachable"),
+    }).createCaller(testContext({ trpcTiming: timing }));
+    await expect(caller.example()).rejects.toThrow("synthetic execution failure");
+    expect(record).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ path: "example", isQuery: true, timing }),
+      false,
+    );
+  });
+
+  it.each([149, 150])("applies the 150ms gate to mutation-only requests (%sms)", async (total) => {
+    let now = 1000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timing = new TrpcTiming();
+    now = 1010;
+    timing.finishContext();
+    const caller = router({
+      mutate: publicProcedure.mutation(() => {
+        now = 1130;
+        return "ok";
+      }),
+    }).createCaller(testContext({ trpcTiming: timing }));
+    await expect(caller.mutate()).resolves.toBe("ok");
+    timing.finish(1000, total);
+    const slowLogs = vi
+      .mocked(logger.info)
+      .mock.calls.filter(([message]) => message === "trpc.slow_request");
+    if (total === 149) {
+      expect(slowLogs).toEqual([]);
+    } else {
+      expect(slowLogs).toEqual([
+        [
+          "trpc.slow_request",
+          {
+            totalMs: 150,
+            contextMs: 10,
+            sessionMs: 0,
+            tailMs: 20,
+            omittedCount: 0,
+            procedures: JSON.stringify([
+              { procedure: "mutate", offsetMs: 10, durationMs: 120, outcome: "ok" },
+            ]),
+          },
+        ],
+      ]);
+    }
+  });
+
+  it.each([149, 200])(
+    "isolates syncStatusTiming between overlapping calls and emits sanitized summary (%sms)",
+    async (total) => {
+      let now = 1000;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const timing = new TrpcTiming();
+      now = 1010;
+      timing.finishContext();
+
+      let releaseFirst!: () => void;
+      const firstGate = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+
+      const caller = router({
+        sync: router({
+          syncStatus: protectedProcedure
+            .input(z.object({ id: z.string() }))
+            .query(async ({ ctx, input }) => {
+              const timingObj = ctx.syncStatusTiming;
+              if (!timingObj) throw new Error("syncStatusTiming should be provided");
+              if (input.id === "first") {
+                const state = activeProcedure.getStore();
+                if (!state) throw new Error("activeProcedure store should be present");
+                expect(state.timing).toBe(timing);
+                timing.readStarted();
+                timing.recordRead(state, { offsetMs: 0, waitMs: 1, postAdmissionMs: 2 });
+                await firstGate;
+                timingObj.lookupMs = 111;
+                timingObj.status = "completed";
+              } else {
+                timingObj.lookupMs = 0;
+                timingObj.status = "running";
+              }
+              return input.id;
+            }),
+          other: protectedProcedure.query(({ ctx }) => {
+            expect(ctx.syncStatusTiming).toBeUndefined();
+            return "other";
+          }),
+        }),
+      }).createCaller(testContext({ trpcTiming: timing, userId: "user-1", timezone: "UTC" }));
+
+      const firstPromise = caller.sync.syncStatus({ id: "first" });
+      await caller.sync.other();
+      const secondPromise = caller.sync.syncStatus({ id: "second" });
+      await secondPromise;
+      now = 1000 + total;
+      releaseFirst();
+      await firstPromise;
+
+      timing.finish(1000, total);
+
+      const slowLogs = vi
+        .mocked(logger.info)
+        .mock.calls.filter(([message]) => message === "trpc.slow_request");
+      expect(slowLogs).toHaveLength(1);
+      const procedures = JSON.parse(String(slowLogs[0]?.[1]?.procedures));
+      expect(procedures).toEqual([
+        { procedure: "sync.other", offsetMs: 10, durationMs: 0, outcome: "ok" },
+        {
+          procedure: "sync.syncStatus",
+          offsetMs: 10,
+          durationMs: 0,
+          outcome: "ok",
+          syncStatus: { lookupMs: 0, status: "running" },
+        },
+        {
+          procedure: "sync.syncStatus",
+          offsetMs: 10,
+          durationMs: total - 10,
+          outcome: "ok",
+          syncStatus: { lookupMs: 111, status: "completed" },
+          clickhouseReads: [{ offsetMs: 0, waitMs: 1, postAdmissionMs: 2 }],
+        },
+      ]);
+      const emitted = JSON.stringify(slowLogs[0]?.[1]);
+      expect(emitted).not.toContain("first");
+      expect(emitted).not.toContain("second");
+    },
+  );
 });

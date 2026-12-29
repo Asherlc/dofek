@@ -29,8 +29,9 @@ Read [README.md](./README.md) first, then read
   Cite current Oracle documentation rather than asserting cost or capacity.
 
 Increasing `data_volume_size_gb` expands the OCI block device only; the
-first-boot `cloud-init.yml` formats the raw device as ext4, but does not grow an
-existing filesystem. Back up the volume, review the Terraform plan, and plan a
+first-boot `cloud-init.yml` requires a preformatted ext4 filesystem with the
+configured UUID, but does not format or grow an existing filesystem. Back up
+the volume, review the Terraform plan, and plan a
 separate verified guest-filesystem expansion. OCI documents that volumes can
 only grow, recommends a backup first, and lists the required post-resize guest
 steps in its

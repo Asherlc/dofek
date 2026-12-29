@@ -11,6 +11,7 @@ import { formatCorrelationComparison } from "@dofek/stats/correlation-lag";
 import type { Database } from "dofek/db";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
+import type { AccessWindow } from "../billing/entitlement.ts";
 import type { JoinedDay } from "../insights/data-join.ts";
 import { classifyActivity, joinByDate } from "../insights/data-join.ts";
 import {
@@ -23,6 +24,7 @@ import { spearmanCorrelation } from "../insights/stats.ts";
 import {
   clickHouseDateRangePredicate,
   dateWindowStartPredicate,
+  dateWindowStartString,
   type RangeDays,
   rangeDaysParams,
 } from "../lib/date-window.ts";
@@ -612,17 +614,20 @@ export class CorrelationRepository {
   readonly #userId: string;
   readonly #timezone: string;
   readonly #sensorStore?: Pick<ActivitySensorStore, "query">;
+  readonly #accessWindow?: AccessWindow;
 
   constructor(
     db: Pick<Database, "execute">,
     userId: string,
     timezone = "UTC",
     sensorStore?: Pick<ActivitySensorStore, "query">,
+    accessWindow?: AccessWindow,
   ) {
     this.#db = db;
     this.#userId = userId;
     this.#timezone = timezone;
     this.#sensorStore = sensorStore;
+    this.#accessWindow = accessWindow;
   }
 
   getMetrics() {
@@ -662,24 +667,22 @@ export class CorrelationRepository {
   }
 
   async compute(metricX: string, metricY: string, days: RangeDays, lag: number, endDate: string) {
-    const joined = await this.#loadJoinedDays(days, endDate);
+    const { joined, range } = await this.#loadCorrelationData(days, endDate);
     return computeCorrelation(joined, {
       metricX,
       metricY,
-      days,
       lag,
-      endDate,
+      ...range,
     });
   }
 
   async computeV2(metricX: string, metricY: string, days: RangeDays, lag: number, endDate: string) {
-    const joined = await this.#loadJoinedDays(days, endDate);
+    const { joined, range } = await this.#loadCorrelationData(days, endDate);
     return computeCorrelationV2(joined, {
       metricX,
       metricY,
-      days,
       lag,
-      endDate,
+      ...range,
     });
   }
 
@@ -691,23 +694,40 @@ export class CorrelationRepository {
     endDate: string,
     pagination: { cursor?: string; pageSize: number },
   ): Promise<CorrelationObservationPage> {
-    const { joined, evidenceByDate } = await this.#loadCorrelationData(days, endDate);
+    const { joined, evidenceByDate, range } = await this.#loadCorrelationData(days, endDate);
     return buildCorrelationObservationPage(
       joined,
-      { metricX, metricY, days, lag, endDate },
+      { metricX, metricY, lag, ...range },
       evidenceByDate,
       pagination,
     );
   }
 
-  async #loadJoinedDays(days: RangeDays, effectiveEndDate: string): Promise<JoinedDay[]> {
-    return (await this.#loadCorrelationData(days, effectiveEndDate)).joined;
-  }
-
   async #loadCorrelationData(
     days: RangeDays,
     effectiveEndDate: string,
-  ): Promise<{ joined: JoinedDay[]; evidenceByDate: CorrelationEvidenceByDate }> {
+  ): Promise<{
+    joined: JoinedDay[];
+    evidenceByDate: CorrelationEvidenceByDate;
+    range: { days: RangeDays; endDate: string };
+  }> {
+    const access = this.#accessWindow;
+    if (access?.kind === "limited") {
+      const lastAccessibleDate = dateWindowStartString(access.endDateExclusive, 1);
+      const requestedStart =
+        days === null ? access.startDate : dateWindowStartString(effectiveEndDate, days - 1);
+      const start = requestedStart < access.startDate ? access.startDate : requestedStart;
+      effectiveEndDate =
+        effectiveEndDate < lastAccessibleDate ? effectiveEndDate : lastAccessibleDate;
+      if (start > effectiveEndDate) {
+        return {
+          joined: [],
+          evidenceByDate: new Map(),
+          range: { days: 0, endDate: effectiveEndDate },
+        };
+      }
+      days = (Date.parse(effectiveEndDate) - Date.parse(start)) / 86_400_000 + 1;
+    }
     const sensorStore = this.#requireSensorStore();
     const restingHeartRateCte = await fetchRestingHeartRateValuesCte({
       sensorStore,
@@ -751,6 +771,7 @@ export class CorrelationRepository {
         endDate: effectiveEndDate,
         days,
         order: "asc",
+        accessWindow: access,
       }).then((evidenceRows) => ({
         evidenceRows,
         joinedRows: evidenceRows.map((row) =>
@@ -871,7 +892,11 @@ export class CorrelationRepository {
       ]);
     }
 
-    return { joined, evidenceByDate };
+    const visibleDays =
+      access?.kind === "limited"
+        ? joined.filter((day) => day.date >= access.startDate && day.date < access.endDateExclusive)
+        : joined;
+    return { joined: visibleDays, evidenceByDate, range: { days, endDate: effectiveEndDate } };
   }
 
   #requireSensorStore(): Pick<ActivitySensorStore, "query"> {

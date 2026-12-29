@@ -222,7 +222,7 @@ describe("get_overview_insights", () => {
     expect(mocks.repositoryArgs).toEqual([
       [expect.anything(), userId, "America/New_York", expect.anything()],
     ]);
-    expect(mocks.computeInsights).toHaveBeenCalledWith(90, "2026-06-15");
+    expect(mocks.computeInsights).toHaveBeenCalledWith(90, "2026-06-15", undefined);
   });
 
   it("defaults the timezone to the MCP context when none is supplied", async () => {

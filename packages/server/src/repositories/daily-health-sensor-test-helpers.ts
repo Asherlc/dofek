@@ -1,5 +1,6 @@
 import type { ClickHouseClient } from "../../../../src/db/clickhouse.ts";
 import { createMigration } from "../../../../src/db/clickhouse-migrations/0111_daily_health_sensor.ts";
+import { createMigration as createDailyHealthMeasurementMigration } from "../../../../src/db/clickhouse-migrations/0140_daily_health_measurement.ts";
 import { readModelSql, renderDbtModelSql } from "../../../../src/db/read-model-sql-test-helpers.ts";
 
 /** Build the current dbt model over the fixture's raw samples, without historical migrations. */
@@ -25,6 +26,39 @@ export async function buildDailyHealthSensor(client: ClickHouseClient, database:
     query: `INSERT INTO ${database}.daily_health_sensor ${dailyHealthSensorModelSql(database)}`,
     clickhouse_settings: { join_use_nulls: 1, transform_null_in: 1, enable_materialized_cte: 1 },
   });
+}
+
+/** Create the measurement table from its production migration in a fixture database. */
+export async function createDailyHealthMeasurementTable(
+  client: ClickHouseClient,
+  database: string,
+) {
+  for (const statement of createDailyHealthMeasurementMigration().statements) {
+    await client.command({ query: statement.replaceAll("analytics.", `${database}.`) });
+  }
+}
+
+// Production builds 32 dirty user-days per invocation (the model default);
+// tests pass 8 explicitly so bounded-batch cases stay small and deterministic.
+export async function buildDailyHealthMeasurement(
+  client: ClickHouseClient,
+  database: string,
+  batchSize = 8,
+) {
+  await client.command({
+    query: `INSERT INTO ${database}.daily_health_measurement ${dailyHealthMeasurementModelSql(
+      database,
+      batchSize,
+    )}`,
+    clickhouse_settings: { join_use_nulls: 1, transform_null_in: 1, enable_materialized_cte: 1 },
+  });
+}
+
+export function dailyHealthMeasurementModelSql(database: string, batchSize = 8) {
+  return renderDbtModelSql(readModelSql("daily_health_measurement.sql"), { isIncremental: true })
+    .replaceAll("{{ health_measurement_day_batch_size }}", String(batchSize))
+    .replaceAll("{{ ref('daily_health_sensor') }}", `${database}.daily_health_sensor`)
+    .replaceAll("{{ this }}", `${database}.daily_health_measurement`);
 }
 
 export function dailyHealthSensorModelSql(database: string) {

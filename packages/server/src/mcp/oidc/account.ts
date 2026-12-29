@@ -2,6 +2,7 @@ import type { Database } from "dofek/db";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { executeWithSchema } from "../../lib/typed-sql.ts";
+import { measureOidcPersistence } from "./timing.ts";
 
 const accountRowSchema = z.object({ id: z.string().uuid() });
 const accountIdSchema = z.string().uuid();
@@ -34,10 +35,12 @@ export async function findAccount(
 ): Promise<DofekOidcAccount | undefined> {
   const accountId = accountIdSchema.safeParse(userId);
   if (!accountId.success) return undefined;
-  const rows = await executeWithSchema(
-    db,
-    accountRowSchema,
-    sql`SELECT id FROM fitness.user_profile WHERE id = ${accountId.data}::uuid LIMIT 1`,
+  const rows = await measureOidcPersistence(() =>
+    executeWithSchema(
+      db,
+      accountRowSchema,
+      sql`SELECT id FROM fitness.user_profile WHERE id = ${accountId.data}::uuid LIMIT 1`,
+    ),
   );
   if (!rows[0]) return undefined;
   return {

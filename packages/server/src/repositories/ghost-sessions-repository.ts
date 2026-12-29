@@ -23,7 +23,7 @@ import {
 import { ghostSectionPreparationLimits } from "dofek/lib/ghost-route-section-results";
 import { z } from "zod";
 import type { AccessWindow } from "../billing/entitlement.ts";
-import { ActivityRepository } from "./activity-repository.ts";
+import { ActivityRepository, type ActivitySensorWindowRequests } from "./activity-repository.ts";
 import { activitySearchCursor } from "./activity-search-pagination.ts";
 import type { ActivitySensorQueryStore, ActivitySensorWindow } from "./activity-sensor-types.ts";
 import {
@@ -713,14 +713,23 @@ export function createGhostSessionsRepository({
   timezone,
   accessWindow,
   sensorStore,
+  sensorWindowRequests,
 }: {
   db: ServingDatabase;
   userId: string;
   timezone: string;
   accessWindow: AccessWindow;
   sensorStore: ActivitySensorQueryStore;
+  sensorWindowRequests?: ActivitySensorWindowRequests;
 }): GhostSessionsRepository {
-  const activity = new ActivityRepository(db, userId, timezone, accessWindow);
+  const activity = new ActivityRepository(
+    db,
+    userId,
+    timezone,
+    accessWindow,
+    undefined,
+    sensorWindowRequests,
+  );
   return new GhostSessionsRepository({
     ownerId: userId,
     timezone,

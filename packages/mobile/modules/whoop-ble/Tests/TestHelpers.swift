@@ -7,9 +7,11 @@ import XCTest
 final class TestWhoopCentralManager: WhoopBleCentralManaging {
     var state: CBManagerState = .poweredOn
     private(set) var isScanning = false
+    private(set) var scanCount = 0
 
     func scanForPeripherals(withServices serviceUUIDs: [CBUUID]?, options: [String: Any]?) {
         isScanning = true
+        scanCount += 1
     }
     func stopScan() { isScanning = false }
     func retrievePeripherals(withIdentifiers identifiers: [UUID]) -> [CBPeripheral] { [] }
@@ -53,7 +55,7 @@ extension WhoopBleBackgroundUploaderTests {
         let store = try WhoopBleSampleStore(directory: directory)
         try store.configure(WhoopUploadBinding(userId: "alice", serverURL: "https://example.com"))
         try store.append(deviceId: "a", samplesByStream: [.realtime: samples])
-        let batch = try XCTUnwrap(store.reserve(stream: .realtime))
+        let (batch, _) = try XCTUnwrap(store.reserve(stream: .realtime))
         let transport = TestWhoopUploadTransport()
         transport.tasks = [batch.generation + "." + batch.id]
         let uploader = try WhoopBleBackgroundUploader(
@@ -130,7 +132,11 @@ final class TestWhoopUploadTransport: WhoopUploadTransport {
         status: Int = 200,
         body: String = "{\"result\":{\"data\":{\"inserted\":0}}}",
         responseURL: URL? = nil,
-        acceptsGzip: Bool = false
+        acceptsGzip: Bool = false,
+        timing: WhoopUploadTiming? = nil,
+        uploadAttempt: WhoopUploadAttempt? = nil,
+        cloudflareMarker: WhoopUploadConflictEvidence? = nil,
+        error: Error? = nil
     ) {
         let task = requests[index]
         guard requests.last(where: { $0.2 == task.2 })?.0 == task.0 else { return }
@@ -142,12 +148,13 @@ final class TestWhoopUploadTransport: WhoopUploadTransport {
             WhoopUploadCompletionContext(
                 attempt: attempts[task.2], responseURL: responseURL ?? task.0.url,
                 taskIdentifier: index + 1, transportPath: "test", acceptsGzip: acceptsGzip,
-                sentGzip: task.0.value(forHTTPHeaderField: "Content-Encoding") == "gzip"
+                sentGzip: task.0.value(forHTTPHeaderField: "Content-Encoding") == "gzip",
+                timing: timing, uploadAttempt: uploadAttempt, cloudflareMarker: cloudflareMarker
             ),
-            nil
+            error
         )
     }
-    func fail(_ index: Int, error: Error = URLError(.unknown)) {
+    func fail(_ index: Int, error: Error = URLError(.unknown), uploadAttempt: WhoopUploadAttempt? = nil) {
         let task = requests[index]
         tasks.removeAll { $0 == task.2 }
         onCompletion?(
@@ -155,7 +162,8 @@ final class TestWhoopUploadTransport: WhoopUploadTransport {
             nil,
             Data(),
             WhoopUploadCompletionContext(
-                attempt: attempts[task.2], responseURL: nil, taskIdentifier: index + 1, transportPath: "test"
+                attempt: attempts[task.2], responseURL: nil, taskIdentifier: index + 1, transportPath: "test",
+                uploadAttempt: uploadAttempt
             ),
             error
         )

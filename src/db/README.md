@@ -37,6 +37,7 @@ This directory contains the Drizzle ORM schema, migrations, and database connect
 - **PeerDB Mirror Contracts**: `peerdb/mirror-contracts.ts` is the canonical list of PostgreSQL-to-ClickHouse table mappings and column exclusions. `peerdb/mirror-schema-validator.ts` compares PostgreSQL `information_schema.columns` with ClickHouse `system.columns` and fails when a projected source column or PeerDB metadata column is absent from its destination. Generated PeerDB mapping blocks omit `exclude` when a table has no excluded columns; see [PeerDB's CDC mirror command](https://docs.peerdb.io/sql/commands/create-mirror).
 - **Nutrient Columns**: Shared nutrient columns are generated via `nutrient-columns.ts`.
 - **Integration Test Databases**: `pnpm test:integration` starts the workspace Compose stack and provides `TEST_DATABASE_URL`. The test helper creates one migrated PostgreSQL template per Vitest process and clones isolated databases from it; PostgreSQL documents this behavior in [`CREATE DATABASE ... TEMPLATE`](https://www.postgresql.org/docs/current/sql-createdatabase.html).
+- **Processing Stage Ledger**: `processing_stage_event` is an append-only ledger. For `analytics` and `cache_refresh` summary discovery, the newest `model_name IS NULL` row per `(operation_id, dataset_key)` by `sequence` is authoritative, and a newer `queued` or `running` summary reopens a dataset after a terminal summary. Awaiting-analytics/cache discovery in [`processing-event-store.ts`](../processing/processing-event-store.ts) materializes those latest-summary candidates with `DISTINCT ON` instead of per-row subqueries over the whole ledger. Per-model rows (`model_name IS NOT NULL`) never count as summaries. Migration `0208_processing_stage_summary_idx.sql` adds the narrow [partial index](https://www.postgresql.org/docs/18/indexes-partial.html) `processing_stage_event_stage_summary_idx` on `(stage, operation_id, dataset_key, sequence DESC NULLS LAST, status) WHERE model_name IS NULL AND stage IN ('analytics', 'cache_refresh')` so the planner can walk summaries in order without sorting the ledger. The plain `CREATE INDEX` runs in the migration transaction and holds its table lock until commit, so writes to `processing_stage_event` wait for the build to finish ([`CREATE INDEX`](https://www.postgresql.org/docs/18/sql-createindex.html)). During migrations the canonical workflow applies both [the CDC quiesce overlay](../../deploy/stack.cdc-quiesce.yml), which stops the analytics worker, the three metric-stream ClickHouse sinks and processing reconciliation, and [the migration quiesce overlay](../../deploy/stack.migration-quiesce.yml), which keeps `worker` at zero. In normal online mode web stays up, so stage-event writes can still wait until the migration transaction commits.
 
 ## Activity Source Priority
 
@@ -49,9 +50,13 @@ resolves matching source priorities before provider defaults.
 
 Priority remains below sensor richness and activity-type specificity in the
 [representative ordering](../../analytics/models/read_models/deduped_activities.sql),
-so denser recordings remain the analytics representative. The resolved recording
-origin supplies the title and `primary_canonical_type` for its display fallback.
-Explicit field priorities select notes and titles of unresolved-origin groups.
+so denser recordings remain the analytics representative. The
+[Postgres activity group view](../../drizzle/_views/01_v_activity.sql) resolves the
+group type and modality. The analytics model consumes that result through
+[the activity group type source](../../docs/clickhouse-activity-dedup-runbook.md).
+The resolved recording origin supplies the title and its type remains available
+as provenance. Explicit field priorities select notes and titles of
+unresolved-origin groups.
 
 ## Migrations
 
@@ -130,6 +135,14 @@ closest available recording from provenance within a group. The
 [activity view](../../drizzle/_views/01_v_activity.sql) exposes nullable primary
 identity separately from representative_activity_id, which retains the former
 field representative. Origin never falls back to field priority.
+
+An explicit recording-app label or title prefix can link a Yoga and Stretching
+pair across providers. Reconciliation requires equal recorded durations, more
+than 80% overlap, compatible protocol evidence, and a unique match on both
+sides. When the pair accounts for the group bounds, the view uses the recording
+app's type and time window and retains the source members. The
+`recording_app_match` marker records the inference for integrity checks.
+[Grouping query](./activity-group-reconciliation.ts) · [Attribution check](../../drizzle/_views/00_activity_recording_app_match.sql) · [Activity view](../../drizzle/_views/01_v_activity.sql)
 
 For groups containing only climbing logs, activity start and stop are the
 earliest and latest logged climb timestamps; a single log has zero duration.

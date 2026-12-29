@@ -1,3 +1,4 @@
+import { TRPCClientError } from "@trpc/client";
 import { describe, expect, it } from "vitest";
 import {
   isBackgroundHealthKitTransientNetworkError,
@@ -97,6 +98,20 @@ describe("health-kit-errors", () => {
       ),
     ).toBe(true);
     expect(isTransientNetworkErrorMessage("the network connection was lost")).toBe(false);
+  });
+
+  it.each([
+    "Push workout routes: fetch failed: Could not connect to the server.",
+    "Push workout routes: fetch failed: UnexpectedException: A server with the specified hostname could not be found.",
+  ])("classifies a background sync connection failure: %s", (message) => {
+    expect(isTransientNetworkErrorMessage(message)).toBe(true);
+  });
+
+  it("keeps structured tRPC errors reportable when the server message resembles a timeout", () => {
+    const error = TRPCClientError.from({
+      error: { code: -32603, message: "fetch failed: The request timed out." },
+    });
+    expect(isBackgroundHealthKitTransientNetworkError(error)).toBe(false);
   });
 
   it("detects transient network errors on Error instances and causes (DOFEK-MOBILE-19)", () => {

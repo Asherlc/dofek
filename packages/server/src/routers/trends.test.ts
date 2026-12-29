@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { AccessWindow } from "../billing/entitlement.ts";
 import { createTestCallerFactory, makeMockSensorStore } from "./test-helpers.ts";
 import { trendsRouter } from "./trends.ts";
 
@@ -35,7 +36,11 @@ vi.mock("../lib/typed-sql.ts", async (importOriginal) => {
 });
 
 describe("trendsRouter", () => {
-  async function makeCaller(executeResult: unknown[] = [], includeSensorStore = true) {
+  async function makeCaller(
+    executeResult: unknown[] = [],
+    includeSensorStore = true,
+    history?: { timezone: string; accessWindow: AccessWindow },
+  ) {
     const execute = vi.fn().mockResolvedValue(executeResult);
     const sensorStore = {
       query: vi
@@ -52,6 +57,7 @@ describe("trendsRouter", () => {
         sensorStore: includeSensorStore ? sensorStore : undefined,
         userId: "user-1",
         timezone: "UTC",
+        ...history,
       }),
       execute,
       sensorStore,
@@ -71,6 +77,32 @@ describe("trendsRouter", () => {
     power_samples: "3400",
     activity_count: "2",
   };
+
+  it("aggregates daily and weekly trend samples from the local free history window", async () => {
+    const { caller, sensorStore } = await makeCaller([], true, {
+      timezone: "America/Los_Angeles",
+      accessWindow: {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2026-03-15",
+        endDateExclusive: "2026-03-22",
+      },
+    });
+    await caller.daily({});
+    await caller.weekly({});
+    for (const [_, query, params] of sensorStore.query.mock.calls) {
+      expect(query).toContain("activity.started_at >= parseDateTime64BestEffort");
+      expect(query).toContain("bucket_date >= subtractDays");
+      expect(params).toMatchObject({
+        userId: "user-1",
+        accessStartDate: "2026-03-15",
+        accessEndDateExclusive: "2026-03-22",
+        timezone: "America/Los_Angeles",
+      });
+    }
+    expect(sensorStore.query).toHaveBeenCalledTimes(2);
+  });
 
   it("uses long caches for trend read queries", async () => {
     await import("./trends.ts");

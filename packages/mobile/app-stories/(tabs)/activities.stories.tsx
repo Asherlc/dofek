@@ -78,11 +78,7 @@ function createStoryData(
   };
   const hangboarding =
     originProvider === "apple_health" && originSourceName === "Hang Ten Training";
-  const primaryActivityType = climbingActivity
-    ? "climbing"
-    : hangboarding
-      ? "hangboard"
-      : "road_cycling";
+  const groupActivityType = climbingActivity ? "climbing" : hangboarding ? "hangboard" : "cycling";
   const hasRoute = !climbingActivity && !hangboarding;
 
   const sourceTree: ActivitySourceTree = branchingSources
@@ -135,7 +131,7 @@ function createStoryData(
         {
           id: "story-outdoor",
           name: hangboarding ? "Hangboard repeats" : "Morning Ride",
-          activityType: hangboarding ? "hangboard" : "road_cycling",
+          activityType: hangboarding ? "hangboard" : "cycling",
           modality: hangboarding ? null : "road",
           startedAt: `${today}T07:30:00Z`,
           endedAt: `${today}T09:00:00Z`,
@@ -296,7 +292,7 @@ function createStoryData(
     totalElevationState: hasRoute
       ? { status: "available" }
       : { status: "missing", reason: "Elevation not recorded" },
-    activityTypes: [primaryActivityType, "strength"],
+    activityTypes: [groupActivityType, "strength"],
   };
 
   const calendarData = [
@@ -312,7 +308,7 @@ function createStoryData(
       date: today,
       activityCount: 1,
       totalMinutes: climbingActivity ? 120 : 90,
-      activityTypes: [primaryActivityType],
+      activityTypes: [groupActivityType],
       trainingTimeBand: "high" as const,
       trainingTimeMeaning: "High recorded training volume",
     },
@@ -430,36 +426,6 @@ function createMockObservable(
         observer.next?.({ result: { data: storyData.processingStatus } });
       } else if (path === "activity.images") {
         observer.next?.({ result: { data: storyData.activityImages } });
-      } else if (path === "activityLocation.search") {
-        observer.next?.({
-          result: {
-            data: {
-              activities: storyData.weekListV2.days.flatMap(({ date, activities }) =>
-                activities.map((activity) => ({ ...activity, date })),
-              ),
-              next: null,
-            },
-          },
-        });
-      } else if (path === "activityLocation.places") {
-        observer.next?.({
-          result: {
-            data: [
-              {
-                id: "oakland-ca",
-                label: "Oakland, CA, United States",
-                latitude: 37.8,
-                longitude: -122.3,
-              },
-              {
-                id: "oakland-or",
-                label: "Oakland, OR, United States",
-                latitude: 43.4,
-                longitude: -123.3,
-              },
-            ],
-          },
-        });
       } else {
         throw new Error(`Unhandled activities story tRPC operation: ${path}`);
       }
@@ -627,19 +593,6 @@ export const Upcoming: Story = {
     await userEvent.click(canvas.getByRole("tab", { name: "Upcoming" }));
     await expect(canvas.getByText("Tempo intervals")).toBeVisible();
     await expect(canvas.getByText("Easy endurance")).toBeVisible();
-  },
-};
-
-export const LocationSearch: Story = {
-  play: async ({ canvasElement, userEvent }) => {
-    const canvas = within(canvasElement);
-    await userEvent.click(canvas.getByRole("button", { name: "Location" }));
-    await userEvent.type(canvas.getByLabelText("Search activity locations"), "Oakland");
-    await userEvent.click(canvas.getByRole("button", { name: "Look up a place" }));
-    await userEvent.click(
-      await canvas.findByRole("button", { name: "Oakland, CA, United States" }),
-    );
-    await expect(canvas.getByText("Near Oakland, CA, United States")).toBeVisible();
   },
 };
 

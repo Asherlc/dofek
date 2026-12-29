@@ -3,11 +3,13 @@ import { writeSync } from "node:fs";
 import { createClient } from "@clickhouse/client";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
+  createActivityLocationMemberChangeSql,
   createActivityLocationSampleSql,
   requireClickHouseUrl,
 } from "../db/activity-payload-dbt-microbatch-test-helpers.ts";
 import { createActivitySourceRecordsSql } from "../db/activity-payload-dbt-source-test-helpers.ts";
 import { createMigration } from "../db/clickhouse-migrations/0120_ghost_track_index.ts";
+import { getGhostTrackEvidence } from "../db/ghost-track-evidence.ts";
 import { readModelSql } from "../db/read-model-sql-test-helpers.ts";
 import type { AnalyticsQueryOwner } from "./analytics-query-owner.ts";
 import { listGhostTrackCandidates, projectGhostTrackIndex } from "./ghost-track-index.ts";
@@ -183,6 +185,9 @@ describe("Ghost Sessions compact track index", () => {
     clickhouse = createClient({ url: requireClickHouseUrl() });
     await clickhouse.command({ query: `CREATE DATABASE ${databaseName}` });
     await clickhouse.command({ query: createActivitySourceRecordsSql(databaseName) });
+    await clickhouse.command({
+      query: createActivityLocationMemberChangeSql(databaseName),
+    });
     await createProjectedLocationTable(
       "activity_ghost_location_sample",
       "activity_ghost_location_sample.sql",
@@ -203,6 +208,7 @@ describe("Ghost Sessions compact track index", () => {
     });
     for (const table of [
       "activity_source_records",
+      "activity_location_member_change",
       "activity_ghost_location_sample",
       "ghost_track",
       "account_erasure_fence",
@@ -625,5 +631,68 @@ describe("Ghost Sessions compact track index", () => {
         anchorActivityId: fixture.activityId,
       }),
     ).toEqual({ candidates: [], nextCursor: null, historyCoverage: "unverified" });
+  });
+
+  it("reads one ready track without scanning unrelated wide source payloads", async () => {
+    // The selected member sorts into the final granule, so a member-keyed payload
+    // read touches only that granule; 8,200 eligible rows with ~4.1 KB of raw JSON
+    // each fill the preceding granule and total ~33 MB of unrelated payload.
+    const fixture = { activityId: activityId(900_000) };
+    await seed(fixture);
+    expect(await projectGhostTrackIndex(makeOwner())).toEqual({ pendingTracks: 0 });
+
+    await clickhouse.command({
+      query: `INSERT INTO ${databaseName}.activity_source_records
+        (activity_id, group_id, provider_id, user_id, canonical_type, modality, started_at, ended_at,
+          source_name, local_time_source, raw, source_synced_at, refresh_version, is_deleted, refreshed_at)
+      SELECT
+        toUUID(concat('00000001-0000-4000-8000-', leftPad(toString(number), 12, '0'))),
+        toUUID(concat('00000000-0000-4000-8000-', leftPad(toString(number), 12, '0'))),
+        'garmin', {userId:UUID}, 'cycling', 'road',
+        toDateTime64({startedAt:String}, 6, 'UTC'), toDateTime64({startedAt:String}, 6, 'UTC'),
+        NULL, '',
+        concat('{"pad":"', arrayStringConcat(arrayMap(
+          chunk -> hex(MD5(toString(number * 1000 + chunk))), range(128))), '"}'),
+        toDateTime64({watermark:String}, 9, 'UTC'), 1, 0, toDateTime64({watermark:String}, 9, 'UTC')
+      FROM numbers(1, 8200)`,
+      query_params: { userId: firstOwner, startedAt: baseTime, watermark: baseWatermark },
+    });
+    await clickhouse.command({
+      query: `OPTIMIZE TABLE ${databaseName}.activity_source_records FINAL`,
+    });
+
+    const queryId = randomUUID();
+    const evidence = await getGhostTrackEvidence(
+      {
+        query: (options) =>
+          clickhouse.query({
+            ...options,
+            query: scope(options.query).replace("log_queries = 0", "log_queries = 1"),
+            query_id: queryId,
+            clickhouse_settings: {
+              ...options.clickhouse_settings,
+              log_queries_min_query_duration_ms: 0,
+            },
+          }),
+      },
+      { userId: firstOwner, activityId: fixture.activityId },
+    );
+    expect(evidence).toMatchObject({
+      status: "ready",
+      memberActivityId: memberId(fixture.activityId),
+    });
+
+    await clickhouse.command({ query: "SYSTEM FLUSH LOGS" });
+    const result = await clickhouse.query({
+      query: `SELECT read_bytes FROM system.query_log
+        WHERE query_id = {queryId:String} AND type = 'QueryFinish'`,
+      query_params: { queryId },
+      format: "JSONEachRow",
+    });
+    const [record] = await result.json<{ read_bytes: string | number }>();
+    if (!record) throw new Error("Missing query_log record for the evidence read");
+    // The previous read scanned every unrelated payload twice (~69 MB measured);
+    // the discovery-keyed read stays below 1 MB in tuning. The bound sits between them.
+    expect(Number(record.read_bytes)).toBeLessThanOrEqual(16 * 1024 * 1024);
   });
 });

@@ -136,7 +136,6 @@ jobs:
     needs: [resolve-commit, detect-changes]
     permissions:
       contents: read
-      id-token: write
     uses: ./.github/workflows/build-mobile.yml
     with:
       changed: ${{ needs.detect-changes.outputs.mobile == 'true' }}
@@ -240,24 +239,12 @@ jobs:
     with:
       commit_sha: ${{ needs.resolve-commit.outputs.commit_sha }}
 
-  storybook-preview:
-    name: Storybook Preview
-    if: github.event_name == 'pull_request' && github.actor != 'dependabot[bot]' && (needs.detect-changes.outputs.storybook_web == 'true' || needs.detect-changes.outputs.storybook_mobile == 'true')
-    needs: [detect-changes, build-storybook, build-storybook-mobile]
-    permissions:
-      contents: read
-      pull-requests: write
-      id-token: write
-    uses: ./.github/workflows/storybook-preview.yml
-
   # Signed archives are build artifacts; production publication belongs to Release Production.
 
   build-ios-release:
     name: Build Matching iOS
-    needs: [resolve-commit, detect-changes]
-    if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      needs.detect-changes.outputs.mobile == 'true'
+    needs: resolve-commit
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       actions: read
       contents: read
@@ -267,6 +254,7 @@ jobs:
     with:
       commit_sha: ${{ needs.resolve-commit.outputs.commit_sha }}
       dispatching_run_id: ${{ github.run_id }}
+      force_archive: true
   # ── Aggregate PR gate ──────────────────────────────────────────────────
 
   ci-gate:
@@ -388,7 +376,6 @@ jobs:
       - build-ios-release
       - build-storybook
       - build-storybook-mobile
-      - storybook-preview
     if: always()
     runs-on: ubuntu-latest
     permissions:

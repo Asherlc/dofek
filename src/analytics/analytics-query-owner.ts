@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { performance } from "node:perf_hooks";
 import { ClickHouseError, ResultSet } from "@clickhouse/client";
 import { z } from "zod";
 import type { ClickHouseClient } from "../db/clickhouse.ts";
 import type { Database } from "../db/index.ts";
 import { captureException } from "../lib/error-reporting.ts";
+import { logger } from "../logger.ts";
 import {
   analyticsDeliveryGroupIngestionTimes,
   analyticsDeliveryGroupIntentId,
@@ -74,6 +76,9 @@ async function withOwnedQueries<T>(
   let inFlight: Promise<unknown> | null = null;
   let outcome: { value: T } | { error: unknown } | undefined;
   let releaseFailed = false;
+  let advisoryLockWaitMs: number | null = null;
+  let advisoryLockAcquiredAt: number | null = null;
+  const ownerTags: Record<string, string> = { source: "analytics-query-owner" };
   const onError = (error: Error) => {
     connectionError = error;
     captureException(error, { tags: { source: "analytics-query-owner-session" } });
@@ -231,10 +236,17 @@ async function withOwnedQueries<T>(
   }
 
   try {
-    await session.query("SELECT pg_advisory_lock(hashtextextended($1,0))", [
-      `dofek.analytics.query-owner:${input.resourceId}`,
-    ]);
-    locked = true;
+    const advisoryLockWaitStartedAt = performance.now();
+    try {
+      await session.query("SELECT pg_advisory_lock(hashtextextended($1,0))", [
+        `dofek.analytics.query-owner:${input.resourceId}`,
+      ]);
+      locked = true;
+      advisoryLockAcquiredAt = performance.now();
+    } finally {
+      advisoryLockWaitMs =
+        (advisoryLockAcquiredAt ?? performance.now()) - advisoryLockWaitStartedAt;
+    }
     await session.query(
       "INSERT INTO fitness.analytics_query_owner(resource_id) VALUES($1) ON CONFLICT DO NOTHING",
       [input.resourceId],
@@ -244,14 +256,23 @@ async function withOwnedQueries<T>(
       [input.resourceId],
     );
     const state = ownerRowSchema.parse(previous.rows[0]);
-    if (!state.quiescent || !state.query_terminal)
+    if (!state.quiescent || !state.query_terminal) {
+      ownerTags.previous_owner_quiescent = String(state.quiescent);
+      ownerTags.previous_query_terminal = String(state.query_terminal);
       throw new Error(
         `Analytics resource ${input.resourceId} is BLOCKED: verified recovery must establish that the previous executor and ClickHouse requests terminated`,
       );
-    if (state.intent_id !== null && state.intent_id !== input.intentId)
+    }
+    if (state.intent_id !== null && state.intent_id !== input.intentId) {
+      if (input.resourceId === ANALYTICS_PUBLICATION_RESOURCE) {
+        logger.error(
+          `Analytics resource ${input.resourceId} has pending intent requiring verified replay`,
+        );
+      }
       throw new Error(
         `Analytics resource ${input.resourceId} has pending intent ${state.intent_id}; replay that intent before admitting another delivery`,
       );
+    }
     const admittedRow = await session.query(
       `UPDATE fitness.analytics_query_owner SET owner_id=$2,backend_pid=pg_backend_pid(),
          quiescent=false,intent_id=$3,query_id=NULL,
@@ -395,7 +416,8 @@ async function withOwnedQueries<T>(
   } catch (error) {
     returnedWithRequest ||= inFlight !== null;
     outcome = { error };
-    captureException(error, { tags: { source: "analytics-query-owner" } });
+    if (connectionError) ownerTags.owner_session_error_observed = "true";
+    captureException(error, { tags: ownerTags });
   } finally {
     closed = true;
     try {
@@ -452,6 +474,13 @@ async function withOwnedQueries<T>(
       // A client-side timeout does not cancel a queued backend lock request.
       // Discard a session whose acquisition never completed, even before admit.
       session.release(!locked || connectionError !== null || releaseFailed);
+      if (input.resourceId === ANALYTICS_PUBLICATION_RESOURCE) {
+        logger.info("analytics_query_owner.advisory_lock_timing", {
+          advisory_lock_wait_ms: advisoryLockWaitMs,
+          advisory_lock_hold_ms:
+            advisoryLockAcquiredAt === null ? null : performance.now() - advisoryLockAcquiredAt,
+        });
+      }
     }
   }
   if (!outcome) throw new Error("Analytics query owner did not produce an outcome");

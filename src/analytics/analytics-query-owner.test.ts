@@ -14,14 +14,24 @@ import {
   analyticsDeliveryGroupIntentId,
 } from "./analytics-delivery-group.ts";
 import { analyticsDeliveryGroupFixture } from "./analytics-delivery-group-test-helpers.ts";
-import { withAnalyticsQueryOwner } from "./analytics-query-owner.ts";
+import {
+  ANALYTICS_PUBLICATION_RESOURCE,
+  withAnalyticsQueryOwner,
+} from "./analytics-query-owner.ts";
 import { completedExecResult } from "./test-helpers.ts";
 
+const loggerInfo = vi.hoisted(() => vi.fn());
+const loggerError = vi.hoisted(() => vi.fn());
+vi.mock("../logger.ts", () => ({
+  logger: { info: loggerInfo, error: loggerError, warn: vi.fn(), debug: vi.fn() },
+}));
 vi.mock("../lib/error-reporting.ts", () => ({ captureException: vi.fn() }));
 const database = createDatabase("postgres://unit:unit@localhost/unit");
 afterAll(async () => database.$client.end());
 afterEach(() => {
   vi.mocked(captureException).mockClear();
+  loggerInfo.mockClear();
+  loggerError.mockClear();
   vi.restoreAllMocks();
 });
 
@@ -54,7 +64,8 @@ function fixture(previous?: {
     sourceGroupClears: string[] = [],
     quiesced: string[] = [],
     reservations: string[] = [],
-    reuseProofs: number[] = [];
+    reuseProofs: number[] = [],
+    queries: string[] = [];
   let ownerId = "",
     intentId: string | null = null,
     ownerVisible = true;
@@ -65,6 +76,7 @@ function fixture(previous?: {
       if (key === "query")
         return async (statement: string, values: unknown[] = []) => {
           const result = (rows: object[]) => ({ rowCount: rows.length, rows });
+          queries.push(statement);
           if (statement.includes("pg_advisory_lock")) {
             if (previous?.failLock) throw new Error("advisory lock unavailable");
             locks.push(String(values[0]));
@@ -160,6 +172,7 @@ function fixture(previous?: {
     quiesced,
     reservations,
     reuseProofs,
+    queries,
     release,
     session: fake,
   };
@@ -210,6 +223,10 @@ describe("analytics query owner input contracts", () => {
       expect(context.terminals).toEqual([]);
       expect(context.quiesced).toEqual([]);
       expect(context.writeIntentClears).toEqual([]);
+      if (mode === "session")
+        expect(captureException).toHaveBeenLastCalledWith(expect.any(Error), {
+          tags: { source: "analytics-query-owner", owner_session_error_observed: "true" },
+        });
     },
   );
 
@@ -523,10 +540,29 @@ describe("analytics query owner release and fencing", () => {
     await expect(
       withAnalyticsQueryOwner(database, context.client, context.input, async () => undefined),
     ).rejects.toThrow(/pending intent pending-other/i);
+    expect(loggerError).not.toHaveBeenCalled();
     expect(context.writeIntentClears).toEqual([]);
     expect(context.quiesced).toEqual([]);
     expect(context.unlocks).toEqual([`dofek.analytics.query-owner:${context.input.resourceId}`]);
     expect(context.release).toHaveBeenCalledWith(false);
+  });
+
+  it("logs a safe replay warning for a mismatched publication intent", async () => {
+    const context = fixture({ intentId: "sensitive-pending-intent" });
+    const requestedIntent = "different-sensitive-intent";
+    await expect(
+      withAnalyticsQueryOwner(
+        database,
+        context.client,
+        { resourceId: ANALYTICS_PUBLICATION_RESOURCE, intentId: requestedIntent },
+        async () => undefined,
+      ),
+    ).rejects.toThrow(/pending intent/i);
+
+    expect(loggerError.mock.calls).toEqual([
+      ["Analytics resource metric-stream-source has pending intent requiring verified replay"],
+    ]);
+    expect(context.writeIntentClears).toEqual([]);
   });
 
   it("requires an insert-capable ClickHouse client for write ownership", async () => {
@@ -564,10 +600,9 @@ describe("analytics query owner release and fencing", () => {
     ).rejects.toThrow(/lost its session/i);
     expect(context.unlocks).toEqual([]);
     expect(context.release).toHaveBeenCalledWith(true);
-    expect(captureException).toHaveBeenCalledWith(
-      expect.any(Error),
-      expect.objectContaining({ tags: { source: "analytics-query-owner-session" } }),
-    );
+    expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
+      tags: { source: "analytics-query-owner-session" },
+    });
   });
 
   it("fails when the owner row is no longer active for this session", async () => {
@@ -642,10 +677,31 @@ describe("analytics query owner release and fencing", () => {
     await expect(
       withAnalyticsQueryOwner(database, context.client, context.input, async () => undefined),
     ).rejects.toThrow(/pending intent/i);
-    expect(captureException).toHaveBeenCalledWith(
-      expect.any(Error),
-      expect.objectContaining({ tags: { source: "analytics-query-owner" } }),
-    );
+    expect(vi.mocked(captureException).mock.calls).toEqual([
+      [expect.any(Error), { tags: { source: "analytics-query-owner" } }],
+    ]);
+  });
+
+  it.each([
+    [false, true],
+    [true, false],
+    [false, false],
+  ] as const)("refuses blocked previous quiescent=%s terminal=%s", async (quiescent, terminal) => {
+    const { client, input, queries, unlocks, release } = fixture({ quiescent, terminal });
+    const operation = vi.fn(async () => undefined);
+    const refused = withAnalyticsQueryOwner(database, client, input, operation);
+    await expect(refused).rejects.toThrow("is BLOCKED");
+    expect(operation).not.toHaveBeenCalled();
+    expect(queries).toHaveLength(4);
+    expect(unlocks).toEqual([`dofek.analytics.query-owner:${input.resourceId}`]);
+    expect(release).toHaveBeenCalledWith(false);
+    expect(captureException).toHaveBeenCalledExactlyOnceWith(expect.any(Error), {
+      tags: {
+        source: "analytics-query-owner",
+        previous_owner_quiescent: String(quiescent),
+        previous_query_terminal: String(terminal),
+      },
+    });
   });
 });
 
@@ -880,5 +936,65 @@ describe("analytics query owner serial registration and release boundaries", () 
       ),
     ).rejects.toMatchObject({ code: "241" });
     expect(context.sourceGroupClears).toEqual([]);
+  });
+});
+
+describe("analytics query owner advisory lock timing", () => {
+  it("logs advisory wait and hold once after session release for the publication resource", async () => {
+    const context = fixture();
+    vi.spyOn(performance, "now")
+      .mockReturnValueOnce(1_000)
+      .mockReturnValueOnce(1_250)
+      .mockReturnValueOnce(2_000);
+
+    await withAnalyticsQueryOwner(
+      database,
+      context.client,
+      { resourceId: ANALYTICS_PUBLICATION_RESOURCE, intentId: context.input.intentId },
+      async () => undefined,
+    );
+
+    expect(context.release).toHaveBeenCalledOnce();
+    expect(loggerInfo).toHaveBeenCalledOnce();
+    expect(loggerInfo).toHaveBeenCalledWith("analytics_query_owner.advisory_lock_timing", {
+      advisory_lock_wait_ms: 250,
+      advisory_lock_hold_ms: 750,
+    });
+    expect(loggerInfo.mock.invocationCallOrder[0]).toBeGreaterThan(
+      context.release.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
+    );
+  });
+
+  it("logs advisory wait and null hold after session release when lock acquisition fails", async () => {
+    const context = fixture({ failLock: true });
+    vi.spyOn(performance, "now").mockReturnValueOnce(1_000).mockReturnValueOnce(1_400);
+
+    await expect(
+      withAnalyticsQueryOwner(
+        database,
+        context.client,
+        { resourceId: ANALYTICS_PUBLICATION_RESOURCE, intentId: context.input.intentId },
+        async () => undefined,
+      ),
+    ).rejects.toThrow(/advisory lock unavailable/i);
+
+    expect(context.release).toHaveBeenCalledWith(true);
+    expect(loggerInfo).toHaveBeenCalledOnce();
+    expect(loggerInfo).toHaveBeenCalledWith("analytics_query_owner.advisory_lock_timing", {
+      advisory_lock_wait_ms: 400,
+      advisory_lock_hold_ms: null,
+    });
+    expect(loggerInfo.mock.invocationCallOrder[0]).toBeGreaterThan(
+      context.release.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
+    );
+  });
+
+  it("does not log advisory lock timing for other resources", async () => {
+    const context = fixture();
+
+    await withAnalyticsQueryOwner(database, context.client, context.input, async () => undefined);
+
+    expect(context.release).toHaveBeenCalledWith(false);
+    expect(loggerInfo).not.toHaveBeenCalled();
   });
 });

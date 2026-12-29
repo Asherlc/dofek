@@ -32,6 +32,7 @@ export function createGarminAuthSetup(
   }
 
   const config: OAuthConfig = {
+    providerId: "garmin",
     clientId,
     clientSecret,
     authorizeUrl: "https://connect.garmin.com/oauth2Confirm",

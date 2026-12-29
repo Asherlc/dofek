@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
-import { fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient } from "@tanstack/react-query";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import {
   activity,
@@ -8,70 +9,11 @@ import {
   emptyActivityOverviewQuery,
   type MockOverviewQuery,
 } from "../../app-fixtures/(tabs)/activities-test-helpers";
-import { activityMocks, titleSearchQuery } from "../../app-fixtures/(tabs)/activities-test-setup";
+import { activityMocks } from "../../app-fixtures/(tabs)/activities-test-setup";
 
 const { default: ActivitiesScreen } = await import("../../app/(tabs)/activities");
 
-describe("Activities browsing and search", () => {
-  it("searches all history without persisting the query and clears back to browsing", () => {
-    const fetchNextPage = vi.fn();
-    titleSearchQuery.mockImplementation((_input, options) => ({
-      data: options.enabled
-        ? {
-            pages: [
-              {
-                activities: [
-                  activity({ id: "older-ride", name: "Golden Hill Ride", date: "2021-05-14" }),
-                ],
-              },
-            ],
-          }
-        : undefined,
-      hasNextPage: true,
-      fetchNextPage,
-    }));
-    render(<ActivitiesScreen />);
-    expect(screen.getByRole("button", { name: /^Date range/ })).toBeDefined();
-    expect(screen.getByRole("button", { name: /^Training time/ })).toBeDefined();
-
-    fireEvent.change(screen.getByLabelText("Search activity titles"), {
-      target: { value: " golden hi " },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Search" }));
-    expect(titleSearchQuery).toHaveBeenLastCalledWith(
-      { title: "golden hi", pageSize: 20 },
-      expect.objectContaining({ enabled: true, meta: { persist: false } }),
-    );
-    expect(screen.getByText("Golden Hill Ride")).toBeDefined();
-    expect(screen.queryByRole("button", { name: /^Date range/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: /^Training time/ })).toBeNull();
-    expect(screen.getByRole("button", { name: /^Sport,/ })).toBeDefined();
-    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
-    expect(fetchNextPage).toHaveBeenCalledOnce();
-    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
-    expect(screen.queryByText("Golden Hill Ride")).toBeNull();
-    expect(screen.getByRole("button", { name: /^Date range/ })).toBeDefined();
-    expect(screen.getByRole("button", { name: /^Training time/ })).toBeDefined();
-  });
-
-  it("shows a retryable search error when refreshing an empty result fails", () => {
-    const refetch = vi.fn();
-    titleSearchQuery.mockReturnValue({
-      data: { pages: [{ activities: [] }] },
-      isError: true,
-      error: new Error("Activity search is temporarily unavailable."),
-      refetch,
-    });
-    render(<ActivitiesScreen />);
-    fireEvent.change(screen.getByLabelText("Search activity titles"), {
-      target: { value: "golden hill" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Search" }));
-    expect(screen.queryByText("No matching activities.")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(refetch).toHaveBeenCalledOnce();
-  });
-
+describe("Activities browsing", () => {
   it("shows activity progress while summaries are updating", () => {
     activityMocks.mockDataHealthQuery = {
       data: {
@@ -147,6 +89,56 @@ describe("Activities browsing and search", () => {
     expect(screen.getByRole("button", { name: /72 min/ })).toBeTruthy();
     // Display-bound to this week's Mon–Sun span; rolling rows before the week stay hidden.
     expect(screen.queryByRole("button", { name: /40 min/ })).toBeNull();
+    vi.useRealTimers();
+  });
+
+  it("fetches the heatmap only while Training time is expanded and restores it on re-expansion", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date("2026-11-24T15:00:00.000Z"));
+    const calendarFetch = vi.fn(async (_input: { days?: number }) => [
+      {
+        date: "2026-11-24",
+        activityCount: 1,
+        totalMinutes: 42,
+        activityTypes: ["running"],
+        trainingTimeBand: "moderate",
+        trainingTimeMeaning: "Moderate training volume.",
+      },
+    ]);
+    activityMocks.calendarDataFetch = calendarFetch;
+    activityMocks.liveQueryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(<ActivitiesScreen />);
+
+    // Collapsed by default: no heatmap query and no heatmap on the first paint.
+    expect(activityMocks.calendarDataOptions?.enabled).toBe(false);
+    expect(calendarFetch).not.toHaveBeenCalled();
+    expect(screen.queryByText("Training time (minutes per day)")).toBeNull();
+
+    // Expanding issues one request for the existing selected range.
+    fireEvent.click(screen.getByRole("button", { name: /^Training time/ }));
+    await screen.findByText("Training time (minutes per day)");
+    expect(activityMocks.calendarDataOptions?.enabled).toBe(true);
+    expect(activityMocks.calendarDataInput).toEqual({ days: 28 });
+    expect(calendarFetch).toHaveBeenCalledTimes(1);
+
+    // Collapsing hides the heatmap and a refresh cannot refetch a disabled query.
+    fireEvent.click(screen.getByRole("button", { name: /^Training time/ }));
+    expect(activityMocks.calendarDataOptions?.enabled).toBe(false);
+    expect(screen.queryByText("Training time (minutes per day)")).toBeNull();
+    expect(activityMocks.refreshInvalidate).toBeTypeOf("function");
+    await act(async () => {
+      await activityMocks.refreshInvalidate?.();
+    });
+    expect(calendarFetch).toHaveBeenCalledTimes(1);
+
+    // Re-expanding fetches the same range again and renders the heatmap.
+    fireEvent.click(screen.getByRole("button", { name: /^Training time/ }));
+    await waitFor(() => expect(calendarFetch).toHaveBeenCalledTimes(2));
+    expect(activityMocks.calendarDataInput).toEqual({ days: 28 });
+    expect(screen.getByText("Training time (minutes per day)")).toBeTruthy();
     vi.useRealTimers();
   });
 

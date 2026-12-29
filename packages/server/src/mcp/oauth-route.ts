@@ -1,5 +1,5 @@
 import type { Database } from "dofek/db";
-import express, { Router } from "express";
+import express, { type Request, Router } from "express";
 import {
   rateLimit as createRateLimiter,
   type Options as RateLimitOptions,
@@ -9,6 +9,7 @@ import { createProtectedResourceMetadata } from "./oauth-metadata.ts";
 import { MCP_OAUTH_SUPPORTED_SCOPES } from "./oauth-provider.ts";
 import { createOidcProvider } from "./oidc/config.ts";
 import { createInteractionHandler } from "./oidc/interactions.ts";
+import { classifyOidcTimingPath, type OidcNavigation, runOidcTiming } from "./oidc/timing.ts";
 
 export type McpAuthRateLimitOptions = Partial<RateLimitOptions> | false;
 
@@ -34,6 +35,30 @@ function isOidcRoute(pathname: string): boolean {
   return OIDC_ROUTE_PREFIXES.some(
     (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
   );
+}
+
+const automationUserAgent = /bot|crawler|spider|headless|node|undici|curl|wget|axios|fetch/i;
+
+function classifyOidcNavigation(request: Request): OidcNavigation {
+  // Automation signals first: known bot/program user agents or a prefetch purpose.
+  const userAgent = request.get("user-agent");
+  const isPrefetch = [request.get("sec-purpose"), request.get("purpose")].some(
+    (value) => value?.toLowerCase().includes("prefetch") ?? false,
+  );
+  if ((userAgent !== undefined && automationUserAgent.test(userAgent)) || isPrefetch) {
+    return "automation";
+  }
+
+  // Browser navigation per W3C Fetch Metadata: top-level document load with user activation.
+  if (
+    request.get("sec-fetch-mode") === "navigate" &&
+    request.get("sec-fetch-dest") === "document" &&
+    request.get("sec-fetch-user") === "?1"
+  ) {
+    return "navigation";
+  }
+
+  return "unknown";
 }
 
 /**
@@ -90,7 +115,19 @@ export function createMcpOAuthRouter(
       next();
       return;
     }
-    oidcRateLimit(request, response, () => oidcCallback(request, response));
+    const classified = classifyOidcTimingPath(request.path);
+    oidcRateLimit(request, response, () => {
+      if (!classified) {
+        oidcCallback(request, response);
+        return;
+      }
+      runOidcTiming(
+        classified.route,
+        response,
+        () => oidcCallback(request, response),
+        classified.route === "authorize" ? classifyOidcNavigation(request) : "unknown",
+      );
+    });
   });
 
   const interactionRateLimit = createRateLimiter({

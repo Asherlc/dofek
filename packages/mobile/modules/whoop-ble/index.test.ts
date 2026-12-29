@@ -4,6 +4,7 @@ const nativeModule = vi.hoisted(() => ({
   configureUpload: vi.fn(),
   flushUploads: vi.fn(),
   disableUploads: vi.fn(),
+  setFullHistoryRecordingEnabled: vi.fn(),
   purgeAccountState: vi.fn(),
   addListener: vi.fn(),
   getDataPathStats: vi.fn(),
@@ -12,13 +13,19 @@ const nativeModule = vi.hoisted(() => ({
 vi.unmock("../whoop-ble");
 vi.mock("./src/WhoopBleModule", () => ({ default: nativeModule }));
 
-import { addDeviceStateListener, getDataPathStats, getDeviceSummary } from "./index";
+import {
+  addDeviceStateListener,
+  getDataPathStats,
+  getDeviceSummary,
+  setFullHistoryRecordingEnabled,
+} from "./index";
 
 beforeEach(() => {
   nativeModule.configureUpload.mockReset().mockResolvedValue(undefined);
   nativeModule.flushUploads.mockReset().mockResolvedValue(undefined);
   nativeModule.disableUploads.mockReset().mockResolvedValue(undefined);
   nativeModule.purgeAccountState.mockReset().mockResolvedValue(true);
+  nativeModule.setFullHistoryRecordingEnabled.mockReset().mockResolvedValue(undefined);
   nativeModule.addListener.mockReset();
   nativeModule.getDataPathStats.mockReset();
   nativeModule.getDeviceSummary.mockReset();
@@ -131,6 +138,48 @@ describe("WhoopBle native bridge", () => {
     await expect(getDataPathStats()).resolves.toEqual(stats);
   });
 
+  it("preserves native upload timing and its batch identity", async () => {
+    const stats = makeDataPathStats();
+    const longestImuUploadTiming = {
+      batchIdentity: `${stats.buffers.bufferInstanceId}.batch`,
+      stream: "imu",
+      route: "inertialMeasurementUnitSync.pushSamples",
+      stage: "outbox_retired",
+      acknowledgmentValidated: true,
+      outboxState: "retired",
+      occurredAt: "2026-10-23T02:59:00.000Z",
+      taskIdentifier: 42,
+      taskCreatedAtMs: Date.parse("2026-10-23T02:34:00.000Z"),
+      fetchStartedAtMs: Date.parse("2026-10-23T02:58:58.000Z"),
+      requestStartedAtMs: Date.parse("2026-10-23T02:58:59.000Z"),
+    };
+    const lastUploadOutcome = {
+      ...longestImuUploadTiming,
+      batchIdentity: `${stats.buffers.bufferInstanceId}.latest`,
+      stage: "http_status_rejected",
+      statusCode: 409,
+      conflictEvidence: "unknown",
+      responseOriginValidated: true,
+      acknowledgmentValidated: false,
+      outboxState: "pending",
+      occurredAt: "2026-10-23T03:00:00.000Z",
+      taskIdentifier: 43,
+      taskCreatedAtMs: Date.parse("2026-10-23T02:59:30.000Z"),
+      fetchStartedAtMs: Date.parse("2026-10-23T02:59:49.000Z"),
+      requestStartedAtMs: Date.parse("2026-10-23T02:59:50.000Z"),
+    };
+    const buffers = {
+      ...stats.buffers,
+      lastUploadOutcome,
+      longestImuUploadTiming,
+    };
+    nativeModule.getDataPathStats.mockResolvedValue({ ...stats, buffers });
+
+    const parsed = await getDataPathStats();
+    expect(parsed.buffers.lastUploadOutcome?.conflictEvidence).toBe("unknown");
+    expect(parsed).toEqual({ ...stats, buffers });
+  });
+
   it("preserves the optional reservation write summary", async () => {
     const stats = makeDataPathStats();
     const summary = {
@@ -148,6 +197,262 @@ describe("WhoopBle native bridge", () => {
     await expect(getDataPathStats()).resolves.toMatchObject({
       buffers: { reservationWriteSummary: summary },
     });
+  });
+
+  it("preserves the optional queue write summary with or without a native build", async () => {
+    const stats = makeDataPathStats();
+    const legacySummary = {
+      appendTransactionCount: 3,
+      appendSampleCount: 900,
+      appendWalPagesWritten: 40,
+      appendWalPagesSpilled: 2,
+      appendMeasurementFailureCount: 0,
+      appendCheckpointFullObservations: 1,
+      appendCheckpointNotFullObservations: 1,
+      appendCheckpointUnavailableReads: 1,
+      acknowledgeTransactionCount: 2,
+      acknowledgeSampleCount: 800,
+      acknowledgeWalPagesWritten: 20,
+      acknowledgeWalPagesSpilled: 0,
+      acknowledgeMeasurementFailureCount: 1,
+      acknowledgeCheckpointFullObservations: 0,
+      acknowledgeCheckpointNotFullObservations: 1,
+      acknowledgeCheckpointUnavailableReads: 1,
+      reservationTransactionCount: 2,
+      reservationWalPagesWritten: 18,
+      reservationWalPagesSpilled: 1,
+      reservationMeasurementFailureCount: 0,
+      reservationCheckpointFullObservations: 0,
+      reservationCheckpointNotFullObservations: 1,
+      reservationCheckpointUnavailableReads: 1,
+    };
+    const withoutBuild = {
+      ...legacySummary,
+      appendTransactionCount: 52,
+      appendCheckpointUnavailableReads: 50,
+      appendCheckpointUnsupportedReads: 11,
+      appendCheckpointEmptyReads: 12,
+      appendCheckpointErrorReads: 13,
+      appendCheckpointInvalidReads: 14,
+      acknowledgeTransactionCount: 91,
+      acknowledgeCheckpointUnavailableReads: 90,
+      acknowledgeCheckpointUnsupportedReads: 21,
+      acknowledgeCheckpointEmptyReads: 22,
+      acknowledgeCheckpointErrorReads: 23,
+      acknowledgeCheckpointInvalidReads: 24,
+      reservationTransactionCount: 131,
+      reservationCheckpointUnavailableReads: 130,
+      reservationCheckpointUnsupportedReads: 31,
+      reservationCheckpointEmptyReads: 32,
+      reservationCheckpointErrorReads: 33,
+      reservationCheckpointInvalidReads: 34,
+    };
+    nativeModule.getDataPathStats.mockResolvedValue({
+      ...stats,
+      buffers: { ...stats.buffers, queueWriteSummary: { ...withoutBuild, nativeBuild: "42" } },
+    });
+    await expect(getDataPathStats()).resolves.toMatchObject({
+      buffers: { queueWriteSummary: { ...withoutBuild, nativeBuild: "42" } },
+    });
+
+    nativeModule.getDataPathStats.mockResolvedValue({
+      ...stats,
+      buffers: { ...stats.buffers, queueWriteSummary: withoutBuild },
+    });
+    await expect(getDataPathStats()).resolves.toMatchObject({
+      buffers: { queueWriteSummary: withoutBuild },
+    });
+
+    nativeModule.getDataPathStats.mockResolvedValue({
+      ...stats,
+      buffers: { ...stats.buffers, queueWriteSummary: legacySummary },
+    });
+    const parsed = await getDataPathStats();
+    expect(parsed.buffers.queueWriteSummary).toMatchObject(legacySummary);
+    expect(parsed.buffers.queueWriteSummary?.appendCheckpointEmptyReads).toBeUndefined();
+    expect(parsed.buffers.queueWriteSummary?.reservationCheckpointInvalidReads).toBeUndefined();
+    expect(parsed.buffers.queueWriteSummary?.appendCompressedInboxBytes).toBeUndefined();
+    expect(parsed.buffers.queueWriteSummary?.appendSingleSmallChunkCount).toBeUndefined();
+
+    const bodySummary = {
+      ...legacySummary,
+      appendCompressedInboxBytes: 54321,
+      appendSingleSmallChunkCount: 2,
+      appendSingleSmallChunkWalPagesWritten: 14,
+      appendSingleSmallChunkCompressedBytes: 800,
+      appendSingleLargeChunkCount: 1,
+      appendSingleLargeChunkWalPagesWritten: 9,
+      appendSingleLargeChunkCompressedBytes: 700,
+      appendMultipleChunksCount: 3,
+      appendMultipleChunksWalPagesWritten: 31,
+      appendMultipleChunksCompressedBytes: 2400,
+      newReservationBodyWriteCount: 2,
+      newReservationBodyBytes: 900,
+      existingReservationBodyWriteCount: 1,
+      existingReservationBodyBytes: 400,
+    };
+    nativeModule.getDataPathStats.mockResolvedValue({
+      ...stats,
+      buffers: { ...stats.buffers, queueWriteSummary: bodySummary },
+    });
+    await expect(getDataPathStats()).resolves.toMatchObject({
+      buffers: { queueWriteSummary: bodySummary },
+    });
+    const zeroBytesSummary = { ...bodySummary, appendCompressedInboxBytes: 0 };
+    nativeModule.getDataPathStats.mockResolvedValue({
+      ...stats,
+      buffers: { ...stats.buffers, queueWriteSummary: zeroBytesSummary },
+    });
+    await expect(getDataPathStats()).resolves.toMatchObject({
+      buffers: { queueWriteSummary: zeroBytesSummary },
+    });
+    nativeModule.getDataPathStats.mockResolvedValue({
+      ...stats,
+      buffers: {
+        ...stats.buffers,
+        queueWriteSummary: { ...bodySummary, appendCompressedInboxBytes: -1 },
+      },
+    });
+    await expect(getDataPathStats()).rejects.toThrow();
+
+    for (const invalidCount of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      nativeModule.getDataPathStats.mockResolvedValue({
+        ...stats,
+        buffers: {
+          ...stats.buffers,
+          queueWriteSummary: { ...bodySummary, appendMultipleChunksCount: invalidCount },
+        },
+      });
+      await expect(getDataPathStats()).rejects.toThrow();
+    }
+  });
+
+  it("accepts a native history reconnect summary with bounded metadata", async () => {
+    const stats = makeDataPathStats();
+    const reportInvalidHistorySummary = vi.fn();
+    const historySummary = {
+      windowStartedAt: "2026-12-01T00:00:00.000Z",
+      windowEndedAt: "2026-12-01T00:02:00.000Z",
+      durationMs: 120000,
+      managedHistorySupported: true,
+      managedHistoryEnabled: false,
+      historyRequestAttempted: false,
+      replayTerminalStatus: "unresolved",
+      observationEndReason: "deadline",
+      biometricReplayFrameCount: 0,
+      historicalImuPacketCount: 0,
+      historicalImuDecodedSampleCount: 0,
+      historicalImuQueuedSampleCount: 0,
+      historicalImuQueuedOldestTimestamp: null,
+      historicalImuQueuedNewestTimestamp: null,
+    };
+    nativeModule.getDataPathStats.mockResolvedValue({
+      ...stats,
+      connectionDiagnostics: {
+        ...stats.connectionDiagnostics,
+        events: [{ ...stats.connectionDiagnostics.events[0], historySummary }],
+      },
+    });
+
+    await expect(getDataPathStats(reportInvalidHistorySummary)).resolves.toMatchObject({
+      connectionDiagnostics: { events: [{ historySummary }] },
+    });
+    expect(reportInvalidHistorySummary).not.toHaveBeenCalled();
+  });
+
+  it("accepts an observed-transfer summary closed by wire completion", async () => {
+    const stats = makeDataPathStats();
+    const historySummary = {
+      windowStartedAt: "2026-12-01T00:00:00.000Z",
+      windowEndedAt: "2026-12-01T00:00:05.000Z",
+      durationMs: 5000,
+      managedHistorySupported: true,
+      managedHistoryEnabled: false,
+      historyRequestAttempted: false,
+      replayTerminalStatus: "completed",
+      observationEndReason: "wireCompletion",
+      biometricReplayFrameCount: 1,
+      historicalImuPacketCount: 1,
+      historicalImuDecodedSampleCount: 1,
+      historicalImuQueuedSampleCount: 1,
+      historicalImuQueuedOldestTimestamp: "2026-12-01T00:00:06.000Z",
+      historicalImuQueuedNewestTimestamp: "2026-12-01T00:00:06.000Z",
+      observationSource: "observedTransfer",
+      historyStartMarkerCount: 1,
+      historyEndMarkerCount: 0,
+      historyCompleteMarkerCount: 1,
+      biometricRecordedOldestTimestamp: "2026-12-01T00:00:05.000Z",
+      biometricRecordedNewestTimestamp: "2026-12-01T00:00:05.000Z",
+      historicalImuRecordedOldestTimestamp: "2026-12-01T00:00:06.000Z",
+      historicalImuRecordedNewestTimestamp: "2026-12-01T00:00:06.000Z",
+    };
+    nativeModule.getDataPathStats.mockResolvedValue({
+      ...stats,
+      connectionDiagnostics: {
+        ...stats.connectionDiagnostics,
+        events: [{ ...stats.connectionDiagnostics.events[0], historySummary }],
+      },
+    });
+
+    await expect(getDataPathStats()).resolves.toMatchObject({
+      connectionDiagnostics: { events: [{ historySummary }] },
+    });
+  });
+
+  it("accepts older native events without a history summary", async () => {
+    const stats = makeDataPathStats();
+    nativeModule.getDataPathStats.mockResolvedValue(stats);
+    const parsed = await getDataPathStats();
+    expect(parsed.connectionDiagnostics.events[0]?.historySummary).toBeUndefined();
+  });
+
+  it("rejects a malformed native history reconnect summary", async () => {
+    const stats = makeDataPathStats();
+    nativeModule.getDataPathStats.mockResolvedValue({
+      ...stats,
+      connectionDiagnostics: {
+        ...stats.connectionDiagnostics,
+        events: [
+          {
+            ...stats.connectionDiagnostics.events[0],
+            historySummary: {
+              windowStartedAt: "2026-12-01T00:00:00.000Z",
+              windowEndedAt: "2026-12-01T00:02:00.000Z",
+              durationMs: -1,
+              managedHistorySupported: true,
+              managedHistoryEnabled: false,
+              historyRequestAttempted: false,
+              replayTerminalStatus: "unresolved",
+              observationEndReason: "deadline",
+              biometricReplayFrameCount: 0,
+              historicalImuPacketCount: 0,
+              historicalImuDecodedSampleCount: 0,
+              historicalImuQueuedSampleCount: 0,
+              historicalImuQueuedOldestTimestamp: null,
+              historicalImuQueuedNewestTimestamp: null,
+            },
+          },
+        ],
+      },
+    });
+    await expect(getDataPathStats()).rejects.toThrow(/historySummary/);
+  });
+
+  it("preserves diagnostics when reporting a malformed native history summary", async () => {
+    const stats = makeDataPathStats();
+    const reportInvalidHistorySummary = vi.fn();
+    nativeModule.getDataPathStats.mockResolvedValue({
+      ...stats,
+      connectionDiagnostics: {
+        ...stats.connectionDiagnostics,
+        events: [{ ...stats.connectionDiagnostics.events[0], historySummary: { durationMs: -1 } }],
+      },
+    });
+
+    await expect(getDataPathStats(reportInvalidHistorySummary)).resolves.toEqual(stats);
+    expect(reportInvalidHistorySummary).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: expect.stringContaining("durationMs") }),
+    );
   });
 
   it("accepts queue diagnostics from native builds without the optional HTTP counters", async () => {
@@ -193,6 +498,114 @@ describe("WhoopBle native bridge", () => {
     nativeModule.getDataPathStats.mockResolvedValue(stats);
 
     await expect(getDataPathStats()).resolves.toEqual(stats);
+  });
+
+  it("preserves discovery metadata on a native NO_SERVICE event", async () => {
+    const stats = makeDataPathStats();
+    const event = {
+      ...stats.connectionDiagnostics.events[0],
+      event: "handshake_aborted",
+      reason: "NO_SERVICE",
+      serviceDiscoveryResult: "returned",
+      discoveredServiceCount: 2,
+      discoveredRequestedServiceUUIDs: ["180A"],
+      lastFindSource: "scan",
+    };
+    nativeModule.getDataPathStats.mockResolvedValue({
+      ...stats,
+      connectionDiagnostics: { events: [event], overflowCount: 0 },
+    });
+    const diagnostics = (await getDataPathStats()).connectionDiagnostics;
+    expect(diagnostics.events[0]).toMatchObject(event);
+  });
+
+  it("preserves optional scan metadata from the native journal", async () => {
+    const stats = makeDataPathStats();
+    const service = "61080001-8D6D-82B8-614A-1C8CB0F8DCC6";
+    const event = {
+      ...stats.connectionDiagnostics.events[0],
+      event: "find_finished",
+      reason: "scan",
+      scanServiceUUIDs: [service],
+      advertisedWhoopServiceUUIDs: [],
+    };
+    nativeModule.getDataPathStats.mockResolvedValue({
+      ...stats,
+      connectionDiagnostics: { events: [event], overflowCount: 0 },
+    });
+    const diagnostics = (await getDataPathStats()).connectionDiagnostics;
+    expect(diagnostics.events[0]).toMatchObject(event);
+  });
+
+  it("preserves receiver identity and a metadata-only capture-kind summary", async () => {
+    const stats = makeDataPathStats();
+    const captureSummary = {
+      liveImuPacketCount: 3,
+      liveImuSampleCount: 30,
+      liveImuSourceOldestAt: "2026-12-23T15:00:00.000Z",
+      liveImuSourceNewestAt: "2026-12-23T15:01:00.000Z",
+      liveImuReceiptOldestAt: "2026-12-23T15:00:01.000Z",
+      liveImuReceiptNewestAt: "2026-12-23T15:01:01.000Z",
+      historicalImuPacketCount: 1,
+      historicalImuSampleCount: 10,
+      historicalImuSourceOldestAt: "2026-12-23T14:00:00.000Z",
+      historicalImuSourceNewestAt: "2026-12-23T14:01:00.000Z",
+      historicalImuReceiptOldestAt: "2026-12-23T15:01:02.000Z",
+      historicalImuReceiptNewestAt: "2026-12-23T15:01:03.000Z",
+    };
+    const event = {
+      ...stats.connectionDiagnostics.events[0],
+      event: "capture_kind_summary",
+      receiver: "iphone",
+      captureSummary,
+    };
+    nativeModule.getDataPathStats.mockResolvedValue({
+      ...stats,
+      liveImuPacketCount: 3,
+      liveImuSampleCount: 30,
+      historicalImuPacketCount: 1,
+      historicalImuSampleCount: 10,
+      connectionDiagnostics: { events: [event], overflowCount: 0 },
+    });
+    const parsed = await getDataPathStats();
+    expect(parsed.connectionDiagnostics.events[0]).toMatchObject(event);
+    expect(parsed.liveImuPacketCount).toBe(3);
+    expect(parsed.historicalImuSampleCount).toBe(10);
+  });
+
+  it("preserves receiver identity and omits missing capture-kind bounds", async () => {
+    const stats = makeDataPathStats();
+    const event = {
+      ...stats.connectionDiagnostics.events[0],
+      event: "capture_kind_summary",
+      receiver: "iphone",
+      captureSummary: {
+        liveImuPacketCount: 2,
+        liveImuSampleCount: 20,
+        historicalImuPacketCount: 0,
+        historicalImuSampleCount: 0,
+        liveImuReceiptNewestAt: "2026-12-23T15:01:01.000Z",
+      },
+    };
+    nativeModule.getDataPathStats.mockResolvedValue({
+      ...stats,
+      receiver: "iphone",
+      liveImuPacketCount: 2,
+      liveImuSampleCount: 20,
+      historicalImuPacketCount: 0,
+      historicalImuSampleCount: 0,
+      liveImuReceiptNewestAt: "2026-12-23T15:01:01.000Z",
+      connectionDiagnostics: { events: [event], overflowCount: 0 },
+    });
+    const parsed = await getDataPathStats();
+    expect(parsed.receiver).toBe("iphone");
+    expect(parsed.liveImuPacketCount).toBe(2);
+    expect(parsed.liveImuReceiptNewestAt).toBe("2026-12-23T15:01:01.000Z");
+    expect(parsed.historicalImuSourceOldestAt).toBeUndefined();
+    expect(parsed.connectionDiagnostics.events[0]?.captureSummary).toEqual(event.captureSummary);
+    expect(parsed.connectionDiagnostics.events[0]?.captureSummary).not.toHaveProperty(
+      "historicalImuReceiptNewestAt",
+    );
   });
 
   it.each([
@@ -327,6 +740,62 @@ describe("native unsupported-device summary", () => {
       battery: { percentage: null, isCharging: null },
       unsupportedDevice: true,
     });
+  });
+});
+
+describe("native full-resolution motion history recording", () => {
+  const fullSummary = {
+    ...legacyDeviceSummary,
+    fullHistoryRecordingEnabled: true,
+    fullHistoryRecordingStatus: "failed" as const,
+    fullHistoryRecordingError: "Strap did not confirm motion history recording",
+  };
+
+  it("preserves preference, confirmation status, and error in the snapshot and state event", async () => {
+    nativeModule.getDeviceSummary.mockResolvedValue(fullSummary);
+    const { listener, emit } = subscribeToDeviceStateEvents();
+    const expected = {
+      ...fullSummary,
+      battery: { percentage: null, isCharging: null },
+    };
+
+    await expect(getDeviceSummary()).resolves.toEqual(expected);
+    emit(fullSummary);
+    expect(listener).toHaveBeenCalledWith(expected);
+  });
+
+  it("preserves a queued confirmation status", async () => {
+    const queued = { ...fullSummary, fullHistoryRecordingStatus: "queued" as const };
+    nativeModule.getDeviceSummary.mockResolvedValue(queued);
+
+    await expect(getDeviceSummary()).resolves.toEqual({
+      ...queued,
+      battery: { percentage: null, isCharging: null },
+    });
+  });
+
+  it("omits the fields on older native payloads", async () => {
+    nativeModule.getDeviceSummary.mockResolvedValue(legacyDeviceSummary);
+
+    const summary = await getDeviceSummary();
+    expect(summary.fullHistoryRecordingEnabled).toBeUndefined();
+    expect(summary.fullHistoryRecordingStatus).toBeUndefined();
+    expect(summary.fullHistoryRecordingError).toBeUndefined();
+  });
+
+  it("rejects an unknown native confirmation status", async () => {
+    nativeModule.getDeviceSummary.mockResolvedValue({
+      ...legacyDeviceSummary,
+      fullHistoryRecordingStatus: "pending",
+    });
+
+    await expect(getDeviceSummary()).rejects.toThrow(/fullHistoryRecordingStatus/);
+  });
+
+  it("saves the preference through the native setter", async () => {
+    await setFullHistoryRecordingEnabled("whoop-native", true);
+
+    expect(nativeModule.setFullHistoryRecordingEnabled).toHaveBeenCalledWith("whoop-native", true);
   });
 });
 

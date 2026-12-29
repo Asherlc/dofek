@@ -5,6 +5,12 @@ ClimbingLogEntry records with current shared Area, Climb, and Pitch definitions,
 separate published and reported grades, and scoped attempt facts. See the
 [canonical contract](src/contracts/climbing-log-contracts.ts).
 
+Shared climb identity consolidation and cross-provider area grouping live in
+[`@dofek/climbing-catalogue/matching`](../climbing-catalogue/src/matching.ts)
+(`groupClimbs` and `groupCatalogueAreas`). The server keeps SQL, KAYA session
+preprocessing, hydration, and application-specific tag/link/photo/annotation
+merging in its repositories.
+
 The backend API and background job processor for Dofek. Built with Node.js, Express, tRPC, and Drizzle ORM.
 
 The [mobile dashboard overview](src/services/dashboard-overview.ts) serves
@@ -73,6 +79,28 @@ work uses the [shared power integration and coverage calculation](../training/sr
 with incomplete power coverage withheld from weekly totals.
 
 ## Architecture
+
+The [activity sensor rotation router](src/routers/activity-sensor-rotation.ts)
+lists devices whose motion is playable or processing in the caller's activity window. It serves
+continuous replay in two-minute pages from the [incremental motion projection](../../analytics/models/read_models/sensor_motion_sample.sql),
+using bounded reads ordered by timestamp and channel to preserve dense motion. The inventory
+advertises continuous replay and returns each device's name, type and replay status. The
+standalone 30-second replay endpoint remains available to older clients. Bluetooth WHOOP orientation and raw motion
+share a device slot when their peripheral IDs agree. The
+[motion upload writer](../../src/metric-stream/activity-motion-delivery.ts) records the last acknowledged
+sample for each matching completed activity member and device. The inventory shows processing until the
+sample revision reaches replay. If activity scope excludes that sample during ingestion, the device waits
+for any earlier staged motion to reach replay. Older uploads become playable as their samples reach the
+projection.
+[Replay frames](src/services/sensor-rotation.ts)
+use recorded orientation when available, estimate rotation from gyroscope
+and acceleration samples, and show tilt alone from acceleration. Continuous replay carries
+the estimate across pages and resets it after a recording gap. The standalone endpoint
+starts a new estimate for each request and carries recent recorded orientation and tilt
+across the window boundary. Heading can drift without an
+external heading reference, as described in the [Fusion documentation](https://github.com/xioTechnologies/Fusion).
+For recordings uploaded before the activity was available, see the
+[archived IMU replay procedure](../../docs/metric-stream-redpanda-r2-runbook.md#replay-archived-imu-for-an-activity).
 
 Ride detail and training-load consumers resolve the user's dated manual cycling
 FTP in Postgres and combine it with normalized power from the
@@ -229,13 +257,15 @@ and [mobile training screen](../mobile/app/strain.tsx).
   adds user/provider-scoped PostgreSQL log counts to existing provider statistics.
 - **Climbing response versions**: The existing `climbing.activityLogEntries`,
   `climbing.unattachedClimbingLogEntries`, and `providerDetail.recordDetail`
-  procedures accept `responseVersion: 1 | 2 | 3`, defaulting to `1`. Version `1`
+  procedures accept `responseVersion: 1 | 2 | 3 | 4 | 5 | 6`, defaulting to `1`. Version `1`
   projects supported scalar grips and numeric angles; version `2` serves complete
   plural grips and categorical angles. Version `3` adds attributed recorded
-  source tags; earlier versions omit that field. Canonical repositories remain plural.
-  Updated web/mobile clients request `3` and strictly decode all supported
-  wire shapes. Publish the version-3 API before these clients because a server
-  accepting only versions `1` and `2` rejects version `3`. Raw request inputs
+  source tags, version `4` adds `areaPath`, version `5` adds `areaGroupId`,
+  and version `6` adds recorded FIT climbing split timing, fall count and outcome evidence.
+  Earlier versions omit the fields introduced by subsequent versions. Canonical repositories remain plural.
+  Updated web/mobile activity climbing clients request `6` and strictly decode all supported
+  wire shapes. Publish the version-6 API before these clients because a server
+  accepting only versions `1` through `5` rejects version `6`. Raw request inputs
   separate server cache entries; mobile keeps persisted-cache contract `20` with
   versioned query keys. See the
   [serializers and decoders](src/contracts/climbing-log-contracts.ts),
@@ -332,15 +362,6 @@ the resolved primary activity type, falling back to the representative type when
 primary identity is unresolved. This matches web and mobile card icons while
 preserving the representative's sensor and metric responsibilities.
 
-The Activities [location router](src/routers/activity-location.ts) searches the
-recorded climbing area path in PostgreSQL or finds route centroids within
-25 km of the selected public place. It applies the selected sport and
-entitlement window, then rechecks visibility when loading the activity cards.
-Public place lookup sends the submitted place name to Geoapify. Recorded
-activity locations stay in Dofek.
-[ClickHouse geographic distance](https://clickhouse.com/docs/reference/functions/regular-functions/geo/coordinates#geodistance) ·
-[Geoapify forward geocoding](https://apidocs.geoapify.com/docs/geocoding/)
-
 ### Activity map readiness contract
 
 `calendar.weekList` and activity lists use the shared
@@ -399,7 +420,15 @@ quality checks, excluding warm-ups, rests, missing values, and ambiguous or conf
 The [comparison repository](src/repositories/strength-progression-repository.ts) groups confirmed
 exercise aliases before consolidating mirrored sets. It matches explicitly recorded equipment and
 preserves movement qualifiers such as seated. Session and set evidence retain provider attribution,
-and first/latest comparisons require distinct local dates. The response includes context from the
+and first/latest comparisons require distinct local dates. Each live comparison includes a
+required `history` with the date and weight of the heaviest set on each local date, in
+chronological order. For cached snapshots that lack history, clients use the first and latest
+observations. The logged-set `estimateTrend` takes each workout’s highest estimate across rep
+counts. It uses the actual load for a single and the Epley estimate (load × (1 + reps / 30))
+for multiple reps. It returns the logged set, a trailing average starting at workout three
+and the highest estimate in range. Estimates assume similar effort. The separate
+`estimatedStrength` benchmark still requires qualifying sets with a recorded failure tag.
+The response includes context from the
 [Schoenfeld et al. trial](https://pmc.ncbi.nlm.nih.gov/articles/pmid/30153194/), which used supervised
 sets to failure and tested squat and bench-press strength, without prescribing set targets or
 inferring personal causation.
@@ -987,3 +1016,42 @@ The result contains the most recent qualifying workout series with at least
 two rides and reports each ride's local date, modality, elapsed duration,
 decoupling, paired means, and coverage. Sparse or missing signals, insufficient
 repeats, and the candidate limit can leave the result empty.
+
+### Upload a FIT activity with a personal bearer token
+
+`POST /api/activities/fit` accepts one complete, single-segment FIT activity file as the raw
+`application/octet-stream` request body, up to 16 MiB. Concatenated or chained FIT segments
+are rejected, including intact chains. The request must carry
+`Authorization: Bearer <token>` for the account that owns the activity.
+In Dofek web Settings, open **Advanced → MCP**, create a personal token named
+for the integration, deselect the default MCP permissions, and select
+**Upload FIT activities** (`activity:write`). Copy the token when it is shown,
+store it in the client, and revoke it from the same settings when access is no
+longer needed. Set an expiry when creating the token if desired. See
+[personal token management](../../docs/mcp.md#create-a-token).
+
+```sh
+curl --request POST "$DOFEK_URL/api/activities/fit" \
+  --header "Authorization: Bearer $DOFEK_UPLOAD_TOKEN" \
+  --header 'Content-Type: application/octet-stream' \
+  --data-binary @activity.fit
+```
+
+The response is JSON with `uploadId` and `state`. HTTP 202 means queued or
+processing. An identical file submitted again for the same user returns the
+existing upload ID and state without decoding or creating another upload, including HTTP 200
+for a completed upload and HTTP 409 for a failed import. The endpoint checks the
+account's creation quota before decoding and again within the durable upload transaction.
+New uploads require a clean native activity decode and a valid session start time.
+The authenticated request limit is 30 requests per minute per account and server process.
+The existing creation quota allows 10 new uploads per minute per account.
+Valid files enter the durable upload pipeline;
+activity ingestion and original retention run in the existing import worker.
+Refer to [FIT decoding and retention](../../src/fit/README.md). HTTP 400 means
+invalid or non-activity FIT data, 401 means missing, invalid, revoked or expired
+personal bearer token, 403 means the token lacks `activity:write`, 409 means account deletion is
+active or the matching upload failed, 413 means the file exceeds the size limit, 415 means unsupported
+request media type or content encoding, 429 means the request or creation quota was reached,
+500 means token validation failed, and 503 means a decoder or other operational failure.
+The existing file upload processing status is
+available to the authenticated Dofek client using the returned upload ID.

@@ -1,6 +1,8 @@
 import { PgDialect } from "drizzle-orm/pg-core";
-import { describe, expect, it, vi } from "vitest";
-import { ActivityRepository } from "./activity-repository.ts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AccessWindow } from "../billing/entitlement.ts";
+import { activeProcedure, type ProcedureTiming } from "../trpc-timing.ts";
+import { ActivityRepository, type ActivitySensorWindowRequests } from "./activity-repository.ts";
 import { getActivityMapReadiness } from "./activity-route-preview.ts";
 import { ActivitySensorRepository } from "./activity-sensor-repository.ts";
 
@@ -21,6 +23,9 @@ vi.mock("./activity-route-preview.ts", async (importOriginal) => ({
 // ---------------------------------------------------------------------------
 
 describe("ActivityRepository", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
   const dialect = new PgDialect();
 
   function withUnknownLocalTimeContext(rows: Record<string, unknown>[]) {
@@ -60,9 +65,14 @@ describe("ActivityRepository", () => {
     );
   }
 
-  function makeRepository(rows: Record<string, unknown>[] = []) {
+  function makeRepository(
+    rows: Record<string, unknown>[] = [],
+    previewRows: Record<string, unknown>[] = [],
+  ) {
     const execute = vi.fn().mockImplementation((query) => {
       const compiledQuery = dialect.sqlToQuery(query);
+      if (compiledQuery.sql.includes("fitness.activity_recording_app_match"))
+        return Promise.resolve(previewRows);
       if (compiledQuery.sql.includes("fitness.v_climbing_log_activity")) return Promise.resolve([]);
       if (compiledQuery.sql.includes("identity_candidates")) {
         const requestedId = compiledQuery.params[0];
@@ -555,6 +565,410 @@ describe("ActivityRepository", () => {
     });
   });
 
+  describe("shared sensor window requests", () => {
+    const limitedAccess: AccessWindow = {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2024-01-01",
+      endDateExclusive: "2024-02-01",
+    };
+
+    function makeSharedRepository(
+      execute: ReturnType<typeof vi.fn>,
+      requests?: ActivitySensorWindowRequests,
+      options: { userId?: string; timezone?: string; accessWindow?: AccessWindow } = {},
+    ) {
+      return new ActivityRepository(
+        { execute },
+        options.userId ?? "user-1",
+        options.timezone ?? "UTC",
+        options.accessWindow,
+        undefined,
+        requests,
+      );
+    }
+
+    const resolution = {
+      requested_id: "member-id",
+      resolved_group_id: "group-id",
+      resolution_kind: "member",
+    };
+    const windowRow = {
+      id: "group-id",
+      user_id: "user-1",
+      started_at: "2024-01-15T10:00:00.000Z",
+      ended_at: "2024-01-15T11:00:00.000Z",
+      member_activity_ids: ["member-a", "member-b"],
+      provider_type: "cycling",
+    };
+    const windowCases = [
+      { label: "present", rows: [windowRow], expected: windowRow.member_activity_ids },
+      { label: "missing", rows: [], expected: null },
+    ] as const;
+
+    function makeDelayedWindow(resolutionDelay: number, windowDelay: number) {
+      return vi
+        .fn()
+        .mockImplementationOnce(async () => {
+          await new Promise((resolve) => setTimeout(resolve, resolutionDelay));
+          return [resolution];
+        })
+        .mockImplementationOnce(async () => {
+          await new Promise((resolve) => setTimeout(resolve, windowDelay));
+          return [windowRow];
+        });
+    }
+
+    it("measures resolution and the owned window as separate waits", async () => {
+      vi.useFakeTimers();
+      const execute = makeDelayedWindow(6, 20);
+      const requests: ActivitySensorWindowRequests = new Map();
+      const state: ProcedureTiming = {
+        path: "activity.route",
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+      const pending = activeProcedure.run(state, () =>
+        makeSharedRepository(execute, requests).findSensorWindow("member-id"),
+      );
+
+      await vi.advanceTimersByTimeAsync(6);
+      await vi.advanceTimersByTimeAsync(20);
+      await pending;
+
+      expect(state.activityRoute).toEqual({ identityResolutionMs: 6, sensorWindowMs: 20 });
+      expect(execute).toHaveBeenCalledTimes(2);
+    });
+
+    it("measures only the remaining wait when a route joins an in-flight window", async () => {
+      vi.useFakeTimers();
+      const execute = makeDelayedWindow(6, 20);
+      const requests: ActivitySensorWindowRequests = new Map();
+      const repository = makeSharedRepository(execute, requests);
+      const ownerState: ProcedureTiming = {
+        path: "activity.route",
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+      const owner = activeProcedure.run(ownerState, () => repository.findSensorWindow("member-id"));
+      await vi.advanceTimersByTimeAsync(6);
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(4);
+      const joinedState: ProcedureTiming = {
+        path: "activity.route",
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+      const joined = activeProcedure.run(joinedState, () =>
+        repository.findSensorWindow("member-id"),
+      );
+      await vi.advanceTimersByTimeAsync(16);
+      await Promise.all([owner, joined]);
+
+      expect(ownerState.activityRoute).toEqual({ identityResolutionMs: 6, sensorWindowMs: 20 });
+      expect(joinedState.activityRoute).toEqual({ sensorWindowMs: 16, joinedWindow: true });
+      expect(execute).toHaveBeenCalledTimes(2);
+    });
+
+    it("records remaining identity and window waits when joining before the window starts", async () => {
+      vi.useFakeTimers();
+      const execute = makeDelayedWindow(6, 20);
+      const requests: ActivitySensorWindowRequests = new Map();
+      const repository = makeSharedRepository(execute, requests);
+      const owner = repository.findSensorWindow("member-id");
+      await vi.advanceTimersByTimeAsync(2);
+      const state: ProcedureTiming = {
+        path: "activity.route",
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+      const joined = activeProcedure.run(state, () => repository.findSensorWindow("member-id"));
+      await vi.advanceTimersByTimeAsync(24);
+      await Promise.all([owner, joined]);
+
+      expect(state.activityRoute).toEqual({
+        identityResolutionMs: 4,
+        sensorWindowMs: 20,
+        joinedWindow: true,
+      });
+      expect(execute).toHaveBeenCalledTimes(2);
+    });
+
+    it("preserves window errors and clears the shared request after timing", async () => {
+      vi.useFakeTimers();
+      const failure = new Error("synthetic window failure");
+      const execute = vi.fn().mockResolvedValueOnce([resolution]).mockRejectedValueOnce(failure);
+      const requests: ActivitySensorWindowRequests = new Map();
+      const state: ProcedureTiming = {
+        path: "activity.route",
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+      await expect(
+        activeProcedure.run(state, () =>
+          makeSharedRepository(execute, requests).findSensorWindow("member-id"),
+        ),
+      ).rejects.toBe(failure);
+      expect(state.activityRoute).toEqual({
+        identityResolutionMs: expect.any(Number),
+        sensorWindowMs: expect.any(Number),
+      });
+      expect(requests.size).toBe(0);
+      expect(execute).toHaveBeenCalledTimes(2);
+    });
+
+    it("records only identity wait for absent and failed resolutions", async () => {
+      vi.useFakeTimers();
+      const failure = new Error("synthetic identity failure");
+      const absentExecute = vi.fn().mockResolvedValue([]);
+      const absentRequests: ActivitySensorWindowRequests = new Map();
+      const absentState: ProcedureTiming = {
+        path: "activity.route",
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+      await expect(
+        activeProcedure.run(absentState, () =>
+          makeSharedRepository(absentExecute, absentRequests).findSensorWindow("member-id"),
+        ),
+      ).resolves.toBeNull();
+      expect(absentState.activityRoute).toEqual({ identityResolutionMs: 0 });
+      expect(absentRequests.size).toBe(0);
+
+      const failedExecute = vi.fn().mockImplementation(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 6));
+        throw failure;
+      });
+      const failedRequests: ActivitySensorWindowRequests = new Map();
+      const failedState: ProcedureTiming = {
+        path: "activity.route",
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+      const failed = activeProcedure.run(failedState, () =>
+        makeSharedRepository(failedExecute, failedRequests).findSensorWindow("member-id"),
+      );
+      const failedExpectation = expect(failed).rejects.toBe(failure);
+      await vi.advanceTimersByTimeAsync(6);
+      await failedExpectation;
+      expect(failedState.activityRoute).toEqual({ identityResolutionMs: 6 });
+      expect(failedRequests.size).toBe(0);
+    });
+
+    it.each(windowCases)("shares a $label window", async ({ rows, expected }) => {
+      const execute = vi
+        .fn()
+        .mockResolvedValueOnce([resolution])
+        .mockResolvedValueOnce([...rows]);
+      const requests: ActivitySensorWindowRequests = new Map();
+
+      const [memberIds, sensorWindow] = await Promise.all([
+        makeSharedRepository(execute, requests).getActivityMemberIds("member-id"),
+        makeSharedRepository(execute, requests).findSensorWindow("member-id"),
+      ]);
+
+      expect(memberIds).toEqual(expected);
+      expect(sensorWindow?.memberActivityIds ?? null).toEqual(expected);
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(requests.size).toBe(0);
+    });
+
+    it.each(windowCases)("falls back to a $label window", async ({ rows, expected }) => {
+      const execute = vi
+        .fn()
+        .mockResolvedValueOnce([resolution])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([...rows]);
+      const requests: ActivitySensorWindowRequests = new Map();
+
+      await expect(
+        makeSharedRepository(execute, requests).getActivityMemberIds("member-id"),
+      ).resolves.toEqual(expected);
+      expect(execute).toHaveBeenCalledTimes(3);
+      expect(requests.size).toBe(0);
+    });
+
+    it("keeps a pending member lookup shared while the sensor window completes", async () => {
+      const simpleEntered = Promise.withResolvers<void>();
+      const simpleResult = Promise.withResolvers<Array<{ member_activity_ids: string[] }>>();
+      const execute = vi
+        .fn()
+        .mockResolvedValueOnce([resolution])
+        .mockImplementationOnce(() => {
+          simpleEntered.resolve();
+          return simpleResult.promise;
+        })
+        .mockResolvedValueOnce([windowRow]);
+      const requests: ActivitySensorWindowRequests = new Map();
+      const memberRepository = makeSharedRepository(execute, requests);
+      const memberPromise = memberRepository.getActivityMemberIds("member-id");
+      await simpleEntered.promise;
+
+      const sensorRepository = makeSharedRepository(execute, requests);
+      const sensorWindow = await sensorRepository.findSensorWindow("member-id");
+      expect(sensorWindow?.memberActivityIds).toEqual(windowRow.member_activity_ids);
+      expect(requests.size).toBe(1);
+      const anotherMemberPromise = makeSharedRepository(execute, requests).getActivityMemberIds(
+        "member-id",
+      );
+      expect(execute).toHaveBeenCalledTimes(3);
+
+      simpleResult.resolve([{ member_activity_ids: windowRow.member_activity_ids }]);
+      await expect(memberPromise).resolves.toEqual(windowRow.member_activity_ids);
+      await expect(anotherMemberPromise).resolves.toEqual(windowRow.member_activity_ids);
+      expect(execute).toHaveBeenCalledTimes(3);
+      expect(requests.size).toBe(0);
+    });
+
+    it("shares concurrent membership-only requests and cleans up", async () => {
+      const execute = vi
+        .fn()
+        .mockResolvedValueOnce([resolution])
+        .mockResolvedValueOnce([{ member_activity_ids: ["member-a", "member-b"] }]);
+      const requests: ActivitySensorWindowRequests = new Map();
+
+      const results = await Promise.all([
+        makeSharedRepository(execute, requests).getActivityMemberIds("member-id"),
+        makeSharedRepository(execute, requests).getActivityMemberIds("member-id"),
+      ]);
+
+      expect(results).toEqual([
+        ["member-a", "member-b"],
+        ["member-a", "member-b"],
+      ]);
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(requests.size).toBe(0);
+    });
+
+    it("shares membership read failures and retries after cleanup", async () => {
+      const failure = new Error("synthetic membership failure");
+      const execute = vi
+        .fn()
+        .mockResolvedValueOnce([resolution])
+        .mockRejectedValueOnce(failure)
+        .mockResolvedValueOnce([{ member_activity_ids: ["member-a", "member-b"] }]);
+      const requests: ActivitySensorWindowRequests = new Map();
+      const repository = makeSharedRepository(execute, requests);
+
+      const settled = await Promise.allSettled([
+        repository.getActivityMemberIds("member-id"),
+        makeSharedRepository(execute, requests).getActivityMemberIds("member-id"),
+      ]);
+
+      expect(settled).toEqual([
+        { status: "rejected", reason: failure },
+        { status: "rejected", reason: failure },
+      ]);
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(requests.size).toBe(0);
+
+      await expect(repository.getActivityMemberIds("member-id")).resolves.toEqual([
+        "member-a",
+        "member-b",
+      ]);
+      expect(execute).toHaveBeenCalledTimes(3);
+      expect(requests.size).toBe(0);
+    });
+
+    it("shares one in-flight lookup for identical concurrent consumers in one request", async () => {
+      const execute = vi.fn().mockResolvedValue([]);
+      const requests: ActivitySensorWindowRequests = new Map();
+
+      const results = await Promise.all([
+        makeSharedRepository(execute, requests).findSensorWindow("member-id"),
+        makeSharedRepository(execute, requests).findSensorWindow("member-id"),
+        makeSharedRepository(execute, requests).getActivityMemberIds("member-id"),
+        makeSharedRepository(execute, requests).findSensorWindow("member-id"),
+      ]);
+
+      expect(results).toEqual([null, null, null, null]);
+      expect(execute).toHaveBeenCalledOnce();
+      expect(requests.size).toBe(0);
+
+      await expect(
+        makeSharedRepository(execute, requests).findSensorWindow("member-id"),
+      ).resolves.toBeNull();
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(requests.size).toBe(0);
+    });
+
+    it("does not share across separate request maps", async () => {
+      const execute = vi.fn().mockResolvedValue([]);
+
+      const results = await Promise.all([
+        makeSharedRepository(execute, new Map()).findSensorWindow("member-id"),
+        makeSharedRepository(execute, new Map()).findSensorWindow("member-id"),
+      ]);
+
+      expect(results).toEqual([null, null]);
+      expect(execute).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not conflate distinct requested ids", async () => {
+      const execute = vi.fn().mockResolvedValue([]);
+      const requests: ActivitySensorWindowRequests = new Map();
+
+      const results = await Promise.all([
+        makeSharedRepository(execute, requests).findSensorWindow("member-id"),
+        makeSharedRepository(execute, requests).findSensorWindow("alias-id"),
+      ]);
+
+      expect(results).toEqual([null, null]);
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(requests.size).toBe(0);
+    });
+
+    it("does not share across users, timezones, or access windows sharing one map", async () => {
+      const execute = vi.fn().mockResolvedValue([]);
+      const requests: ActivitySensorWindowRequests = new Map();
+
+      const results = await Promise.all([
+        makeSharedRepository(execute, requests, { userId: "user-1" }).findSensorWindow("member-id"),
+        makeSharedRepository(execute, requests, { userId: "user-2" }).findSensorWindow("member-id"),
+        makeSharedRepository(execute, requests, { timezone: "Europe/Berlin" }).findSensorWindow(
+          "member-id",
+        ),
+        makeSharedRepository(execute, requests, {
+          accessWindow: limitedAccess,
+        }).findSensorWindow("member-id"),
+      ]);
+
+      expect(results).toEqual([null, null, null, null]);
+      expect(execute).toHaveBeenCalledTimes(4);
+      expect(requests.size).toBe(0);
+    });
+
+    it("propagates a shared failure to all waiters and retries after cleanup", async () => {
+      const failure = new Error("synthetic lookup failure");
+      const execute = vi.fn().mockRejectedValueOnce(failure).mockResolvedValue([]);
+      const requests: ActivitySensorWindowRequests = new Map();
+      const repos = [0, 1, 2, 3].map(() => makeSharedRepository(execute, requests));
+
+      const settled = await Promise.allSettled(
+        repos.map((repo) => repo.findSensorWindow("member-id")),
+      );
+
+      expect(settled.map((result) => result.status)).toEqual([
+        "rejected",
+        "rejected",
+        "rejected",
+        "rejected",
+      ]);
+      for (const result of settled) {
+        if (result.status === "rejected") expect(result.reason).toBe(failure);
+      }
+      expect(execute).toHaveBeenCalledOnce();
+      expect(requests.size).toBe(0);
+
+      await expect(
+        makeSharedRepository(execute, requests).findSensorWindow("member-id"),
+      ).resolves.toBeNull();
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(requests.size).toBe(0);
+    });
+  });
+
   describe("sensor repository delegation", () => {
     const row = {
       id: "canonical-id",
@@ -748,15 +1162,36 @@ describe("ActivityRepository", () => {
       const laterId = "00000000-0000-4000-8000-000000000001";
       const earlierId = "00000000-0000-4000-8000-000000000002";
       const { repo, execute } = makeRepository([
-        { id: laterId, canonical_type: "cycling", started_at: "2026-09-02T08:00:00Z" },
-        { id: earlierId, canonical_type: "cycling", started_at: "2026-09-01T08:00:00Z" },
+        {
+          id: laterId,
+          canonical_type: "cycling",
+          started_at: "2026-09-02T08:00:00Z",
+          confirmed_recording_activity_id: null,
+          manual_merge_canonical_type: null,
+        },
+        {
+          id: earlierId,
+          canonical_type: "cycling",
+          started_at: "2026-09-01T08:00:00Z",
+          confirmed_recording_activity_id: null,
+          manual_merge_canonical_type: null,
+        },
       ]);
+      const mark = vi.fn();
 
-      await expect(repo.mergeActivities([laterId, earlierId])).resolves.toEqual({
+      await expect(repo.mergeActivities([laterId, earlierId], undefined, mark)).resolves.toEqual({
         groupId: earlierId,
         memberActivityIds: [laterId, earlierId],
         affectedGroupIds: [laterId, earlierId],
       });
+      expect(mark.mock.calls.map(([stage]) => stage)).toEqual([
+        "groupLockMs",
+        "visibleSelectionMs",
+        "decisionMs",
+        "membersMs",
+        "writesMs",
+        "aliasesMs",
+      ]);
 
       const calls = execute.mock.calls.map(([query]) => dialect.sqlToQuery(query));
       expect(
@@ -802,6 +1237,25 @@ describe("ActivityRepository", () => {
       expect(execute).toHaveBeenCalledTimes(2);
     });
 
+    it("mergeActivities rejects fewer than two distinct normalized IDs before locking or querying", async () => {
+      const id = "00000000-0000-4000-8000-00000000000a";
+      const { repo, execute } = makeRepository([
+        { id, canonical_type: "cycling", started_at: "2026-09-01T08:00:00Z" },
+      ]);
+
+      await expect(
+        repo.mergeActivities([id.toUpperCase(), id.toLowerCase()]),
+      ).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+        message: "Select at least two activities to merge.",
+      });
+      await expect(repo.mergeActivities([id.toUpperCase()])).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+        message: "Select at least two activities to merge.",
+      });
+      expect(execute).not.toHaveBeenCalled();
+    });
+
     it("mergeActivities rejects selections with different canonical types before writing", async () => {
       const firstId = "00000000-0000-4000-8000-000000000001";
       const secondId = "00000000-0000-4000-8000-000000000002";
@@ -814,7 +1268,513 @@ describe("ActivityRepository", () => {
         code: "PRECONDITION_FAILED",
         message: "Selected activities must have the same type.",
       });
+      expect(execute).toHaveBeenCalledTimes(3);
+    });
+
+    it("mergeActivities rejects a supplied original for an ordinary same-type merge", async () => {
+      const firstId = "00000000-0000-4000-8000-000000000001";
+      const secondId = "00000000-0000-4000-8000-000000000002";
+      const { repo, execute } = makeRepository([
+        { id: firstId, canonical_type: "cycling", started_at: "2026-09-01T08:00:00Z" },
+        { id: secondId, canonical_type: "cycling", started_at: "2026-09-02T08:00:00Z" },
+      ]);
+
+      await expect(
+        repo.mergeActivities([firstId, secondId], "00000000-0000-4000-8000-000000000099"),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION_FAILED",
+        message:
+          "The confirmed original no longer applies. Refresh the activity list and try again.",
+      });
       expect(execute).toHaveBeenCalledTimes(2);
+    });
+
+    it("mergeActivities retains the confirmed original group for an eligible mixed pair", async () => {
+      const recordingId = "00000000-0000-4000-8000-000000000001";
+      const importedId = "00000000-0000-4000-8000-000000000002";
+      const originalActivityId = "00000000-0000-4000-8000-000000000003";
+      const { repo, execute } = makeRepository(
+        [
+          { id: recordingId, canonical_type: "stretching", started_at: "2026-09-01T08:01:13Z" },
+          { id: importedId, canonical_type: "yoga", started_at: "2026-09-01T08:00:00Z" },
+        ],
+        [
+          {
+            original_group_id: recordingId,
+            original_activity_id: originalActivityId,
+            source_name: "recorder",
+            activity_type: "stretching",
+            covers_selection: true,
+          },
+        ],
+      );
+      const mark = vi.fn();
+
+      await expect(
+        repo.mergeActivities([importedId, recordingId], originalActivityId, mark),
+      ).resolves.toMatchObject({ groupId: recordingId });
+      expect(mark.mock.calls.map(([stage]) => stage)).toEqual([
+        "groupLockMs",
+        "visibleSelectionMs",
+        "decisionMs",
+        "membersMs",
+        "writesMs",
+        "aliasesMs",
+      ]);
+      expect(
+        execute.mock.calls
+          .map(([query]) => dialect.sqlToQuery(query).sql)
+          .some((sqlText) => sqlText.includes("fitness.activity_recording_app_match")),
+      ).toBe(true);
+    });
+
+    it("mergeActivities rejects an eligible mixed pair without a confirmed original", async () => {
+      const recordingId = "00000000-0000-4000-8000-000000000001";
+      const importedId = "00000000-0000-4000-8000-000000000002";
+      const previewRows = [
+        {
+          original_group_id: recordingId,
+          original_activity_id: "00000000-0000-4000-8000-000000000003",
+          source_name: "recorder",
+          activity_type: "stretching",
+          covers_selection: true,
+        },
+      ];
+      const { repo, execute } = makeRepository(
+        [
+          { id: recordingId, canonical_type: "stretching", started_at: "2026-09-01T08:01:13Z" },
+          { id: importedId, canonical_type: "yoga", started_at: "2026-09-01T08:00:00Z" },
+        ],
+        previewRows,
+      );
+
+      await expect(repo.mergeActivities([recordingId, importedId])).rejects.toMatchObject({
+        code: "PRECONDITION_FAILED",
+        message: "Confirm the original activity before merging these types.",
+      });
+      await expect(
+        repo.mergeActivities([recordingId, importedId], "00000000-0000-4000-8000-000000000099"),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION_FAILED",
+        message: "Confirm the original activity before merging these types.",
+      });
+      expect(
+        execute.mock.calls
+          .map(([query]) => dialect.sqlToQuery(query).sql)
+          .filter((sqlText) => sqlText.includes("UPDATE fitness.activity SET group_id")),
+      ).toHaveLength(0);
+    });
+
+    it("findMergePreview returns null without querying unless exactly two distinct IDs are selected", async () => {
+      const firstId = "00000000-0000-4000-8000-000000000001";
+      const secondId = "00000000-0000-4000-8000-000000000002";
+      const thirdId = "00000000-0000-4000-8000-000000000003";
+      const { repo, execute } = makeRepository([], []);
+
+      await expect(repo.findMergePreview([])).resolves.toBeNull();
+      await expect(repo.findMergePreview([firstId])).resolves.toBeNull();
+      await expect(repo.findMergePreview([firstId, firstId])).resolves.toBeNull();
+      await expect(repo.findMergePreview([firstId, secondId, thirdId])).resolves.toBeNull();
+
+      expect(execute).not.toHaveBeenCalled();
+    });
+
+    it("findMergePreview maps the sole preview row with both selected IDs bound", async () => {
+      const firstId = "00000000-0000-4000-8000-000000000001";
+      const secondId = "00000000-0000-4000-8000-000000000002";
+      const originalActivityId = "00000000-0000-4000-8000-000000000003";
+      const { repo, execute } = makeRepository(
+        [],
+        [
+          {
+            original_group_id: firstId,
+            original_activity_id: originalActivityId,
+            source_name: "recorder",
+            activity_type: "stretching",
+            covers_selection: true,
+          },
+        ],
+      );
+
+      await expect(repo.findMergePreview([firstId, secondId])).resolves.toEqual({
+        originalGroupId: firstId,
+        originalActivityId,
+        sourceName: "recorder",
+        activityType: "stretching",
+      });
+
+      expect(execute).toHaveBeenCalledTimes(1);
+      const compiled = dialect.sqlToQuery(execute.mock.calls[0]?.[0]);
+      expect(compiled.sql).toContain("fitness.v_activity_group");
+      expect(compiled.sql).toContain("fitness.activity_recording_app_match");
+      expect(compiled.params).toEqual(expect.arrayContaining([firstId, secondId, "user-1"]));
+    });
+
+    it("findMergePreview requires every selected group to fit within the matched pair bounds", async () => {
+      const { repo, execute } = makeRepository([], []);
+
+      await repo.findMergePreview([
+        "00000000-0000-4000-8000-000000000001",
+        "00000000-0000-4000-8000-000000000002",
+      ]);
+
+      const compiled = dialect.sqlToQuery(execute.mock.calls[0]?.[0]);
+      // One aggregate over both selected groups (not per-group bounds), with
+      // the null-ended member protected by the later started_at.
+      expect(compiled.sql).toContain("selection_bounds AS");
+      expect(compiled.sql).toContain("MIN(started_at)");
+      expect(compiled.sql).toContain("GREATEST(");
+      expect(compiled.sql).toContain("MAX(started_at)");
+      expect(compiled.sql).toContain("MAX(ended_at)");
+      expect(compiled.sql).not.toContain("group_bounds");
+      expect(compiled.sql).not.toContain("recording_group_id");
+      expect(compiled.sql).not.toContain("imported_group_id");
+      // Coverage is returned separately; attribution stays LIMIT 2 over the
+      // attributed pairs, so a second non-covering pair cannot be hidden.
+      expect(compiled.sql).toContain("AS covers_selection");
+      expect(compiled.sql).toContain("LIMIT 2");
+      expect(compiled.sql.indexOf("AS covers_selection")).toBeLessThan(
+        compiled.sql.indexOf("LIMIT 2"),
+      );
+    });
+
+    it("findMergePreview normalizes uppercase selected IDs", async () => {
+      const firstId = "00000000-0000-4000-8000-00000000000a";
+      const secondId = "00000000-0000-4000-8000-00000000000b";
+      const originalActivityId = "00000000-0000-4000-8000-00000000000c";
+      const { repo, execute } = makeRepository(
+        [],
+        [
+          {
+            original_group_id: firstId,
+            original_activity_id: originalActivityId,
+            source_name: "recorder",
+            activity_type: "stretching",
+            covers_selection: true,
+          },
+        ],
+      );
+
+      await expect(
+        repo.findMergePreview([firstId.toUpperCase(), secondId.toUpperCase()]),
+      ).resolves.toEqual({
+        originalGroupId: firstId,
+        originalActivityId,
+        sourceName: "recorder",
+        activityType: "stretching",
+      });
+
+      const compiled = dialect.sqlToQuery(execute.mock.calls[0]?.[0]);
+      expect(compiled.params).toEqual(expect.arrayContaining([firstId, secondId, "user-1"]));
+      expect(compiled.params).not.toContain(firstId.toUpperCase());
+      expect(compiled.params).not.toContain(secondId.toUpperCase());
+    });
+
+    it("findMergePreview returns null when no pair matches", async () => {
+      const { repo } = makeRepository([], []);
+
+      await expect(
+        repo.findMergePreview([
+          "00000000-0000-4000-8000-000000000001",
+          "00000000-0000-4000-8000-000000000002",
+        ]),
+      ).resolves.toBeNull();
+    });
+
+    it("findMergePreview returns null when the preview is ambiguous", async () => {
+      const firstId = "00000000-0000-4000-8000-000000000001";
+      const secondId = "00000000-0000-4000-8000-000000000002";
+      const previewRow = {
+        original_group_id: firstId,
+        original_activity_id: "00000000-0000-4000-8000-000000000003",
+        source_name: "recorder",
+        activity_type: "stretching",
+        covers_selection: true,
+      };
+      const { repo } = makeRepository([], [previewRow, previewRow]);
+
+      await expect(repo.findMergePreview([firstId, secondId])).resolves.toBeNull();
+    });
+
+    it("findMergePreview returns null when the sole pair does not cover the selection", async () => {
+      const firstId = "00000000-0000-4000-8000-000000000001";
+      const secondId = "00000000-0000-4000-8000-000000000002";
+      const { repo } = makeRepository(
+        [],
+        [
+          {
+            original_group_id: firstId,
+            original_activity_id: "00000000-0000-4000-8000-000000000003",
+            source_name: "recorder",
+            activity_type: "stretching",
+            covers_selection: false,
+          },
+        ],
+      );
+
+      await expect(repo.findMergePreview([firstId, secondId])).resolves.toBeNull();
+    });
+
+    it("mergeActivities retains the confirmed original group even when it is the second selected row", async () => {
+      const recordingId = "00000000-0000-4000-8000-000000000001";
+      const importedId = "00000000-0000-4000-8000-000000000002";
+      const originalActivityId = "00000000-0000-4000-8000-000000000003";
+      const { repo, execute } = makeRepository(
+        [
+          { id: importedId, canonical_type: "yoga", started_at: "2026-09-01T08:00:00Z" },
+          { id: recordingId, canonical_type: "stretching", started_at: "2026-09-01T08:01:13Z" },
+        ],
+        [
+          {
+            original_group_id: recordingId,
+            original_activity_id: originalActivityId,
+            source_name: "recorder",
+            activity_type: "stretching",
+            covers_selection: true,
+          },
+        ],
+      );
+
+      await expect(
+        repo.mergeActivities([importedId, recordingId], originalActivityId),
+      ).resolves.toMatchObject({ groupId: recordingId });
+
+      const calls = execute.mock.calls.map(([query]) => dialect.sqlToQuery(query));
+      const groupUpdate = calls.find((call) =>
+        call.sql.includes("UPDATE fitness.activity_group SET manual_merge"),
+      );
+      expect(groupUpdate?.sql).toContain("confirmed_recording_activity_id =");
+      expect(groupUpdate?.sql).toContain("manual_merge_canonical_type = NULL");
+      expect(groupUpdate?.params).toEqual([originalActivityId, "user-1", recordingId]);
+      const memberUpdate = calls.find((call) =>
+        call.sql.includes("UPDATE fitness.activity SET group_id"),
+      );
+      expect(memberUpdate?.params).toEqual(
+        expect.arrayContaining([recordingId, importedId, "user-1"]),
+      );
+    });
+
+    it("mergeActivities rejects a mixed pair whose preview original group is not selected", async () => {
+      const recordingId = "00000000-0000-4000-8000-000000000001";
+      const importedId = "00000000-0000-4000-8000-000000000002";
+      const unselectedGroupId = "00000000-0000-4000-8000-000000000004";
+      const originalActivityId = "00000000-0000-4000-8000-000000000003";
+      const { repo, execute } = makeRepository(
+        [
+          { id: recordingId, canonical_type: "stretching", started_at: "2026-09-01T08:01:13Z" },
+          { id: importedId, canonical_type: "yoga", started_at: "2026-09-01T08:00:00Z" },
+        ],
+        [
+          {
+            original_group_id: unselectedGroupId,
+            original_activity_id: originalActivityId,
+            source_name: "recorder",
+            activity_type: "stretching",
+            covers_selection: true,
+          },
+        ],
+      );
+
+      await expect(
+        repo.mergeActivities([recordingId, importedId], originalActivityId),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION_FAILED",
+        message: "Confirm the original activity before merging these types.",
+      });
+      expect(
+        execute.mock.calls
+          .map(([query]) => dialect.sqlToQuery(query).sql)
+          .filter((sqlText) => sqlText.includes("UPDATE fitness.activity SET group_id")),
+      ).toHaveLength(0);
+    });
+
+    it("mergeActivities accepts an uppercase confirmed original", async () => {
+      const recordingId = "00000000-0000-4000-8000-00000000000a";
+      const importedId = "00000000-0000-4000-8000-00000000000b";
+      const originalActivityId = "00000000-0000-4000-8000-00000000000c";
+      const { repo, execute } = makeRepository(
+        [
+          { id: importedId, canonical_type: "yoga", started_at: "2026-09-01T08:00:00Z" },
+          { id: recordingId, canonical_type: "stretching", started_at: "2026-09-01T08:01:13Z" },
+        ],
+        [
+          {
+            original_group_id: recordingId,
+            original_activity_id: originalActivityId,
+            source_name: "recorder",
+            activity_type: "stretching",
+            covers_selection: true,
+          },
+        ],
+      );
+
+      await expect(
+        repo.mergeActivities(
+          [importedId.toUpperCase(), recordingId.toUpperCase()],
+          originalActivityId.toUpperCase(),
+        ),
+      ).resolves.toMatchObject({ groupId: recordingId });
+
+      const calls = execute.mock.calls.map(([query]) => dialect.sqlToQuery(query));
+      const groupUpdate = calls.find((call) =>
+        call.sql.includes("UPDATE fitness.activity_group SET manual_merge"),
+      );
+      expect(groupUpdate?.params).toEqual([originalActivityId, "user-1", recordingId]);
+    });
+
+    it("mergeActivities reports a stale confirmed original when no preview applies", async () => {
+      const recordingId = "00000000-0000-4000-8000-000000000001";
+      const importedId = "00000000-0000-4000-8000-000000000002";
+      const { repo, execute } = makeRepository(
+        [
+          { id: recordingId, canonical_type: "stretching", started_at: "2026-09-01T08:01:13Z" },
+          { id: importedId, canonical_type: "yoga", started_at: "2026-09-01T08:00:00Z" },
+        ],
+        [],
+      );
+
+      await expect(
+        repo.mergeActivities([recordingId, importedId], "00000000-0000-4000-8000-000000000099"),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION_FAILED",
+        message:
+          "The confirmed original no longer applies. Refresh the activity list and try again.",
+      });
+      await expect(repo.mergeActivities([recordingId, importedId])).rejects.toMatchObject({
+        code: "PRECONDITION_FAILED",
+        message: "Selected activities must have the same type.",
+      });
+      expect(
+        execute.mock.calls
+          .map(([query]) => dialect.sqlToQuery(query).sql)
+          .filter((sqlText) => sqlText.includes("UPDATE fitness.activity SET group_id")),
+      ).toHaveLength(0);
+    });
+
+    async function mergeSameTypeWithStoredDecisions(
+      decisions: {
+        confirmed_recording_activity_id: string | null;
+        manual_merge_canonical_type: string | null;
+      }[],
+      effectiveDecisions?: typeof decisions,
+    ) {
+      const laterId = "00000000-0000-4000-8000-000000000001";
+      const earlierId = "00000000-0000-4000-8000-000000000002";
+      const selectedRows = [
+        {
+          id: laterId,
+          canonical_type: "cycling",
+          started_at: "2026-09-02T08:00:00Z",
+          ...decisions[0],
+        },
+        {
+          id: earlierId,
+          canonical_type: "cycling",
+          started_at: "2026-09-01T08:00:00Z",
+          ...decisions[1],
+        },
+      ];
+      // The decisions query reads the effective confirmed original from
+      // v_activity_group but the manual type from raw activity_group, so
+      // route it separately from the selected rows when a test needs the
+      // effective and raw values to differ.
+      const execute = vi.fn().mockImplementation((query) => {
+        const compiledQuery = dialect.sqlToQuery(query);
+        if (compiledQuery.sql.includes("effective_group.confirmed_recording_activity_id"))
+          return Promise.resolve(effectiveDecisions ?? withUnknownLocalTimeContext(selectedRows));
+        return Promise.resolve(withUnknownLocalTimeContext(selectedRows));
+      });
+      const repo = new ActivityRepository({ execute }, "user-1", "UTC");
+
+      const result = await repo.mergeActivities([laterId, earlierId]);
+      const calls = execute.mock.calls.map(([query]) => dialect.sqlToQuery(query));
+      return {
+        result,
+        earlierId,
+        laterId,
+        decisionsQuery: calls.find((call) =>
+          call.sql.includes("manual_merge_canonical_type::text"),
+        ),
+        groupUpdate: calls.find((call) =>
+          call.sql.includes("UPDATE fitness.activity_group SET manual_merge"),
+        ),
+      };
+    }
+
+    it("mergeActivities persists no manual type for a same-type span merge without a stored decision", async () => {
+      const { result, earlierId, laterId, decisionsQuery, groupUpdate } =
+        await mergeSameTypeWithStoredDecisions([
+          { confirmed_recording_activity_id: null, manual_merge_canonical_type: null },
+          { confirmed_recording_activity_id: null, manual_merge_canonical_type: null },
+        ]);
+
+      expect(result.groupId).toBe(earlierId);
+      expect(decisionsQuery?.params).toEqual(
+        expect.arrayContaining([laterId, earlierId, "user-1"]),
+      );
+      expect(groupUpdate?.sql).toContain("confirmed_recording_activity_id = NULL");
+      expect(groupUpdate?.sql).toContain("::fitness.canonical_activity_type");
+      expect(groupUpdate?.params).toEqual([null, "user-1", earlierId]);
+    });
+
+    it("mergeActivities persists the retained type when a selected group has a manual type", async () => {
+      const { result, earlierId, laterId, decisionsQuery, groupUpdate } =
+        await mergeSameTypeWithStoredDecisions([
+          { confirmed_recording_activity_id: null, manual_merge_canonical_type: "cycling" },
+          { confirmed_recording_activity_id: null, manual_merge_canonical_type: null },
+        ]);
+
+      expect(result.groupId).toBe(earlierId);
+      expect(decisionsQuery?.params).toEqual(
+        expect.arrayContaining([laterId, earlierId, "user-1"]),
+      );
+      expect(groupUpdate?.sql).toContain("confirmed_recording_activity_id = NULL");
+      expect(groupUpdate?.sql).toContain("::fitness.canonical_activity_type");
+      expect(groupUpdate?.params).toEqual(["cycling", "user-1", earlierId]);
+    });
+
+    it("mergeActivities pins the retained type only when the effective confirmed original exists", async () => {
+      const noStoredDecision = {
+        confirmed_recording_activity_id: null,
+        manual_merge_canonical_type: null,
+      };
+      // Raw stored decisions are empty, but the effective view row carries a
+      // confirmed original, so the retained type is persisted as manual.
+      const active = await mergeSameTypeWithStoredDecisions(
+        [noStoredDecision, noStoredDecision],
+        [
+          {
+            confirmed_recording_activity_id: "00000000-0000-4000-8000-000000000099",
+            manual_merge_canonical_type: null,
+          },
+          noStoredDecision,
+        ],
+      );
+
+      expect(active.result.groupId).toBe(active.earlierId);
+      expect(active.decisionsQuery?.sql).toContain(
+        "LEFT JOIN fitness.v_activity_group AS effective_group",
+      );
+      expect(active.decisionsQuery?.sql).toContain(
+        "effective_group.confirmed_recording_activity_id",
+      );
+      expect(active.groupUpdate?.sql).toContain("::fitness.canonical_activity_type");
+      expect(active.groupUpdate?.params).toEqual(["cycling", "user-1", active.earlierId]);
+
+      // A raw stored confirmation the view no longer projects (inactive)
+      // must not pin the type; the real-PostgreSQL case covers this shape too.
+      const inactive = await mergeSameTypeWithStoredDecisions(
+        [
+          {
+            confirmed_recording_activity_id: "00000000-0000-4000-8000-000000000099",
+            manual_merge_canonical_type: null,
+          },
+          noStoredDecision,
+        ],
+        [noStoredDecision, noStoredDecision],
+      );
+
+      expect(inactive.groupUpdate?.params).toEqual([null, "user-1", inactive.earlierId]);
     });
 
     it("restoreProviderAbsent skips SQL when no activity ids are provided", async () => {

@@ -1,5 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { activeProcedure, type ProcedureTiming, type SyncStatusTiming } from "../trpc-timing.ts";
 import { createTestCallerFactory } from "./test-helpers.ts";
+
+vi.mock("../lib/event-loop-timing.ts", () => ({
+  startEventLoopTiming: vi.fn(() => () => ({ durationMs: 9, activeMs: 4, maxTickLatenessMs: 2 })),
+}));
 
 const {
   mockAdd,
@@ -12,6 +17,8 @@ const {
   mockGetAllProviders,
   mockRegisterProvider,
   mockLoggerWarn,
+  mockLoggerInfo,
+  mockEnsureProvidersRegistered,
   mockCaptureException,
   mockInvalidateByPrefix,
   mockCachedProtectedQuery,
@@ -34,6 +41,8 @@ const {
   mockGetAllProviders: vi.fn(() => []),
   mockRegisterProvider: vi.fn(),
   mockLoggerWarn: vi.fn(),
+  mockLoggerInfo: vi.fn(),
+  mockEnsureProvidersRegistered: vi.fn(),
   mockCaptureException: vi.fn(),
   mockInvalidateByPrefix: vi.fn().mockResolvedValue(undefined),
   mockCachedProtectedQuery: vi.fn(),
@@ -62,7 +71,13 @@ vi.mock("../trpc.ts", async () => {
   const { initTRPC } = await import("@trpc/server");
   const { TRPCError } = await import("@trpc/server");
   const trpc = initTRPC
-    .context<{ db: MockAdminDb; sensorStore?: unknown; userId: string | null; timezone: string }>()
+    .context<{
+      db: MockAdminDb;
+      sensorStore?: unknown;
+      userId: string | null;
+      timezone: string;
+      syncStatusTiming?: SyncStatusTiming;
+    }>()
     .create();
   const adminProcedure = trpc.procedure.use(async ({ ctx, next }) => {
     if (!ctx.userId) {
@@ -166,8 +181,17 @@ vi.mock("../lib/typed-sql.ts", async (importOriginal) => ({
 }));
 
 vi.mock("../logger.ts", () => ({
-  logger: { warn: mockLoggerWarn, info: vi.fn() },
+  logger: { warn: mockLoggerWarn, info: mockLoggerInfo },
 }));
+
+vi.mock("./sync-helpers.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./sync-helpers.ts")>();
+  mockEnsureProvidersRegistered.mockImplementation(() => actual.ensureProvidersRegistered());
+  return {
+    ...actual,
+    ensureProvidersRegistered: () => mockEnsureProvidersRegistered(),
+  };
+});
 
 vi.mock("@sentry/node", () => ({
   captureException: (...args: unknown[]) => mockCaptureException(...args),
@@ -247,6 +271,28 @@ function createProvidersDbMock() {
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([]),
   };
+}
+
+function delayed<T>(delayMs: number, value: T): Promise<T> {
+  return new Promise((resolve) => setTimeout(() => resolve(value), delayMs));
+}
+
+function createDelayedProvidersDb(
+  reads: Array<{ delayMs: number; rows: unknown[] } | { delayMs: number; error: unknown }>,
+) {
+  const execute = vi.fn();
+  for (const read of reads) {
+    execute.mockImplementationOnce(
+      () =>
+        new Promise<unknown[]>((resolve, reject) => {
+          setTimeout(() => {
+            if ("error" in read) reject(read.error);
+            else resolve(read.rows);
+          }, read.delayMs);
+        }),
+    );
+  }
+  return execute;
 }
 
 describe("syncRouter", () => {
@@ -1128,6 +1174,199 @@ describe("syncRouter", () => {
       expect(result[0]?.authType).toBe("none");
       expect(result[1]?.id).toBe("whoop_ble");
       expect(result[2]?.id).toBe("ble_heart_rate");
+    });
+
+    it("logs one timing event with registration, overlapping read offsets, and cooldown duration when slow", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      try {
+        mockGetAllProviders.mockReturnValue([
+          {
+            id: "wahoo",
+            name: "Wahoo",
+            validate: () => null,
+            authSetup: () => oauthAuthSetup("https://example.com"),
+          },
+        ]);
+        mockEnsureProvidersRegistered.mockImplementationOnce(() => delayed(60, undefined));
+        const execute = createDelayedProvidersDb([
+          {
+            delayMs: 70,
+            rows: [
+              {
+                provider_id: "wahoo",
+                updated_at: new Date("2026-01-01T00:00:00Z"),
+                has_tokens: true,
+              },
+            ],
+          },
+          { delayMs: 140, rows: [] },
+          { delayMs: 210, rows: [] },
+          // Not the last read in the batch, but finishes last.
+          { delayMs: 490, rows: [] },
+          { delayMs: 280, rows: [] },
+          { delayMs: 350, rows: [] },
+          { delayMs: 420, rows: [] },
+        ]);
+        mockGetActiveProviderCooldown.mockImplementationOnce(() => delayed(60, null));
+        const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
+
+        await vi.advanceTimersByTimeAsync(1000);
+        const providersPromise = caller.providers();
+        await vi.advanceTimersByTimeAsync(60);
+        expect(mockEnsureProvidersRegistered).toHaveBeenCalledTimes(1);
+        expect(execute).toHaveBeenCalledTimes(7);
+
+        await vi.advanceTimersByTimeAsync(490);
+        expect(mockGetActiveProviderCooldown).toHaveBeenCalledWith("wahoo", "user-1");
+
+        await vi.advanceTimersByTimeAsync(60);
+        const result = await providersPromise;
+        expect(result.find((provider) => provider.id === "wahoo")?.authorized).toBe(true);
+        expect(mockLoggerInfo.mock.calls).toStrictEqual([
+          [
+            "sync.providers.timing",
+            {
+              totalMs: 610,
+              registrationMs: 60,
+              readsMs: 490,
+              connectedProviderIdsMs: 70,
+              lastSyncTimesMs: 140,
+              latestErrorsMs: 210,
+              lastSuccessfulSyncTimesMs: 490,
+              recentLogsByProviderMs: 280,
+              lastProcessedUpdateTimesMs: 350,
+              recentPushUpdatesByProviderMs: 420,
+              lastCompletedRead: "lastSuccessfulSyncTimesMs",
+              cooldownMs: 60,
+            },
+          ],
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("does not log timing at exactly the 500ms threshold", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      try {
+        mockEnsureProvidersRegistered.mockResolvedValueOnce(undefined);
+        const execute = createDelayedProvidersDb(
+          Array.from({ length: 7 }, () => ({ delayMs: 500, rows: [] })),
+        );
+        const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
+
+        const providersPromise = caller.providers();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(execute).toHaveBeenCalledTimes(7);
+
+        await vi.advanceTimersByTimeAsync(500);
+        const result = await providersPromise;
+        expect(result.length).toBeGreaterThan(0);
+        expect(
+          mockLoggerInfo.mock.calls.filter(([event]) => event === "sync.providers.timing"),
+        ).toStrictEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("logs partial timing once and propagates a slow read failure without waiting for siblings", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      try {
+        mockEnsureProvidersRegistered.mockResolvedValueOnce(undefined);
+        const readError = new Error("read failed");
+        const execute = createDelayedProvidersDb([
+          { delayMs: 100, rows: [] },
+          { delayMs: 200, rows: [] },
+          { delayMs: 600, error: readError },
+          { delayMs: 900, rows: [] },
+          { delayMs: 900, rows: [] },
+          { delayMs: 900, rows: [] },
+          { delayMs: 900, rows: [] },
+        ]);
+        const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
+
+        const providersPromise = caller.providers();
+        const rejection = expect(providersPromise).rejects.toMatchObject({ cause: readError });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(execute).toHaveBeenCalledTimes(7);
+
+        await vi.advanceTimersByTimeAsync(600);
+        await rejection;
+
+        const expectedLog = [
+          [
+            "sync.providers.timing",
+            {
+              totalMs: 600,
+              registrationMs: 0,
+              readsMs: 600,
+              connectedProviderIdsMs: 100,
+              lastSyncTimesMs: 200,
+              latestErrorsMs: 600,
+              lastCompletedRead: "latestErrorsMs",
+              failedRead: "latestErrorsMs",
+            },
+          ],
+        ] as const;
+        expect(mockLoggerInfo.mock.calls).toStrictEqual(expectedLog);
+
+        await vi.advanceTimersByTimeAsync(300);
+        expect(mockLoggerInfo.mock.calls).toStrictEqual(expectedLog);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps the first failed read when two reads reject simultaneously", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      try {
+        mockEnsureProvidersRegistered.mockResolvedValueOnce(undefined);
+        const readError = new Error("read failed");
+        const failingRead = new Promise<unknown[]>((_resolve, reject) => {
+          setTimeout(() => reject(readError), 600);
+        });
+        const execute = vi
+          .fn()
+          .mockResolvedValueOnce([])
+          .mockReturnValueOnce(failingRead)
+          .mockReturnValueOnce(failingRead)
+          .mockResolvedValueOnce([])
+          .mockResolvedValueOnce([])
+          .mockResolvedValueOnce([])
+          .mockResolvedValueOnce([]);
+        const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
+
+        const providersPromise = caller.providers();
+        const rejection = expect(providersPromise).rejects.toMatchObject({ cause: readError });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(execute).toHaveBeenCalledTimes(7);
+
+        await vi.advanceTimersByTimeAsync(600);
+        await rejection;
+
+        expect(mockLoggerInfo.mock.calls).toStrictEqual([
+          [
+            "sync.providers.timing",
+            {
+              totalMs: 600,
+              registrationMs: 0,
+              readsMs: 600,
+              connectedProviderIdsMs: 0,
+              lastSyncTimesMs: 600,
+              latestErrorsMs: 600,
+              lastSuccessfulSyncTimesMs: 0,
+              recentLogsByProviderMs: 0,
+              lastProcessedUpdateTimesMs: 0,
+              recentPushUpdatesByProviderMs: 0,
+              lastCompletedRead: "latestErrorsMs",
+              failedRead: "lastSyncTimesMs",
+            },
+          ],
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 
@@ -2219,11 +2458,190 @@ describe("syncRouter", () => {
       expect(result?.status).toBe("queued");
       expect(result?.providers).toEqual({});
     });
+
+    let restoreDateNow: (() => void) | undefined;
+    afterEach(() => {
+      restoreDateNow?.();
+      restoreDateNow = undefined;
+    });
+
+    it("records precise phase timings for completed job", async () => {
+      let now = 1000;
+      const dateNowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+      restoreDateNow = () => dateNowSpy.mockRestore();
+      const syncStatusTiming: SyncStatusTiming = {};
+
+      mockGetJob.mockImplementationOnce(async () => {
+        now += 10; // lookup phase: 10ms
+        return {
+          data: { userId: "user-1" },
+          getState: vi.fn().mockImplementation(async () => {
+            now += 5; // progress phase: 5ms
+            return "completed";
+          }),
+          progress: { message: "sensitive detail", percentage: 42, providers: {} },
+        };
+      });
+      mockInvalidateByPrefix.mockImplementationOnce(async () => {
+        now += 23; // invalidate phase: 23ms
+      });
+
+      const caller = createCaller({
+        db: { execute: vi.fn().mockResolvedValue([]) },
+        userId: "user-1",
+        timezone: "UTC",
+        syncStatusTiming,
+      });
+
+      await caller.syncStatus({ jobId: "completed-job" });
+
+      expect(syncStatusTiming).toEqual({
+        lookupMs: 10,
+        progressMs: 5,
+        invalidateMs: 23,
+        status: "completed",
+      });
+      expect(Object.keys(syncStatusTiming).sort()).toEqual([
+        "invalidateMs",
+        "lookupMs",
+        "progressMs",
+        "status",
+      ]);
+    });
+
+    it("propagates invalidate rejection and records timing for failed job", async () => {
+      let now = 1000;
+      const dateNowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+      restoreDateNow = () => dateNowSpy.mockRestore();
+      const syncStatusTiming: SyncStatusTiming = {};
+      const invalidateError = new Error("cache unavailable");
+
+      mockGetJob.mockImplementationOnce(async () => {
+        now += 4;
+        return {
+          data: { userId: "user-1" },
+          getState: vi.fn().mockImplementation(async () => {
+            now += 6;
+            return "failed";
+          }),
+          failedReason: "Connection timeout",
+          progress: {},
+        };
+      });
+      mockInvalidateByPrefix.mockImplementationOnce(async () => {
+        now += 9;
+        throw invalidateError;
+      });
+
+      const caller = createCaller({
+        db: { execute: vi.fn().mockResolvedValue([]) },
+        userId: "user-1",
+        timezone: "UTC",
+        syncStatusTiming,
+      });
+
+      await expect(caller.syncStatus({ jobId: "failed-job" })).rejects.toMatchObject({
+        code: "INTERNAL_SERVER_ERROR",
+        cause: invalidateError,
+      });
+      expect(syncStatusTiming).toEqual({
+        lookupMs: 4,
+        progressMs: 6,
+        invalidateMs: 9,
+        status: "failed",
+      });
+    });
+
+    it.each([
+      { name: "missing job", job: undefined },
+      { name: "foreign job", job: { data: { userId: "user-2" }, getState: vi.fn(), progress: {} } },
+    ])("records only lookup timing for $name", async ({ job }) => {
+      let now = 2000;
+      const dateNowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+      restoreDateNow = () => dateNowSpy.mockRestore();
+      const syncStatusTiming: SyncStatusTiming = {};
+
+      mockGetJob.mockImplementationOnce(async () => {
+        now += 7;
+        return job;
+      });
+
+      const caller = createCaller({
+        db: { execute: vi.fn().mockResolvedValue([]) },
+        userId: "user-1",
+        timezone: "UTC",
+        syncStatusTiming,
+      });
+
+      const result = await caller.syncStatus({ jobId: "missing-or-foreign" });
+      expect(result).toBeNull();
+      expect(syncStatusTiming).toEqual({ lookupMs: 7 });
+      expect(syncStatusTiming.status).toBeUndefined();
+    });
+
+    it("records lookup timing on failure and propagates error", async () => {
+      let now = 3000;
+      const dateNowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+      restoreDateNow = () => dateNowSpy.mockRestore();
+      const syncStatusTiming: SyncStatusTiming = {};
+      const redisError = new Error("Redis connection refused");
+
+      mockGetJob.mockImplementationOnce(async () => {
+        now += 12;
+        throw redisError;
+      });
+
+      const caller = createCaller({
+        db: { execute: vi.fn().mockResolvedValue([]) },
+        userId: "user-1",
+        timezone: "UTC",
+        syncStatusTiming,
+      });
+
+      await expect(caller.syncStatus({ jobId: "some-job" })).rejects.toMatchObject({
+        code: "BAD_GATEWAY",
+      });
+      expect(syncStatusTiming).toEqual({ lookupMs: 12 });
+    });
+
+    it("records progress timing on failure without status", async () => {
+      let now = 4000;
+      const dateNowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+      restoreDateNow = () => dateNowSpy.mockRestore();
+      const syncStatusTiming: SyncStatusTiming = {};
+      const redisError = new Error("Redis connection refused");
+
+      mockGetJob.mockImplementationOnce(async () => {
+        now += 8; // lookup
+        return {
+          data: { userId: "user-1" },
+          getState: vi.fn().mockImplementation(async () => {
+            now += 6; // progress
+            throw redisError;
+          }),
+          progress: {},
+        };
+      });
+
+      const caller = createCaller({
+        db: { execute: vi.fn().mockResolvedValue([]) },
+        userId: "user-1",
+        timezone: "UTC",
+        syncStatusTiming,
+      });
+
+      await expect(caller.syncStatus({ jobId: "some-job" })).rejects.toMatchObject({
+        code: "BAD_GATEWAY",
+      });
+      expect(syncStatusTiming).toEqual({ lookupMs: 8, progressMs: 6 });
+    });
   });
 
   describe("activeSyncs", () => {
     it("returns empty array when no active jobs", async () => {
       mockGetJobs.mockResolvedValueOnce([]);
+      const now = 100;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
 
       const caller = createCaller({
         db: { execute: vi.fn().mockResolvedValue([]) },
@@ -2231,9 +2649,31 @@ describe("syncRouter", () => {
         timezone: "UTC",
       });
 
-      const result = await caller.activeSyncs();
-      expect(result).toEqual([]);
-      expect(mockGetJobs).toHaveBeenCalledWith(["active", "waiting", "delayed"]);
+      const timing: ProcedureTiming = {
+        path: "sync.activeSyncs",
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+      try {
+        const result = await activeProcedure.run(timing, () => caller.activeSyncs());
+        expect(result).toEqual([]);
+        expect(mockGetJobs).toHaveBeenCalledTimes(5);
+        expect(mockGetJobs.mock.calls).toEqual(
+          Array.from({ length: 5 }, () => [["active", "waiting", "delayed"]]),
+        );
+        expect(timing.activeSyncs).toEqual({
+          queueMs: 0,
+          dispatchMs: 0,
+          queueCount: 5,
+          jobCount: 0,
+          medianGetJobsMs: 0,
+          maxEmptyGetJobsMs: 0,
+          eventLoopActiveMs: 4,
+          maxTickLatenessMs: 2,
+        });
+      } finally {
+        clock.mockRestore();
+      }
     });
 
     it("returns only jobs belonging to the current user", async () => {
@@ -2297,48 +2737,231 @@ describe("syncRouter", () => {
 
     it("reports Redis failures instead of returning no active syncs", async () => {
       const redisError = new Error("Redis connection refused");
-      mockGetJobs.mockRejectedValueOnce(redisError);
 
       const caller = createCaller({
         db: { execute: vi.fn().mockResolvedValue([]) },
         userId: "user-1",
         timezone: "UTC",
       });
-
-      await expect(caller.activeSyncs()).rejects.toMatchObject({
-        code: "BAD_GATEWAY",
-        message: "Active syncs are temporarily unavailable. Please try again.",
+      let now = 100;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+      mockGetJobs.mockImplementationOnce(async () => {
+        await Promise.resolve();
+        now = 125;
+        throw redisError;
       });
-      expect(mockCaptureException).toHaveBeenCalledWith(redisError, {
-        tags: { procedure: "sync.activeSyncs" },
-      });
+      const timing: ProcedureTiming = {
+        path: "sync.activeSyncs",
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+      try {
+        await expect(activeProcedure.run(timing, () => caller.activeSyncs())).rejects.toMatchObject(
+          {
+            code: "BAD_GATEWAY",
+            message: "Active syncs are temporarily unavailable. Please try again.",
+          },
+        );
+        expect(timing.activeSyncs).toEqual({
+          queueMs: 25,
+          eventLoopActiveMs: 4,
+          maxTickLatenessMs: 2,
+        });
+        expect(mockCaptureException).toHaveBeenCalledWith(redisError, {
+          tags: { procedure: "sync.activeSyncs" },
+        });
+      } finally {
+        clock.mockRestore();
+      }
     });
 
     it("reports Redis failures when reading an active job state", async () => {
       const redisError = new Error("Redis connection refused");
-      mockGetJobs.mockResolvedValueOnce([
-        {
-          id: "job-1",
-          data: { userId: "user-1", providerId: "wahoo" },
-          getState: vi.fn().mockRejectedValueOnce(redisError),
-          progress: {},
-        },
-      ]);
-
       const caller = createCaller({
         db: { execute: vi.fn().mockResolvedValue([]) },
         userId: "user-1",
         timezone: "UTC",
       });
 
-      await expect(caller.activeSyncs()).rejects.toMatchObject({
-        code: "BAD_GATEWAY",
-        message: "Active syncs are temporarily unavailable. Please try again.",
+      let now = 100;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+      mockGetJobs.mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        now = 120;
+        return [
+          {
+            id: "job-1",
+            data: { userId: "user-1", providerId: "wahoo" },
+            getState: vi.fn().mockImplementationOnce(async () => {
+              await Promise.resolve();
+              now = 135;
+              throw redisError;
+            }),
+            progress: {},
+          },
+        ];
       });
-      expect(mockCaptureException).toHaveBeenCalledWith(redisError, {
-        tags: { procedure: "sync.activeSyncs" },
-        extra: { jobId: "wahoo:job-1" },
+      const timing: ProcedureTiming = {
+        path: "sync.activeSyncs",
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+      try {
+        await expect(activeProcedure.run(timing, () => caller.activeSyncs())).rejects.toMatchObject(
+          {
+            code: "BAD_GATEWAY",
+            message: "Active syncs are temporarily unavailable. Please try again.",
+          },
+        );
+        expect(timing.activeSyncs).toEqual({
+          queueMs: 20,
+          progressMs: 15,
+          dispatchMs: 0,
+          queueCount: 5,
+          jobCount: 1,
+          medianGetJobsMs: 0,
+          maxEmptyGetJobsMs: 0,
+          maxNonemptyGetJobsMs: 20,
+          eventLoopActiveMs: 4,
+          maxTickLatenessMs: 2,
+        });
+        expect(mockCaptureException).toHaveBeenCalledWith(redisError, {
+          tags: { procedure: "sync.activeSyncs" },
+        });
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    it("records queue and progress phases for active sync requests", async () => {
+      let now = 100;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+      const queueResults = [
+        [
+          {
+            id: "owned",
+            data: { userId: "user-1" },
+            getState: vi.fn().mockResolvedValue("active"),
+            progress: {},
+          },
+        ],
+        [],
+        [{ id: "excluded", data: { userId: "other-user" }, getState: vi.fn(), progress: {} }],
+        [],
+        [],
+      ];
+      queueResults.forEach((jobs, index) => {
+        mockGetJobs.mockImplementationOnce(async () => {
+          if (index === 0) now += 2;
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          now += 10;
+          return jobs;
+        });
       });
+      const caller = createCaller({
+        db: { execute: vi.fn().mockResolvedValue([]) },
+        userId: "user-1",
+        timezone: "UTC",
+      });
+      const timing: ProcedureTiming = {
+        path: "sync.activeSyncs",
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+
+      try {
+        await activeProcedure.run(timing, () => caller.activeSyncs());
+        expect(timing.activeSyncs).toEqual({
+          queueMs: 52,
+          progressMs: 0,
+          dispatchMs: 2,
+          queueCount: 5,
+          jobCount: 2,
+          medianGetJobsMs: 30,
+          maxEmptyGetJobsMs: 50,
+          maxNonemptyGetJobsMs: 30,
+          eventLoopActiveMs: 4,
+          maxTickLatenessMs: 2,
+        });
+        expect(mockGetJobs).toHaveBeenCalledTimes(5);
+        expect(mockGetJobs.mock.calls).toEqual(
+          Array.from({ length: 5 }, () => [["active", "waiting", "delayed"]]),
+        );
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    it("sums owned progress reads across provider and legacy queues", async () => {
+      let now = 100;
+      const ownedFirst = {
+        id: "owned-1",
+        data: { userId: "user-1" },
+        getState: vi.fn().mockImplementation(async () => {
+          await Promise.resolve();
+          now += 7;
+          return "active";
+        }),
+        progress: {},
+      };
+      const otherUser = {
+        id: "other",
+        data: { userId: "other-user" },
+        getState: vi.fn(),
+        progress: {},
+      };
+      const ownedSecond = {
+        id: "owned-2",
+        data: { userId: "user-1" },
+        getState: vi.fn().mockImplementation(async () => {
+          await Promise.resolve();
+          now += 7;
+          return "waiting";
+        }),
+        progress: {},
+      };
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+      const queueResults = [[ownedFirst, otherUser], [], [], [], [ownedSecond]];
+      queueResults.forEach((jobs, index) => {
+        mockGetJobs.mockImplementationOnce(async () => {
+          if (index === 0) now += 2;
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          now += 10;
+          return jobs;
+        });
+      });
+      const caller = createCaller({
+        db: { execute: vi.fn().mockResolvedValue([]) },
+        userId: "user-1",
+        timezone: "UTC",
+      });
+      const timing: ProcedureTiming = {
+        path: "sync.activeSyncs",
+        startedAt: Date.now(),
+        isQuery: true,
+      };
+
+      try {
+        await activeProcedure.run(timing, () => caller.activeSyncs());
+        expect(timing.activeSyncs).toEqual({
+          queueMs: 52,
+          progressMs: 14,
+          dispatchMs: 2,
+          queueCount: 5,
+          jobCount: 3,
+          medianGetJobsMs: 30,
+          maxEmptyGetJobsMs: 40,
+          maxNonemptyGetJobsMs: 50,
+          eventLoopActiveMs: 4,
+          maxTickLatenessMs: 2,
+        });
+        expect(ownedFirst.getState).toHaveBeenCalledTimes(1);
+        expect(ownedSecond.getState).toHaveBeenCalledTimes(1);
+        expect(otherUser.getState).not.toHaveBeenCalled();
+        expect(mockGetJobs).toHaveBeenCalledTimes(5);
+      } finally {
+        clock.mockRestore();
+      }
     });
 
     it("handles jobs with no progress data", async () => {

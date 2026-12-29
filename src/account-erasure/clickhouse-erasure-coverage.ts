@@ -42,6 +42,9 @@ export interface IdentifierColumnDefinition {
 
 const identifierColumnDefinitions: Readonly<Record<string, readonly IdentifierColumnDefinition[]>> =
   {
+    active_member_activity_ids: [
+      { cardinality: "array", family: "activityIds", valueType: "uuid" },
+    ],
     activity_id: [{ cardinality: "scalar", family: "activityIds", valueType: "uuid" }],
     canonical_id: [{ cardinality: "scalar", family: "activityIds", valueType: "uuid" }],
     canonical_activity_id: [{ cardinality: "scalar", family: "activityIds", valueType: "uuid" }],
@@ -62,6 +65,9 @@ const identifierColumnDefinitions: Readonly<Record<string, readonly IdentifierCo
     ],
     origin_candidate_member_ids: [
       { cardinality: "array", family: "activityIds", valueType: "uuid" },
+    ],
+    sensor_member_activity_id: [
+      { cardinality: "scalar", family: "activityIds", valueType: "uuid" },
     ],
     selected_session_id: [{ cardinality: "scalar", family: "sleepIds", valueType: "uuid" }],
     session_id: [{ cardinality: "scalar", family: "sleepIds", valueType: "uuid" }],
@@ -501,6 +507,40 @@ function isKnownNonPersonalUnsupportedTable(table: PhysicalTable): boolean {
   );
 }
 
+const activityGroupTypeAdapterColumns0137: Readonly<Record<string, string>> = {
+  id: "UUID",
+  user_id: "UUID",
+  canonical_type: "String",
+  modality: "Nullable(String)",
+};
+
+const activityGroupTypeAdapterColumns0139: Readonly<Record<string, string>> = {
+  ...activityGroupTypeAdapterColumns0137,
+  confirmed_recording_activity_id: "Nullable(UUID)",
+  manual_merge_canonical_type: "Nullable(String)",
+};
+
+// Migrations 0137/0139 publish fitness.v_activity_group through ClickHouse
+// PostgreSQL-engine adapters; EXCHANGE TABLES can leave either the 0137 or
+// 0139 contract under either name. Validated adapters hold no local parts.
+function validateActivityGroupTypeRemoteAdapter(table: PhysicalTable): boolean {
+  if (
+    table.database !== "postgres_fitness" ||
+    (table.name !== "activity_group_type" && table.name !== "activity_group_type_next") ||
+    table.engine !== "PostgreSQL"
+  ) {
+    return false;
+  }
+  const types = columnTypes(table);
+  const extended =
+    types.has("confirmed_recording_activity_id") || types.has("manual_merge_canonical_type");
+  assertColumnContract(
+    table,
+    extended ? activityGroupTypeAdapterColumns0139 : activityGroupTypeAdapterColumns0137,
+  );
+  return true;
+}
+
 /** Inspect ownership at startup and erasure; mutation-stage activity is checked by the eraser. */
 export async function inspectClickHouseAccountErasureCoverage(
   client: AccountErasureClickHouseQueryClient,
@@ -518,6 +558,9 @@ export async function inspectClickHouseAccountErasureCoverage(
     if (engineKind === "unsupported-storage") {
       if (isKnownNonPersonalUnsupportedTable(table)) {
         validateOwnershipDomain(table);
+        continue;
+      }
+      if (validateActivityGroupTypeRemoteAdapter(table)) {
         continue;
       }
       throw new Error(

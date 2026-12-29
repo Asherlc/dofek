@@ -11,19 +11,33 @@ import {
 } from "../contracts/activity-metric-sources.ts";
 import { presentActivityMetricSource } from "./activity-metric-source-presentation.ts";
 import type { ActivitySensorQueryStore, ActivitySensorWindow } from "./activity-sensor-types.ts";
-import { healthSensorSamplesSql } from "./health-sensor-query.ts";
 
 /** Decoded temperature is filtered by strap measurement time, not the upload/reception day. */
-export const activitySkinTemperatureSamplesSql = `SELECT id, CAST(NULL, 'Nullable(UUID)') AS activity_id,
+function buildActivitySkinTemperatureSamplesSql(candidateBinding: "AS" | "AS MATERIALIZED") {
+  return `SELECT id, CAST(NULL, 'Nullable(UUID)') AS activity_id,
     recorded_at, provider_id, source_name AS device_id, scalar,
     coalesce(device_priority, provider_priority, 1000) AS provider_priority,
     '' AS measurement_kind, 'skin_temperature' AS channel
   FROM (
-    WITH temperature_candidates AS (
-      SELECT *
-      FROM (${healthSensorSamplesSql("skin_temperature")})
-      WHERE recorded_at >= parseDateTime64BestEffort({windowStartedAt:String}, 6, 'UTC')
-        AND recorded_at <= parseDateTime64BestEffort({windowEndedAt:String}, 6, 'UTC')
+    WITH temperature_candidates ${candidateBinding} (
+      -- Filter by measurement timestamp first; late receipts may land on any recorded_date.
+      SELECT sample.id AS id, sample.measured_at AS recorded_at,
+        health_sensor.provider_id AS provider_id, sample.source_name AS source_name,
+        sample.value AS scalar
+      FROM analytics.daily_health_sensor AS health_sensor FINAL
+      ARRAY JOIN health_sensor.samples AS sample
+      WHERE health_sensor.user_id = {userId:UUID}
+        AND (health_sensor.user_id, health_sensor.provider_id, health_sensor.recorded_date) IN (
+          SELECT user_id, provider_id, recorded_date
+          FROM analytics.daily_health_sensor FINAL
+          WHERE user_id = {userId:UUID}
+            AND arrayExists(measuredAt -> measuredAt BETWEEN
+              parseDateTime64BestEffort({windowStartedAt:String}, 6, 'UTC') AND
+              parseDateTime64BestEffort({windowEndedAt:String}, 6, 'UTC'), samples.measured_at)
+        )
+        AND sample.channel = 'skin_temperature'
+        AND sample.measured_at >= parseDateTime64BestEffort({windowStartedAt:String}, 6, 'UTC')
+        AND sample.measured_at <= parseDateTime64BestEffort({windowEndedAt:String}, 6, 'UTC')
         AND {isPointOnly:Bool} = 0
     ),
     active_sensor_provider_priority AS (
@@ -71,6 +85,9 @@ export const activitySkinTemperatureSamplesSql = `SELECT id, CAST(NULL, 'Nullabl
     LEFT JOIN device_priority_match
       ON device_priority_match.sample_id = temperature_candidates.id
   ) AS selected_temperature`;
+}
+
+export const activitySkinTemperatureSamplesSql = buildActivitySkinTemperatureSamplesSql("AS");
 
 export function activityMetricParams(window: ActivitySensorWindow) {
   return {
@@ -111,7 +128,7 @@ export async function getActivityMetricSources(
       FROM (${activityMetricSamplesSql})
       UNION ALL
       SELECT id, activity_id, recorded_at, channel, provider_id, device_id, provider_priority
-      FROM (${activitySkinTemperatureSamplesSql})
+      FROM (${buildActivitySkinTemperatureSamplesSql("AS MATERIALIZED")})
     ), source_samples AS (
       SELECT *, ${activityMetricSourceIdSql} AS source_id FROM source_candidates
     )
@@ -120,7 +137,8 @@ export async function getActivityMetricSources(
       uniqExact(recorded_at) AS sample_count
     FROM source_samples
     GROUP BY channel, provider_id, source_id
-    ORDER BY channel, min(provider_priority), provider_id, min(id), source_id`,
+    ORDER BY channel, min(provider_priority), provider_id, min(id), source_id
+    SETTINGS enable_materialized_cte = 1`,
     activityMetricParams(window),
   );
   const peripheralIds = rows

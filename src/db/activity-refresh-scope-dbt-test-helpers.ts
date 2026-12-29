@@ -147,9 +147,13 @@ export function readDbtStatementMessages(log: string): string[] {
     .split("\n")
     .filter((line) => line.trim())
     .flatMap((line) => {
-      const event = z.object({ info: z.object({ msg: z.string() }) }).parse(JSON.parse(line));
-      const match = event.info.msg.match(/^dbt_clickhouse adapter: On [^\n]+?: ([\s\S]*)\.\.\.$/);
-      return match?.[1] ? [match[1]] : [];
+      const event = z
+        .object({ info: z.object({ name: z.string() }), data: z.unknown() })
+        .parse(JSON.parse(line));
+      if (event.info.name !== "SQLQuery") {
+        return [];
+      }
+      return [z.object({ sql: z.string() }).parse(event.data).sql];
     });
 }
 

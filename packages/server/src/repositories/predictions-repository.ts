@@ -1,11 +1,18 @@
 import type { Database } from "dofek/db";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
+import {
+  type AccessWindow,
+  clickHouseAccessParams,
+  clickHouseAccessPredicate,
+  dateAccessPredicate,
+} from "../billing/entitlement.ts";
 import { joinByDate } from "../insights/data-join.ts";
 import type { BodyCompRow, DailyRow, NutritionRow, SleepRow } from "../insights/types.ts";
 import {
   clickHouseDateRangeLowerBound,
   clickHouseRangeLowerBound,
+  dateWindowStartString,
   rangeDaysParams,
 } from "../lib/date-window.ts";
 import { executeWithSchema } from "../lib/typed-sql.ts";
@@ -154,16 +161,19 @@ export class PredictionsRepository {
   readonly #userId: string;
   readonly #timezone: string;
   readonly #sensorStore: ActivitySensorStore;
+  readonly #accessWindow?: AccessWindow;
   constructor(
     db: Pick<Database, "execute">,
     userId: string,
     timezone: string,
     sensorStore: ActivitySensorStore,
+    accessWindow?: AccessWindow,
   ) {
     this.#db = db;
     this.#userId = userId;
     this.#timezone = timezone;
     this.#sensorStore = sensorStore;
+    this.#accessWindow = accessWindow;
   }
 
   /** All available prediction targets (daily + activity-level). */
@@ -285,18 +295,25 @@ export class PredictionsRepository {
       FROM analytics.activity_summary AS activity_summary
       WHERE activity_summary.user_id = {userId:UUID}
         ${clickHouseRangeLowerBound(days, "activity_summary.started_at")}
+        ${clickHouseAccessPredicate(this.#accessWindow, "activity_summary.started_at")}
         AND avg_power IS NOT NULL
       ORDER BY activity_summary.started_at ASC`,
-      { userId: this.#userId, ...rangeDaysParams(days) },
+      {
+        userId: this.#userId,
+        ...rangeDaysParams(days),
+        ...clickHouseAccessParams(this.#accessWindow, this.#timezone),
+      },
     );
 
     const visibleActivityRows = await activityRepositoryFor(
       this.#db,
       this.#userId,
+      this.#timezone,
+      this.#accessWindow,
     ).filterToVisibleActivities(activityRows, (row) => row.activity_id);
 
     const cardioActivities: CardioActivityRow[] = visibleActivityRows.map((row) => ({
-      date: new Date(row.started_at).toISOString().slice(0, 10),
+      date: this.#activityDate(row.started_at),
       activityType: row.canonical_type,
       durationMin: row.duration_min ?? 0,
       avgHr: row.avg_hr,
@@ -331,6 +348,7 @@ export class PredictionsRepository {
           WHERE a.user_id = ${this.#userId}
             AND a.canonical_type = 'strength'
             AND a.started_at > CURRENT_DATE - ${days}::int
+            ${dateAccessPredicate(this.#accessWindow, sql`(a.started_at AT TIME ZONE ${this.#timezone})::date`)}
           GROUP BY a.id, a.started_at
           ORDER BY a.started_at ASC`,
     );
@@ -338,7 +356,7 @@ export class PredictionsRepository {
     const strengthWorkouts: StrengthWorkoutRow[] = workoutRows
       .filter((row) => row.total_volume != null && row.total_volume > 0)
       .map((row) => ({
-        date: new Date(row.started_at).toISOString().slice(0, 10),
+        date: this.#activityDate(row.started_at),
         totalVolume: row.total_volume ?? 0,
         workingSetCount: row.working_set_count ?? 0,
         maxWeight: row.max_weight,
@@ -352,21 +370,39 @@ export class PredictionsRepository {
 
   // ── Private: shared data fetchers ─────────────────────────────────────
 
+  #activityDate(startedAt: string): string {
+    return localDateString(
+      new Date(startedAt),
+      this.#accessWindow?.kind === "limited" ? this.#timezone : "UTC",
+    );
+  }
+
+  #dailyRange(days: number): { endDate: string; days: number } {
+    const access = this.#accessWindow;
+    if (access?.kind !== "limited") {
+      return { endDate: localDateString(new Date(), this.#timezone), days };
+    }
+    const availableDays =
+      (Date.parse(access.endDateExclusive) - Date.parse(access.startDate)) / 86_400_000;
+    return {
+      endDate: dateWindowStartString(access.endDateExclusive, 1),
+      days: Math.min(days, availableDays),
+    };
+  }
+
   async #fetchDailyMetrics(days: number): Promise<DailyRow[]> {
-    const endDate = localDateString(new Date(), this.#timezone);
+    const range = this.#dailyRange(days);
     const restingHeartRateCte = await fetchRestingHeartRateValuesCte({
       sensorStore: this.#sensorStore,
       userId: this.#userId,
       timezone: this.#timezone,
-      endDate,
-      days,
+      ...range,
     });
     const dailyMetricsCte = await fetchDailyMetricsWithSpo2Cte({
       sensorStore: this.#sensorStore,
       userId: this.#userId,
       timezone: this.#timezone,
-      endDate,
-      days,
+      ...range,
     });
     return executeWithSchema(
       this.#db,
@@ -376,8 +412,8 @@ export class PredictionsRepository {
 		            SELECT dm.date
 		            FROM daily_metrics dm
 		            WHERE dm.user_id = ${this.#userId}
-		              AND dm.date > ${endDate}::date - ${days}::int
-		              AND dm.date <= ${endDate}::date
+		              AND dm.date > ${range.endDate}::date - ${range.days}::int
+		              AND dm.date <= ${range.endDate}::date
 		            UNION
 	            SELECT drhr.date
 	            FROM resting_heart_rate drhr
@@ -395,18 +431,18 @@ export class PredictionsRepository {
            AND dm.date = dates.date
 	          LEFT JOIN resting_heart_rate drhr
 	            ON drhr.date = dates.date
+          WHERE TRUE ${dateAccessPredicate(this.#accessWindow, sql`dates.date`)}
           ORDER BY dates.date ASC`,
     );
   }
 
   async #fetchSleep(days: number): Promise<SleepRow[]> {
-    const endDate = localDateString(new Date(), this.#timezone);
     const rows = await fetchSleepNights({
       sensorStore: this.#sensorStore,
       userId: this.#userId,
       timezone: this.#timezone,
-      endDate,
-      days,
+      ...this.#dailyRange(days),
+      accessWindow: this.#accessWindow,
       order: "asc",
     });
     return rows.map((row) =>
@@ -431,6 +467,7 @@ export class PredictionsRepository {
           FROM fitness.v_activity
           WHERE user_id = ${this.#userId}
             AND started_at > CURRENT_DATE - ${days}::int
+            ${dateAccessPredicate(this.#accessWindow, sql`(started_at AT TIME ZONE ${this.#timezone})::date`)}
           ORDER BY started_at ASC`,
     );
   }
@@ -444,19 +481,34 @@ export class PredictionsRepository {
           WHERE user_id = ${this.#userId}
             AND resolution_status = 'available'
             AND date > CURRENT_DATE - ${days}::int
+            ${dateAccessPredicate(this.#accessWindow, sql`date`)}
           ORDER BY date ASC`,
     );
   }
 
   async #fetchBodyComp(days: number): Promise<BodyCompRow[]> {
+    if (this.#accessWindow?.kind === "limited") {
+      const range = this.#dailyRange(days);
+      return fetchBodyCompRows(
+        this.#sensorStore,
+        this.#userId,
+        this.#timezone,
+        range.endDate,
+        range.days,
+      );
+    }
     return fetchBodyCompRows(this.#sensorStore, this.#userId, this.#timezone, "now", days);
   }
 
   async #fetchExerciseMinutes(days: number): Promise<ExerciseMinutesRow[]> {
+    const activityDate =
+      this.#accessWindow?.kind === "limited"
+        ? "toDate(toTimeZone(asum.started_at, {accessTimezone:String}))"
+        : "toDate(asum.started_at)";
     return this.#sensorStore.query(
       exerciseMinutesRowSchema,
       `SELECT
-        toString(toDate(asum.started_at)) AS date,
+        toString(${activityDate}) AS date,
         sum(dateDiff('second', asum.first_sample_at, asum.last_sample_at) / 60) AS exercise_minutes
       FROM analytics.activity_summary asum
       INNER JOIN analytics.v_activity va
@@ -464,9 +516,14 @@ export class PredictionsRepository {
        AND va.user_id = asum.user_id
       WHERE asum.user_id = {userId:UUID}
         ${clickHouseDateRangeLowerBound(days, "asum.started_at")}
-      GROUP BY toDate(asum.started_at)
-      ORDER BY toDate(asum.started_at) ASC`,
-      { userId: this.#userId, ...rangeDaysParams(days) },
+        ${clickHouseAccessPredicate(this.#accessWindow, "asum.started_at")}
+      GROUP BY ${activityDate}
+      ORDER BY ${activityDate} ASC`,
+      {
+        userId: this.#userId,
+        ...rangeDaysParams(days),
+        ...clickHouseAccessParams(this.#accessWindow, this.#timezone),
+      },
     );
   }
 }

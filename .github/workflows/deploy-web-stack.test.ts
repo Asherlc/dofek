@@ -76,6 +76,12 @@ describe("Pipedash production access verification", () => {
   });
 });
 
+it.each(["Wait for PeerDB before migrations", "Wait for PeerDB"])("uses the SQL credential only for %s", (name) => {
+  const script = workflowRunScript(name);
+  expect(script).toContain("PEERDB_SQL_PASSWORD");
+  expect(script).not.toMatch(/POSTGRES_PASSWORD|DATABASE_OPERATIONS_ENV_FILE/);
+});
+
 describe("PeerDB catalog migration image", () => {
   const image = `ghcr.io/peerdb-io/flow-api:stable-v0.37.15@sha256:${"d".repeat(64)}`;
 
@@ -272,6 +278,18 @@ describe("deploy-web-stack workflow contract", () => {
     expect(workflowRunScript("Wait for pre-migration web convergence")).toContain("UpdateStatus.State");
   });
 
+  it("uses the job token for GHCR instead of a long-lived Infisical credential", () => {
+    const steps = webStackSteps();
+    const load = steps.find((step) => step.name === "Load credentials through Infisical OIDC");
+    expect(load?.with?.keys).toBe("DEPLOY_SSH_KEY,SENTRY_AUTH_TOKEN");
+    const login = steps.find((step) => step.name === "Login to GHCR");
+    expect(login?.uses).toContain("docker/login-action@");
+    expect(login?.with?.registry).toBe("ghcr.io");
+    expect(login?.with?.username).toBe("${{ github.actor }}");
+    expect(login?.with?.password).toBe("${{ secrets.GITHUB_TOKEN }}");
+    expect(workflowText).not.toContain("GHCR_TOKEN");
+  });
+
   it("matches pre-migration web replicas by exact name despite web-maintenance", () => {
     const result = runPreMigrationWebConvergence(
       workflowRunScript("Wait for pre-migration web convergence"),
@@ -336,7 +354,12 @@ describe("deploy-web-stack workflow contract", () => {
     expect(control).toMatchObject({
       ref: "${{ github.workflow_sha }}",
       "persist-credentials": false,
-      "sparse-checkout": "scripts/wait-migration-quiescence.ts",
+      "sparse-checkout": [
+        "scripts/wait-migration-quiescence.ts",
+        ".github/actions/setup-ssh-host/action.yml",
+        ".github/actions/load-infisical-secrets/action.yml",
+        "",
+      ].join("\n"),
       "sparse-checkout-cone-mode": false,
       path: CONTROL_CHECKOUT_PATH,
     });

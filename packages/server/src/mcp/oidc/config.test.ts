@@ -1,8 +1,11 @@
+import { EventEmitter } from "node:events";
 import type { Database } from "dofek/db";
+import { HttpResponse, http } from "msw";
+import { setupServer } from "msw/node";
 import { errors } from "oidc-provider";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
+const { warn, info } = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn() }));
 interface ResourceCallbacks {
   resourceServerInfo?: (ctx: unknown, resource: string) => Promise<unknown>;
   issueRefreshToken?: (
@@ -29,13 +32,22 @@ vi.mock("oidc-provider", async (importOriginal) => {
     },
   };
 });
-vi.mock("../../logger.ts", () => ({ logger: { warn } }));
+vi.mock("../../logger.ts", () => ({ logger: { warn, info } }));
 
 import { createOidcProvider } from "./config.ts";
+import { measureOidcPersistence, runOidcTiming } from "./timing.ts";
+
+const metadataUrl = "https://client.example.test/metadata.json";
+const server = setupServer();
+
+beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
+afterEach(() => server.resetHandlers());
+afterAll(() => server.close());
 
 describe("MCP OIDC token exchange diagnostics", () => {
   beforeEach(() => {
     warn.mockReset();
+    info.mockReset();
   });
 
   it("trusts forwarded proxy headers for external OIDC URLs", () => {
@@ -399,5 +411,195 @@ describe("MCP OIDC token exchange diagnostics", () => {
     expect(warn.mock.calls[0]?.[1]).toMatchObject({
       error_description: "x".repeat(300),
     });
+  });
+});
+
+describe("MCP OIDC timing events", () => {
+  beforeEach(() => {
+    warn.mockReset();
+    info.mockReset();
+  });
+
+  it.each([
+    [
+      "interaction.started",
+      "authorize",
+      "interaction_started",
+      (provider: ReturnType<typeof createOidcProvider>["provider"]) =>
+        provider.emit(
+          "interaction.started",
+          {
+            oidc: { params: { code: "secret-code-value" } },
+            url: "/authorize?code=secret-code-value",
+          },
+          { name: "login" },
+        ),
+    ],
+    [
+      "authorization.success",
+      "resume",
+      "authorization_success",
+      (provider: ReturnType<typeof createOidcProvider>["provider"]) =>
+        provider.emit("authorization.success", { url: "/authorize/secret-uid?code=secret" }, {}),
+    ],
+    [
+      "grant.success",
+      "token",
+      "grant_success",
+      (provider: ReturnType<typeof createOidcProvider>["provider"]) =>
+        provider.emit("grant.success", { oidc: { params: { code: "secret-code-value" } } }),
+    ],
+  ] as const)("marks %s as %s without logging event data", (_event, route, outcome, emit) => {
+    const db: Pick<Database, "execute"> = { execute: vi.fn() };
+    const { provider } = createOidcProvider(db, { cookiesKeys: ["test-key"] });
+    const response = new EventEmitter();
+
+    runOidcTiming(route, response, () => {
+      emit(provider);
+    });
+    response.emit("finish");
+
+    expect(info).toHaveBeenCalledTimes(1);
+    expect(info).toHaveBeenCalledWith(
+      "mcp.oidc.timing",
+      expect.objectContaining({ oidc_route: route, oidc_outcome: outcome }),
+    );
+    const serialized = JSON.stringify(info.mock.calls);
+    expect(serialized).not.toContain("secret-code-value");
+    expect(serialized).not.toContain("secret-uid");
+    expect(serialized).not.toContain("secret");
+  });
+
+  it.each(["authorization_code", "refresh_token"] as const)(
+    "times %s without event data",
+    async (kind) => {
+      const db: Pick<Database, "execute"> = { execute: vi.fn() };
+      const { provider } = createOidcProvider(db, { cookiesKeys: ["test-key"] });
+      const response = new EventEmitter();
+      let now = 100;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+      try {
+        await runOidcTiming("token", response, async () => {
+          now += 34;
+          await measureOidcPersistence(async () => {
+            now += 12;
+          });
+          provider.emit(`${kind}.consumed`, { marker: "discard" });
+          await measureOidcPersistence(async () => {
+            now += 7;
+          });
+          now += 4;
+          provider.emit("grant.success", { marker: "discard" });
+          now += 3;
+        });
+        response.emit("finish");
+      } finally {
+        clock.mockRestore();
+      }
+      expect(info.mock.calls).toEqual([
+        [
+          "mcp.oidc.timing",
+          {
+            oidc_route: "token",
+            oidc_outcome: "grant_success",
+            oidc_duration_ms: 60,
+            oidc_persistence_ms: 19,
+            oidc_grant_type: kind,
+            oidc_pre_consume_non_storage_ms: 34,
+            oidc_after_grant_ms: 3,
+          },
+        ],
+      ]);
+    },
+  );
+
+  it.each(["token", "authorize"] as const)("omits incomplete grant data on %s", (route) => {
+    const db: Pick<Database, "execute"> = { execute: vi.fn() };
+    const { provider } = createOidcProvider(db, { cookiesKeys: ["test-key"] });
+    const response = new EventEmitter();
+
+    runOidcTiming(route, response, () => {
+      provider.emit("authorization_code.consumed", { marker: "private-event-data" });
+      if (route === "authorize") {
+        provider.emit("grant.success", { marker: "private-success-data" });
+      }
+    });
+    response.emit("finish");
+
+    const timingLog = info.mock.calls.find((call) => call[0] === "mcp.oidc.timing")?.[1];
+    expect(timingLog).not.toHaveProperty("oidc_grant_type");
+    expect(timingLog).not.toHaveProperty("oidc_pre_consume_non_storage_ms");
+    expect(timingLog).not.toHaveProperty("oidc_after_grant_ms");
+    expect(JSON.stringify(info.mock.calls)).not.toContain("private-event-data");
+    expect(JSON.stringify(info.mock.calls)).not.toContain("private-success-data");
+  });
+
+  it("ignores issuer events outside a timing scope", () => {
+    const db: Pick<Database, "execute"> = { execute: vi.fn() };
+    const { provider } = createOidcProvider(db, { cookiesKeys: ["test-key"] });
+
+    expect(() => {
+      provider.emit("grant.success", {});
+      provider.emit("authorization_code.consumed", {});
+      provider.emit("refresh_token.consumed", {});
+      provider.emit("authorization.success", {}, {});
+      provider.emit("interaction.started", {}, {});
+    }).not.toThrow();
+    expect(info).not.toHaveBeenCalledWith("mcp.oidc.timing", expect.anything());
+  });
+
+  it("measures CIMD fetch via real provider Client.find inside authorize timing", async () => {
+    const db: Pick<Database, "execute"> = {
+      execute: vi.fn().mockResolvedValue([]),
+    };
+    const { provider } = createOidcProvider(db, { cookiesKeys: ["test-key"] });
+    const response = new EventEmitter();
+    const conditionalHeaderPresent: boolean[] = [];
+
+    server.use(
+      http.get(metadataUrl, ({ request }) => {
+        conditionalHeaderPresent.push(
+          request.headers.has("if-none-match") || request.headers.has("if-modified-since"),
+        );
+        return HttpResponse.json({
+          client_id: metadataUrl,
+          client_name: "synthetic-client",
+          redirect_uris: ["https://client.example.test/callback"],
+          grant_types: ["authorization_code"],
+          response_types: ["code"],
+          token_endpoint_auth_method: "none",
+        });
+      }),
+    );
+
+    const client = await runOidcTiming("authorize", response, () =>
+      provider.Client.find(metadataUrl),
+    );
+
+    expect(client).toBeDefined();
+    response.emit("finish");
+
+    expect(info).toHaveBeenCalledWith(
+      "mcp.oidc.timing",
+      expect.objectContaining({
+        oidc_route: "authorize",
+        oidc_navigation: "unknown",
+      }),
+    );
+    const timingLog = info.mock.calls.find((call) => call[0] === "mcp.oidc.timing")?.[1];
+    expect(timingLog).toHaveProperty("oidc_cimd_fetch_ms");
+    expect(typeof timingLog.oidc_cimd_fetch_ms).toBe("number");
+    expect(timingLog).toHaveProperty("oidc_cimd_fetch_result", "full_response");
+    expect(JSON.stringify(timingLog)).not.toContain(metadataUrl);
+
+    const cachedResponse = new EventEmitter();
+    await runOidcTiming("token", cachedResponse, () => provider.Client.find(metadataUrl));
+    cachedResponse.emit("finish");
+    const cachedTimingLog = info.mock.calls
+      .filter((call) => call[0] === "mcp.oidc.timing")
+      .at(-1)?.[1];
+    expect(conditionalHeaderPresent).toEqual([false]);
+    expect(cachedTimingLog).not.toHaveProperty("oidc_cimd_fetch_result");
+    expect(cachedTimingLog).not.toHaveProperty("oidc_cimd_fetch_ms");
   });
 });

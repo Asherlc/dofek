@@ -1,12 +1,20 @@
 import {
+  PROVIDER_HTTP_REQUEST_TIMEOUT_MS,
   ProviderRateLimitError,
   ProviderRequestTimeoutError,
   ProviderServiceUnavailableError,
 } from "@dofek/provider-http/rate-limit";
+import { HttpResponse, http } from "msw";
+import { setupServer } from "msw/node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { refreshAccessToken } from "../../auth/oauth.ts";
+import * as errorReporting from "../../lib/error-reporting.ts";
+import { providerAdaptiveRateLimitStore } from "../../lib/provider-adaptive-rate-limit.ts";
+import { isRecordedUpstreamHttpServerError } from "../../lib/upstream-http-metrics.ts";
 import { ProviderAuthorizationFailedError } from "../auth-errors.ts";
 import {
   createTrailforksAuthSetup,
+  createTrailforksOAuthFetch,
   TRAILFORKS_MCP_RESOURCE,
   trailforksOAuthConfig,
   validateTrailforksAuthConfiguration,
@@ -26,6 +34,7 @@ describe("Trailforks OAuth configuration", () => {
     const config = trailforksOAuthConfig();
 
     expect(config).toEqual({
+      providerId: "trailforks",
       clientId: "trailforks-public-client-id",
       authorizeUrl: "https://www.trailforks.com/mcp/oauth/authorize/",
       tokenUrl: "https://www.trailforks.com/mcp/oauth/token/",
@@ -139,6 +148,7 @@ describe("Trailforks OAuth configuration", () => {
       message: "Trailforks is temporarily unavailable (503). Try again.",
       responseBody: "",
     });
+    expect(isRecordedUpstreamHttpServerError(caught)).toBe(true);
     expect(String(caught)).not.toContain(remoteBodyMarker);
     expect(caught instanceof Error ? caught.cause : undefined).toBeUndefined();
   });
@@ -191,6 +201,53 @@ describe("Trailforks OAuth configuration", () => {
     expect(fetchFn).toHaveBeenCalledOnce();
   });
 
+  it.each(["exchange", "refresh"])(
+    "keeps tokens issued by %s if adaptive accounting fails",
+    async (operation) => {
+      const server = setupServer(
+        http.post("https://www.trailforks.com/mcp/oauth/token/", () =>
+          HttpResponse.json({
+            access_token: "tf-access",
+            refresh_token: "tf-refresh",
+            expires_in: 3600,
+          }),
+        ),
+      );
+      const accountingFailure = new Error("Adaptive store unavailable");
+      const recordSuccess = vi
+        .spyOn(providerAdaptiveRateLimitStore, "recordSuccess")
+        .mockRejectedValueOnce(accountingFailure);
+      const captureException = vi
+        .spyOn(errorReporting, "captureException")
+        .mockReturnValue(undefined);
+      server.listen({ onUnhandledFrame: "error" });
+      try {
+        const setup = createTrailforksAuthSetup();
+        if (!setup?.exchangeCode || !setup.oauthConfig)
+          throw new Error("Expected Trailforks OAuth setup");
+        const tokens =
+          operation === "exchange"
+            ? setup.exchangeCode("code", "verifier")
+            : refreshAccessToken(
+                setup.oauthConfig,
+                "old-refresh-token",
+                createTrailforksOAuthFetch(globalThis.fetch),
+              );
+        await expect(tokens).resolves.toMatchObject({
+          accessToken: "tf-access",
+          refreshToken: "tf-refresh",
+        });
+        expect(captureException).toHaveBeenCalledExactlyOnceWith(accountingFailure, {
+          tags: { provider: "trailforks", phase: "oauth-rate-limit-accounting" },
+        });
+      } finally {
+        recordSuccess.mockRestore();
+        captureException.mockRestore();
+        server.close();
+      }
+    },
+  );
+
   it("preserves sanitized typed rate-limit, timeout, and service outages from the injected fetch", async () => {
     const privateMarker = "PRIVATE_TRANSPORT_BODY";
     const cases = [
@@ -240,7 +297,7 @@ describe("Trailforks OAuth configuration", () => {
         });
       }
       if (caught instanceof ProviderRequestTimeoutError) {
-        expect(caught).toMatchObject({ timeoutMs: 1_000 });
+        expect(caught).toMatchObject({ timeoutMs: PROVIDER_HTTP_REQUEST_TIMEOUT_MS });
       }
       if (caught instanceof ProviderServiceUnavailableError) {
         expect(caught).toMatchObject({

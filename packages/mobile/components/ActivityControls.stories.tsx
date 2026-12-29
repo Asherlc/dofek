@@ -12,7 +12,6 @@ const meta = {
     activityTypes: ["cycling", "running"],
     activityType: "all",
     preset: DEFAULT_COMPLETED_ACTIVITY_PRESET,
-    searching: false,
     canSelect: true,
     selectMode: false,
     selectedCount: 0,
@@ -39,5 +38,35 @@ export const SelectionMode: Story = {
     selectMode: true,
     selectedCount: 2,
     mergeEligible: true,
+  },
+};
+
+export const YogaStretchingChecking: Story = {
+  args: {
+    selectMode: true,
+    selectedCount: 2,
+    isYogaStretchingPair: true,
+    mergePreviewChecking: true,
+    mixedTypes: true,
+  },
+};
+
+export const YogaStretchingNoMatch: Story = {
+  args: {
+    selectMode: true,
+    selectedCount: 2,
+    isYogaStretchingPair: true,
+    mergePreview: null,
+    mixedTypes: true,
+  },
+};
+
+export const YogaStretchingPreviewError: Story = {
+  args: {
+    selectMode: true,
+    selectedCount: 2,
+    isYogaStretchingPair: true,
+    mergePreviewError: new Error("Preview failed"),
+    mixedTypes: true,
   },
 };

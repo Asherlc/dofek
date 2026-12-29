@@ -1,16 +1,20 @@
 import { QUERY_CACHE_MAX_AGE_MS } from "@dofek/scoring/query-cache";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { createAsyncStoragePersister } from "@tanstack/query-async-storage-persister";
-import { defaultShouldDehydrateQuery, type QueryClient } from "@tanstack/react-query";
+import {
+  defaultShouldDehydrateQuery,
+  type QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { PersistQueryClientProvider } from "@tanstack/react-query-persist-client";
 import { createElement, type ReactNode, useMemo } from "react";
 import { captureException, logger } from "./telemetry";
 
-export const MOBILE_QUERY_CACHE_CONTRACT_VERSION = 31;
+export const MOBILE_QUERY_CACHE_CONTRACT_VERSION = 32;
 export const MOBILE_QUERY_CACHE_MAX_PERSISTED_BYTES = 5 * 1024 * 1024;
 
-export function mobileQueryCacheBuster(userId: string) {
-  return `${userId}:v${MOBILE_QUERY_CACHE_CONTRACT_VERSION}`;
+export function mobileQueryCacheBuster(userId: string, historyScope = "full") {
+  return `${userId}:v${MOBILE_QUERY_CACHE_CONTRACT_VERSION}:${historyScope}`;
 }
 
 function queryCacheKey(userId: string) {
@@ -148,14 +152,20 @@ export async function removeAllMobileQueryCaches(): Promise<void> {
 
 export function MobileQueryPersistenceProvider({
   children,
+  historyScope,
   queryClient,
   userId,
 }: {
   children: ReactNode;
+  historyScope?: string;
   queryClient: QueryClient;
   userId: string;
 }) {
   const persister = useMemo(() => createMobileQueryPersister(userId), [userId]);
+
+  if (historyScope === undefined) {
+    return createElement(QueryClientProvider, { client: queryClient }, children);
+  }
 
   return createElement(
     PersistQueryClientProvider,
@@ -164,7 +174,7 @@ export function MobileQueryPersistenceProvider({
       persistOptions: {
         persister,
         maxAge: QUERY_CACHE_MAX_AGE_MS,
-        buster: mobileQueryCacheBuster(userId),
+        buster: mobileQueryCacheBuster(userId, historyScope),
         dehydrateOptions: {
           shouldDehydrateQuery: (query) =>
             defaultShouldDehydrateQuery(query) && query.meta?.persist !== false,

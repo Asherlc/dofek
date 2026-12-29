@@ -16,6 +16,7 @@ import {
   failedRecoveryEnvironment,
   failedServerReceipt,
   fixtureBin,
+  gitFixtureCommit,
   graphqlStringPayload,
   headSha,
   history,
@@ -24,12 +25,39 @@ import {
   record,
   runStoppedWorkerRecovery,
   runWorkflowStep,
+  runTerraformAdmissionFixture,
+  terraformFixtureLockfile,
   stoppedWorkerRejections,
   workflowStep,
 } from "./deploy-publication.test-helpers.ts";
 
 describe("server publication workflow step", () => {
   const script = workflowStep(".github/workflows/deploy-web-environment.yml", "check", "publication");
+
+  it.each([
+    { label: "root change and later unrelated push", path: "deploy/main.tf", content: 'resource "terraform_data" "fixture" { input = "changed" }\n', apply: true, lookup: true, later: true, pass: true },
+    { label: "added h1 package hash", path: "deploy/.terraform.lock.hcl", content: terraformFixtureLockfile.replace('    "h1:AAAA",', '    "h1:AAAA",\n    "h1:+vyngJtIYfz6Tn0VDHmp2v8u+LQwwBY6z2zwMC09PJQ=",'), pass: true },
+    { label: "added zh package hash", path: "deploy/.terraform.lock.hcl", content: terraformFixtureLockfile.replace('    "h1:AAAA",', '    "h1:AAAA",\n    "zh:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",'), pass: true },
+    { label: "removed package hash", path: "deploy/.terraform.lock.hcl", content: terraformFixtureLockfile.replace('    "h1:AAAA",\n', ""), lookup: true, pass: false },
+    { label: "provider version change with apply", path: "deploy/.terraform.lock.hcl", content: terraformFixtureLockfile.replace('version = "1.0.0"', 'version = "1.1.0"'), apply: true, lookup: true, pass: true },
+    { label: "provider version change without successful apply", path: "deploy/.terraform.lock.hcl", content: terraformFixtureLockfile.replace('version = "1.0.0"', 'version = "1.1.0"'), apply: true, lookup: true, status: "pending", pass: false },
+    { label: "lockfile mode change", path: "deploy/.terraform.lock.hcl", content: terraformFixtureLockfile, mode: "100755", lookup: true, pass: false },
+    { label: "binary lockfile change", path: "deploy/.terraform.lock.hcl", content: "binary\u0000lock", lookup: true, pass: false },
+    { label: "nested Terraform root change", path: "deploy/nested/main.tf", content: 'resource "terraform_data" "nested" {}\n', pass: true },
+  ])("classifies $label before server intent", ({ label, path, content, apply = false, lookup = false, later = false, mode, status, pass }) => {
+    const rootSha = gitFixtureCommit(headSha, path, content, label, mode);
+    const sourceSha = later ? gitFixtureCommit(rootSha, "release.txt", "unrelated follow-up\n", "unrelated follow-up") : rootSha;
+    const fixture = runTerraformAdmissionFixture(sourceSha, { applySha: apply ? rootSha : undefined, applyStatus: status });
+    try {
+      expect(fixture.result.status === 0, fixture.result.stderr).toBe(pass);
+      const didLookup = fixture.calls.some((call) => call.args.some((arg: string) => arg.includes("environment=terraform&task=terraform-apply")));
+      expect(didLookup).toBe(lookup);
+      const pending = fixture.calls.some((call) => call.args.some((arg: string) => arg.endsWith("/statuses")) && JSON.parse(call.input).state === "pending");
+      expect(pending).toBe(pass);
+    } finally {
+      rmSync(fixture.directory, { recursive: true, force: true });
+    }
+  });
 
   it("does not invent a successful baseline from matching live tasks without a verified receipt", () => {
     const directory = mkdtempSync(join(tmpdir(), "server-unverified-bootstrap-"));
@@ -65,7 +93,7 @@ describe("server publication workflow step", () => {
     }
   });
 
-  it("reconciles a live server identity and records a durable intent before Terraform", () => {
+  it("reconciles a live server identity and records a durable intent before stack publication", () => {
     const directory = mkdtempSync(join(tmpdir(), "server-publication-step-"));
     try {
       const bin = fixtureBin(directory);

@@ -3,7 +3,11 @@ import type { ActivitySourceTree } from "@dofek/providers/activity-source-tree";
 import { providerLabel } from "@dofek/providers/providers";
 import type { ClimbingLogActivitySession } from "../contracts/climbing-log-contracts.ts";
 import type { ProviderLookup, SourceLink } from "./activity-source-attribution.ts";
-import { buildActivitySourceTree, projectActivitySourceLinks } from "./activity-source-tree.ts";
+import {
+  type ActivityRecordingTypeContext,
+  buildActivitySourceTree,
+  projectActivitySourceLinks,
+} from "./activity-source-tree.ts";
 
 export interface ActivitySourceDecisionDetail {
   origin: ActivityOrigin;
@@ -52,6 +56,7 @@ export function buildActivityListSource(
   lookupProvider: ProviderLookup | undefined,
   evidence: ActivityOriginEvidence[],
   sessions: readonly ClimbingLogActivitySession[] = [],
+  recordingType?: ActivityRecordingTypeContext,
 ): ActivityListSourceDetail {
   const sourceCount = Math.max(projectActivitySourceLinks(sourceLinks ?? [], sessions).length, 1);
   return {
@@ -59,6 +64,6 @@ export function buildActivityListSource(
     primarySourceLabel: primaryLabel(origin, lookupProvider),
     sourceCount,
     overlapSummary: sourceCount > 1 ? `${sourceCount} matched source records` : null,
-    tree: buildActivitySourceTree(origin, sourceLinks ?? [], evidence, sessions),
+    tree: buildActivitySourceTree(origin, sourceLinks ?? [], evidence, sessions, recordingType),
   };
 }

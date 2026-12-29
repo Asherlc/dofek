@@ -14,9 +14,28 @@ import {
   createMetricStreamDeletedEvent,
   createMetricStreamEvent,
   type MetricStreamDeleteScopeInput,
+  type MetricStreamEventV1,
 } from "./events.ts";
 
 type CallableVitestMock = { mock: { calls: unknown[][] } };
+
+export const heartRateEvent = {
+  version: 1,
+  id: "10000000-0000-4000-8000-000000000001",
+  recordedAt: "2026-06-06T19:00:00.000Z",
+  userId: "00000000-0000-4000-8000-000000000001",
+  providerId: "apple_health",
+  generation: 0,
+  externalId: "hk:heart-rate-1",
+  deviceId: "Apple Watch",
+  sourceType: "api",
+  channel: "heart_rate",
+  activityId: null,
+  scalar: 72,
+  vector: null,
+  point: null,
+  metadata: null,
+} satisfies MetricStreamEventV1;
 
 export function makeActiveGenerationQuery(generation: string, providerId: string, userId: string) {
   return vi.fn(async (options: { query: string }) => ({

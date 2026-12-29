@@ -1,3 +1,4 @@
+import { TRPCError } from "@trpc/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const stripeMocks = vi.hoisted(() => ({
@@ -13,7 +14,14 @@ const stripeMocks = vi.hoisted(() => ({
   recordUserExternalEffect: vi.fn(),
   verifyAppStoreTransaction: vi.fn(),
   invalidateAllUserQueries: vi.fn(),
+  loggerInfo: vi.fn(),
   AccountErasureUserFencedError: class AccountErasureUserFencedError extends Error {},
+}));
+
+vi.mock("../logger.ts", () => ({
+  logger: {
+    info: stripeMocks.loggerInfo,
+  },
 }));
 
 vi.mock("@sentry/node", () => ({
@@ -91,6 +99,8 @@ import { createTestCallerFactory } from "./test-helpers.ts";
 const createCaller = createTestCallerFactory(billingRouter);
 const transaction = { execute: stripeMocks.transactionExecute };
 const checkoutOperationId = "00000000-0000-4000-8000-000000000123";
+const purchaseAttemptId = "11111111-1111-4111-8111-111111111111";
+const appStoreAccountToken = "a0000000-0000-4000-8000-000000000001";
 
 function database() {
   return {
@@ -113,6 +123,7 @@ describe("billingRouter", () => {
     stripeMocks.recordUserExternalEffect.mockReset();
     stripeMocks.verifyAppStoreTransaction.mockReset();
     stripeMocks.invalidateAllUserQueries.mockReset();
+    stripeMocks.loggerInfo.mockReset();
     stripeMocks.recordUserExternalEffect.mockResolvedValue(undefined);
     stripeMocks.invalidateAllUserQueries.mockResolvedValue(undefined);
     stripeMocks.withUserWriteFence.mockImplementation(
@@ -521,5 +532,157 @@ describe("billingRouter", () => {
       "user-1",
       expect.any(Function),
     );
+  });
+
+  describe("App Store purchase attempt logs", () => {
+    it("accepts a validated attempt ID and logs only safe purchase-context fields", async () => {
+      stripeMocks.executeWithSchema.mockResolvedValue([
+        { app_store_account_token: appStoreAccountToken },
+      ]);
+      const caller = createCaller({ db: database(), userId: "user-1", timezone: "UTC" });
+
+      await expect(caller.appStorePurchaseContext({ purchaseAttemptId })).resolves.toMatchObject({
+        productId: "com.dofek.premium.monthly",
+      });
+      expect(stripeMocks.loggerInfo).toHaveBeenCalledWith(
+        "[billing] App Store purchase context",
+        expect.objectContaining({
+          event: "app_store_purchase_context",
+          outcome: "ok",
+          purchaseAttemptId,
+          durationMs: expect.any(Number),
+        }),
+      );
+      expect(JSON.stringify(stripeMocks.loggerInfo.mock.calls)).not.toContain(appStoreAccountToken);
+    });
+
+    it("logs the verified environment under the same ID without payment fields", async () => {
+      stripeMocks.executeWithSchema
+        .mockResolvedValueOnce([{ app_store_account_token: appStoreAccountToken }])
+        .mockResolvedValueOnce([{ user_id: "user-1" }])
+        .mockResolvedValueOnce([
+          {
+            id: "user-1",
+            created_at: "2026-07-21T01:30:00.000Z",
+            paid_grant_reason: null,
+            stripe_subscription_status: null,
+            stripe_customer_id: null,
+            app_store_product_id: "com.dofek.premium.monthly",
+            app_store_subscription_status: "active",
+            app_store_expires_at: "2099-10-01T00:00:00.000Z",
+            app_store_revocation_at: null,
+          },
+        ]);
+      stripeMocks.verifyAppStoreTransaction.mockResolvedValue({
+        accountToken: appStoreAccountToken,
+        originalTransactionId: "100000000000001",
+        transactionId: "100000000000002",
+        productId: "com.dofek.premium.monthly",
+        status: "active",
+        expiresAt: new Date("2099-10-01T00:00:00.000Z"),
+        revokedAt: null,
+        environment: "Sandbox",
+      });
+      const caller = createCaller({ db: database(), userId: "user-1", timezone: "UTC" });
+
+      await caller.verifyAppStoreTransaction({
+        signedTransaction: "private-jws",
+        purchaseAttemptId,
+      });
+
+      expect(stripeMocks.loggerInfo).toHaveBeenCalledWith(
+        "[billing] App Store transaction verification",
+        expect.objectContaining({
+          event: "app_store_verify",
+          outcome: "verified",
+          environment: "Sandbox",
+          purchaseAttemptId,
+          durationMs: expect.any(Number),
+        }),
+      );
+      const logged = JSON.stringify(stripeMocks.loggerInfo.mock.calls);
+      expect(logged).not.toContain("private-jws");
+      expect(logged).not.toContain(appStoreAccountToken);
+      expect(logged).not.toContain("100000000000001");
+      expect(logged).not.toContain("100000000000002");
+      expect(logged).not.toContain("user-1");
+    });
+
+    it("rejects an invalid attempt ID before any billing work", async () => {
+      const caller = createCaller({ db: database(), userId: "user-1", timezone: "UTC" });
+
+      await expect(
+        caller.appStorePurchaseContext({ purchaseAttemptId: "not-a-uuid" }),
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      await expect(
+        caller.verifyAppStoreTransaction({
+          signedTransaction: "private-jws",
+          purchaseAttemptId: "not-a-uuid",
+        }),
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      expect(stripeMocks.verifyAppStoreTransaction).not.toHaveBeenCalled();
+      expect(stripeMocks.loggerInfo).not.toHaveBeenCalled();
+    });
+
+    it("logs a failed outcome without leaking the error message", async () => {
+      stripeMocks.withUserWriteFence.mockRejectedValueOnce(new Error("private token failure"));
+      const caller = createCaller({ db: database(), userId: "user-1", timezone: "UTC" });
+
+      await expect(caller.appStorePurchaseContext({ purchaseAttemptId })).rejects.toThrow(
+        "private token failure",
+      );
+      expect(stripeMocks.loggerInfo).toHaveBeenCalledWith(
+        "[billing] App Store purchase context",
+        expect.objectContaining({
+          event: "app_store_purchase_context",
+          outcome: "failed",
+          errorCode: "INTERNAL_SERVER_ERROR",
+          purchaseAttemptId,
+          durationMs: expect.any(Number),
+        }),
+      );
+      expect(JSON.stringify(stripeMocks.loggerInfo.mock.calls)).not.toContain(
+        "private token failure",
+      );
+    });
+
+    it.each([
+      ["CONFLICT", new stripeMocks.AccountErasureUserFencedError("private fence details")],
+      [
+        "PRECONDITION_FAILED",
+        new TRPCError({ code: "PRECONDITION_FAILED", message: "private verification details" }),
+      ],
+    ])("logs the verification failure code %s without its message", async (code, error) => {
+      stripeMocks.withUserWriteFence.mockRejectedValueOnce(error);
+      const caller = createCaller({ db: database(), userId: "user-1", timezone: "UTC" });
+
+      await expect(
+        caller.verifyAppStoreTransaction({ signedTransaction: "private-jws", purchaseAttemptId }),
+      ).rejects.toMatchObject({ code });
+      expect(stripeMocks.loggerInfo).toHaveBeenCalledWith(
+        "[billing] App Store transaction verification",
+        expect.objectContaining({
+          event: "app_store_verify",
+          outcome: "failed",
+          purchaseAttemptId,
+          errorCode: code,
+        }),
+      );
+      const logged = JSON.stringify(stripeMocks.loggerInfo.mock.calls);
+      expect(logged).not.toContain(error.message);
+      expect(logged).not.toContain("private-jws");
+    });
+
+    it("keeps callers without an attempt ID valid without emitting attempt telemetry", async () => {
+      stripeMocks.executeWithSchema.mockResolvedValue([
+        { app_store_account_token: appStoreAccountToken },
+      ]);
+      const caller = createCaller({ db: database(), userId: "user-1", timezone: "UTC" });
+
+      await expect(caller.appStorePurchaseContext()).resolves.toMatchObject({
+        productId: "com.dofek.premium.monthly",
+      });
+      expect(stripeMocks.loggerInfo).not.toHaveBeenCalled();
+    });
   });
 });

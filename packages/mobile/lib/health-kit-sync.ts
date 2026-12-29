@@ -656,8 +656,8 @@ async function syncObserverWorkouts(
 
   onStage?.({ operation: "queryWorkoutRoutes", itemCount: workouts.length });
   for (const workout of workouts) {
+    await options.assertCanContinue?.();
     try {
-      await options.assertCanContinue?.();
       const locations = (await healthKit.queryWorkoutRoutes(workout.uuid)).filter(
         (location) =>
           minimumSampleDate === null ||

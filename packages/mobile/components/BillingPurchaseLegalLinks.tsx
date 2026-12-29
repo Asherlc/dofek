@@ -22,6 +22,11 @@ export function BillingPurchaseProductSummary({
   return (
     <View style={styles.productSummary}>
       <Text style={styles.productTitle}>{productTitle}</Text>
+      <Text style={styles.detailText}>
+        Unlock your full health and fitness history, including long-term trends for workouts, sleep,
+        and nutrition.
+      </Text>
+      <Text style={styles.detailText}>Renews monthly until canceled.</Text>
       {productLoading ? (
         <Text style={styles.detailText}>Loading App Store price...</Text>
       ) : priceUnavailable ? (

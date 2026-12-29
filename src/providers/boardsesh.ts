@@ -262,6 +262,7 @@ const tickSchema = z
     difficulty: z.number().int().nullable(),
     comment: z.string(),
     climbedAt: z.string().min(1),
+    sessionId: z.string().trim().nullish(),
     boardId: z.number().int().nullable().optional(),
     layoutId: z.number().int().nullable().optional(),
   })
@@ -528,7 +529,10 @@ class BoardSeshClient implements ClimbingBoardClient {
         entries.push({
           externalId: `boardsesh:tick:${tick.uuid}`,
           climbedOn: null,
-          activityObservation: { recordedAt: recordedAt(tick.climbedAt) },
+          activityObservation: {
+            recordedAt: recordedAt(tick.climbedAt),
+            ...(tick.sessionId ? { sourceSessionId: tick.sessionId } : {}),
+          },
           discipline: "rock_climbing",
           sourceName: "BoardSesh",
           board: null,

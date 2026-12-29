@@ -6,6 +6,7 @@ import {
   redactTelemetryQuery,
   redactTelemetryUrl,
 } from "./telemetry-url.ts";
+import { isMetricsOnlyUpstreamHttpFailure } from "./upstream-http-metrics.ts";
 
 const SENTRY_ENVIRONMENT = "production";
 const ACCOUNT_ERASURE_DATABASE_FENCE_CODE = "55000";
@@ -16,6 +17,7 @@ const ACCOUNT_ERASURE_FENCE_ERROR_NAMES = new Set([
 ]);
 let initialized = false;
 type SentrySpan = Parameters<NonNullable<Sentry.NodeOptions["beforeSendSpan"]>>[0];
+type SentryBreadcrumb = Parameters<NonNullable<Sentry.NodeOptions["beforeBreadcrumb"]>>[0];
 
 function isProductionDeployment(environment: string | undefined): boolean {
   return environment === "prod" || environment === "production";
@@ -50,6 +52,23 @@ function redactSentrySpan(span: SentrySpan): SentrySpan {
   return span;
 }
 
+function isTheCragJsonBreadcrumb(breadcrumb: SentryBreadcrumb): boolean {
+  if (breadcrumb.category !== "http" || typeof breadcrumb.data?.url !== "string") return false;
+  try {
+    const url = new URL(breadcrumb.data.url);
+    return (
+      url.origin === "https://www.thecrag.com" &&
+      !url.username &&
+      !url.password &&
+      (url.pathname === "/api/lookup/node" ||
+        /^\/api\/facet\/nodes\/.+/.test(url.pathname) ||
+        /^\/api\/node\/id\/[^/]+$/.test(url.pathname))
+    );
+  } catch {
+    return false;
+  }
+}
+
 function redactSentryEvent<T extends Sentry.Event>(event: T): T {
   if (event.request?.url) event.request.url = redactTelemetryUrl(event.request.url);
   const query = event.request?.query_string;
@@ -73,7 +92,10 @@ function redactSentryEvent<T extends Sentry.Event>(event: T): T {
   return event;
 }
 
-export function initProductionSentry(dsn: string | undefined): void {
+export function initProductionSentry(
+  dsn: string | undefined,
+  options: { exitOnUncaughtException?: boolean } = {},
+): void {
   if (initialized || !dsn || !isProductionDeployment(process.env.DEPLOY_ENVIRONMENT)) {
     return;
   }
@@ -81,8 +103,12 @@ export function initProductionSentry(dsn: string | undefined): void {
   initProductionPostHog("dofek-worker");
 
   Sentry.init({
-    beforeSend: (event, hint) =>
-      isExpectedAccountErasureFence(hint.originalException) ? null : redactSentryEvent(event),
+    beforeBreadcrumb: (breadcrumb) => (isTheCragJsonBreadcrumb(breadcrumb) ? null : breadcrumb),
+    beforeSend: (event, { originalException }) =>
+      isExpectedAccountErasureFence(originalException) ||
+      isMetricsOnlyUpstreamHttpFailure(originalException)
+        ? null
+        : redactSentryEvent(event),
     beforeSendSpan: redactSentrySpan,
     beforeSendTransaction: redactSentryEvent,
     dsn,
@@ -90,6 +116,9 @@ export function initProductionSentry(dsn: string | undefined): void {
     release: process.env.SENTRY_RELEASE,
     enableOpenTelemetrySetup: false,
     dataCollection: sentryDataCollection,
+    integrations: options.exitOnUncaughtException
+      ? [Sentry.onUncaughtExceptionIntegration({ exitEvenIfOtherHandlersAreRegistered: true })]
+      : undefined,
   });
   initialized = true;
 }

@@ -66,7 +66,13 @@ export const hikingRouter = router({
     CacheTTL.LONG,
     async ({ ctx, range }) => {
       const sensorStore = requireSensorStore(ctx.sensorStore, "hiking.gradeAdjustedPace");
-      const repo = new HikingRepository(ctx.db, ctx.userId, ctx.timezone, sensorStore);
+      const repo = new HikingRepository(
+        ctx.db,
+        ctx.userId,
+        ctx.timezone,
+        sensorStore,
+        ctx.accessWindow,
+      );
       const activities = await repo.getGradeAdjustedPaces(range.days);
       return activities.map((activity) => activity.toDetail());
     },
@@ -77,7 +83,13 @@ export const hikingRouter = router({
     CacheTTL.LONG,
     async ({ ctx, range }) => {
       const sensorStore = requireSensorStore(ctx.sensorStore, "hiking.elevationProfile");
-      const repo = new HikingRepository(ctx.db, ctx.userId, ctx.timezone, sensorStore);
+      const repo = new HikingRepository(
+        ctx.db,
+        ctx.userId,
+        ctx.timezone,
+        sensorStore,
+        ctx.accessWindow,
+      );
       const weeks = await repo.getElevationProfile(range.days);
       return weeks.map((week) => week.toDetail());
     },
@@ -88,7 +100,13 @@ export const hikingRouter = router({
     CacheTTL.LONG,
     async ({ ctx, range }) => {
       const sensorStore = requireSensorStore(ctx.sensorStore, "hiking.walkingBiomechanics");
-      const repo = new HikingRepository(ctx.db, ctx.userId, ctx.timezone, sensorStore);
+      const repo = new HikingRepository(
+        ctx.db,
+        ctx.userId,
+        ctx.timezone,
+        sensorStore,
+        ctx.accessWindow,
+      );
       const snapshots = await repo.getWalkingBiomechanics(range.days);
       return snapshots.map((snapshot) => snapshot.toDetail());
     },
@@ -99,7 +117,13 @@ export const hikingRouter = router({
     CacheTTL.LONG,
     async ({ ctx, range }) => {
       const sensorStore = requireSensorStore(ctx.sensorStore, "hiking.activityComparison");
-      const repo = new HikingRepository(ctx.db, ctx.userId, ctx.timezone, sensorStore);
+      const repo = new HikingRepository(
+        ctx.db,
+        ctx.userId,
+        ctx.timezone,
+        sensorStore,
+        ctx.accessWindow,
+      );
       return repo.getRepeatedRoutes(range.days);
     },
     { outputSchema: routeComparisonsSchema, keyVersion: "gps-routes-v1" },

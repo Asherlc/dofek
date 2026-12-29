@@ -19,7 +19,12 @@ export const heartRateRouter = router({
   dailyBySource: cachedProtectedQuery({ maxAge: CacheTTL.MEDIUM })
     .input(dateInputSchema)
     .query(async ({ ctx, input }): Promise<HeartRateSourceSeries[]> => {
-      const repo = new HeartRateRepository(ctx.sensorStore, ctx.userId, ctx.timezone);
+      const repo = new HeartRateRepository(
+        ctx.sensorStore,
+        ctx.userId,
+        ctx.timezone,
+        ctx.accessWindow,
+      );
       return repo.dailyBySource(input.date);
     }),
 });

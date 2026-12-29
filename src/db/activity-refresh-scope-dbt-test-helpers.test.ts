@@ -191,12 +191,8 @@ describe("readDbtStatementMessages", () => {
     const sql =
       '/* {"app":"dbt"} */\nINSERT INTO "analytics"."activity_source_records"\nSELECT \'...\'\nSETTINGS max_threads = 1';
     const log = [
-      {
-        info: {
-          msg: `dbt_clickhouse adapter: On model.dofek_analytics.activity_source_records: ${sql}...`,
-        },
-      },
-      { info: { msg: "dbt_clickhouse adapter: SQL status: OK in 0.01 seconds" } },
+      { info: { name: "SQLQuery" }, data: { sql } },
+      { info: { name: "SQLQueryStatus" }, data: { status: "OK" } },
     ]
       .map((event) => JSON.stringify(event))
       .join("\n");

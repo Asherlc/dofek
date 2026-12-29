@@ -171,6 +171,7 @@ describe("buildClickHouseBootstrapStatements", () => {
     expect(sql).not.toContain("analytics.sensor_dirty_key");
     expect(sql).not.toContain("analytics.sensor_scalar_sample_ingest");
     expect(sql).toContain("CREATE TABLE IF NOT EXISTS analytics.deduped_sensor");
+    expect(sql).toContain("CREATE TABLE IF NOT EXISTS analytics.sensor_motion_sample");
     expect(sql).not.toContain("CREATE MATERIALIZED VIEW IF NOT EXISTS analytics.deduped_sensor");
     const dedupedSensorDefinition = sql.slice(
       sql.indexOf("CREATE TABLE IF NOT EXISTS analytics.deduped_sensor"),

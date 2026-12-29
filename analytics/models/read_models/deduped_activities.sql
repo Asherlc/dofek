@@ -29,6 +29,20 @@ active_field_priority AS (
     WHERE _peerdb_is_deleted = 0
 ),
 
+group_classification AS (
+    SELECT
+        id,
+        user_id,
+        canonical_type,
+        modality,
+        confirmed_recording_activity_id,
+        manual_merge_canonical_type AS manual_type
+    FROM {{ source('activity_catalog', 'activity_group_type') }}
+    {% if activity_refresh_scoped %}
+    WHERE user_id = toUUID('{{ var("activity_refresh_user_id") }}')
+    {% endif %}
+),
+
 ranked AS (
     SELECT
         source_records.activity_id AS activity_id,
@@ -38,7 +52,6 @@ ranked AS (
         source_records.external_id AS external_id,
         source_records.canonical_type AS canonical_type,
         source_records.provider_type AS provider_type,
-        source_records.modality AS modality,
         source_records.started_at AS started_at,
         source_records.ended_at AS ended_at,
         source_records.source_name AS source_name,
@@ -72,6 +85,146 @@ ranked AS (
 
 {{ activity_origin() }},
 
+recording_app_members AS (
+    SELECT
+        user_id,
+        group_id,
+        activity_id,
+        provider_id,
+        canonical_type,
+        started_at,
+        ended_at,
+        toUnixTimestamp64Micro(started_at) AS started_micro,
+        toUnixTimestamp64Micro(ended_at) AS ended_micro,
+        ended_micro - started_micro AS duration_micro,
+        nullIf(
+            trimBoth(JSONExtractString(coalesce(raw, '{}'), 'sourceBundle')),
+            ''
+        ) AS bundle,
+        arrayMap(
+            s -> trimBoth(replaceRegexpAll(
+                lowerUTF8(replaceAll(s, unhex('C2A0'), ' ')),
+                '\\s+',
+                ' '
+            )),
+            [
+                coalesce(source_name, ''),
+                coalesce(JSONExtractString(coalesce(raw, '{}'), 'sourceName'), ''),
+                coalesce(name, '')
+            ]
+        ) AS labels,
+        replaceRegexpAll(
+            lowerUTF8(coalesce(
+                nullIf(
+                    trimBoth(JSONExtractString(coalesce(raw, '{}'), 'metadata', 'protocolType')),
+                    ''
+                ),
+                nullIf(
+                    trimBoth(JSONExtractString(coalesce(raw, '{}'), 'protocolType')),
+                    ''
+                ),
+                ''
+            )),
+            '[^a-z0-9]',
+            ''
+        ) AS protocol_key
+    FROM ranked
+    WHERE coalesce(provider_type, '') != 'climbing_log'
+        AND canonical_type IN ('yoga', 'stretching')
+        AND ended_at IS NOT null
+        AND duration_micro > 0
+),
+
+recording_app_labeled AS (
+    SELECT
+        *,
+        labels[1] AS column_label,
+        labels[2] AS raw_label,
+        labels[3] AS title_normalized,
+        (column_label != '') + (raw_label != '' AND raw_label != column_label) AS label_count,
+        if(column_label != '', column_label, raw_label) AS label,
+        multiIf(
+            protocol_key IN ('prewod', 'activation', 'warmup', 'activationwarmup', 'preworkout'),
+            'activation',
+            protocol_key IN ('postwod', 'recovery', 'cooldown', 'recoverycooldown'),
+            'recovery',
+            protocol_key IN ('daily', 'mobility', 'dailymobility'),
+            'daily_mobility',
+            protocol_key != '',
+            concat('unknown:', protocol_key),
+            CAST(null, 'Nullable(String)')
+        ) AS protocol,
+        if(
+            position(title_normalized, ' - ') > 0,
+            nullIf(splitByString(' - ', title_normalized)[1], ''),
+            CAST(null, 'Nullable(String)')
+        ) AS title_prefix,
+        if(
+            position(title_normalized, ' - ') > 0,
+            substring(title_normalized, position(title_normalized, ' - ') + 3),
+            ''
+        ) AS title_suffix,
+        multiIf(
+            match(title_suffix, '(^|[^[:alnum:]])(activation|warm[- ]?up|prewod|pre[- ]?workout)$'),
+            'activation',
+            match(title_suffix, '(^|[^[:alnum:]])(recovery|cool[- ]?down|postwod)$'),
+            'recovery',
+            match(title_suffix, '(^|[^[:alnum:]])(mobility|daily)$'),
+            'daily_mobility',
+            CAST(null, 'Nullable(String)')
+        ) AS title_protocol
+    FROM recording_app_members
+),
+
+recording_app_pairs AS (
+    SELECT
+        recording.user_id AS user_id,
+        recording.group_id AS group_id,
+        recording.activity_id AS recording_activity_id,
+        imported.activity_id AS imported_activity_id,
+        recording.label AS recording_app_match,
+        least(recording.started_at, imported.started_at) AS pair_started_at,
+        greatest(recording.ended_at, imported.ended_at) AS pair_ended_at
+    FROM recording_app_labeled AS recording
+    INNER JOIN recording_app_labeled AS imported
+        ON imported.user_id = recording.user_id
+        AND imported.group_id = recording.group_id
+        AND imported.activity_id != recording.activity_id
+        AND imported.provider_id != recording.provider_id
+        AND imported.canonical_type != recording.canonical_type
+        AND imported.duration_micro = recording.duration_micro
+        AND (least(recording.ended_micro, imported.ended_micro)
+            - greatest(recording.started_micro, imported.started_micro)) * 5
+            > recording.duration_micro * 4
+    WHERE recording.bundle IS NOT null
+        AND imported.bundle IS null
+        AND recording.label_count = 1
+        AND imported.label_count <= 1
+        AND (
+            (imported.label_count = 1 AND imported.label = recording.label)
+            OR (imported.label_count = 0 AND imported.title_prefix = recording.label)
+        )
+        AND (
+            recording.protocol IS null
+            OR coalesce(imported.protocol, imported.title_protocol) IS null
+            OR coalesce(imported.protocol, imported.title_protocol) = recording.protocol
+        )
+),
+
+inferred_recording_origin AS (
+    SELECT
+        user_id,
+        group_id,
+        any(recording_activity_id) AS recording_activity_id,
+        any(imported_activity_id) AS imported_activity_id,
+        any(recording_app_match) AS recording_app_match,
+        any(pair_started_at) AS pair_started_at,
+        any(pair_ended_at) AS pair_ended_at
+    FROM recording_app_pairs
+    GROUP BY user_id, group_id
+    HAVING count() = 1
+),
+
 absent_activity AS (
     SELECT *
     FROM {{ source('postgres_fitness', 'activity') }} FINAL
@@ -104,22 +257,12 @@ final_groups AS (
 
 sensor_bearing_members AS (
     SELECT
-        samples.user_id AS user_id,
-        ranked.activity_id AS activity_id,
-        count() AS sensor_sample_count,
-        countIf(samples.channel = 'altitude') > 0 AS has_elevation
-    FROM {{ ref('deduped_sensor') }} AS samples FINAL
-    INNER JOIN ranked
-        ON ranked.user_id = samples.user_id
-        AND ranked.activity_id = samples.source_activity_id
-    WHERE samples.is_deleted = 0
-        AND coalesce(ranked.provider_type, '') != 'climbing_log'
-        AND samples.recorded_at >= ranked.started_at
-        AND samples.recorded_at <= greatest(
-            coalesce(ranked.ended_at, ranked.started_at + INTERVAL 12 HOUR),
-            ranked.started_at
-        )
-    GROUP BY samples.user_id, ranked.activity_id
+        user_id,
+        activity_id,
+        sensor_sample_count,
+        has_elevation
+    FROM {{ ref('activity_member_sensor_counts') }} FINAL
+    WHERE is_deleted = 0
 ),
 
 absent_group_members AS (
@@ -178,7 +321,6 @@ best AS (
             ranked.user_id AS user_id,
             ranked.canonical_type AS canonical_type,
             ranked.provider_type AS provider_type,
-            ranked.modality AS modality,
             ranked.started_at AS started_at,
             ranked.ended_at AS ended_at,
             ranked.source_name AS source_name,
@@ -252,7 +394,6 @@ merged AS (
         best.canonical_id AS id,
         any(best.provider_id) AS provider_id,
         any(best.user_id) AS user_id,
-        any(best.canonical_type) AS canonical_type,
         coalesce(
             nullIf(argMinIf(
                 lowerUTF8(trim(BOTH ' ' FROM ranked.provider_type)),
@@ -275,7 +416,6 @@ merged AS (
             lowerUTF8(trim(BOTH ' ' FROM any(best.provider_type))),
             ''
         ) AS provider_type,
-        any(best.modality) AS modality,
         coalesce(
             minOrNullIf(ranked.started_at, ranked.activity_id IS NOT null AND coalesce(ranked.provider_type, '') != 'climbing_log'),
             minIf(ranked.started_at, ranked.activity_id IS NOT null)
@@ -363,27 +503,48 @@ merged AS (
 ),
 
 current_deduped_activities AS (
+    WITH
+        group_classification.confirmed_recording_activity_id IS NOT null
+            AND has(merged.active_member_activity_ids, group_classification.confirmed_recording_activity_id) AS has_confirmed_origin,
+        inferred_recording_origin.recording_activity_id IS NOT null AS has_inferred_origin,
+        has_confirmed_origin OR has_inferred_origin AS has_primary_origin,
+        coalesce(
+            if(has_confirmed_origin, group_classification.confirmed_recording_activity_id, CAST(null, 'Nullable(UUID)')),
+            inferred_recording_origin.recording_activity_id,
+            activity_origins.primary_activity_id
+        ) AS resolved_primary_activity_id
     SELECT
         assumeNotNull(merged.group_id) AS activity_id,
-        activity_origins.primary_activity_id AS primary_activity_id,
+        resolved_primary_activity_id AS primary_activity_id,
         merged.provider_id AS provider_id,
         merged.user_id AS user_id,
-        merged.canonical_type AS canonical_type,
+        group_classification.canonical_type AS canonical_type,
         merged.provider_type AS provider_type,
-        merged.modality AS modality,
-        merged.started_at AS started_at,
-        merged.ended_at AS ended_at,
+        group_classification.modality AS modality,
+        if(has_primary_origin, primary_member.started_at, merged.started_at) AS started_at,
+        if(has_primary_origin, primary_member.ended_at, merged.ended_at) AS ended_at,
         merged.source_name AS source_name,
         if(
-            activity_origins.primary_activity_id IS NOT null,
+            resolved_primary_activity_id IS NOT null,
             if(nullIf(trim(BOTH ' ' FROM primary_member.name), '') IS null, null, primary_member.name),
             merged.name
         ) AS name,
         merged.notes AS notes,
-        merged.timezone AS timezone,
-        merged.start_utc_offset_minutes AS start_utc_offset_minutes,
-        merged.end_utc_offset_minutes AS end_utc_offset_minutes,
-        coalesce(nullIf(merged.local_time_source, ''), 'unknown') AS local_time_source,
+        if(
+            has_primary_origin,
+            if(
+                primary_member.local_time_source = 'unknown',
+                CAST(null, 'Nullable(String)'),
+                primary_member.timezone
+            ),
+            merged.timezone
+        ) AS timezone,
+        if(has_primary_origin, primary_member.start_utc_offset_minutes, merged.start_utc_offset_minutes) AS start_utc_offset_minutes,
+        if(has_primary_origin, primary_member.end_utc_offset_minutes, merged.end_utc_offset_minutes) AS end_utc_offset_minutes,
+        coalesce(
+            nullIf(if(has_primary_origin, primary_member.local_time_source, merged.local_time_source), ''),
+            'unknown'
+        ) AS local_time_source,
         merged.raw AS raw,
         merged.source_synced_at AS source_synced_at,
         merged.source_providers AS source_providers,
@@ -392,15 +553,53 @@ current_deduped_activities AS (
         merged.member_activity_ids AS member_activity_ids,
         merged.active_member_activity_ids AS active_member_activity_ids,
         merged.id AS representative_activity_id,
-        activity_origins.primary_provider_id,
-        activity_origins.primary_source_name,
+        if(has_primary_origin, primary_member.provider_id, activity_origins.primary_provider_id) AS primary_provider_id,
+        if(
+            has_primary_origin,
+            coalesce(
+                nullIf(trim(BOTH ' ' FROM primary_member.source_name), ''),
+                nullIf(trim(BOTH ' ' FROM JSONExtractString(primary_member.raw, 'sourceName')), '')
+            ),
+            activity_origins.primary_source_name
+        ) AS primary_source_name,
         primary_member.canonical_type AS primary_canonical_type,
-        activity_origins.origin_candidate_member_ids,
-        activity_origins.origin_evidence
+        if(
+            has_confirmed_origin,
+            [group_classification.confirmed_recording_activity_id],
+            if(has_inferred_origin, [inferred_recording_origin.recording_activity_id], activity_origins.origin_candidate_member_ids)
+        ) AS origin_candidate_member_ids,
+        if(
+            has_inferred_origin AND NOT has_confirmed_origin,
+            arrayConcat(
+                activity_origins.origin_evidence,
+                [
+                    map(
+                        'upstreamMemberActivityId',
+                        toString(inferred_recording_origin.recording_activity_id),
+                        'downstreamMemberActivityId',
+                        toString(inferred_recording_origin.imported_activity_id),
+                        'field',
+                        'recording_app_match',
+                        'value',
+                        inferred_recording_origin.recording_app_match
+                    )
+                ]
+            ),
+            activity_origins.origin_evidence
+        ) AS origin_evidence
     FROM merged
+    INNER JOIN group_classification
+        ON group_classification.user_id = merged.user_id
+        AND group_classification.id = merged.group_id
     INNER JOIN activity_origins ON activity_origins.group_id = merged.group_id AND activity_origins.user_id = merged.user_id
+    LEFT JOIN inferred_recording_origin
+        ON inferred_recording_origin.group_id = merged.group_id
+        AND inferred_recording_origin.user_id = merged.user_id
+        AND inferred_recording_origin.pair_started_at = merged.started_at
+        AND inferred_recording_origin.pair_ended_at = merged.ended_at
+        AND manual_type IS null
     LEFT JOIN {{ ref('activity_source_records') }} AS primary_member FINAL
-        ON primary_member.activity_id = activity_origins.primary_activity_id
+        ON primary_member.activity_id = resolved_primary_activity_id
         AND primary_member.group_id = merged.group_id
         AND primary_member.user_id = merged.user_id
         AND primary_member.is_deleted = 0
@@ -451,39 +650,7 @@ scoped_current_deduped_activities AS MATERIALIZED (
 {% if is_incremental() %}
 ,
 existing_deduped_activities AS (
-    SELECT
-        deduped.activity_id,
-        deduped.primary_activity_id,
-        deduped.provider_id,
-        deduped.user_id,
-        deduped.canonical_type,
-        deduped.provider_type,
-        deduped.modality,
-        deduped.started_at,
-        deduped.ended_at,
-        deduped.source_name,
-        deduped.name,
-        deduped.notes,
-        deduped.timezone,
-        deduped.start_utc_offset_minutes,
-        deduped.end_utc_offset_minutes,
-        deduped.local_time_source,
-        deduped.raw,
-        deduped.source_synced_at,
-        deduped.source_providers,
-        deduped.source_external_ids,
-        deduped.absent_source_external_ids,
-        deduped.member_activity_ids,
-        deduped.active_member_activity_ids,
-        deduped.representative_activity_id,
-        deduped.primary_provider_id,
-        deduped.primary_source_name,
-        deduped.primary_canonical_type,
-        deduped.origin_candidate_member_ids,
-        deduped.origin_evidence,
-        deduped.refresh_version,
-        deduped.is_deleted,
-        deduped.refreshed_at
+    SELECT deduped.*
     FROM {{ this }} AS deduped FINAL
     WHERE 1 = 1
         {% if activity_refresh_scoped %}
@@ -522,17 +689,29 @@ current_deduped_activity_state AS (
         {% if is_incremental() %}
         existing_activities.refresh_version AS previous_refresh_version,
         existing_activities.refreshed_at AS previous_refreshed_at,
+        coalesce(existing_activities.sensor_replay_at, existing_activities.refreshed_at)
+            AS previous_sensor_replay_at,
         toUInt8(
             existing_activities.activity_id IS null
             OR existing_activities.is_deleted = 1
+            OR NOT (
+                isNotDistinctFrom(current_activities.started_at, existing_activities.started_at)
+                AND isNotDistinctFrom(current_activities.ended_at, existing_activities.ended_at)
+                AND isNotDistinctFrom(current_activities.source_synced_at, existing_activities.source_synced_at)
+                AND current_activities.member_activity_ids = existing_activities.member_activity_ids
+                AND current_activities.active_member_activity_ids = existing_activities.active_member_activity_ids
+                AND (coalesce(current_activities.provider_type, '') = 'climbing_log')
+                = (coalesce(existing_activities.provider_type, '') = 'climbing_log')
+            )
+        ) AS sensor_inputs_changed,
+        toUInt8(
+            sensor_inputs_changed = 1
             OR NOT (
                 isNotDistinctFrom(current_activities.primary_activity_id, existing_activities.primary_activity_id)
                 AND isNotDistinctFrom(current_activities.provider_id, existing_activities.provider_id)
                 AND isNotDistinctFrom(current_activities.canonical_type, existing_activities.canonical_type)
                 AND isNotDistinctFrom(current_activities.provider_type, existing_activities.provider_type)
                 AND isNotDistinctFrom(current_activities.modality, existing_activities.modality)
-                AND isNotDistinctFrom(current_activities.started_at, existing_activities.started_at)
-                AND isNotDistinctFrom(current_activities.ended_at, existing_activities.ended_at)
                 AND isNotDistinctFrom(current_activities.source_name, existing_activities.source_name)
                 AND isNotDistinctFrom(current_activities.name, existing_activities.name)
                 AND isNotDistinctFrom(current_activities.notes, existing_activities.notes)
@@ -541,12 +720,9 @@ current_deduped_activity_state AS (
                 AND isNotDistinctFrom(current_activities.end_utc_offset_minutes, existing_activities.end_utc_offset_minutes)
                 AND isNotDistinctFrom(current_activities.local_time_source, existing_activities.local_time_source)
                 AND isNotDistinctFrom(current_activities.raw, existing_activities.raw)
-                AND isNotDistinctFrom(current_activities.source_synced_at, existing_activities.source_synced_at)
                 AND current_activities.source_providers = existing_activities.source_providers
                 AND current_activities.source_external_ids = existing_activities.source_external_ids
                 AND current_activities.absent_source_external_ids = existing_activities.absent_source_external_ids
-                AND current_activities.member_activity_ids = existing_activities.member_activity_ids
-                AND current_activities.active_member_activity_ids = existing_activities.active_member_activity_ids
                 AND isNotDistinctFrom(current_activities.representative_activity_id, existing_activities.representative_activity_id)
                 AND isNotDistinctFrom(current_activities.primary_provider_id, existing_activities.primary_provider_id)
                 AND isNotDistinctFrom(current_activities.primary_source_name, existing_activities.primary_source_name)
@@ -558,6 +734,8 @@ current_deduped_activity_state AS (
         {% else %}
         CAST(null, 'Nullable(UInt64)') AS previous_refresh_version,
         CAST(null, 'Nullable(DateTime64(9, \'UTC\'))') AS previous_refreshed_at,
+        CAST(null, 'Nullable(DateTime64(9, \'UTC\'))') AS previous_sensor_replay_at,
+        toUInt8(1) AS sensor_inputs_changed,
         toUInt8(1) AS has_changed
         {% endif %}
     FROM scoped_current_deduped_activities AS current_activities
@@ -583,7 +761,12 @@ versioned_current_deduped_activities AS (
             has_changed = 0,
             coalesce(previous_refreshed_at, refresh_clock.refreshed_at),
             refresh_clock.refreshed_at
-        ) AS lifecycle_refreshed_at
+        ) AS lifecycle_refreshed_at,
+        CAST(if(
+            sensor_inputs_changed = 1,
+            refresh_clock.refreshed_at,
+            coalesce(previous_sensor_replay_at, refresh_clock.refreshed_at)
+        ) AS Nullable(DateTime64(9, 'UTC'))) AS sensor_replay_at
     FROM current_deduped_activity_state
     CROSS JOIN refresh_clock
 )
@@ -623,7 +806,8 @@ FROM (
         lifecycle_refresh_version AS refresh_version,
         0 AS is_deleted,
         lifecycle_refreshed_at AS refreshed_at,
-        primary_canonical_type
+        primary_canonical_type,
+        sensor_replay_at
     FROM versioned_current_deduped_activities
     {% if is_incremental() %}
     WHERE has_changed = 1
@@ -667,7 +851,8 @@ FROM (
         ) AS refresh_version,
         1 AS is_deleted,
         refresh_clock.refreshed_at AS refreshed_at,
-        primary_canonical_type
+        primary_canonical_type,
+        CAST(refresh_clock.refreshed_at AS Nullable(DateTime64(9, 'UTC'))) AS sensor_replay_at
     FROM stale_deduped_activities
     CROSS JOIN refresh_clock
     {% endif %}

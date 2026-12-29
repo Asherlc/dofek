@@ -20,6 +20,9 @@ function createFakeRedisClient() {
       async get(key: string): Promise<string | null> {
         return values.get(key) ?? null;
       },
+      async mget(...keys: string[]): Promise<Array<string | null>> {
+        return keys.map((key) => values.get(key) ?? null);
+      },
       async del(...keys: string[]): Promise<number> {
         let deleted = 0;
         for (const key of keys) {

@@ -18,6 +18,10 @@ and GitHub removes [service containers at job completion](https://docs.github.co
 the CI audit. See [dependency security patches](../docs/dependency-security-patches.md)
 for the upstream fixes, regression coverage, and scoped advisory exceptions.
 
+`publish-npm-package.ts` runs inside each selected package in the
+[npm release workflow](../docs/package-publishing.md). It checks dependency
+tags and registry versions, runs package tests, publishes and tags the release.
+
 ## Database & Seeding
 
 - `seed-dev-db.ts`: Seeds a local development or review-app database with deterministic reviewer data.
@@ -251,8 +255,10 @@ for the upstream fixes, regression coverage, and scoped advisory exceptions.
   Apple may already have accepted the binary. Only a confirmed success or an
   operator's `INACTIVE` reconciliation clears that guard; mark an intent inactive
   only after verifying Apple has no upload or that the upload command never began.
-  Explicit manual publication uses `--force`; automatic releases compare the uploaded and
-  requested source trees, including rollback differences. Git's
+  Automatic main builds set `force_archive` and skip the native change and
+  upload-history checks in the builder. Explicitly requested manual builds
+  pass `--force` to detection, which still reads upload history. Other callers
+  compare the uploaded and requested source trees. Git's
   [NUL-terminated diff output and disabled rename detection](https://git-scm.com/docs/git-diff)
   preserve unusual filenames and native deletions moved outside native paths.
   History reads newest-first pages of 100 deployments with each deployment's
@@ -281,6 +287,13 @@ for the upstream fixes, regression coverage, and scoped advisory exceptions.
   - Detection: `pnpm tsx scripts/testflight-deployment-cli.ts detect <owner/repo> <full-source-sha> [--force]`
   - Prepare, immediately before upload: `pnpm tsx scripts/testflight-deployment-cli.ts prepare <owner/repo> <full-source-sha> <build-number> <upload-attempt-run-url>`
   - Finalize the same intent, only after a successful upload: `pnpm tsx scripts/testflight-deployment-cli.ts record <owner/repo> <deployment-id> <full-source-sha> <build-number> <upload-attempt-run-url>`
+- `publish-app-store.ts`: Promotes an exact processed Dofek iOS build to App
+  Review after its upload is recorded. Uses the App Store Connect CLI to validate
+  and stage metadata and submit with automatic publication after approval.
+  Defers while another version is in review or awaiting distribution.
+  Run `pnpm tsx scripts/publish-app-store.ts <version> <build-number>` to preview
+  the staging plan. The production release workflow supplies `--confirm`.
+  See the [App Store submission runbook](../deploy/README.md#app-store-submission).
 - Production server and OTA publication workflows use target-scoped GitHub
   deployment records. Admission checks run under the publisher lock before
   Terraform or publication, inspect every page and latest status, verify live
@@ -336,11 +349,12 @@ for the upstream fixes, regression coverage, and scoped advisory exceptions.
   - Usage: `pnpm compose -- ps` or `pnpm compose -- --profile metric-stream up -d`.
   - Docker documents [Compose project-name isolation](https://docs.docker.com/compose/how-tos/project-name/) and the [`--project-directory` option](https://docs.docker.com/reference/cli/docker/compose/).
 - `compose-env.ts`: Generates workspace-specific ports and connection URLs in `.env.local`; `--up` also starts Postgres, ClickHouse, and Redis through the pinned Compose identity.
-- `compose-container-inventory.ts`: Shared Docker Compose container inventory
-  used by archive verification and the environment doctor. Reads
-  `docker ps --all` rows filtered by `com.docker.compose.project`, including
-  working-directory and config-file labels.
-  [Compose project labels](https://github.com/docker/compose/blob/v5.3.1/pkg/api/labels.go).
+- `compose-container-inventory.ts`: Reads Compose project labels for containers,
+  networks, and volumes. The container inventory also reads working-directory
+  and config-file labels for archive verification and the environment doctor.
+  [Compose project labels](https://github.com/docker/compose/blob/v5.3.1/pkg/api/labels.go),
+  [network labels](https://docs.docker.com/reference/compose-file/networks/#labels),
+  and [volume labels](https://docs.docker.com/reference/compose-file/volumes/#labels).
 - `workspace-archive.ts`: Shared Paseo teardown and Conductor archive command.
   Runs the Compose wrapper with all profiles and `down --remove-orphans --volumes`
   for the workspace's default, E2E, and PeerDB integration projects, then any
@@ -348,6 +362,9 @@ for the upstream fixes, regression coverage, and scoped advisory exceptions.
   and PeerDB integration shutdowns include the PeerDB overlay so its declared
   volumes are removed too. Shared images and build cache remain available;
   see [Compose shutdown options](https://docs.docker.com/reference/cli/docker/compose/down/).
+  Verifies that each targeted project's containers, networks, and volumes are
+  gone. Failed teardown prints the exact worktree and a command to retry the
+  hook. See [workspace setup and archive](../docs/development-environment.md#workspace-setup-and-archive).
   - Usage: `mise exec -- pnpm tsx scripts/workspace-archive.ts` from the workspace being archived.
 - `run-tests.ts`: Starts the workspace Compose dependencies, validates `.env.local`, and runs the requested integration-inclusive Vitest tier with `TEST_DATABASE_URL` set.
 - `check-dns-records.sh`: Validates that every domain in `deploy/docker-compose.yml` has a matching record in `deploy/dns.tf`. Prevents 521 errors due to missing DNS records.

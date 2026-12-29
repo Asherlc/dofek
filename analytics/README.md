@@ -10,6 +10,40 @@ requires schema preparation, projection coverage and backlog initialization
 before API release. See [dbt incremental models](https://docs.getdbt.com/docs/build/incremental-models)
 and [ClickHouse projections](https://clickhouse.com/docs/data-modeling/projections).
 
+[`daily_health_measurement`](models/read_models/daily_health_measurement.sql)
+builds one row per user and UTC measured date from `daily_health_sensor`
+`FINAL` only. It rebuilds at most 32 dirty user-days per invocation,
+matching the `daily_health_sensor` per-cycle capacity: a day is dirty when
+its sorted contributor array `(provider_id, recorded_date, refresh_version)`
+differs from the previous `FINAL` row, or when the day disappeared (emitted
+once as an empty replacement). Expansion reads only the dirty days'
+contributing receipts, deduplicates samples exactly with `argMin(value, id)`
+per channel, effective provider, source, and measured timestamp
+(temperature is always `whoop_ble`), then emits `sum`/`count` tuples per
+day: past temperature samples bucket to the UTC minute, while future
+temperature and all SpO2 samples stay exact so readers keep the
+`now64(3) + 5 minute` temperature cutoff. Each scheduled cycle invokes the
+model once, so a larger backlog drains only across later cycles; there is no
+automatic backfill and no repeated drain within a cycle. The integration
+fixture passes `health_measurement_day_batch_size` 8 explicitly through the
+model var so its bounded-batch cases stay small; production uses the
+model default of 32.
+Before switching readers, verify coverage for each user and measured date:
+the upstream day markers are complete, `contributor_versions` match the exact
+current contributor set, per-source counts and sums match the same grouping
+over `argMin(value, id)`-deduped `daily_health_sensor FINAL` samples, and
+disappeared days carry their single empty replacement.
+
+After readers switch, a measured day already in the table keeps its last
+completed value until its dirty day is rebuilt. Days that have never been
+built are missing from reads until their first build. Corrections and removals
+can lag several cycles when the backlog exceeds one batch. The build interval
+is configurable through `ANALYTICS_BUILD_INTERVAL_SECONDS` in the
+[worker configuration](../deploy/docker-compose.yml), verified at 900 seconds
+in production. The
+[overlay regression](../packages/server/src/repositories/daily-health-sensor-overlay.integration.test.ts)
+covers the pending and completed states.
+
 This directory is a dbt project. Files under `analytics/models/` are not imported by
 TypeScript directly; dbt discovers them by path and runs them as models.
 
@@ -67,6 +101,17 @@ and preserves the structured source evidence consumed by MCP tools under the
 [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28).
 The [activity model](models/read_models/deduped_activities.sql) uses the
 group UUID as `activity_id` and the chosen member UUID as `primary_activity_id`.
+It takes the group's `canonical_type` and `modality` from the
+`activity_catalog.activity_group_type` source using the owner and group UUID.
+[Migration 0137](../src/db/clickhouse-migrations/0137_activity_group_type.ts)
+exposes those columns from `fitness.v_activity_group` through the
+[ClickHouse PostgreSQL engine](https://clickhouse.com/docs/reference/engines/table-engines/integrations/postgresql).
+Scoped refreshes filter the source by owner. The legacy `analytics.v_activity`
+view reads the classification from the latest live materialized group.
+For a unique recording-app match that accounts for the group's full time span,
+the model uses the original member's recorded times and local time context.
+It records the inferred match in `origin_evidence` and
+retains the original source memberships and sensor representative.
 Representative selection orders deduped sensor presence, sample count, elevation
 presence, specific canonical type, provider-type refinement, provider priority,
 then member UUID. Samples count toward a member only when the winning sample's
@@ -74,9 +119,47 @@ nullable `source_activity_id` equals that member's UUID and its timestamp lies
 within the inclusive normalized window; overlapping same-provider members do not
 share payload credit. The group's served sample union accepts unlinked ambient
 samples and samples linked to any current member, never only the representative.
+Those presence, count, and elevation inputs now come from the
+[member sensor counts model](models/read_models/activity_member_sensor_counts.sql),
+read as `FINAL` live rows at `(user_id, activity_id)` grain. For each eligible
+member — active, non-climbing, with a non-null `user_id` and `started_at`, and
+a normalized window end at or after `started_at` — it stores the latest row
+for the member's inclusive window from `started_at` through the ended time
+(or start plus twelve hours when no end is recorded), counting live latest
+`deduped_sensor` samples whose
+`source_activity_id` equals the member and whose timestamp lies inside that
+window. Change detection compares an ordered signature of
+`(recorded_date, channel, source_refresh_version)` tuples for the
+user/channel/day combinations present on the calendar days the window
+touches, where the version is the maximum `deduped_sensor.refresh_version`
+for that day and channel. That aggregation includes tombstone versions, so a
+deleted day/channel whose tombstone carries a newer version changes the
+signature and forces a recount even when no live sample remains. A sensor
+correction likewise changes the signature only when it advances the maximum
+`refresh_version` for its user, channel, and day, so sensor corrections must
+advance that maximum to trigger a recount. Unchanged members append no row.
+A changed member appends a row whose `refresh_version` is the greater of the
+existing version plus one and the
+current clock, so every correction strictly advances and
+`ReplacingMergeTree(refresh_version)` retains it as latest. An eligible member
+with no qualifying samples emits a live zero count with no elevation. A
+member that is no longer eligible emits a zeroed tombstone with `is_deleted`
+set and an advanced version, which the live read then excludes. Counts,
+signature days, and joins are all scoped by `user_id`, and a scoped refresh
+limits every side to that one user. The model sets
+[`full_refresh=false`](https://docs.getdbt.com/reference/resource-configs/full_refresh),
+which takes precedence over `--full-refresh`, so, once the table exists,
+later runs append only changed and removed members instead of dropping the
+table. The first build on an empty target is therefore the expensive one
+because it expands every member day by day and counts every member window.
+Verify that initial population has produced a live row for every eligible
+member of every user before releasing a `deduped_activities` build that reads
+it, because a missing row for an eligible member is coalesced to zero and
+silently flattens representative ordering to the later criteria. Ineligible
+members have no row by design.
 The [activity model](models/read_models/deduped_activities.sql) takes a resolved
-recording origin's nullable title and exposes its `primary_canonical_type` for
-the client title fallback. This leaves the representative's classification intact.
+recording origin's nullable title and exposes its `primary_canonical_type` as
+recording provenance.
 When origin is unresolved, it selects a nonblank display name by field priority.
 It selects each non-null note by the provider's field priority when present,
 then by the existing generic source priority and source activity ID. Canonical
@@ -144,10 +227,15 @@ changes need explicit schema migrations. Aggregating readers resolve current
 versions before filtering tombstones using [FINAL](https://clickhouse.com/docs/engines/table-engines/mergetree-family/replacingmergetree)
 or an explicit latest-version selection. Existing projectionless deleted parts
 need the separately approved [operator repair](../docs/clickhouse-read-model-deploy-runbook.md#activity-sensor-parts-blocked-by-missing-projections).
-During incremental replay, ClickHouse evaluates the historical replay rows and
-the combined batch samples once per statement using two materialized CTEs.
-The model opts in through its dbt `query_settings`.
+During incremental replay, ClickHouse evaluates the historical replay rows,
+combined batch samples, and fallback candidates once per statement. The live
+and stale sample branches reuse the fallback candidates. The model opts in
+to materialized CTEs through its dbt `query_settings`.
 [ClickHouse materialized CTEs](https://clickhouse.com/blog/clickhouse-release-26-03).
+Scoped incremental replay bounds the daily sensor input by the selected user
+and the union of current activity dates and dates with already-published
+samples in the scope. The published dates keep stale keys eligible for
+tombstones when an activity moves or is deleted.
 `activity_location_sample` is an append-incremental current-state
 reconciliation: changed activity, membership, and scoped repair keys identify
 affected stable groups, then provider selection reads each affected group's
@@ -321,6 +409,13 @@ on every day batch. ClickHouse documents that `FINAL` forces query-time
 replacement and that `LIMIT BY` keeps the first rows per key after ordering:
 <https://clickhouse.com/docs/engines/table-engines/mergetree-family/replacingmergetree>,
 <https://clickhouse.com/docs/sql-reference/statements/select/limit-by>.
+Stale sample reconciliation uses the full `(user_id, activity_id)` group key.
+The tuple and two separate equality predicates match the same rows. With
+separate predicates, ClickHouse 26.11 planned an intermediate join between
+batch samples and activity groups on user ID alone. The tuple plan uses both
+group key columns in one join condition. The integration regression measures
+the executed insert's join output in the
+[ClickHouse processor profile](https://clickhouse.com/docs/reference/system-tables/processors_profile_log).
 `activity_sensor_summary_rows` enables ClickHouse materialized CTE execution
 for its reused dirty-key, latest-sample, and cumulative-power stages so each
 stage is evaluated once per build instead of being inlined into every aggregate
@@ -499,8 +594,9 @@ processing long recordings. A single first build processes only one batch.
 Keep advancing incrementally so completed ride checkpoints are retained.
 
 Production `DBT_SAFE_MODELS` currently selects `sensor_scalar_sample`,
-`deduped_sensor`, `activity_source_records`, `activity_duplicate_matches`,
-`activity_duplicate_groups`, `deduped_activities`, `deduped_activity_members`,
+`deduped_sensor`, `sensor_motion_sample`, `activity_source_records`, `activity_duplicate_matches`,
+`activity_duplicate_groups`, `activity_member_sensor_counts`,
+`deduped_activities`, `deduped_activity_members`,
 `activity_effort_identity`, `activity_route_identity`,
 `provider_metric_stream_daily`, `provider_change_watermark`, `sleep_heart_rate_window`,
 `sleep_heart_rate_sample`, `resting_heart_rate_sleep_window`,
@@ -772,7 +868,8 @@ earlier verification fails:
 
 3. Rebuild stable identity and membership before any sensor-to-activity
    association. This selection includes the source and duplicate-evidence
-   inputs needed by `deduped_activities`, followed by its member projection:
+   inputs needed by `deduped_activities`, the member sensor counts it reads
+   for representative selection, followed by its member projection:
 
    ```sh
    pnpm tsx scripts/with-env.ts -- env \
@@ -783,7 +880,7 @@ earlier verification fails:
      --profiles-dir analytics \
      --threads 1 \
      --full-refresh \
-     --select "activity_source_records activity_duplicate_matches activity_duplicate_groups deduped_activities deduped_activity_members"
+     --select "activity_source_records activity_duplicate_matches activity_duplicate_groups activity_member_sensor_counts deduped_activities deduped_activity_members"
    ```
 
 4. Run the bounded sensor microbatch for the affected historical interval:
@@ -851,18 +948,24 @@ pnpm tsx scripts/with-env.ts -- env \
   --threads 1 \
   --full-refresh \
   --vars '{"initial_lookback_days": 3650}' \
-  --select "deduped_activities deduped_activity_members activity_location_sample activity_sensor_summary_rows activity_location_summary_rows activity_stream_points activity_summary_rows activity_vo2max_estimate"
+  --select "activity_member_sensor_counts deduped_activities deduped_activity_members activity_location_sample activity_sensor_summary_rows activity_location_summary_rows activity_stream_points activity_summary_rows activity_vo2max_estimate"
 ```
 
 The lookback is a full-refresh retention boundary, not just the scope of the
 semantic change. A full refresh drops rows older than
 `initial_lookback_days`, and later incremental runs will not re-add those
-unchanged activities. The eight selected models must all report `PASS` with
+unchanged activities. The nine selected models must all report `PASS` with
 no warnings or errors before the operator treats the rebuild as complete.
 `activity_sensor_sample` is intentionally absent because it sets
 `full_refresh=false`; the bounded microbatch in step 4 is its historical
-rebuild path. `activity_source_records` and the duplicate projections are not
-rebuilt twice. `deduped_activities` and `deduped_activity_members` are
+rebuild path. `activity_member_sensor_counts` is selected before
+`deduped_activities`, but it also sets `full_refresh=false`, so the flag
+above does not drop it. Once its table exists, this run appends only members
+whose window or ordered day/channel signature changed during the replay,
+plus tombstones for removed members, and `deduped_activities` then reads
+those corrected counts through its `ref()`. `activity_source_records` and
+the duplicate projections are not rebuilt twice. `deduped_activities` and
+`deduped_activity_members` are
 intentionally refreshed again because representative sensor richness consumes
 the newly replayed `deduped_sensor` provenance. dbt then orders those models
 before their location, stream, summary, and VO2 max consumers through their
@@ -1020,10 +1123,22 @@ evidence remains separate. Incomplete or contradictory metadata and competing
 initiating recordings remain unresolved, as exercised by the
 [shared real-engine fixtures](../src/test-fixtures/activity-origin.json).
 
-The [activity model](models/read_models/deduped_activities.sql) retains the former
-field representative as representative_activity_id. Changing origin changes the
-selected title and primary type fallback, while sensor selection, location
-selection, representative classification, and stable group IDs remain separate.
+The [activity model](models/read_models/deduped_activities.sql) retains its
+sensor-bearing representative as `representative_activity_id`. The recording
+origin supplies the title. The published group type and modality come from
+the Postgres classification source.
 The [legacy view projection](../src/db/clickhouse-activity-origin.ts) retains its
 existing field derivation and joins the same materialized origin result. Historical
 migration builders retain their inputs so fresh databases migrate in order.
+
+BoardSesh can establish the primary activity identity when an Apple Health
+workout from `com.boardsesh.app` carries a `BoardseshSessionId` matching a
+BoardSesh tick in the same activity group. The
+[origin selector](macros/activity_origin.sql) treats ticks with that session ID
+as one candidate. An exact match establishes the BoardSesh to Apple Health
+transfer and preserves any independently evidenced WHOOP to Peloton transfer.
+Migration [0199](../drizzle/0199_boardsesh_activity_origin.sql) installs only the
+resolver and view. Normal BoardSesh sync writes the recorded session reference,
+and older rows can be filled by the operator
+[BoardSesh session reference backfill](../docs/clickhouse-read-model-deploy-runbook.md#boardsesh-session-reference-backfill)
+before the scoped activity refresh resolves them.

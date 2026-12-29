@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import {
   bigint,
+  boolean,
   check,
   foreignKey,
   index,
@@ -133,6 +134,17 @@ export const processingStageEvent = fitness.table(
       table.datasetKey,
       table.sequence.desc(),
     ),
+    // Supports latest-summary discovery for the append-only stage ledger:
+    // one row per (stage, operation, dataset) via DISTINCT ON ordered by sequence.
+    index("processing_stage_event_stage_summary_idx")
+      .on(
+        table.stage,
+        table.operationId,
+        table.datasetKey,
+        table.sequence.desc().nullsLast(),
+        table.status,
+      )
+      .where(sql`${table.modelName} IS NULL AND ${table.stage} IN ('analytics', 'cache_refresh')`),
     check(
       "processing_stage_event_stage_valid",
       sql`${table.stage} IN ('ingest', 'canonical_commit', 'cdc', 'analytics', 'cache_refresh')`,
@@ -180,6 +192,40 @@ export const processingOperationOutput = fitness.table(
       "processing_operation_output_path_valid",
       sql`${table.outputPath} IN ('relational', 'metric_stream')`,
     ),
+  ],
+);
+
+export const processingDatasetState = fitness.table(
+  "processing_dataset_state",
+  {
+    operationId: uuid("operation_id").notNull(),
+    datasetKey: text("dataset_key").notNull(),
+    hasOutput: boolean("has_output").notNull().default(false),
+    analyticsSequence: bigint("analytics_sequence", { mode: "number" }),
+    analyticsStatus: text("analytics_status"),
+    cacheSequence: bigint("cache_sequence", { mode: "number" }),
+    cacheStatus: text("cache_status"),
+  },
+  (table) => [
+    primaryKey({
+      name: "processing_dataset_state_pkey",
+      columns: [table.operationId, table.datasetKey],
+    }),
+    foreignKey({
+      name: "processing_dataset_state_operation_fk",
+      columns: [table.operationId],
+      foreignColumns: [processingOperation.id],
+    }).onDelete("cascade"),
+    index("processing_dataset_state_awaiting_analytics_idx")
+      .on(table.operationId, table.datasetKey)
+      .where(
+        sql`${table.hasOutput} AND coalesce(${table.analyticsStatus}, '') NOT IN ('succeeded', 'skipped', 'failed', 'cancelled')`,
+      ),
+    index("processing_dataset_state_awaiting_cache_refresh_idx")
+      .on(table.operationId, table.datasetKey)
+      .where(
+        sql`${table.hasOutput} AND ${table.analyticsStatus} IN ('succeeded', 'skipped') AND coalesce(${table.cacheStatus}, '') NOT IN ('succeeded', 'skipped', 'failed', 'cancelled')`,
+      ),
   ],
 );
 

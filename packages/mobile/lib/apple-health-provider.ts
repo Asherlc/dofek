@@ -265,23 +265,34 @@ export class AppleHealthSyncService {
           origin,
         });
       } catch (recordError) {
-        captureException(recordError, { source: "apple-health-sync-log", origin });
+        captureException(recordError, {
+          source: "apple-health-sync-log",
+          origin,
+          syncLogOutcome: "error",
+        });
       }
       throw error;
     }
 
     await assertCanContinue?.();
+    const status =
+      result.errors.length > 0 || result.runningStepAuthorizationPending === true
+        ? "degraded"
+        : "success";
     try {
-      const degraded = result.errors.length > 0 || result.runningStepAuthorizationPending === true;
       await this.#trpcClient.healthKitSync.recordSync.mutate({
-        status: degraded ? "degraded" : "success",
+        status,
         recordCount: result.inserted + result.deleted,
         durationMs: Date.now() - startedAt,
         ...(result.errors.length > 0 ? { errorMessage: result.errors.join("; ") } : {}),
         origin,
       });
     } catch (recordError) {
-      captureException(recordError, { source: "apple-health-sync-log", origin });
+      captureException(recordError, {
+        source: "apple-health-sync-log",
+        origin,
+        syncLogOutcome: status,
+      });
     }
     return result;
   }

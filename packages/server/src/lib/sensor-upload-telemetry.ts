@@ -17,6 +17,7 @@ interface SensorUploadTelemetryInput {
   deviceId: string;
   appVersion?: string;
   assetsVersion?: string;
+  uploadAttemptId?: string;
   telemetry?: z.infer<typeof sensorUploadTelemetrySchema>;
   inputSamples: readonly TimestampedSample[];
   acceptedSamples: readonly TimestampedSample[];
@@ -41,6 +42,7 @@ export class SensorUploadTelemetry {
       deviceId: input.deviceId,
       appVersion: input.appVersion,
       assetsVersion: input.assetsVersion,
+      ...(input.uploadAttemptId === undefined ? {} : { uploadAttemptId: input.uploadAttemptId }),
       batchId: input.telemetry?.batchId,
       bufferInstanceId: input.telemetry?.bufferInstanceId,
       inputSampleCount: input.inputSamples.length,

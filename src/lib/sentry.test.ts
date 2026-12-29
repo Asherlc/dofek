@@ -4,10 +4,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   init: vi.fn<(options: NodeOptions) => void>(),
   initProductionPostHog: vi.fn(),
+  onUncaughtExceptionIntegration: vi.fn<
+    (options: { exitEvenIfOtherHandlersAreRegistered: boolean }) => {
+      name: string;
+      options: { exitEvenIfOtherHandlersAreRegistered: boolean };
+    }
+  >((options) => ({ name: "OnUncaughtException", options })),
 }));
 
 vi.mock("@sentry/node", () => ({
   init: mocks.init,
+  onUncaughtExceptionIntegration: mocks.onUncaughtExceptionIntegration,
 }));
 
 vi.mock("./posthog.ts", () => ({
@@ -104,6 +111,34 @@ describe("initProductionSentry", () => {
       );
     },
   );
+
+  it("registers the pinned uncaught-exception integration with fatal exit when the caller opts in", async () => {
+    vi.stubEnv("DEPLOY_ENVIRONMENT", "production");
+    const initProductionSentry = await loadInitProductionSentry();
+
+    initProductionSentry("https://key@sentry.example/456", { exitOnUncaughtException: true });
+
+    expect(mocks.onUncaughtExceptionIntegration).toHaveBeenCalledWith({
+      exitEvenIfOtherHandlersAreRegistered: true,
+    });
+    expect(mocks.init).toHaveBeenCalledWith(
+      expect.objectContaining({
+        integrations: [
+          { name: "OnUncaughtException", options: { exitEvenIfOtherHandlersAreRegistered: true } },
+        ],
+      }),
+    );
+  });
+
+  it("leaves the SDK's default uncaught-exception behavior in place when the caller does not opt in", async () => {
+    vi.stubEnv("DEPLOY_ENVIRONMENT", "production");
+    const initProductionSentry = await loadInitProductionSentry();
+
+    initProductionSentry("https://key@sentry.example/456");
+
+    expect(mocks.onUncaughtExceptionIntegration).not.toHaveBeenCalled();
+    expect(mocks.init.mock.calls[0]?.[0].integrations).toBeUndefined();
+  });
 
   it("drops an expected account-erasure fence before its database cause reaches Sentry", async () => {
     vi.stubEnv("DEPLOY_ENVIRONMENT", "production");
@@ -212,6 +247,31 @@ describe("initProductionSentry", () => {
 
     expect(mocks.init).toHaveBeenCalledOnce();
     expect(mocks.initProductionPostHog).toHaveBeenCalledOnce();
+  });
+
+  it("drops only theCrag JSON HTTP breadcrumbs for route lookup and details", async () => {
+    vi.stubEnv("DEPLOY_ENVIRONMENT", "production");
+    (await loadInitProductionSentry())("https://key@sentry.example/456");
+    const beforeBreadcrumb = mocks.init.mock.calls[0]?.[0].beforeBreadcrumb;
+    if (!beforeBreadcrumb) throw new Error("Sentry beforeBreadcrumb was not configured");
+    const breadcrumb = (url: string, category = "http") => ({ category, data: { url } });
+    for (const url of [
+      "https://www.thecrag.com/api/lookup/node?search=secret",
+      "https://www.thecrag.com/api/facet/nodes/of-node-type/route/at/7546063/fuzzy-search/secret/?page=1",
+      "https://www.thecrag.com/api/node/id/42?show=ancestors",
+    ]) {
+      expect(beforeBreadcrumb(breadcrumb(url), {})).toBeNull();
+    }
+    for (const item of [
+      breadcrumb("https://www.thecrag.com/api/lookup/nodes?search=keep"),
+      breadcrumb("https://www.thecrag.com/api/lookup/node-extra?search=keep"),
+      breadcrumb("https://www.thecrag.com.evil/api/lookup/node?search=keep"),
+      breadcrumb("https://other.example/api/node/id/42"),
+      breadcrumb("https://www.thecrag.com/api/node/id/42/extra"),
+      breadcrumb("https://www.thecrag.com/api/node/id/42", "fetch"),
+    ]) {
+      expect(beforeBreadcrumb(item, {})).toBe(item);
+    }
   });
 
   it("redacts receiver credentials from error requests and HTTP breadcrumbs", async () => {

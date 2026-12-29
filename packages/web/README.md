@@ -24,7 +24,8 @@ recommendations have been retired as described in the
 - **Layout Management**: Uses `DashboardLayoutProvider` to manage dashboard widget placement and persistent grid states.
 - **Admin tables**: Use TanStack Table v9's `useTable` with core features and render all rows in each server-provided page. Keep pagination in the admin query, following the [v9 migration guide](https://tanstack.com/table/latest/docs/framework/react/guide/migrating).
 - **Nutrition history**: The Nutrition page renders read-only nutrition history, totals, source resolution, and analytics.
-- **Strength exercise order.** The Strength page pairs estimated strength with one searchable Exercise selector fed by `strength.exerciseHistory`. The chart shows the observed estimate for the selected lift. A closed set-details table shows Crimpd order evidence aligned by set number, with loads in their recorded units and missing cells marked "Not recorded". Guidance is conditional on the lift being a priority. The disclosure links the ACSM position stand. Sources: [chart component](src/components/EstimatedMaxChart.tsx), [server contract](../server/src/contracts/strength-exercise-history.ts), [Crimpd set export](https://crimpd.com/docs/data-export/#setscsv), [ACSM position stand](https://pmc.ncbi.nlm.nih.gov/articles/PMC12965823/#T6).
+- **Sets and performance** defaults to server-supplied estimated 1RM trends (session estimates, 3-session average, recent/highest/latest stats) with a Load by rep count view showing every rep count's heaviest set on actual dates. Recorded sessions list all heaviest sets per session. Cached responses without `estimateTrend` fall back to loads from first/latest endpoints. [Strength comparison](src/components/StrengthLoggedSetComparison.tsx) · [Logged trend](src/components/StrengthLoggedSetTrend.tsx).
+- **Exercise order** has a searchable exercise selector fed by `strength.exerciseHistory`. A closed set-details table shows Crimpd order evidence aligned by set number, with loads in their recorded units and missing cells marked "Not recorded". Guidance is conditional on the lift being a priority. The disclosure links the ACSM position stand. [Exercise order component](src/components/StrengthExerciseOrder.tsx) · [Server contract](../server/src/contracts/strength-exercise-history.ts) · [Crimpd set export](https://crimpd.com/docs/data-export/#setscsv) · [ACSM position stand](https://pmc.ncbi.nlm.nih.gov/articles/PMC12965823/#T6).
 - **Sleep stages**: The [Sleep page](src/pages/SleepPage.tsx) keeps its stage timeline date independent of the trend range and uses the server's latest available sleep date for its initial selection.
   The [stage chart](src/components/Hypnogram.tsx) uses four labeled lanes with
   solid start/end interval blocks and blank gaps. Hover, tap, or select an exact
@@ -91,6 +92,23 @@ when the authenticated user changes.
 
 ## Development
 
+**Sensor rotation** appears below Performance in activity details when motion data is
+playable or processing. It shows each device's name and type, such as
+"Left strap · WHOOP strap", and refreshes the status while raw data is processing.
+Select a ready device and choose **Load rotation** to fetch its complete replay.
+The load can be cancelled or retried, and scrubbing and playback use the
+frames in memory once it finishes. Hover over the Performance chart to preview
+the rotation at its clock time. Click the plot to pause rotation at that time
+and keep the cursor in place after the pointer leaves. **Play rotation**
+continues from the selected time before or during the recording. Orientation
+appears when playback reaches a frame with orientation data. At the end of the
+replay, **Play rotation** starts it again. The cursor also follows the rotation
+timeline slider.
+The player draws WHOOP straps as a band with a sensor pod and other devices in
+gray. The panel labels recorded orientation and tilt-only data.
+See the [server replay contract](../server/src/contracts/activity-sensor-rotation.ts)
+and the [metrics chart](src/pages/activity-detail/components/ActivityDetailCharts.tsx).
+
 Activity details show attached climbing logs and same-day attachment suggestions
 for climbing activities. Cards group under Area headings and show the
 published display grade, concise attempt counts, pitch labels, and server-derived
@@ -138,12 +156,6 @@ rides, which display duration on the list. The ride detail summary displays
 Training Stress Score when available. See
 [the card](src/components/ActivityCardContent.tsx) and the
 [shared cycling classification](../training/src/endurance-types.ts).
-
-On Activities, choose **Location** and submit a gym or crag name to search
-recorded climbing areas. **Look up a place** offers public place choices for
-finding nearby GPS activities. The sport filter applies to both. Select
-**Clear search** to return to the dated activity list.
-[Activities search controls](src/pages/ActivitySearchControls.tsx)
 
 The [activity detail header](src/pages/activity-detail/components/ActivityDetailHeader.tsx) also omits distance
 for indoor and virtual cycling. Rides show **Energy Output** in kJ from the

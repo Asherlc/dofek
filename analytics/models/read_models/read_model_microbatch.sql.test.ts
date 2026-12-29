@@ -37,6 +37,7 @@ describe("production analytics read-model build", () => {
       "activity_source_records",
       "activity_duplicate_matches",
       "activity_duplicate_groups",
+      "activity_member_sensor_counts",
       "deduped_activities",
       "deduped_activity_members",
       "activity_sensor_sample",
@@ -81,6 +82,7 @@ describe("production analytics read-model build", () => {
     expect(entrypoint).toContain("DBT_E2E_MICROBATCH_VARS=");
     expect(entrypoint).toContain('"sensor_scalar_sample_begin":"2026-01-01"');
     expect(entrypoint).toContain('"activity_sensor_sample_begin":"2026-01-01"');
+    expect(entrypoint).toContain('"sensor_motion_sample_begin":"2026-01-01"');
     expect(entrypoint).toContain('"deduped_sensor_begin":"2026-01-01"');
     expect(analyticsBlockMatch?.groups?.body).toContain("run_dbt_safe_builds");
     expect(analyticsBlockMatch?.groups?.body).not.toContain("DBT_E2E_MICROBATCH_VARS");
@@ -101,6 +103,7 @@ describe("production analytics read-model build", () => {
       "activity_source_records",
       "activity_duplicate_matches",
       "activity_duplicate_groups",
+      "activity_member_sensor_counts",
       "deduped_activities",
       "activity_pace_curve",
       "activity_heart_rate_distribution",
@@ -108,6 +111,7 @@ describe("production analytics read-model build", () => {
       "deduped_activity_members",
       "activity_effort_identity",
       "activity_sensor_sample",
+      "sensor_motion_sample",
       "activity_location_sample",
       "activity_route_identity",
       "activity_step_cadence_rows",
@@ -135,6 +139,7 @@ describe("production analytics read-model build", () => {
       "resting_heart_rate_sleep_window",
       "daily_sleep",
       "daily_health_sensor",
+      "daily_health_measurement",
       "daily_recovery_inputs",
       "daily_recovery",
       "daily_activity_load",
@@ -218,7 +223,8 @@ describe("production analytics read-model build", () => {
     expect(sql).toContain("engine='ReplacingMergeTree(refresh_version)'");
     expect(sql).toContain("ref('activity_source_records')");
     expect(sql).toContain("assumeNotNull(merged.group_id) AS activity_id");
-    expect(sql).toContain("ref('deduped_sensor')");
+    expect(sql).toContain("ref('activity_member_sensor_counts')");
+    expect(sql).not.toContain("ref('deduped_sensor')");
     expect(sql).toContain("current_deduped_activities AS");
     expect(sql).toContain("member_activity_ids");
     expect(sql).toContain("'memberActivityId', toString(ranked.activity_id)");
@@ -228,7 +234,7 @@ describe("production analytics read-model build", () => {
     expect(sql).toContain("{% if is_incremental() %}");
     expect(sql).toContain("'join_use_nulls': 1");
     expect(normalizedSql).toContain(
-      "source_external_ids, absent_source_external_ids, member_activity_ids, active_member_activity_ids, representative_activity_id, primary_provider_id, primary_source_name, origin_candidate_member_ids, origin_evidence, lifecycle_refresh_version AS refresh_version, 0 AS is_deleted, lifecycle_refreshed_at AS refreshed_at, primary_canonical_type FROM versioned_current_deduped_activities",
+      "source_external_ids, absent_source_external_ids, member_activity_ids, active_member_activity_ids, representative_activity_id, primary_provider_id, primary_source_name, origin_candidate_member_ids, origin_evidence, lifecycle_refresh_version AS refresh_version, 0 AS is_deleted, lifecycle_refreshed_at AS refreshed_at, primary_canonical_type, sensor_replay_at FROM versioned_current_deduped_activities",
     );
     expect(normalizedSql).toContain(
       "greatest( stale_deduped_activities.refresh_version + 1, refresh_clock.refresh_version ) AS refresh_version, 1 AS is_deleted",
@@ -243,6 +249,18 @@ describe("production analytics read-model build", () => {
     expect(normalizedSql).toContain(
       "ON scoped_current_deduped_activities.activity_id = existing_deduped_activities.activity_id AND scoped_current_deduped_activities.user_id = existing_deduped_activities.user_id",
     );
+  });
+
+  it("materializes incremental activity member sensor counts", () => {
+    const sql = readModel("activity_member_sensor_counts");
+
+    expect(sql).toContain("materialized='incremental'");
+    expect(sql).toContain("incremental_strategy='append'");
+    expect(sql).toContain("engine='ReplacingMergeTree(refresh_version)'");
+    expect(sql).toContain("order_by='(user_id, activity_id)'");
+    expect(sql).toContain("full_refresh=false");
+    expect(sql).toContain("activity_refresh_scope_enabled()");
+    expect(sql).not.toContain("activity_refresh_scope_ctes()");
   });
 
   it("breaks activity deduplication into conceptual domain stages", () => {
@@ -362,9 +380,6 @@ describe("production analytics read-model build", () => {
     expect(normalizedSql).toContain(
       "FROM batch_samples AS samples INNER JOIN activity_days",
     );
-    expect(normalizedSql).toContain(
-      "FROM existing_activity_samples AS existing_samples INNER ANY JOIN batch_samples AS samples",
-    );
     expect(normalizedSql).toContain("samples.is_deleted = 1");
     expect(normalizedSql).toContain("activity_group_state.is_deleted = 1");
     expect(normalizedSql).toContain(
@@ -405,12 +420,20 @@ describe("production analytics read-model build", () => {
     expect(sensorScalarSampleSql).toContain("begin=sensor_scalar_sample_begin");
     expect(sensorScalarSampleSql).toContain("source('ingest', 'metric_stream_freshness')");
     expect(dedupedSensorSql).toContain("event_time='refreshed_at'");
+    const sensorMotionSampleSql = readModel("sensor_motion_sample");
+
     expect(dedupedSensorSql).toContain(
       "deduped_sensor_begin = var('deduped_sensor_begin', default_microbatch_begin)",
     );
     expect(dedupedSensorSql).toContain("begin=deduped_sensor_begin");
     expect(dedupedSensorSql).toContain("max(samples._peerdb_synced_at) AS source_refreshed_at");
     expect(dedupedSensorSql).toContain("source_refreshed_at AS refreshed_at");
+    expect(sensorMotionSampleSql).toContain("event_time='_peerdb_synced_at'");
+    expect(sensorMotionSampleSql).toContain(
+      "sensor_motion_sample_begin = var('sensor_motion_sample_begin', default_microbatch_begin)",
+    );
+    expect(sensorMotionSampleSql).toContain("begin=sensor_motion_sample_begin");
+    expect(sensorMotionSampleSql).toContain("source('ingest', 'metric_stream_freshness')");
     expect(activityLocationSampleSql).toContain("source('ingest', 'metric_stream_freshness')");
     expect(activityLocationSampleSql).not.toContain("source('postgres_fitness', 'metric_stream')");
   });

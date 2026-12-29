@@ -13,6 +13,7 @@ import { QueryStatePanel } from "../../components/QueryStatePanel.tsx";
 import { SportVolumeChart } from "../../components/SportVolumeChart.tsx";
 import { TrainingCalendar } from "../../components/TrainingCalendar.tsx";
 import { TrainingInsightsPanel } from "../../components/TrainingInsightsPanel.tsx";
+import { useDisplayWait } from "../../hooks/useDisplayWait.ts";
 import { minimumSelectedRangeQueryInput, selectedRangeQueryInput } from "../../lib/timeRange.ts";
 import { useTrainingDays } from "../../lib/trainingDaysContext.ts";
 import { filterTrainingInsights } from "../../lib/trainingInsights.ts";
@@ -31,10 +32,12 @@ export function TrainingOverview() {
     selectedRangeQueryInput(days),
     TRAINING_OVERVIEW_QUERY_OPTIONS,
   );
+  useDisplayWait("training-chart", pmcData, pmcData.data != null);
   const calendarData = trpc.calendar.calendarData.useQuery(
     selectedRangeQueryInput(days),
     TRAINING_OVERVIEW_QUERY_OPTIONS,
   );
+  useDisplayWait("training-calendar", calendarData, calendarData.data != null);
   const insightsQuery = trpc.insights.compute.useQuery(
     { ...minimumSelectedRangeQueryInput(days, 90), endDate },
     TRAINING_OVERVIEW_QUERY_OPTIONS,
@@ -58,15 +61,19 @@ export function TrainingOverview() {
       </Section>
 
       <Section title="Fitness / Fatigue / Form">
-        {pmcData.error ? (
+        {pmcData.error && pmcData.data == null ? (
           <QueryStatePanel error={pmcData.error} />
         ) : (
-          <PmcChart
-            data={pmcData.data?.data ?? []}
-            model={pmcData.data?.model ?? null}
-            availability={pmcData.data?.availability}
-            loading={pmcData.isLoading}
-          />
+          <>
+            {pmcData.error ? <QueryStatePanel error={pmcData.error} /> : null}
+            <PmcChart
+              data={pmcData.data?.data ?? []}
+              model={pmcData.data?.model ?? null}
+              availability={pmcData.data?.availability}
+              trainingLoadWarning={pmcData.data?.trainingLoadWarning}
+              loading={pmcData.isLoading}
+            />
+          </>
         )}
       </Section>
 

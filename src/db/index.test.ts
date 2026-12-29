@@ -103,20 +103,33 @@ describe("db/index", () => {
       });
     });
 
-    it("creates a pool with the given connection string", async () => {
-      const { createDatabase } = await import("./index.ts");
-      createDatabase("postgres://localhost:5432/test");
+    it.each([
+      { service: undefined, idleTimeoutMillis: 300_000 },
+      { service: "dofek-worker", idleTimeoutMillis: 10_000 },
+      { service: "dofek-web", idleTimeoutMillis: 10_000 },
+      { service: "dofek-analytics-worker", idleTimeoutMillis: 300_000 },
+    ])(
+      "creates a pool with the given connection string (service: $service)",
+      async ({ service, idleTimeoutMillis }) => {
+        vi.stubEnv("PGAPPNAME", service);
+        try {
+          const { createDatabase } = await import("./index.ts");
+          createDatabase("postgres://localhost:5432/test");
 
-      expect(mockPool).toHaveBeenCalledWith({
-        connectionString: "postgres://localhost:5432/test",
-        max: 10,
-        idleTimeoutMillis: 300_000,
-        connectionTimeoutMillis: 10_000,
-        maxLifetimeSeconds: 600,
-        keepAlive: true,
-        keepAliveInitialDelayMillis: 60_000,
-      });
-    });
+          expect(mockPool).toHaveBeenCalledWith({
+            connectionString: "postgres://localhost:5432/test",
+            max: 10,
+            idleTimeoutMillis,
+            connectionTimeoutMillis: 10_000,
+            maxLifetimeSeconds: 600,
+            keepAlive: true,
+            keepAliveInitialDelayMillis: 60_000,
+          });
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      },
+    );
 
     it("creates a drizzle instance with the pool and schema", async () => {
       const { createDatabase } = await import("./index.ts");
@@ -152,6 +165,39 @@ describe("db/index", () => {
       expect(mockCaptureException).toHaveBeenCalledWith(error, {
         tags: { source: "postgres-pool" },
       });
+    });
+
+    it("associates only each released error with its valid client backend PID", async () => {
+      const { createDatabase, getPostgresBackendPid } = await import("./index.ts");
+      const firstError = new Error("first query failure");
+      const secondError = new Error("second query failure");
+      const missingPidError = new Error("client without PID");
+
+      createDatabase("postgres://localhost:5432/test");
+      const releaseHandler = mockPoolInstance.on.mock.calls.find(
+        ([eventName]) => eventName === "release",
+      )?.[1];
+      expect(releaseHandler).toBeTypeOf("function");
+
+      releaseHandler?.(firstError, { processID: 481 });
+      releaseHandler?.(missingPidError, {});
+      releaseHandler?.("non-error release", { processID: 482 });
+      releaseHandler?.(secondError, { processID: 482 });
+
+      expect(getPostgresBackendPid(firstError)).toBe(481);
+      expect(getPostgresBackendPid(secondError)).toBe(482);
+      expect(getPostgresBackendPid(missingPidError)).toBeUndefined();
+      expect(getPostgresBackendPid(new Error("unassociated"))).toBeUndefined();
+      expect(getPostgresBackendPid(null)).toBeUndefined();
+      expect(getPostgresBackendPid("non-error")).toBeUndefined();
+      for (const processID of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+        const error = new Error("invalid process ID");
+        releaseHandler?.(error, { processID });
+        expect(getPostgresBackendPid(error)).toBeUndefined();
+      }
+
+      const wrappedError = new Error("wrapped", { cause: firstError });
+      expect(getPostgresBackendPid(wrappedError)).toBe(481);
     });
 
     it("preserves the existing row-array execute contract", async () => {

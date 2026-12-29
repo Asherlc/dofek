@@ -1,7 +1,8 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 
+import { UnitContext } from "../lib/unitContext.ts";
 import { StrengthLoggedSetComparison } from "./StrengthLoggedSetComparison.tsx";
-import { loggedSetFixture } from "./strength-logged-set-fixture.ts";
+import { legacyLoggedSetFixture, loggedSetFixture } from "./strength-logged-set-fixture.ts";
 
 const meta = {
   title: "Training/StrengthLoggedSetComparison",
@@ -11,6 +12,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 export const Default: Story = {};
+export const LegacyCache: Story = { args: { data: legacyLoggedSetFixture } };
 export const Loading: Story = { args: { data: undefined, loading: true } };
 export const Empty: Story = { args: { data: { ...loggedSetFixture, exercises: [] } } };
 export const QueryError: Story = {
@@ -23,4 +25,13 @@ export const SingleObservation: Story = {
       exercises: loggedSetFixture.exercises.slice(1),
     },
   },
+};
+export const Imperial: Story = {
+  decorators: [
+    (Story) => (
+      <UnitContext.Provider value={{ unitSystem: "imperial", setUnitSystem: () => {} }}>
+        <Story />
+      </UnitContext.Provider>
+    ),
+  ],
 };

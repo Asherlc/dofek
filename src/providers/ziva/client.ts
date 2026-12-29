@@ -16,6 +16,7 @@ import {
 } from "@modelcontextprotocol/client";
 import { captureException } from "../../lib/error-reporting.ts";
 import { createProviderRateLimitFetch } from "../../lib/provider-rate-limit-fetch.ts";
+import { preserveUpstreamHttpFailure } from "../../lib/upstream-http-metrics.ts";
 import { parseZivaMealPayload, type ZivaMealPayload } from "./schemas.ts";
 
 /** Binds the in-flight meal-call AbortSignal to transport fetch (SDK ignores call options.signal). */
@@ -155,15 +156,18 @@ function sanitizedProviderHttpError(
     });
   }
   if (error instanceof ProviderServiceUnavailableError) {
-    return new ProviderServiceUnavailableError({
-      message: "Ziva service is temporarily unavailable.",
-      providerId: error.providerId,
-      statusCode: error.statusCode,
-      responseBody: "",
-      scope: error.scope,
-      userId: error.userId,
-      retryAfterSeconds: error.retryAfterSeconds,
-    });
+    return preserveUpstreamHttpFailure(
+      error,
+      new ProviderServiceUnavailableError({
+        message: "Ziva service is temporarily unavailable.",
+        providerId: error.providerId,
+        statusCode: error.statusCode,
+        responseBody: "",
+        scope: error.scope,
+        userId: error.userId,
+        retryAfterSeconds: error.retryAfterSeconds,
+      }),
+    );
   }
   return new ProviderRequestTimeoutError({
     providerId: error.providerId,

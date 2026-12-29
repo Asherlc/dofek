@@ -135,6 +135,7 @@ const priorDedupedRows = [
     provider_id: "peloton",
     canonical_type: "cycling",
     member_activity_ids: [activityId, pelotonId],
+    origin_evidence: [],
     refresh_version: "9007199254740994",
     is_deleted: 0,
     refreshed_at: "2026-09-02 18:00:00.000000000",
@@ -438,6 +439,7 @@ function createClickHouse(
       provider_id: "peloton",
       canonical_type: "cycling",
       member_activity_ids: members.map((member) => member.activity_id),
+      origin_evidence: [],
       refresh_version: members[0]?.refresh_version ?? "0",
       is_deleted: 0,
     }));

@@ -47,6 +47,7 @@ export interface ActivityDetail {
   displayedDate: string;
   resolvedFrom?: string;
   activityType: string;
+  /** Recording origin type for source provenance. */
   primaryActivityType: string | null;
   rawType: string | null;
   modality: string | null;
@@ -333,6 +334,10 @@ export class Activity {
         sourceLinks,
         this.#row.origin_evidence,
         climbingLogSessions,
+        {
+          activityType: this.activityType,
+          primaryActivityType: this.#row.primary_canonical_type,
+        },
       ),
       sourceDecision: buildActivitySourceDecision(
         origin,

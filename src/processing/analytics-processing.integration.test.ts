@@ -57,6 +57,7 @@ describe("analytics processing (integration)", () => {
     "provider_metric_stream_daily",
     "provider_change_watermark",
     "provider_stats",
+    "sensor_coverage_source_day",
   ].map((name) => ({
     name,
     status: "succeeded" as const,
@@ -82,6 +83,12 @@ describe("analytics processing (integration)", () => {
     for (const operation of operations) {
       await expect(getLatestProcessingEvents(testContext.db, operation.id)).resolves.toEqual(
         expect.arrayContaining([
+          expect.objectContaining({
+            stage: "analytics",
+            datasetKey: "providers",
+            modelName: "sensor_coverage_source_day",
+            status: "succeeded",
+          }),
           expect.objectContaining({
             stage: "analytics",
             datasetKey: "providers",

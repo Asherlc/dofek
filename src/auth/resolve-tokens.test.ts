@@ -160,7 +160,7 @@ describe("resolveOAuthTokens", () => {
     const resolvedTokens = { ...refreshedTokens, providerAccountId: undefined };
     expect(result).toEqual(resolvedTokens);
     expect(mockRefreshAccessToken).toHaveBeenCalledWith(
-      fakeConfig,
+      { ...fakeConfig, providerId: "fitbit" },
       "refresh-token",
       globalThis.fetch,
     );
@@ -227,7 +227,7 @@ describe("resolveOAuthTokens", () => {
 
     const resolvedTokens = { ...refreshedTokens, providerAccountId: "account-a" };
     expect(mockRefreshAccessToken).toHaveBeenCalledWith(
-      fakeConfig,
+      { ...fakeConfig, providerId: "ziva" },
       "current-refresh",
       globalThis.fetch,
     );
@@ -468,6 +468,10 @@ describe("resolveOAuthTokens", () => {
       fetchFn: customFetch,
     });
 
-    expect(mockRefreshAccessToken).toHaveBeenCalledWith(fakeConfig, "refresh", customFetch);
+    expect(mockRefreshAccessToken).toHaveBeenCalledWith(
+      { ...fakeConfig, providerId: "komoot" },
+      "refresh",
+      customFetch,
+    );
   });
 });

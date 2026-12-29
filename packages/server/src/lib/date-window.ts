@@ -225,6 +225,16 @@ export function clickHouseDateRangeLowerBound(
   return days === null ? "" : `AND ${column} > today() - INTERVAL {${parameterName}:Int32} DAY`;
 }
 
+export function clickHouseRecordedDateLowerBound(
+  days: RangeDays,
+  column: string,
+  parameterName = "days",
+): string {
+  return days === null
+    ? ""
+    : `AND ${column} >= toDate(now() - toIntervalDay({${parameterName}:UInt32}))`;
+}
+
 export function clickHouseMondayDateRangeLowerBound(
   days: RangeDays,
   column: string,

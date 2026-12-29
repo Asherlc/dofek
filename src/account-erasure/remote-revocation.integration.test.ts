@@ -1,5 +1,6 @@
 import { HttpResponse, http } from "msw";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { isRecordedUpstreamHttpServerError } from "../lib/upstream-http-metrics.ts";
 import { CorosProvider } from "../providers/coros.ts";
 import { DecathlonProvider } from "../providers/decathlon.ts";
 import { FitbitProvider } from "../providers/fitbit/provider.ts";
@@ -291,9 +292,11 @@ describe("remote account revocation (integration)", () => {
     );
     const fetchSpy = vi.spyOn(globalThis, "fetch");
 
-    await expect(revokeRemoteAccounts(snapshot, [], async () => {})).rejects.toThrow(
-      "Apple credential revocation failed (503)",
+    const error = await revokeRemoteAccounts(snapshot, [], async () => {}).catch(
+      (failure: unknown) => failure,
     );
+    expect(error).toMatchObject({ message: "Apple credential revocation failed (503)" });
+    expect(isRecordedUpstreamHttpServerError(error)).toBe(true);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     fetchSpy.mockRestore();
   });

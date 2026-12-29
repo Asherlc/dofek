@@ -1,5 +1,7 @@
 import { createServer, type Server, type ServerResponse } from "node:http";
 
+export const ANALYTICS_REFRESH_ABORTED_MESSAGE = "Analytics refresh aborted before completion";
+
 export type AnalyticsRefreshStep = "analytics-build" | "query-cache-warm";
 
 interface AnalyticsFailure {
@@ -137,7 +139,7 @@ export class AnalyticsWorker {
           if (await this.runCycle()) return;
           await this.#options.sleep(this.#options.retryDelayMilliseconds, signal);
         }
-        throw new DOMException("Analytics refresh aborted before completion", "AbortError");
+        throw new DOMException(ANALYTICS_REFRESH_ABORTED_MESSAGE, "AbortError");
       },
       this.#options.intervalMilliseconds,
       signal,

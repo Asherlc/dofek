@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   bindProviderSourceAccount,
@@ -10,9 +10,11 @@ import {
   markProviderDataDeletionCompleted,
   markProviderDataDeletionFailed,
 } from "./provider-data-deletion.ts";
+import { activity, activityMotionDelivery } from "./schema/activity.ts";
 import { providerDataDeletionOutbox, providerDataGeneration } from "./schema/events.ts";
 import { userProfile } from "./schema/reference.ts";
 import { setupTestDatabase, type TestContext } from "./test-helpers.ts";
+import { ensureProvider } from "./tokens.ts";
 
 const firstUserId = "10000000-0000-4000-8000-000000000001";
 const secondUserId = "20000000-0000-4000-8000-000000000001";
@@ -165,5 +167,140 @@ describe("provider source account binding (integration)", () => {
       SET status = 'dispatched' WHERE event_id = ${eventId}::uuid`);
     await markProviderDataDeletionCompleted(context.db, eventId);
     expect(await bindProviderSourceAccount(context.db, userId, "intervals.icu", "i4")).toBe(false);
+  });
+
+  it("removes activity motion delivery evidence from older generations when a deletion advances the generation", async () => {
+    const motionUserId = "50000000-0000-4000-8000-000000000001";
+    const motionProviderId = "motion-erasure-test";
+    await ensureProvider(context.db, motionProviderId, "Motion erasure test");
+    await context.db.insert(userProfile).values({ id: motionUserId, name: "Motion erasure user" });
+    const [motionActivity] = await context.db
+      .insert(activity)
+      .values({
+        providerId: motionProviderId,
+        userId: motionUserId,
+        externalId: randomUUID(),
+        canonicalType: "cycling",
+        providerType: "cycling",
+        startedAt: new Date("2026-09-10T12:00:00Z"),
+        endedAt: new Date("2026-09-10T13:00:00Z"),
+      })
+      .returning({ id: activity.id });
+    if (!motionActivity) throw new Error("Expected motion erasure activity fixture");
+    await context.db.insert(activityMotionDelivery).values({
+      userId: motionUserId,
+      activityId: motionActivity.id,
+      providerId: motionProviderId,
+      deviceId: "wrist-device",
+      sampleId: randomUUID(),
+      recordedAt: new Date("2026-09-10T12:10:00Z"),
+      operationRevision: 1n,
+      generation: 0,
+      deviceType: "whoop",
+      deviceName: null,
+    });
+
+    // Retained controls: another owner, another provider, and the generation the deletion advances to.
+    const otherOwnerId = "50000000-0000-4000-8000-000000000002";
+    const otherProviderId = "motion-erasure-other-provider";
+    await ensureProvider(context.db, otherProviderId, "Motion erasure other provider");
+    await context.db
+      .insert(userProfile)
+      .values({ id: otherOwnerId, name: "Motion erasure other user" });
+    const [otherOwnerActivity] = await context.db
+      .insert(activity)
+      .values({
+        providerId: motionProviderId,
+        userId: otherOwnerId,
+        externalId: randomUUID(),
+        canonicalType: "cycling",
+        providerType: "cycling",
+        startedAt: new Date("2026-09-10T12:00:00Z"),
+        endedAt: new Date("2026-09-10T13:00:00Z"),
+      })
+      .returning({ id: activity.id });
+    const [otherProviderActivity] = await context.db
+      .insert(activity)
+      .values({
+        providerId: otherProviderId,
+        userId: motionUserId,
+        externalId: randomUUID(),
+        canonicalType: "cycling",
+        providerType: "cycling",
+        startedAt: new Date("2026-09-10T12:00:00Z"),
+        endedAt: new Date("2026-09-10T13:00:00Z"),
+      })
+      .returning({ id: activity.id });
+    if (!otherOwnerActivity || !otherProviderActivity) {
+      throw new Error("Expected retained control activity fixtures");
+    }
+    await context.db.insert(activityMotionDelivery).values([
+      {
+        userId: otherOwnerId,
+        activityId: otherOwnerActivity.id,
+        providerId: motionProviderId,
+        deviceId: "wrist-device",
+        sampleId: randomUUID(),
+        recordedAt: new Date("2026-09-10T12:10:00Z"),
+        operationRevision: 2n,
+        generation: 0,
+        deviceType: "whoop",
+        deviceName: null,
+      },
+      {
+        userId: motionUserId,
+        activityId: otherProviderActivity.id,
+        providerId: otherProviderId,
+        deviceId: "wrist-device",
+        sampleId: randomUUID(),
+        recordedAt: new Date("2026-09-10T12:10:00Z"),
+        operationRevision: 3n,
+        generation: 0,
+        deviceType: "whoop",
+        deviceName: null,
+      },
+      {
+        userId: motionUserId,
+        activityId: motionActivity.id,
+        providerId: motionProviderId,
+        deviceId: "current-device",
+        sampleId: randomUUID(),
+        recordedAt: new Date("2026-09-10T12:20:00Z"),
+        operationRevision: 4n,
+        generation: 1,
+        deviceType: "whoop",
+        deviceName: null,
+      },
+    ]);
+
+    await createProviderDataDeletionRequest(
+      context.db,
+      motionUserId,
+      motionProviderId,
+      randomUUID(),
+    );
+
+    await expect(
+      context.db
+        .select({
+          providerId: activityMotionDelivery.providerId,
+          deviceId: activityMotionDelivery.deviceId,
+          generation: activityMotionDelivery.generation,
+        })
+        .from(activityMotionDelivery)
+        .where(eq(activityMotionDelivery.userId, motionUserId)),
+    ).resolves.toEqual([
+      { providerId: otherProviderId, deviceId: "wrist-device", generation: 0 },
+      { providerId: motionProviderId, deviceId: "current-device", generation: 1 },
+    ]);
+    await expect(
+      context.db
+        .select({
+          providerId: activityMotionDelivery.providerId,
+          generation: activityMotionDelivery.generation,
+        })
+        .from(activityMotionDelivery)
+        .where(eq(activityMotionDelivery.userId, otherOwnerId)),
+    ).resolves.toEqual([{ providerId: motionProviderId, generation: 0 }]);
   });
 });

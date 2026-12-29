@@ -19,6 +19,42 @@ The endpoint uses Streamable HTTP and supports two authentication paths:
 
 Remote MCP authorization uses an [oidc-provider](https://github.com/panva/node-oidc-provider)-backed OAuth 2.1 authorization server with OAuth discovery, protected-resource metadata ([RFC 9728](https://www.rfc-editor.org/rfc/rfc9728)), exact redirect URI matching, short-lived opaque access tokens, rotating refresh tokens, and per-tool scopes as required by the [MCP authorization specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization). The authorization server emits RFC 8414 discovery (including the authorization-server `iss` and `client_id_metadata_document_supported` for [CIMD](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration)), echoes the issuer into authorization responses ([RFC 9207](https://www.rfc-editor.org/rfc/rfc9207)), and honours [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707) resource indicators. Access tokens use [oidc-provider’s opaque format](https://github.com/panva/node-oidc-provider/blob/v9.12.2/lib/models/formats/opaque.js) and its built-in token lookup. The canonical OAuth adapter owns expiry and revocation state; the MCP resource server checks the token’s audience, scopes, and active grant. Personal (manually created) bearer tokens use their separate token store.
 
+Consent interaction paths use the fixed `/interaction/:uid` label in the general web completion log and HTTP-duration metric without an `mcp.oidc.timing` line. After release, compare aggregate durations and counts for that label by method and status.
+
+For the fixed authorization (`/authorize`), resume (`/authorize/:uid`), and token (`/token`) callbacks, the server emits one privacy-safe `mcp.oidc.timing` line per targeted issuer callback that finishes after passing the rate limiter. Fields include `oidc_route`, `oidc_outcome`, `oidc_duration_ms` for the issuer callback, and `oidc_persistence_ms` for local adapter and account time inside that callback.
+
+Authorize callbacks also include `oidc_navigation` (`navigation`, `automation`, or `unknown`) and `oidc_cimd_fetch_ms` when a CIMD metadata fetch is observed. Token callbacks include `oidc_grant_type`, `oidc_pre_consume_non_storage_ms`, and `oidc_after_grant_ms` only when a grant-consumed event and `grant.success` both occur. The event `authorization_code.consumed` maps to `authorization_code` in the [pinned v9.12.2 authorization code model](https://github.com/panva/node-oidc-provider/blob/v9.12.2/lib/models/authorization_code.js). The event `refresh_token.consumed` maps to `refresh_token` in the [pinned v9.12.2 refresh token model](https://github.com/panva/node-oidc-provider/blob/v9.12.2/lib/models/refresh_token.js). Event arguments are ignored.
+
+The pre-consume interval is elapsed callback time through token consumption minus measured persistence. The after-grant interval measures from `grant.success` to response finish. Subtracting persistence, pre-consume time, and after-grant time from total duration estimates the middle interval's non-storage time only. CIMD fetch can overlap pre-consume time, and concurrent metadata lookups can be coalesced. Neither grant kind nor these server timings establish that anyone was waiting. Callback timing excludes waits between callbacks and excludes rate-limited responses, which never reach the issuer callback. Outcomes come only from pinned oidc-provider v9.12.2 events (`interaction.started`, `authorization.success`, and `grant.success` in the [event documentation](https://github.com/panva/node-oidc-provider/blob/v9.12.2/docs/events.md)). Other outcomes are `other`, and success is never inferred from a redirect.
+
+Navigation is classified from [W3C Fetch Metadata](https://www.w3.org/TR/fetch-metadata/) headers (`Sec-Fetch-Mode`, `Sec-Fetch-Dest`, `Sec-Fetch-User`) with automation signals (bot/crawler/spider/Node/program user agents, prefetch indicators) excluded first. It does not establish human presence or influence security decisions. CIMD fetch timing measures the outbound GET with `redirect: "manual"` used for client metadata documents ([upstream CIMD fetch](https://github.com/panva/node-oidc-provider/blob/v9.12.2/lib/helpers/client_id_metadata_document.js)). It can occur during token processing as well as authorize. Other fetches (JWKS, sector identifiers) lack manual redirect, and other manual-redirect calls are POSTs. The timing covers the shared `fetch` call through response headers or rejection. Body consumption time is not included. A missing `oidc_cimd_fetch_ms` can mean the provider coalesced onto an in-flight fetch started by a concurrent request, not that a fetch was rejected. Rejections are measured. No URLs, query values, identifiers, raw headers, or payloads are logged. The general web completion log and HTTP-duration metric use the same fixed paths for these routes. Malformed paths under the `/authorize/` or `/token/` families get no timing line. The general web completion log and HTTP-duration metric use fixed `/authorize/:uid` and `/token` labels for them instead of the raw path or query.
+
+To check the next slow occurrence, query Axiom in `dofek-logs` for `body == "mcp.oidc.timing"`. The log metadata is under `attributes.custom`. See the [Axiom observability runbook](axiom-observability-runbook.md#queries) and compare durations by route and outcome.
+
+```apl
+['dofek-logs']
+| where _time > ago(1d)
+| where body == 'mcp.oidc.timing'
+| project _time,
+    route = tostring(['attributes.custom']['oidc_route']),
+    outcome = tostring(['attributes.custom']['oidc_outcome']),
+    navigation = tostring(['attributes.custom']['oidc_navigation']),
+    duration_ms = todouble(['attributes.custom']['oidc_duration_ms']),
+    persistence_ms = todouble(['attributes.custom']['oidc_persistence_ms']),
+    cimd_fetch_ms = todouble(['attributes.custom']['oidc_cimd_fetch_ms']),
+    grant_type = tostring(['attributes.custom']['oidc_grant_type']),
+    pre_consume_non_storage_ms = todouble(['attributes.custom']['oidc_pre_consume_non_storage_ms']),
+    after_grant_ms = todouble(['attributes.custom']['oidc_after_grant_ms'])
+| sort by _time desc
+| limit 50
+```
+
+A large remainder (`duration_ms` minus `persistence_ms`) is issuer, metadata, or other work inside the callback. A large persistence share points at local storage calls. For successful token callbacks, compare pre-consume time, persistence, the estimated middle non-storage time, and success-to-finish time by grant type. These fields are absent unless both grant consumption and success were observed.
+
+On authorize, a large `cimd_fetch_ms` isolates time spent fetching the client's metadata document from the remote client host. When it is absent, no CIMD fetch was initiated in that callback: the client may be cached or pre-registered, or the provider coalesced onto an in-flight fetch started by a concurrent request. Rejected fetches still record timing, so absence does not indicate rejection.
+
+Filter by `navigation == 'navigation'` to focus on browser-initiated authorize requests versus `automation` (programmatic clients) or `unknown` (missing/incomplete fetch metadata).
+
 ## Connect With OAuth
 
 Dofek supports [OAuth Client ID Metadata Documents (CIMD)](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration). Configure the client with only:
@@ -145,6 +181,12 @@ List existing token metadata with `mcp.listPersonalTokens`. Revoke a token with 
 New personal tokens select all supported tool scopes by default, including
 `nutrition:write`; users can deselect permissions before
 creating the token. Existing tokens and OAuth grants keep their stored scopes.
+Personal tokens can also explicitly opt in to `activity:write` to upload FIT
+files through [the binary activity upload endpoint](../packages/server/README.md#upload-a-fit-activity-with-a-personal-bearer-token).
+Select only **Upload FIT activities** for a dedicated upload token. This
+permission is unchecked by default and grants access to the FIT upload endpoint.
+Create a new personal token to grant this permission. MCP OAuth grants continue
+to use the existing tool scopes.
 Every MCP tool declares its OAuth requirements in `_meta.securitySchemes`,
 preserving UI metadata, so clients can request the permissions for their selected
 tools through normal consent. A missing scope produces a tool-level
@@ -159,7 +201,7 @@ refreshing a token does not expand its permissions.
 | Scope | Allows |
 |-------|--------|
 | `health:read` | Read daily health summaries. |
-| `activity:read` | Search activity summaries. |
+| `activity:read` | Read activity summaries, details, streams, and other activity data. |
 | `nutrition:read` | Read daily nutrition summaries and effective food records. |
 | `nutrition:write` | Create, update, delete, and restore food records; also requires `nutrition:read`. |
 | `providers:read` | List configured providers and connection status. |
@@ -176,7 +218,6 @@ The canonical tool names, schemas, and scope checks are defined in the [MCP tool
 | `get_data_coverage` | `health:read` | Returns first/last observed dates, observed-day counts, and providers for every supported health metric. |
 | `render_health_explorer` | `health:read` | Returns a server-computed analytics snapshot and renders the Dofek Analytics Explorer in MCP clients that support Apps UI resources. |
 | `get_sleep_summary` | `health:read` | Returns reconciled sleep episodes, their UTC and local timing, stages, and source IDs. |
-| `search_activities` | `activity:read` | Pages through canonical activities inside exact date boundaries. |
 | `get_activity_details` | `activity:read` | Returns one activity with its strength, climbing, and finger-loading details. |
 | `get_activity_streams` | `activity:read` | Returns a capped, downsampled activity sensor stream with caller-selected channels. |
 | `get_activity_summary` | `activity:read` | Aggregates activity volume and effort by type, ISO week, modality, or purpose, including unclassified and power coverage. |
@@ -531,14 +572,6 @@ evidence from classification based on the available duration. An explicit IANA `
 both local timestamps across daylight-saving transitions. Otherwise the summary uses the recorded
 zone or offsets where available, then the profile zone. An open episode has a null local wake date
 and uses the local start date for range selection. See the [sleep episode reader](../packages/server/src/repositories/sleep-episode-analysis.ts).
-
-`search_activities` orders results by start time descending, then canonical activity ID descending.
-An optional IANA `timezone` sets the search date boundaries. `provider` matches contributing
-providers and `canonical_type` matches the canonical activity type.
-Pass `next_cursor` as `cursor` with the same date range and filters to continue past the 25-row
-page limit. If the cursor falls outside the current results, restart from the first page.
-`detail: "compact"` returns canonical IDs and types, UTC endpoints, and contributing
-providers without reading sensor or map summaries. See the [activity list repository](../packages/server/src/repositories/activity-list-repository.ts).
 
 `get_recovery_training_series` supports up to 366 inclusive calendar days. Use `fields` for
 `health`, `sleep`, `body_weight`, `training_load`, `previous_day_training_load`,

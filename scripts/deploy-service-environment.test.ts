@@ -115,7 +115,7 @@ const CDC_ENVIRONMENT_KEYS = [
   "PEERDB_CDC_POSTGRES_HOST",
   "PEERDB_CDC_POSTGRES_PORT",
   "PEERDB_CDC_SQL_TEMPLATE_PATH",
-  "PEERDB_PASSWORD",
+  "PEERDB_SQL_PASSWORD",
   "PEERDB_UI_PORT",
   "POSTGRES_PASSWORD",
 ] as const;
@@ -137,7 +137,7 @@ const WORKER_ONLY_ENVIRONMENT_KEYS = [
   "PEERDB_STAGE_S3_ACCESS_KEY_ID",
   "PEERDB_STAGE_S3_BUCKET",
   "PEERDB_STAGE_S3_ENDPOINT",
-  "POSTGRES_PASSWORD",
+  "PEERDB_STAGE_S3_SECRET_ACCESS_KEY",
   "POSTHOG_API_HOST",
   "POSTHOG_PERSONAL_API_KEY",
   "POSTHOG_PROJECT_ID",
@@ -201,6 +201,48 @@ afterEach(() => {
 });
 
 describe("renderDeployServiceEnvironmentFiles", () => {
+  it("renders THECRAG_CATALOGUE to the worker only when configured", () => {
+    const directory = makeTemporaryDirectory();
+    const sourcePath = join(directory, "all.env");
+    writeFileSync(
+      sourcePath,
+      dotenv({
+        ...completeDeployEnvironment(),
+        THECRAG_CATALOGUE: '{"environment":"production","applicationKey":"app-secret"}',
+      }),
+    );
+    const paths = renderDeployServiceEnvironmentFiles(sourcePath, join(directory, "services"));
+    expect(parseEnv(readFileSync(paths.worker, "utf8")).THECRAG_CATALOGUE).toBe(
+      '{"environment":"production","applicationKey":"app-secret"}',
+    );
+    expect(parseEnv(readFileSync(paths.web, "utf8"))).not.toHaveProperty("THECRAG_CATALOGUE");
+  });
+
+  it.each(["disabled", "browser"])(
+    "preserves THECRAG_CATALOGUE=%s in worker environment",
+    (value) => {
+      const directory = makeTemporaryDirectory();
+      const sourcePath = join(directory, "all.env");
+      writeFileSync(
+        sourcePath,
+        dotenv({ ...completeDeployEnvironment(), THECRAG_CATALOGUE: value }),
+      );
+      const paths = renderDeployServiceEnvironmentFiles(sourcePath, join(directory, "services"));
+      expect(parseEnv(readFileSync(paths.worker, "utf8")).THECRAG_CATALOGUE).toBe(value);
+    },
+  );
+
+  it("rejects malformed theCrag JSON without including the credential in the error", () => {
+    const directory = makeTemporaryDirectory();
+    const sourcePath = join(directory, "all.env");
+    writeFileSync(
+      sourcePath,
+      dotenv({ ...completeDeployEnvironment(), THECRAG_CATALOGUE: "private-secret" }),
+    );
+    expect(() =>
+      renderDeployServiceEnvironmentFiles(sourcePath, join(directory, "services")),
+    ).toThrow("Invalid THECRAG_CATALOGUE configuration.");
+  });
   it.each(["us-east-1", "AUTO"])("rejects an unqualified tiered region: %s", (region) => {
     const directory = makeTemporaryDirectory();
     const sourcePath = join(directory, "all.env");
@@ -400,6 +442,11 @@ describe("renderDeployServiceEnvironmentFiles", () => {
       [...APPLICATION_ENVIRONMENT_KEYS, ...WORKER_ONLY_ENVIRONMENT_KEYS].sort(),
     );
     expect(worker).not.toHaveProperty("CLOUDFLARE_API_TOKEN");
+    expect(worker).not.toHaveProperty("POSTGRES_PASSWORD");
+    expect(worker).toHaveProperty(
+      "PEERDB_STAGE_S3_SECRET_ACCESS_KEY",
+      "peerdb_stage_s3_secret_access_key-value",
+    );
     expect(worker).not.toHaveProperty("APP_STORE_PRIVATE_KEY");
     expect(worker).not.toHaveProperty("OTA_PRIVATE_KEY_B64");
     for (const producer of [web, worker]) {
@@ -543,7 +590,7 @@ describe("renderDeployServiceEnvironmentFiles", () => {
     );
   });
 
-  it("scopes each activity search credential to the service that uses it", () => {
+  it("does not pass retired activity search settings to any service", () => {
     const directory = makeTemporaryDirectory();
     const sourcePath = join(directory, "all.env");
     writeFileSync(
@@ -559,20 +606,19 @@ describe("renderDeployServiceEnvironmentFiles", () => {
     );
 
     const paths = renderDeployServiceEnvironmentFiles(sourcePath, join(directory, "services"));
-    const expected: Record<string, Record<string, string>> = {
-      web: { ACTIVITY_SEARCH_ENABLED: "true", ACTIVITY_SEARCH_READ_URL: "reader-uri" },
-      analyticsWorker: { ACTIVITY_SEARCH_ENABLED: "true", ACTIVITY_SEARCH_WRITE_URL: "writer-uri" },
-      worker: {
-        ACTIVITY_SEARCH_ERASE_URL: "erase-uri",
-        ACTIVITY_SEARCH_RETENTION_TOKEN: "retention-token",
-      },
-    };
     for (const [service, path] of Object.entries(paths)) {
       const environment = parseEnv(readFileSync(path, "utf8"));
       const searchKeys = Object.entries(environment).filter(([key]) =>
         key.startsWith("ACTIVITY_SEARCH_"),
       );
-      expect(Object.fromEntries(searchKeys), service).toEqual(expected[service] ?? {});
+      expect(Object.fromEntries(searchKeys), service).toEqual(
+        service === "worker"
+          ? {
+              ACTIVITY_SEARCH_ERASE_URL: "erase-uri",
+              ACTIVITY_SEARCH_RETENTION_TOKEN: "retention-token",
+            }
+          : {},
+      );
     }
   });
 
@@ -594,6 +640,62 @@ describe("renderDeployServiceEnvironmentFiles", () => {
     ).toThrow(
       "worker deploy environment is missing required keys: ACTIVITY_SEARCH_ERASE_URL, ACTIVITY_SEARCH_RETENTION_TOKEN",
     );
+  });
+
+  it.each(["ACTIVITY_SEARCH_ERASE_URL", "ACTIVITY_SEARCH_RETENTION_TOKEN"] as const)(
+    "requires both worker erasure credentials when %s is configured",
+    (key) => {
+      const directory = makeTemporaryDirectory();
+      const sourcePath = join(directory, "all.env");
+      writeFileSync(sourcePath, dotenv({ ...completeDeployEnvironment(), [key]: "configured" }));
+
+      const missingKey =
+        key === "ACTIVITY_SEARCH_ERASE_URL"
+          ? "ACTIVITY_SEARCH_RETENTION_TOKEN"
+          : "ACTIVITY_SEARCH_ERASE_URL";
+      expect(() =>
+        renderDeployServiceEnvironmentFiles(sourcePath, join(directory, "services")),
+      ).toThrow(`worker deploy environment is missing required keys: ${missingKey}`);
+    },
+  );
+
+  it("passes a complete worker erasure pair when the legacy flag is disabled", () => {
+    const directory = makeTemporaryDirectory();
+    const sourcePath = join(directory, "all.env");
+    writeFileSync(
+      sourcePath,
+      dotenv({
+        ...completeDeployEnvironment(),
+        ACTIVITY_SEARCH_ERASE_URL: "erase-uri",
+        ACTIVITY_SEARCH_RETENTION_TOKEN: "retention-token",
+      }),
+    );
+
+    const paths = renderDeployServiceEnvironmentFiles(sourcePath, join(directory, "services"));
+    const worker = parseEnv(readFileSync(paths.worker, "utf8"));
+    expect(worker).toMatchObject({
+      ACTIVITY_SEARCH_ERASE_URL: "erase-uri",
+      ACTIVITY_SEARCH_RETENTION_TOKEN: "retention-token",
+    });
+    expect(parseEnv(readFileSync(paths.web, "utf8"))).not.toHaveProperty(
+      "ACTIVITY_SEARCH_ERASE_URL",
+    );
+    expect(parseEnv(readFileSync(paths.analyticsWorker, "utf8"))).not.toHaveProperty(
+      "ACTIVITY_SEARCH_RETENTION_TOKEN",
+    );
+  });
+
+  it("rejects invalid legacy activity search flags", () => {
+    const directory = makeTemporaryDirectory();
+    const sourcePath = join(directory, "all.env");
+    writeFileSync(
+      sourcePath,
+      dotenv({ ...completeDeployEnvironment(), ACTIVITY_SEARCH_ENABLED: "enabled" }),
+    );
+
+    expect(() =>
+      renderDeployServiceEnvironmentFiles(sourcePath, join(directory, "services")),
+    ).toThrow("ACTIVITY_SEARCH_ENABLED must be true or false.");
   });
 
   it("passes the Geoapify key only to the Activities web API", () => {
@@ -679,6 +781,21 @@ describe("renderDeployServiceEnvironmentFiles", () => {
     expect(() =>
       renderDeployServiceEnvironmentFiles(sourcePath, join(directory, "services")),
     ).toThrow("GHOST_MAP_LABELS_REGION");
+  });
+
+  it.each([
+    ["worker", "PEERDB_STAGE_S3_SECRET_ACCESS_KEY"],
+    ["cdcHealth", "PEERDB_SQL_PASSWORD"],
+  ])("fails before %s startup when %s is missing", (service, key) => {
+    const directory = makeTemporaryDirectory();
+    const sourcePath = join(directory, "all.env");
+    const environment = completeDeployEnvironment();
+    delete environment[key];
+    writeFileSync(sourcePath, dotenv(environment));
+
+    expect(() =>
+      renderDeployServiceEnvironmentFiles(sourcePath, join(directory, "services")),
+    ).toThrow(`${service} deploy environment is missing required keys: ${key}`);
   });
 
   it("fails before worker startup when a worker-only contract is incomplete", () => {

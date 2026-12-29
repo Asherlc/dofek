@@ -1,6 +1,6 @@
 # WHOOP BLE Protocol
 
-<!-- cspell:words todatetime -->
+<!-- cspell:words todatetime toint tobool -->
 
 Reverse-engineered BLE protocol for WHOOP fitness straps (Gen 4 Harvard, Maverick/Goose, Puffin generations). Findings from APK decompilation (v5.439.0), PacketLogger captures, and live device probing (March 2026).
 
@@ -228,16 +228,25 @@ application owns the schedule override and programming later occurrences.
 - `seqNum` increments per command sent
 - `params` vary by command — e.g., TOGGLE_IMU_MODE uses `[revision=0x01, enable=0x01, 0x00, 0x00, 0x00]`
 
+The captured session contains two acknowledged `TOGGLE_IMU_MODE` requests
+with `enable=0x01` and a later acknowledged request with `enable=0x00`.
+The iOS motion watchdog retries the same enable request used at stream startup.
+[Enable requests](../packages/mobile/modules/whoop-ble/Tests/fixtures/imu-activation-capture.tsv#L7-L15) ·
+[Disable request](../packages/mobile/modules/whoop-ble/Tests/fixtures/imu-activation-capture.tsv#L344-L346)
+
 The command payload (including params) is followed by a CRC32 trailer to form the full frame payload.
 
-## R21 Raw Data Format (type 0x2B, record type 21)
+## R21 Raw Data Format
 
-1236-byte payload containing 100 accelerometer samples and 100 gyroscope samples:
+WHOOP 5/MG capture confirms this layout for live `0x2B` and historical `0x2F`
+records. Each captured frame is 1,244 bytes including the eight-byte header
+and four-byte payload checksum, with 100 accelerometer and 100 gyroscope samples.
 
 | Payload Offset | Size | Field |
 |---|---|---|
-| 0 | 1 | Packet type (0x2B) |
+| 0 | 1 | Packet type (`0x2B` live, `0x2F` historical) |
 | 1 | 1 | Record type (21 = 0x15) |
+| 2 | 1 | Marker `0x80` on the captured frames |
 | 16 | 2 | countA — accelerometer sample count (u16 LE, typically 100) |
 | 20 | 200 | ax samples (100 × i16 LE) |
 | 220 | 200 | ay samples (100 × i16 LE) |
@@ -250,6 +259,8 @@ The command payload (including params) is followed by a CRC32 trailer to form th
 - Sensor range: ±8g (1g ≈ 4096 LSB)
 - Sample rate: ~50-100 Hz (100 samples per frame, frames at ~1Hz)
 - Accelerometer and gyroscope arrays are stored separately (not interleaved)
+
+[Captured historical R21 replay](production-incident-baseline.md#2026-12-09-utc--whoop-reconnect-replay-omitted-historical-imu)
 
 ## Standard Sync Sequence
 
@@ -266,6 +277,50 @@ The WHOOP app performs this sequence on connection:
 9. App sends `HISTORICAL_DATA_RESULT (0x17)` ACKs for each chunk
 10. Concurrent: strap streams `REALTIME_DATA (0x28)` with HR + orientation quaternion at ~1 Hz
 
+### WHOOP iOS history request timing
+
+Static inspection of `com.whoop.iphone` 5.81.0 (build 797255, Mach-O UUID
+`0C16DFB3-623E-3F12-AA0C-97D14DE9C12D`) found several ways to start a pull.
+The initialized Bluetooth path calls the history manager at `0x1000dd61c`.
+On the foreground timer path, the app schedules an `NSTimer` for 300 seconds
+at `0x100385cb0`. Its `startSyncWhileActive` callback reaches the same pull
+entry, and the app cancels the timer when it enters the background. The fetch
+path at `0x100476768` skips a fetch within 900 seconds of history completion. A
+separate last-sync validation at `0x10037fac4` uses a 1,200-second threshold.
+The manager can decline a new request when disconnected or when a pull is
+already running.
+
+The iOS ATT capture shows `GET_DATA_RANGE (0x22)` followed by
+`SEND_HISTORICAL_DATA (0x16)` and `HISTORY_START`. The IPA decodes a raw oldest
+page and timestamp in the range response. Its command table names
+`ToggleHistoricalIMUData`. Its legacy raw recording selector uses the separate
+`TurnOffOnRawDataCollectionRecording` command case. The captured pulls contain
+zero `0x69` writes. On the independently inspected
+WHOOP 5/MG firmware, `0x69` controls session saving and `0x6A` controls live
+delivery. Raw IMU must be retained on the strap during the outage to be replayed
+after reconnect.
+[Retained iOS ATT capture](../packages/mobile/modules/whoop-ble/Tests/fixtures/imu-activation-capture.tsv#L344-L355)
+[WHOOP 5/MG collection controls](https://github.com/ryanbr/noop/blob/2a1de7609843b095505274ad6fc811757210be80/docs/PROTOCOL_CONFIGURATION.md#collection-storage-and-live-transport)
+
+### Full-resolution motion history recording
+
+The iOS device settings offer **Record full-resolution motion history** for
+WHOOP 5.0 and MG straps on the `fd4b0001` service. The experimental setting is
+off by default and stored locally per strap and account. Enabling it sends
+format-1 command `0x69` with body `01 01 00 00 00` on the current connection
+and after reconnect. Disabling it sends body `01 00 00 00 00`, or queues that
+write for the next connection. The app waits for a successful strap response
+with the matching command and sequence before showing confirmation.
+Signing out or clearing app data removes the saved preference. If the strap
+was enabled, the firmware state after that cleanup is unknown.
+
+The recording switch controls session saving on the strap. The separate
+managed-history switch controls whether Dofek requests and acknowledges a
+transfer. The raw replay capture establishes that MG firmware `50.44.1.0`
+can return R21 motion records. Recording through a physical Bluetooth outage
+with the switch enabled still needs verification.
+[WHOOP MG enable, replay, and disable capture](production-incident-baseline.md#2026-12-09-utc--whoop-reconnect-replay-omitted-historical-imu)
+
 ### Historical offload checkpoint
 
 The March 29, 2026 WHOOP iOS PacketLogger capture shows the app reading the
@@ -279,6 +334,13 @@ header, `HISTORY_END` carries an eight-byte token at frame offsets 21–28
 a command response and advances to the next chunk. See the [retained ATT
 fixture](../packages/mobile/modules/whoop-ble/Tests/fixtures/imu-activation-capture.tsv#L347-L620)
 and the [independent WHOOP 5.0 offload experiments](https://github.com/ryanbr/noop/blob/2a1de7609843b095505274ad6fc811757210be80/docs/BLE_REVERSE_ENGINEERING.md#whoop-50-historical-offload).
+
+The later MG capture includes mixed R18, R21, and R26 chunks. R18 and R21 can
+share a record index. R26 can follow either with an earlier index. Dofek
+checks ordering within each layout and counts every retained frame against
+the chunk total before acknowledging it. R26 remains an opaque sensor record
+with its source clock used for erasure.
+[Mixed WHOOP MG replay capture](production-incident-baseline.md#2026-12-09-utc--whoop-reconnect-replay-omitted-historical-imu)
 
 Reassembling captured ATT values by characteristic and checking the WHOOP
 payload CRC32 yielded five acknowledged chunks containing 71 `0x2F` R18
@@ -321,6 +383,169 @@ SQLite commit before sending a trim acknowledgment. Ambiguous, missing or
 unsupported historical records leave the chunk unacknowledged. The active
 mode has fixture and simulator coverage. Physical reconnect behavior and
 coverage of an actual outage still require a hardware trace.
+
+### Reconnect history telemetry
+
+When a previously streaming link reaches notification readiness, the native
+module observes a two-minute window. It records one metadata-only
+`history_reconnect_summary` event in the existing bounded connection journal,
+even when no history arrives. The window closes on the BLE queue at its original
+deadline or earlier on disconnect, peripheral replacement, or capture failure;
+account suspension and erasure discard an in-flight window without emitting a
+summary. Late notifications close an expired window before processing begins.
+Notifications that start within the window include their durable append result.
+Disabling uploads and changing the account or server remove retained reconnect
+summaries. A whole-account purge clears the full connection journal.
+
+Outside a reconnect window, a validated history marker, a captured R18 frame,
+or a correctly framed historical IMU packet (`0x34` or `0x2F` R21) opens an
+`observedTransfer` window for up to two minutes. A correctly framed packet
+counts toward packet totals even if it yields zero decoded samples.
+`wireCompletion` closes an observed window when a confirmed history start
+precedes `HISTORY_COMPLETE` in that window and the full notification has been
+processed and persisted. Restored readiness closes any active observed
+window before opening the reconnect window.
+
+The request flag and terminal status report the offload state for the link as
+of the end of the window. Use the marker counts and end reason to interpret
+completion of an individual observed window.
+
+JavaScript replays each journal entry once by its stable `eventId` on the next
+diagnostics snapshot after the window closes, such as a foreground resume or
+background refresh. It flattens the optional nested
+`historySummary` into primitive `native_connection_event` metadata. Old native
+payloads without the nested object remain valid and still emit only their
+original primitive fields; the zod boundary drops unknown nested keys, so a
+pending event from an older build cannot carry sample values into Axiom. No
+sample values, packet bytes, acknowledgment tokens, or new device identifiers
+are emitted.
+
+If an optional history summary fails validation, Dofek reports the error to
+Sentry and keeps the valid connection, capture, queue, and upload diagnostics
+from the same snapshot.
+
+Axiom stores the following fields in `attributes.custom` on the
+`history_reconnect_summary` native connection event.
+
+| Field | Meaning |
+| --- | --- |
+| `historyReconnectWindowStartedAt`, `historyReconnectWindowEndedAt`, `historyReconnectDurationMs` | Native window bounds; duration never exceeds 120,000 ms. |
+| `historyReconnectManagedHistorySupported`, `historyReconnectManagedHistoryEnabled` | Link capability and resolved preference on this connection; neither implies a request. |
+| `historyReconnectRequestAttempted` | Dofek sent `SEND_HISTORICAL_DATA (0x16)` on the link. The preliminary query uses `GET_DATA_RANGE (0x22)`. |
+| `historyReconnectReplayTerminalStatus` | `completed` requires a verified wire `HISTORY_COMPLETE` or the known empty all-FF terminal. An ordinary `HISTORY_END` closes a chunk. `failed` includes failures during the preliminary range query. `unresolved` means the link has yet to reach a terminal outcome. |
+| `historyReconnectEndReason` | `deadline`, `disconnect`, `replacement`, `captureFailure`, or `wireCompletion`. A new link or a reconnect window can replace the current observation. |
+| `historyReconnectObservationSource` | `reconnectWindow` begins at restored readiness. `observedTransfer` begins on historical activity outside that window. Older journals omit this field. |
+| `historyReconnectStartMarkerCount`, `historyReconnectEndMarkerCount`, `historyReconnectCompleteMarkerCount` | Counts of validated history start, end, and completion markers seen in the window. |
+| `historyReconnectBiometricFrameCount` | Validated captured R18 `0x2F` frames. |
+| `historyReconnectHistoricalImuPacketCount` | Historical IMU packets from the `0x34` stream or the verified `0x2F` R21 layout, including frames that decode to zero samples. A `0x34` frame needs a full stream header to open an `observedTransfer` window. |
+| `historyReconnectDecodedSampleCount` | IMU samples decoded from historical packets. |
+| `historyReconnectQueuedSampleCount`, `historyReconnectQueuedOldestTimestamp`, `historyReconnectQueuedNewestTimestamp` | Historical IMU samples accepted by the durable inbox after erasure filtering, with source-time bounds when any were queued. Confirm upload, broker publication, and R2 arrival separately. |
+| `historyReconnectBiometricRecordedOldestTimestamp`, `historyReconnectBiometricRecordedNewestTimestamp` | Device-clock bounds of captured R18 frames with a valid recorded time after the device erasure cutoff and a receipt time also after it, matching durable staging's `min(receipt, source)` erasure. |
+| `historyReconnectHistoricalImuRecordedOldestTimestamp`, `historyReconnectHistoricalImuRecordedNewestTimestamp` | Device-clock bounds of decoded historical IMU samples with a valid recorded time after the device erasure cutoff. Each timestamp includes the sample's fractional position within its frame. |
+
+Set `ACCOUNT_ID` to the authorized account under investigation before running
+the query. The event ID deduplicates journal replay across JavaScript lifetimes.
+
+```apl
+['dofek-logs']
+| where _time > ago(7d)
+| where ['service.name'] == 'dofek-mobile'
+| extend d = ['attributes.custom']
+| where tostring(d['userId']) == 'ACCOUNT_ID'
+| where tostring(d['event']) == 'native_connection_event' and tostring(d['nativeEvent']) == 'history_reconnect_summary'
+| extend eventId = tostring(d['eventId'])
+| summarize arg_max(_time, d) by eventId
+| project emittedAt = _time, occurredAt = todatetime(d['nativeOccurredAt']),
+    windowStart = todatetime(d['historyReconnectWindowStartedAt']), windowEnd = todatetime(d['historyReconnectWindowEndedAt']),
+    reason = tostring(d['historyReconnectEndReason']), status = tostring(d['historyReconnectReplayTerminalStatus']),
+    attempted = tobool(d['historyReconnectRequestAttempted']), observation = tostring(d['historyReconnectObservationSource']),
+    startMarkers = toint(d['historyReconnectStartMarkerCount']), endMarkers = toint(d['historyReconnectEndMarkerCount']),
+    completeMarkers = toint(d['historyReconnectCompleteMarkerCount']),
+    r18 = toint(d['historyReconnectBiometricFrameCount']),
+    imuPackets = toint(d['historyReconnectHistoricalImuPacketCount']),
+    decoded = toint(d['historyReconnectDecodedSampleCount']), queued = toint(d['historyReconnectQueuedSampleCount']),
+    oldest = todatetime(d['historyReconnectQueuedOldestTimestamp']), newest = todatetime(d['historyReconnectQueuedNewestTimestamp']),
+    r18RecordedOldest = todatetime(d['historyReconnectBiometricRecordedOldestTimestamp']),
+    r18RecordedNewest = todatetime(d['historyReconnectBiometricRecordedNewestTimestamp']),
+    imuRecordedOldest = todatetime(d['historyReconnectHistoricalImuRecordedOldestTimestamp']),
+    imuRecordedNewest = todatetime(d['historyReconnectHistoricalImuRecordedNewestTimestamp'])
+| sort by occurredAt desc
+```
+
+For an `observedTransfer` window, use the marker counts and end reason to
+interpret the wire activity. Compare `r18RecordedOldest` and
+`r18RecordedNewest` with the missing interval to check standard biometric
+history. Use `imuRecordedOldest` and `imuRecordedNewest` to check decoded
+raw motion. The queued bounds show which motion reached the durable inbox.
+Identifying a request sent by the WHOOP app requires a Bluetooth trace.
+
+A completed replay with zero historical IMU packets means the phone observed a wire
+completion and parsed zero historical IMU frames during the window. Check
+frame parser errors before drawing conclusions about delivery. An unresolved
+replay leaves retained motion coverage inconclusive. A new native build is
+required to collect the summary. After the first physical reconnect on that
+build, compare the `oldest` and `newest` source times with the outage.
+
+### Receiver and live-versus-historical capture telemetry
+
+Each native connection journal event now includes `receiver` (`iphone` on the
+Dofek iPhone app, `apple_watch` on the standalone Watch diagnostic) and the
+existing native `occurredAt` time. Use `connect_requested` as the attempt,
+`state_transition` into `ready` or `streaming` as success, `handshake_aborted`
+as failure, and `disconnected` as disconnect. These fields identify which
+receiver observed the Bluetooth lifecycle. They do not prove that the other
+device was idle.
+
+Live IMU uses the verified packet types `0x33` and live R21 (`0x2B` record 21).
+Historical IMU uses `0x34` and historical R21 (`0x2F` record 21). The native
+[capture diagnostics](../packages/mobile/modules/whoop-ble/ios/WhoopBleCaptureDiagnostics.swift)
+count packets and decoded samples for each class and record source-time and
+receipt-time bounds. `getDataPathStats()` exposes the running totals so ordinary
+streaming snapshots can show live evidence before a disconnect. On disconnect
+the journal records one `capture_kind_summary` with the same metadata. Existing
+[`history_reconnect_summary`](#reconnect-history-telemetry) events remain the
+reconnect and observed-transfer history record.
+
+The [reporter](../packages/mobile/lib/whoop-ble-diagnostics.ts) flattens
+`receiver` and the capture-kind fields into `native_connection_event` and
+`capture_snapshot`. `capture_snapshot` includes `receiver` (`iphone` on the
+Dofek iPhone app). Summaries contain counts and timestamps only. They omit
+heart rate, IMU values, packet bytes, and new device identifiers. Missing
+source or receipt bounds are omitted rather than stored as null.
+
+The production Apple Watch app still has no WHOOP Bluetooth client. Watch
+evidence requires the [standalone diagnostic](../packages/ble-probe/README.md#apple-watch-handoff-diagnostic)
+and its local OSLog. The diagnostic observes the existing
+`WhoopBleConnectionEvent` notifications and logs `disconnected` or
+`intentionallyDisconnected` with `receiver=apple_watch` and native time.
+Compare iPhone Axiom events with those Watch logs by native time. Missing Watch
+logs can mean the diagnostic was not run, or that local OSLog entries were lost;
+they do not prove the Watch never connected.
+Continuous stored WHOOP samples with only iPhone connection events remain
+consistent with strap buffering and later iPhone replay. Watch takeover during
+an iPhone gap requires a Watch `connect_succeeded` and a positive increase in
+Watch `liveSamples` whose receipt times fall inside that gap. Overlapping
+cumulative receipt bounds alone are not enough, because an earlier session can
+leave a wide bound that still covers a later gap.
+
+```apl
+['dofek-logs']
+| where _time > ago(7d)
+| where ['service.name'] == 'dofek-mobile'
+| extend d = ['attributes.custom']
+| where tostring(d['userId']) == 'ACCOUNT_ID'
+| where tostring(d['event']) == 'native_connection_event'
+| extend eventId = tostring(d['eventId'])
+| summarize arg_max(_time, d) by eventId
+| project occurredAt = todatetime(d['nativeOccurredAt']),
+    receiver = tostring(d['receiver']), nativeEvent = tostring(d['nativeEvent']),
+    livePackets = toint(d['liveImuPacketCount']), liveSamples = toint(d['liveImuSampleCount']),
+    historicalPackets = toint(d['historicalImuPacketCount']),
+    liveReceiptNewest = todatetime(d['liveImuReceiptNewestAt']),
+    historicalSourceOldest = todatetime(d['historicalImuSourceOldestAt']),
+    historicalSourceNewest = todatetime(d['historicalImuSourceNewestAt'])
+| sort by occurredAt desc
+```
 
 ## Authentication / Bonding
 
@@ -403,11 +628,13 @@ Historical data replayed during sync. Contains the same sensor data as the compa
 | 28 | 1 | Session marker | |
 | **29** | **1** | **Smoothed HR (bpm)** | Tracks ~2-3 bpm below byte 14 |
 | 30-32 | 3 | Padding | |
-| **33-36** | **4** | **Quaternion W (float32 LE)** | Confirmed unit quaternion (magnitude ~1.00) |
-| **37-40** | **4** | **Quaternion X (float32 LE)** | |
-| **41-44** | **4** | **Quaternion Y (float32 LE)** | |
-| **45-48** | **4** | **Quaternion Z (float32 LE)** | |
+| **33-36** | **4** | **Dynamic acceleration (float32 LE)** | Gravity-removed acceleration in g |
+| **37-40** | **4** | **Gravity X (float32 LE)** | Gravity vector in g |
+| **41-44** | **4** | **Gravity Y (float32 LE)** | |
+| **45-48** | **4** | **Gravity Z (float32 LE)** | |
 | 49-115 | 67 | Config/metadata | Partially decoded |
+
+[Capture-backed R18 field reference](https://github.com/ryanbr/noop/blob/2a1de7609843b095505274ad6fc811757210be80/docs/PROTOCOL_SENSORS.md#r18-biometric-summary)
 
 For captured R18 and R21 records, combine the timestamp as
 `unix_seconds + fractional_ticks / 32768`, before adding any IMU sample offset.
@@ -470,9 +697,9 @@ All commands are sent automatically when the iOS app connects to the strap and a
 |---|---|---|---|
 | Heart Rate (bpm) | 0x28 compact, byte 8; 0x2F R18, byte 14 | 1 Hz | **Stored** as the strap-reported `heart_rate`, independently of interval availability |
 | R-R Interval (ms) | 0x28 compact, bytes 10-11 | 1 Hz | **Stored** in metric stream `rr_interval_ms` channel |
-| Accelerometer (3-axis) | 0x2B R21 | ~100 Hz | **Stored** in `inertial_measurement_unit_sample` |
-| Gyroscope (3-axis) | 0x2B R21 | ~100 Hz | **Stored** in `inertial_measurement_unit_sample` |
-| Orientation quaternion | 0x2F R18, bytes 33-48 | During sync | **Stored** in metric stream `orientation` channel when present |
+| Accelerometer (3-axis) | Live `0x2B` and historical `0x2F` R21 | ~100 Hz | **Stored** in `inertial_measurement_unit_sample` |
+| Gyroscope (3-axis) | Live `0x2B` and historical `0x2F` R21 | ~100 Hz | **Stored** in `inertial_measurement_unit_sample` |
+| Dynamic acceleration and gravity vector | 0x2F R18, bytes 33-48 | ~1 Hz | **Decoded** from the retained packet in the sensor snapshot |
 | Historical R-R | 0x2F R18, bytes 16-17 | During sync | **Stored** in metric stream `rr_interval_ms` channel alongside reported heart rate |
 
 Activity charts prefer reported BPM at the same provider priority and timestamp.
@@ -517,26 +744,50 @@ configuration; a restored task with unknown credentials may retry the currently
 configured token once, then blocks if that attempt is rejected.
 
 The [URLSession adapter](../packages/mobile/modules/whoop-ble/ios/WhoopURLSessionTransport.swift)
-uses file-backed background uploads to the existing authenticated tRPC routes.
-A transport file is a disposable projection of the reserved SQLite rows. Startup
-reconciles OS task identities before resubmission, reconstructs missing body
-files, and cancels orphan task identities. A successful HTTP response must also
-contain the valid tRPC result before the exact reservation is acknowledged.
+uses file-backed uploads on an ordinary session to the existing authenticated
+tRPC routes. Each attempt requests a [finite UIKit execution window](https://developer.apple.com/documentation/uikit/extending-your-app-s-background-execution-time).
+Denial or expiration cancels an unfinished attempt and retains its SQLite
+reservation. A successful completion already queued can still acknowledge it.
+A transport file is a disposable projection of the reserved SQLite rows. The
+uploader writes the body when it submits a reservation and cancels orphan tasks
+during reconciliation. A successful HTTP response must also contain the valid
+tRPC result before the exact reservation is acknowledged.
 The existing routers filter invalid/future samples, and a realtime sample can
 produce several metric rows; `inserted` is therefore not a prefix length or a
 promise that every source sample produced a row. See the
 [realtime writer](../packages/server/src/repositories/whoop-ble-sync-repository.ts)
 and [IMU router](../packages/server/src/routers/inertial-measurement-unit-sync.ts).
 
-Apple's [background transfer service](https://developer.apple.com/documentation/foundation/downloading-files-in-the-background)
-controls actual delivery timing and requires file-backed tasks. Submitted
-requests may survive app process recreation. The native app-delegate subscriber
-restores completion handling independently of React. Session tokens remain in
-application memory; iOS owns the submitted request headers. Native callbacks
-can acknowledge restored tasks before JavaScript supplies credentials for new
-requests. Canonical server routes must serve directly: background URLSession
-automatically follows redirects, and a final origin mismatch prevents local
-acknowledgment rather than preventing the redirect itself.
+For `sensorRecords`, a newer server returns an optional `receipt` echoing the
+validated request `batchId` and `bufferInstanceId` after broker publication of
+the full nonempty input. The server emits the receipt when `inserted` equals
+the submitted sample count and the count is positive.
+See the [sensor-records router](../packages/server/src/routers/whoop-ble-sync.ts).
+The native uploader accepts the receipt during a `-1005` completion
+(`NSURLErrorNetworkConnectionLost`) at HTTP 200 from the configured origin on
+the exact percent-encoded route with no query or fragment when the
+acknowledgment parses completely, both identifiers match the reserved batch,
+and `inserted` equals the reserved sample count. Acceptance retires the
+reservation through the existing transaction. The uploader keeps diagnostics
+for lost connections (`-1005`) and offline transfers (`-1009`) without sending
+Sentry errors. Upload timeouts (`NSURLErrorTimedOut`) increment
+`whoop.upload.timeout` and likewise send no Sentry error. Only pending
+batches retry. Only a matching complete sensor receipt under `-1005` can
+retire the reservation. Unexpected transport errors and cleanup failures
+still report.
+A missing, malformed, mismatched, or wrong-origin/path/status/stream receipt
+leaves the reservation pending. A different transport error or a missing
+response body also leaves the reservation pending. Clean success without a
+receipt keeps the existing acknowledgment path, including with an older server.
+
+The previous [background session](https://developer.apple.com/documentation/foundation/downloading-files-in-the-background)
+continues to reconcile pre-upgrade tasks. The native app-delegate subscriber
+can acknowledge a restored task before React supplies credentials. When
+configuration replaces a restored task, the transport waits for its terminal
+callback and those of any duplicate tasks before uploading the reservation on
+the ordinary session. Session
+tokens remain in application memory. Canonical server routes must serve
+directly, and a final origin mismatch prevents local acknowledgment.
 
 Sign-out and account/server changes cancel captured old task identities, rotate
 the generation, and purge old rows, projections, and account counters. Late
@@ -573,12 +824,325 @@ sample produces several channels. The
 these fields; KafkaJS documents the producer's
 [acknowledgment boundary](https://kafka.js.org/docs/producing#producing-messages).
 
+For a failed WHOOP search, look for `nativeEvent=find_finished` and read
+`reason` with `centralState`. `bluetooth_unavailable` means Bluetooth stayed
+unavailable while the search was waiting or became unavailable during scanning.
+`scan_timeout` means the filtered scan ended without picking a peripheral.
+`cancelled` means the search was interrupted, for example by an intentional disconnect.
+A successful find reports `active_connection`, `retained_peripheral`,
+`system_connected`, or `scan`. A retained peripheral can still be reconnecting.
+Join that entry to any `handshake_aborted` by native session, peripheral ID,
+and occurrence time.
+Automatic WHOOP sync reads the journal when its search or subsequent connection
+attempt settles, tagged `initial_settled` or `foreground_settled`.
+
+`scanServiceUUIDs` records the scan's filter. For a selected scan result,
+`advertisedWhoopServiceUUIDs` contains the supported UUIDs from the received
+advertisement.
+`advertisedWhoopServiceCount=0` means those fields arrived without a supported
+UUID. An absent count means Core Bluetooth did not supply the fields or the
+scan selected no device.
+[Core Bluetooth advertisement fields](https://developer.apple.com/documentation/corebluetooth/advertisement-data-retrieval-keys).
+
+Compare fresh pairing and foreground reconnect on the same iPad and strap.
+Record the strap model and firmware, and use a local unfiltered Bluetooth scan
+or full service inventory to investigate UUIDs outside the app's filter.
+
 Older mobile builds used memory-only queues and emitted `previous_buffer_checkpoint`,
 JavaScript `worker_started`/`upload_started`/`buffer_confirmed` events.
 Those historical events do not describe the native durable queue. Consult the
 incident's app/runtime version before applying either interpretation. The
 [October 28 incident](production-incident-baseline.md#2026-10-28--missing-whoop-bluetooth-heart-rate-for-afternoon-ride)
 records the transition and validation limits.
+
+#### Correlating an interrupted upload
+
+For live uploads from builds with attempt IDs, filter Sentry Logs on
+`operation:whoop_upload_attempt`. Use `uploadAttemptId` to join the failure
+log with the origin response and publication in Axiom. The first retry that
+retires the same reservation in the same app process includes
+`recoveredFromUploadAttemptId`. For background tasks restored from an older
+build, read `whoop_upload.batchIdentity` from the Sentry error event. Split
+`generation.batch` into Axiom's `bufferInstanceId` and `batchId` for
+the lookup. These fields also join retries across app restarts.
+
+```apl
+['dofek-logs']
+| where tostring(['attributes.custom']['uploadAttemptId']) == 'replace-with-attempt-uuid'
+| project _time, body, trace_id,
+    responseOutcome = tostring(['attributes.custom']['responseOutcome']),
+    httpStatus = ['attributes.custom']['httpStatus'],
+    cfRay = tostring(['attributes.custom']['cfRay']),
+    batchId = tostring(['attributes.custom']['batchId']),
+    boundary = tostring(['attributes.custom']['boundary']),
+    publishedRowCount = ['attributes.custom']['publishedRowCount']
+| sort by _time asc
+```
+
+Compare the device's request and response timings, bytes transferred, and
+background execution end with the origin response. The path change fields
+describe the latest device path transition observed within the task's measured
+lifetime. Request and response times, byte counts, and the cellular flag come
+from the last URLSession transaction. The same attempt ID can appear on
+several origin requests when URLSession makes multiple transactions for one task.
+The origin can finish writing a response while the client still reports no
+response bytes. An `upload_published` event with `boundary=redpanda` confirms
+the broker accepted `publishedRowCount` rows. The `no_metric_rows` boundary
+records an upload that produced zero publishable metric rows. The client's
+validated acknowledgment and outbox retirement confirm the device applied the
+response. Check publication on both sides of the error timestamp before counting
+repeat publications or missing samples.
+
+The attempt log also carries the final transaction's connection phases as Unix
+milliseconds. `domainLookupStartedAtMs`/`domainLookupEndedAtMs`,
+`connectStartedAtMs`/`connectEndedAtMs`, and
+`secureConnectionStartedAtMs`/`secureConnectionEndedAtMs` cover those phases.
+`requestHeaderBytesSent` and `responseHeaderBytesReceived` give header totals
+for that same final transaction. These follow Apple's
+[transaction metrics](https://developer.apple.com/documentation/foundation/urlsessiontasktransactionmetrics).
+
+`networkPathStatusAtSubmission` records the latest status already observed by
+the native path monitor when a new live task is submitted. It is separate from
+`networkPathStatus`, which remains the current status in the last path change
+observed during the task's measured lifetime. A missing submission status means
+the monitor had not supplied one. Older builds omit this field. Neither field
+proves the task was waiting for connectivity or that its destination was
+reachable. Apple's
+[waitsForConnectivity](https://developer.apple.com/documentation/foundation/urlsessionconfiguration/waitsforconnectivity)
+controls whether a session waits for connectivity. The
+[`urlSession(_:taskIsWaitingForConnectivity:)` delegate callback](https://developer.apple.com/documentation/foundation/urlsessiontaskdelegate/urlsession(_:taskiswaitingforconnectivity:))
+requires that opt-in. This ephemeral session does not enable connectivity
+waiting by default, and this transport does not implement the callback.
+
+Header totals are only available for attempts with final transaction metrics on
+new builds. They include header bytes even when the body is absent or the
+count is `0`. A phase timestamp is omitted when the final transaction did not
+report it.
+
+On a new connection the fetch can precede domain lookup and the secure
+handshake is nested within the connect interval. On a reused connection the
+lookup, connect, and secure phases are normally absent. If `connectStartedAtMs` is present but `connectEndedAtMs` and
+`requestStartedAtMs` are both missing, the phone recorded setup starting
+without recording a request start.
+
+A request end with no response start means the phone recorded no first response byte.
+Check the origin logs for a matching receipt or publication.
+A missing match is inconclusive.
+
+Only the last transaction is described. When `transactionCount` exceeds 1,
+earlier transactions for the same attempt are neither reported nor summed into
+the header totals. Ordinary successful uploads emit no attempt log.
+
+In Sentry, filter timed-out attempts with the numeric tag syntax
+`tags[transportErrorCode,number]:-1001` and connection-loss attempts with
+`tags[transportErrorCode,number]:-1005`. Correlate `uploadAttemptId` with the
+origin response times, Ray ID, and publication events before attributing a
+stall to DNS, connection establishment, TLS, or the server. The client phases
+alone cannot make that attribution.
+
+For `NSURLErrorDomain` / `NSURLErrorSecureConnectionFailed`, inspect the
+bounded `secureConnectionPhase` and `secureConnectionErrorCategory` labels.
+The phase is the last milestone reported by the final URLSession transaction.
+`missing_transaction` means transaction metrics were unavailable, while
+`no_phase` means metrics existed without any observed milestone. The
+`closed_without_notify` category means the immediate CFNetwork error carried
+the SSL stream domain and `errSSLClosedNoNotify` code. Other categories remain
+coarse labels and do not identify the cause. In the attempt log, filter the
+native error with `tags[transportErrorCode,number]:-1200`. Compare the matching
+attempt with origin timing and recovery/retirement evidence. The native report
+removes the original user info for this error before reporting it.
+
+Apple documents [URLSession task metrics](https://developer.apple.com/documentation/foundation/urlsessiontaskmetrics)
+and [transaction metrics](https://developer.apple.com/documentation/foundation/urlsessiontasktransactionmetrics).
+See Apple's [secure connection failed error](https://developer.apple.com/documentation/foundation/urlerror/secureconnectionfailed).
+
+When Cloudflare request logs are available, use the Ray ID recorded at the
+origin to look up the edge and origin response statuses. The origin can only
+record requests that reach it. Traefik access logs cover server errors.
+[Cloudflare HTTP request fields](https://developers.cloudflare.com/logs/logpush/logpush-job/datasets/zone/http_requests/) ·
+[Traefik access log configuration](../deploy/docker-compose.yml) ·
+[Apple URLSession transaction metrics](https://developer.apple.com/documentation/foundation/urlsessiontasktransactionmetrics).
+
+#### Diagnosing WHOOP upload authentication rejections
+
+For HTTP 401 WHOOP upload rejections, filter Sentry Logs on
+`operation:whoop_upload_auth` and read the `event` attribute. These events
+carry no credential values, URLs, or sample payloads:
+
+| Event | Source | Meaning |
+| --- | --- | --- |
+| `restored_cached` | JavaScript | A restored token had a cached user at startup. It does not prove server acceptance. |
+| `verified` | JavaScript | The server accepted the current token on login or recheck. |
+| `rejected` | JavaScript | The server rejected the current token on login or recheck. |
+| `logout` | JavaScript | Logout is beginning, just before native session clearing. |
+| `configured` | Native uploader | The uploader accepted a token; `configurationDisposition` is `first`, `same`, or `changed` versus the previous token value. |
+| `unauthorized` | Native uploader | A validated 401 for this batch; `credentialDisposition` is `current`, `superseded`, or `unknown`, and `streamDisposition` is `blocked` or `retrying`. |
+| `retry_submitted` | Native uploader | A tracked batch was accepted by the transport for another attempt. |
+| `retired` | Native uploader | A tracked batch received a validated server acknowledgment and its reservation was removed. This also covers a restored upload acknowledged before the first reconciliation snapshot completes. |
+| `purged` | Native uploader | Logout or account erasure removed this reservation locally after the store purge succeeded. |
+| `account_rotated` | Native uploader | An account/server binding change removed this reservation locally after the binding change succeeded. |
+
+Joins are anonymous: `diagnosticId` is a random per-credential UUID from
+JavaScript ([auth context](../packages/mobile/lib/auth-context.tsx),
+[session helper](../packages/mobile/lib/whoop-upload-session.ts)) that rotates
+on token change, clears on logout, and is not persisted — a new process mints
+a new one even for the same token. `batchIdentity` is the durable reservation
+identity across restarts; `uploadAttemptId` joins one in-process attempt to
+the server logs above. The native allowlist and attribute mapping live in
+[WhoopBleUploadRuntime.swift](../packages/mobile/modules/whoop-ble/ios/WhoopBleUploadRuntime.swift)
+and [WhoopUploadAuthLog.swift](../packages/mobile/modules/whoop-ble/ios/WhoopUploadAuthLog.swift).
+Last verification is the latest `verified` timestamp for the matching
+`diagnosticId` — never `restored_cached`, which requires a cached user.
+`configured` with `configurationDisposition=changed` and a new `diagnosticId`
+marks a token change; `same` is the same token reconfigured.
+
+For `unauthorized`, `current` means the batch was submitted under the
+configuration current when the 401 arrived. `superseded` means it was
+submitted under an earlier uploader configuration — which may be the same
+token reconfigured — and carries that submission's `diagnosticId`. `unknown`
+means this process has no submission record (for example, a task restored
+after a restart) and carries no `diagnosticId`.
+
+`purged` and `account_rotated` are local removals attributed to the previous
+credential's `diagnosticId`; a local purge establishes neither server
+acceptance nor non-acceptance of the batch. `retired` requires a validated
+acknowledgment and carries the submitting `diagnosticId` when known.
+`retry_submitted` and `retired` are emitted only for tracked batches — those
+receiving a 401 in this process, plus those pending at the first queue
+reconciliation — so normal successful traffic stays quiet. A restored upload
+acknowledged before that first reconciliation snapshot completes also emits
+`retired`, without attributing it to the currently configured credential.
+Tracking is in-process only and trimmed as reservations leave the pending set.
+
+On the server, a rejected WHOOP upload log may carry `sessionRejectionReason`
+on a sent 401 with an upload attempt ID
+([session.ts](../packages/server/src/auth/session.ts),
+[whoop-upload-encoding.ts](../packages/server/src/routes/whoop-upload-encoding.ts)):
+
+- `missing`: no session was presented.
+- `expired`: a session row exists but its expiry has passed.
+- `unrecognized_or_revoked`: no session row exists. Revocation deletes rows,
+  so revoked and never-issued sessions are indistinguishable.
+
+Only builds emitting these events produce them. Missing events for an
+earlier incident that predates this telemetry are inconclusive: they cannot
+attribute that incident or establish its batches' final disposition.
+
+#### Diagnosing validated HTTP 409 upload rejections
+
+A validated HTTP 409 outcome carries one finite `conflictEvidence` value in
+the existing Sentry upload outcome and attempt log.
+
+| Value | Interpretation |
+| --- | --- |
+| `cloudflare_dns_1001` | Paired Cloudflare error markers with a nonblank `cf-error-origin` and `cf-error-type` exactly `1001`. |
+| `cloudflare_error` | Paired nonblank Cloudflare error markers with another type. |
+| `trpc_conflict` | An exact bounded tRPC conflict envelope (`code` `CONFLICT`, integer `httpStatus` 409, bare `path` matching the submitted route) on the exact request URL, with no Cloudflare marker. |
+| `unknown` | Signals were missing, partial, blank, conflicting, or malformed. |
+
+Cloudflare documents these error headers and HTTP 409 responses in
+[Cloudflare error headers](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-error-headers/)
+and [Error 409](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/4xx-client-error/error-409/).
+The bounded classification is implemented in
+[WhoopUploadResponse.swift](../packages/mobile/modules/whoop-ble/ios/WhoopUploadResponse.swift).
+Read `conflictEvidence` beside `stage=http_status_rejected`, `statusCode`,
+`responseOriginValidated`, the outbox state, and the blocked stream. For
+`trpc_conflict`, check the existing origin `upload_response` for a matching
+409 to corroborate the tRPC conflict. For `cloudflare_dns_1001`,
+investigate DNS. Use the label as a clue. It cannot explain earlier
+incidents. An oversized transport error omits the field. No raw header
+values, response bodies, or URLs are stored. The reservation stays pending
+and delivery behavior is unchanged.
+
+### Verify six-axis motion on fresh recordings
+
+Record UTC intervals for a workout, a phone lock, and a real Bluetooth
+interruption on the physical phone and strap. Check that parsed IMU advances
+during the locked interval and resumes after reconnect while other strap traffic
+continues. Use the actual device and sample timestamps to verify the recorded
+interval.
+
+1. In `capture_snapshot`, use `lastParsedImuAt` for parse progress,
+   `imuReceivedCount` and `imuCount` for durable queue progress, and
+   `imuConfirmedCount` for acknowledged rows. Compare the same account, device,
+   and `bufferInstanceId`. Check `bufferCreatedAt` and `checkpointAt` when
+   interpreting process-local timestamps. `lastParsedImuAt` is the phone's
+   observation time before persistence. Queue counters cover all devices in
+   that generation.
+2. Split the snapshot's `uploadBatchIdentity` into `bufferInstanceId` and
+   `batchId` at the dot. The snapshot retains the latest outcome. For a matching
+   IMU batch, `uploadOutcomeStage=outbox_retired` and
+   `uploadAcknowledgmentValidated=true` establish local acknowledgment. Join
+   those UUIDs and the device ID to `upload_received` and `upload_published`
+   with `stream=imu`. Compare accepted, filtered, and published counts and sample
+   time bounds. Publication confirms broker acceptance. The R2 archive retains
+   IMU vectors, which the ClickHouse sink skips.
+3. Freeze the archive inventory and record its cutoff. Reconcile the required
+   recorded-time slices for the account, including revisions and deletions.
+   For WHOOP motion, match the device under provider `apple_motion` and channel
+   `imu`. Compare sample bounds and distinct event IDs, since a retry can repeat
+   an archive event. Check the [R2 object layout](metric-stream-redpanda-r2-runbook.md#r2-object-layout)
+   and [archive consumer progress](metric-stream-redpanda-r2-runbook.md#freshness-checks).
+
+When iOS supplies metrics for a completed IMU task, its outcome includes task
+creation and the first observed fetch and request starts in Unix milliseconds.
+Look for `uploadTaskCreatedAtMs`, `uploadFetchStartedAtMs`, and
+`uploadRequestStartedAtMs` in `capture_snapshot`. The `longestImuUpload*`
+fields retain the batch, task, and dates for the longest observed delay from
+creation to request start in the current account-bound uploader lifetime.
+Match that batch to server receipt. Compare each milestone to task creation.
+For tasks with multiple transactions, the first fetch and first request can
+come from different transactions. Unfinished tasks and missing timestamps
+remain unmeasured.
+[Apple URLSession task metrics](https://developer.apple.com/documentation/foundation/urlsessiontaskmetrics).
+
+A missing snapshot leaves capture or queue progress unverified. An interval
+with no matching rows in a complete inventory is absent as of that cutoff.
+Compare the same recording window at a later inventory cutoff when delivery
+or archival is pending. R2 prefixes follow broker time, so late uploads can
+land under later prefixes. Carry forward earlier slices if the newer export
+starts inside the verification window, applying the latest revisions and
+deletions across the combined inventory.
+
+Filter reconciled rows by the account and verified device before exporting
+motion Parquet. Point the DuckDB glob at a private directory containing only
+that device's shards. The query returns one row per minute with at least one
+aligned 20-second clip containing all 200 distinct 100 ms ticks with finite
+acceleration and gyroscope fields. The clip gate counts these archived fields,
+including zeros supplied for missing gyroscope values by the
+[R21 decoder](../packages/mobile/modules/whoop-ble/ios/WhoopBleFrameParser.swift).
+To verify physical axis measurements, check the source frame provenance.
+The query uses feature availability in the export, including its output bin
+end, to require the same recorded and available minute. Evaluate archive
+arrival separately using the inventory cutoff.
+
+```sql
+WITH complete_clips AS (
+  SELECT recorded_at_ms // 20000 AS clip
+  FROM read_parquet('/private/verified-whoop-motion/*.parquet')
+  WHERE recorded_at_ms // 60000 = available_at_ms // 60000
+    AND isfinite(sensor_acceleration_x)
+    AND isfinite(sensor_acceleration_y)
+    AND isfinite(sensor_acceleration_z)
+    AND isfinite(sensor_gyroscope_x)
+    AND isfinite(sensor_gyroscope_y)
+    AND isfinite(sensor_gyroscope_z)
+  GROUP BY clip
+  HAVING count(DISTINCT recorded_at_ms // 100) = 200
+)
+SELECT DISTINCT clip // 3 AS epoch_minute
+FROM complete_clips
+ORDER BY epoch_minute;
+```
+
+Use the diary's half-open workout intervals on the epoch-minute clock for
+both the numerator and denominator. The motion gate requires at least 80
+percent coverage in at least 90 percent of logged workouts. Apply the same
+80 percent threshold to each local midnight-to-midnight interval, using the
+actual day length across daylight-saving transitions. At least 12 of 14
+consecutive complete days must qualify. The historical five-minute replay
+also requires populated pulse and motion features in all five consecutive
+minutes around each scored center minute.
 
 ### Native background refresh evidence
 
@@ -800,7 +1364,8 @@ exercise all 71 captured records and distinguish source time from reception time
 
 The native [serializer](../packages/mobile/modules/whoop-ble/ios/WhoopBleSensorRecord.swift)
 preserves complete CRC-valid full type-40 realtime and type-43/type-47 sensor
-records, excluding compact HR-only packets, existing R21 IMU and ECG layouts.
+records. It also retains live `0x33` and `0x2B/21` and historical `0x34` and
+`0x2F/21` IMU packets, even when their payload produces zero decoded samples.
 Full realtime records retain their opaque optical region instead of discarding
 it at the ingestion boundary. Each record has a stable capture identity and observed
 device-information strings. Records enter the existing SQLite outbox as
@@ -809,14 +1374,27 @@ The native uploader sends them through `whoopBleSync.pushSensorRecords`,
 independently of IMU/realtime delivery. The
 [durability tests](../packages/mobile/modules/whoop-ble/Tests/WhoopBleSampleStoreTests.swift)
 verify reopening, byte bounds and erasure.
-For captured R18 records, erasure checks both reception and source time, so
-a delayed historical offload cannot resurrect measurements preceding deletion.
-Unverified layouts retain observation-time semantics.
+For captured R18 records and IMU packets with a complete source clock, device
+erasure uses the earlier of reception and source time. This prevents a delayed
+historical offload from restoring a packet dated before the deletion cutoff.
+Packets without a usable source clock use reception time.
 
 The [router](../packages/server/src/routers/whoop-ble-sync.ts) validates complete
-frames before publishing canonical `sensor_record` metadata through the existing
-metric-stream path. Reception time is `recordedAt`; original source clocks remain
-in the frame. The [repository](../packages/server/src/repositories/whoop-sensor-repository.ts)
+frames before publishing through the existing metric-stream path. IMU packets
+use the R2 archive channel `imu_packet`. Each event contains the exact wire frame,
+including its header and checksums, in `metadata.frameHex`. `recordedAt` and
+`metadata.timestamp` give the phone's receipt time for the notification that
+completes the frame. The source clock remains in
+the packet for inspection. The ClickHouse sink excludes `imu_packet`. Per-sample
+motion continues on `imu`. Roll out server support before releasing the native
+iOS build that queues these packets.
+
+To investigate a motion gap, select archived `imu_packet` events by account,
+device, and phone receipt time, then compare the source clock in `frameHex`
+against the receipt clock. Include later archive partitions if the phone uploaded
+after a delay. The archive partitions by Kafka record time.
+
+The [repository](../packages/server/src/repositories/whoop-sensor-repository.ts)
 projects R18 temperature at query time, groups replayed source timestamps once,
 and uses measurement dates for daily source selection without writing a derived
 Postgres value. Both clients inspect uploaded records on the WHOOP BLE provider

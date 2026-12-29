@@ -9,6 +9,7 @@ import {
   getOAuthFlowCookies,
   getPostLoginRedirectCookie,
   getSessionCookie,
+  getSessionCredentialFromRequest,
   getSessionIdFromRequest,
   isValidMobileScheme,
   setLinkUserCookie,
@@ -302,6 +303,40 @@ describe("Auth cookies", () => {
       const req = mockRequest({});
       req.query = { session: "query-session" };
       expect(getSessionIdFromRequest(req)).toBeUndefined();
+    });
+  });
+
+  describe("getSessionCredentialFromRequest", () => {
+    it("prefers the cookie over the Bearer header", () => {
+      const req = mockRequest(
+        { session: "cookie-session" },
+        { authorization: "Bearer header-session" },
+      );
+      expect(getSessionCredentialFromRequest(req)).toEqual({
+        sessionId: "cookie-session",
+        source: "cookie",
+      });
+    });
+
+    it("returns the bearer credential when no cookie is present", () => {
+      const req = mockRequest({}, { authorization: "Bearer header-session" });
+      expect(getSessionCredentialFromRequest(req)).toEqual({
+        sessionId: "header-session",
+        source: "bearer",
+      });
+    });
+
+    it("returns no credential for missing, non-Bearer, or empty Bearer headers", () => {
+      for (const headers of [
+        {},
+        { authorization: "Basic dXNlcjpwYXNz" },
+        { authorization: "Bearer " },
+      ]) {
+        expect(getSessionCredentialFromRequest(mockRequest({}, headers))).toEqual({
+          sessionId: undefined,
+          source: "none",
+        });
+      }
     });
   });
 

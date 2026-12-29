@@ -12,6 +12,7 @@ import { activity } from "../../../../src/db/schema/activity.ts";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
 import { ensureProvider } from "../../../../src/db/tokens.ts";
 import { buildAccountErasureFenceTableSql } from "../../../../src/metric-stream/clickhouse-table.ts";
+import { resolveAccessWindow } from "../billing/entitlement.ts";
 import { ClickHouseActivitySensorStore } from "./clickhouse-activity-sensor-store.ts";
 import { CyclingAdvancedRepository } from "./cycling-advanced-repository.ts";
 import { CyclingThresholdRepository } from "./cycling-threshold-repository.ts";
@@ -93,10 +94,15 @@ describe("cycling variability canonical windows and pagination", () => {
       command: (options) => client.command({ ...options, query: rewrite(options.query) }),
       query: (options) => client.query({ ...options, query: rewrite(options.query) }),
     });
-    return { ids, repo: new CyclingAdvancedRepository(context.db, userId, "UTC", store) };
+    return {
+      ids,
+      repo: new CyclingAdvancedRepository(context.db, userId, "UTC", store),
+      userId,
+      store,
+    };
   }
   it("applies finite and unbounded windows to rows and out-of-page totals", async () => {
-    const { repo, ids } = await fixture([
+    const { repo, ids, userId, store } = await fixture([
       { daysAgo: 1, np: 220, ftp: 250 },
       { daysAgo: 120, np: 210, ftp: 250 },
     ]);
@@ -114,6 +120,16 @@ describe("cycling variability canonical windows and pagination", () => {
       totalCount: 2,
       emptyReason: null,
     });
+    const accessWindow = resolveAccessWindow({
+      userCreatedAt: new Date().toISOString(),
+      timezone: "UTC",
+      paidGrantReason: null,
+      stripeSubscriptionStatus: null,
+    });
+    const limited = new CyclingAdvancedRepository(context.db, userId, "UTC", store, accessWindow);
+    const limitedResult = await limited.getActivityVariability(null, 20, 0);
+    expect(limitedResult.models.map((row) => row.activityId)).toEqual([ids[0]]);
+    expect(limitedResult.totalCount).toBe(1);
   });
   it("distinguishes missing normalized power from unavailable threshold evidence", async () => {
     const missing = await fixture([{ daysAgo: 1, np: null, ftp: null }]);

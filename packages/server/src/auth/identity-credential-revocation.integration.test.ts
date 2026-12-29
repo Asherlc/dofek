@@ -1,4 +1,5 @@
 import { OAuth2Tokens } from "arctic";
+import { isRecordedUpstreamHttpServerError } from "dofek/lib/upstream-http-metrics";
 import { HttpResponse, http } from "msw";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createIntegrationMswFixture } from "../../../../src/test/early-msw-lifecycle.ts";
@@ -63,6 +64,24 @@ describe("identity credential revocation", () => {
     await expect(revokeIdentityCredentials("google", tokens)).rejects.toThrow(
       "Google credential revocation failed (400): invalid_request",
     );
+  });
+
+  it("counts a confirmed Google 5xx even when the error body is not JSON", async () => {
+    server.use(
+      http.post("https://oauth2.googleapis.com/revoke", () =>
+        HttpResponse.text("Unavailable", { status: 503 }),
+      ),
+    );
+    const tokens = new OAuth2Tokens({
+      access_token: "google-access",
+      token_type: "Bearer",
+      expires_in: 3600,
+    });
+    const error = await revokeIdentityCredentials("google", tokens).catch(
+      (failure: unknown) => failure,
+    );
+    expect(error).toBeInstanceOf(SyntaxError);
+    expect(isRecordedUpstreamHttpServerError(error)).toBe(true);
   });
 
   it("requires the Apple client ID before attempting credential revocation", async () => {

@@ -59,8 +59,8 @@ extension WhoopBleSampleStoreTests {
         XCTAssertEqual(stats["erasureDiscardedCount"] as? Int, 1)
         XCTAssertEqual(stats["oldestTimestamp"] as? String, "2026-10-28T00:00:03.000Z")
         XCTAssertEqual(stats["newestTimestamp"] as? String, "2026-10-28T00:00:03.000Z")
-        let batch = try XCTUnwrap(reopened.reserve(stream: .realtime))
-        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: batch.body) as? [String: Any])
+        let (_, bodyData) = try XCTUnwrap(reopened.reserve(stream: .realtime))
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: bodyData) as? [String: Any])
         let payloads = try XCTUnwrap(body["samples"] as? [[String: Any]])
         XCTAssertEqual(payloads.count, 1)
         XCTAssertEqual(payloads.first?["timestamp"] as? String, "2026-10-28T00:00:03.000Z")
@@ -71,11 +71,25 @@ extension WhoopBleSampleStoreTests {
         var store: WhoopBleSampleStore? = try WhoopBleSampleStore(directory: url)
         let probe = try SQLiteWorkProbe.opening { try XCTUnwrap(store) }.1
         try store!.configure(owner)
-        try store!.append(deviceId: "a", samplesByStream: [.realtime: samples([1, 2])])
-        let batch = try XCTUnwrap(store!.reserve(stream: .realtime))
+        try seedPersistedSamples(2, stream: .realtime, second: 1, probe: probe)
+        let (batch, bodyData) = try XCTUnwrap(store!.reserve(stream: .realtime))
+        try store!.append(deviceId: "a", samplesByStream: [.realtime: samples([3])])
         try probe.executeFixture("""
-            DROP TRIGGER IF EXISTS incoming_samples_clear_on_generation;
-            DROP TABLE incoming_samples;
+            BEGIN IMMEDIATE;
+            CREATE TABLE legacy_inbox (
+                id INTEGER PRIMARY KEY, stream TEXT NOT NULL, device TEXT NOT NULL,
+                count INTEGER NOT NULL, oldest REAL NOT NULL, newest REAL NOT NULL, payload BLOB NOT NULL);
+            INSERT INTO legacy_inbox SELECT * FROM incoming_samples;
+            DROP TRIGGER incoming_samples_clear_on_generation;
+            DROP TRIGGER sample_chunks_cutoff;
+            DROP TRIGGER sample_chunks_retire;
+            DROP VIEW incoming_samples;
+            DROP TABLE sample_chunks;
+            ALTER TABLE stats DROP COLUMN staged;
+            ALTER TABLE legacy_inbox RENAME TO incoming_samples;
+            CREATE TRIGGER incoming_samples_clear_on_generation AFTER INSERT ON metadata
+                WHEN NEW.key = 'generation' BEGIN DELETE FROM incoming_samples; END;
+            COMMIT;
             """)
         store = nil
 
@@ -85,10 +99,29 @@ extension WhoopBleSampleStoreTests {
             SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger'
                 AND name = 'incoming_samples_clear_on_generation'
             """), 1)
-        let recovered = try XCTUnwrap(reopened.reserve(stream: .realtime))
+        let (recovered, recoveredBody) = try XCTUnwrap(reopened.reserve(stream: .realtime))
         XCTAssertEqual(recovered.id, batch.id)
-        XCTAssertEqual(recovered.body, batch.body)
-        XCTAssertEqual(try reopened.queuedCount(stream: .realtime, limit: Int.max), 2)
+        XCTAssertEqual(recoveredBody, bodyData)
+        XCTAssertEqual(try reopenedProbe.integer("""
+            SELECT COUNT(*) FROM sqlite_schema WHERE type = 'view' AND name = 'incoming_samples'
+            """), 1)
+        XCTAssertEqual(try reopenedProbe.integer("SELECT id FROM incoming_samples"), 1)
+        XCTAssertEqual(try reopened.queuedCount(stream: .realtime, limit: Int.max), 3)
+        try reopenedProbe.executeFixture("""
+            INSERT INTO incoming_samples(stream, device, count, oldest, newest, payload)
+                SELECT stream, device, count, oldest, newest, payload FROM incoming_samples WHERE id = 1;
+            DELETE FROM incoming_samples WHERE id = 1;
+            """)
+        XCTAssertEqual(try reopenedProbe.integer("SELECT id FROM incoming_samples"), 2)
+        XCTAssertEqual(try reopened.queuedCount(stream: .realtime, limit: Int.max), 3)
+        try reopenedProbe.executeFixture("UPDATE incoming_samples SET stream = 'imu' WHERE id = 2")
+        XCTAssertEqual(try reopened.queuedCount(stream: .realtime), 2)
+        XCTAssertEqual(try reopened.queuedCount(stream: .imu), 1)
+        try reopenedProbe.executeFixture("UPDATE incoming_samples SET stream = 'realtime' WHERE id = 2")
+        XCTAssertTrue(try reopened.acknowledge(id: batch.id, generation: batch.generation))
+        XCTAssertEqual(try XCTUnwrap(reopened.reserve(stream: .realtime)).batch.sampleCount, 1)
+        try reopenedProbe.executeFixture("INSERT OR REPLACE INTO metadata VALUES ('generation', 'rotated')")
+        XCTAssertEqual(try reopenedProbe.integer("SELECT COUNT(*) FROM sample_chunks"), 0)
     }
 
     /// A valid reserved retry and a nonpositive limit must not touch the inbox.
@@ -96,12 +129,13 @@ extension WhoopBleSampleStoreTests {
         let (store, probe) = try SQLiteWorkProbe.opening { try WhoopBleSampleStore(directory: directory()) }
         try store.configure(owner)
         try store.append(deviceId: "a", samplesByStream: [.realtime: samples([1])])
-        let batch = try XCTUnwrap(store.reserve(stream: .realtime))
-        try probe.executeFixture("DROP TABLE incoming_samples")
+        let (batch, bodyData) = try XCTUnwrap(store.reserve(stream: .realtime))
+        try store.append(deviceId: "a", samplesByStream: [.realtime: samples([2]), .imu: samples([2])])
+        try probe.executeFixture("UPDATE incoming_samples SET payload = X'00010203'")
 
-        let retry = try XCTUnwrap(store.reserve(stream: .realtime))
+        let (retry, retryBody) = try XCTUnwrap(store.reserve(stream: .realtime))
         XCTAssertEqual(retry.id, batch.id)
-        XCTAssertEqual(retry.body, batch.body)
+        XCTAssertEqual(retryBody, bodyData)
         XCTAssertNil(try store.reserve(stream: .imu, limit: 0))
     }
 
@@ -161,8 +195,7 @@ extension WhoopBleSampleStoreTests {
                     store: coldStore,
                     directory: url.appendingPathComponent("bodies"),
                     transport: TestWhoopUploadTransport(),
-                    reportError: { XCTFail("Unexpected uploader error: \($0)") },
-                    skipStartupInboxIndexing: true
+                    reportError: { XCTFail("Unexpected uploader error: \($0)") }
                 )
             },
             operation: { uploader in

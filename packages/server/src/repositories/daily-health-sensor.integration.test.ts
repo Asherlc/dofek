@@ -8,7 +8,9 @@ import { z } from "zod";
 import { buildIngestMetricStreamCreateTableSql } from "../../../../src/metric-stream/clickhouse-table.ts";
 import type { ActivitySensorQueryStore } from "./activity-sensor-types.ts";
 import {
+  buildDailyHealthMeasurement,
   buildDailyHealthSensor,
+  createDailyHealthMeasurementTable,
   dailyHealthSensorModelSql,
   refreshDailyHealthSensor,
 } from "./daily-health-sensor-test-helpers.ts";
@@ -153,6 +155,8 @@ describe("daily health sensor model", () => {
         return rows;
       },
     };
+    await createDailyHealthMeasurementTable(client, database);
+    await buildDailyHealthMeasurement(client, database);
     await client.command({
       query: `RENAME TABLE ${database}.metric_stream TO ${database}.retained_raw_log`,
     });

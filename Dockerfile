@@ -20,15 +20,20 @@ RUN apk add --no-cache build-base && \
     certifi==2026.10.19
 
 # ── Native FIT decoder: CMake + vcpkg ────────────────────────────────
-FROM alpine:3.24 AS fit-decoder-build
+FROM python:3.13.18-alpine3.24 AS fit-decoder-build
 ENV VCPKG_ROOT=/opt/vcpkg
 ENV VCPKG_FORCE_SYSTEM_BINARIES=1
 ARG VCPKG_COMMIT=9e593bb18ea69cc5095e012465dcd675a822ed0d
+RUN printf '%s %s %s\n' \
+      'cmake==4.5.1' \
+      '--hash=sha256:01854c444de79634a0d7fc98d70fb6a06a9d42bee316efb09623fe35f2b9fa83' \
+      '--hash=sha256:fd34cff601237196e9354adec94db05db73cecb4a0edd6d0574b58361e3b75c5' \
+      > /tmp/cmake-requirements.txt && \
+    pip install --no-cache-dir --only-binary=:all: --require-hashes --requirement /tmp/cmake-requirements.txt && \
+    rm /tmp/cmake-requirements.txt
 RUN apk add --no-cache \
       bash \
       build-base \
-      --repository https://dl-cdn.alpinelinux.org/alpine/edge/main \
-      cmake=4.3.4-r0 \
       curl \
       git \
       linux-headers \
@@ -40,9 +45,10 @@ RUN apk add --no-cache \
     git clone https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT" && \
     git -C "$VCPKG_ROOT" checkout "$VCPKG_COMMIT" && \
     "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+
 WORKDIR /src/native/fit-decoder
 COPY native/fit-decoder ./
-COPY src/fit/fixtures/test.fit /src/src/fit/fixtures/test.fit
+COPY src/fit/fixtures/test.fit src/fit/fixtures/climbing.fit /src/src/fit/fixtures/
 RUN --mount=type=cache,id=vcpkg-downloads,target=/opt/vcpkg/downloads \
     --mount=type=cache,id=vcpkg-archives,target=/root/.cache/vcpkg/archives \
     cmake --preset release && \
@@ -233,7 +239,7 @@ COPY --chown=node:node entrypoint.sh .
 # ── Userspace WireGuard client for the portable Fly runner ─────────────
 # Pin the post-v1.1.3 Landlock/TCP listener fix. go list -m maps the commit to
 # v1.1.4-0.20261116004624-e00074911d2e (https://github.com/windtf/wireproxy).
-FROM golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS wireproxy-build
+FROM golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS wireproxy-build
 RUN apk add --no-cache ca-certificates git
 ENV CGO_ENABLED=0
 RUN GOBIN=/out go install -trimpath -ldflags="-s -w" \

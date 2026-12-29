@@ -1,4 +1,9 @@
 import { z } from "zod";
+import {
+  type AccessWindow,
+  clickHouseAccessParams,
+  clickHouseAccessPredicate,
+} from "../billing/entitlement.ts";
 import { dateStringSchema, timestampStringSchema } from "../lib/typed-sql.ts";
 import { type BodyClickHouseStore, bodyMeasurementClickHouseSchema } from "./body-clickhouse.ts";
 
@@ -164,10 +169,17 @@ export class BodyRepository {
   readonly #store: BodyClickHouseStore;
   readonly #userId: string;
   readonly #timezone: string;
-  constructor(store: BodyClickHouseStore, userId: string, timezone: string) {
+  readonly #accessWindow: AccessWindow | undefined;
+  constructor(
+    store: BodyClickHouseStore,
+    userId: string,
+    timezone: string,
+    accessWindow?: AccessWindow,
+  ) {
     this.#store = store;
     this.#userId = userId;
     this.#timezone = timezone;
+    this.#accessWindow = accessWindow;
   }
 
   /** All body measurements within the given day window, newest first. */
@@ -223,10 +235,11 @@ export class BodyRepository {
           FROM analytics.v_body_measurement
           WHERE user_id = {userId:UUID}
             AND recorded_at > now() - toIntervalDay({days:UInt32})
+            ${clickHouseAccessPredicate(this.#accessWindow, "recorded_at")}
         ) AS body_measurements
         ORDER BY body_measurements.recorded_at DESC
       `,
-      { userId: this.#userId, days },
+      { userId: this.#userId, days, ...clickHouseAccessParams(this.#accessWindow, this.#timezone) },
     );
 
     return rows.map(
@@ -309,11 +322,18 @@ export class BodyRepository {
             WHERE user_id = {userId:UUID}
               AND toDate(toTimeZone(recorded_at, {timezone:String})) >= toDate({startDate:String})
               AND toDate(toTimeZone(recorded_at, {timezone:String})) <= toDate({endDate:String})
+              ${clickHouseAccessPredicate(this.#accessWindow, "recorded_at")}
         ) AS body_measurements
         WHERE row_number = 1
         ORDER BY body_measurements.recorded_at ASC
       `,
-      { userId: this.#userId, timezone: this.#timezone, startDate, endDate },
+      {
+        userId: this.#userId,
+        timezone: this.#timezone,
+        startDate,
+        endDate,
+        ...clickHouseAccessParams(this.#accessWindow, this.#timezone),
+      },
     );
 
     return rows.map(
@@ -368,6 +388,7 @@ export class BodyRepository {
             AND channel IN ('body_weight', 'body_fat_percentage', 'body_mass_index')
             AND toDate(toTimeZone(recorded_at, {timezone:String}))
               BETWEEN addDays(toDate({startDate:String}), -27) AND toDate({endDate:String})
+            ${clickHouseAccessPredicate(this.#accessWindow, "recorded_at")}
         ),
         source_measurements AS (
           SELECT
@@ -430,6 +451,7 @@ export class BodyRepository {
         timezone: this.#timezone,
         startDate,
         endDate,
+        ...clickHouseAccessParams(this.#accessWindow, this.#timezone),
       },
     );
 

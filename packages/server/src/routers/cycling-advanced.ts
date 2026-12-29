@@ -75,7 +75,13 @@ export const cyclingAdvancedRouter = router({
     }),
     async ({ ctx, input, range }): Promise<ActivityVariabilityResult> => {
       const sensorStore = requireSensorStore(ctx.sensorStore, "cyclingAdvanced");
-      const repo = new CyclingAdvancedRepository(ctx.db, ctx.userId, ctx.timezone, sensorStore);
+      const repo = new CyclingAdvancedRepository(
+        ctx.db,
+        ctx.userId,
+        ctx.timezone,
+        sensorStore,
+        ctx.accessWindow,
+      );
       const { models, totalCount, emptyReason } = await repo.getActivityVariability(
         range.days,
         input.limit,
@@ -96,7 +102,13 @@ export const cyclingAdvancedRouter = router({
     CacheTTL.LONG,
     async ({ ctx, range }): Promise<VerticalAscentRow[]> => {
       const sensorStore = requireSensorStore(ctx.sensorStore, "cyclingAdvanced");
-      const repo = new CyclingAdvancedRepository(ctx.db, ctx.userId, ctx.timezone, sensorStore);
+      const repo = new CyclingAdvancedRepository(
+        ctx.db,
+        ctx.userId,
+        ctx.timezone,
+        sensorStore,
+        ctx.accessWindow,
+      );
       const models = await repo.getVerticalAscentRates(range.days);
       return models.map((model) => model.toDetail());
     },
@@ -108,7 +120,13 @@ export const cyclingAdvancedRouter = router({
     CacheTTL.LONG,
     async ({ ctx, range }): Promise<PedalDynamicsRow[]> => {
       const sensorStore = requireSensorStore(ctx.sensorStore, "cyclingAdvanced");
-      const repo = new CyclingAdvancedRepository(ctx.db, ctx.userId, ctx.timezone, sensorStore);
+      const repo = new CyclingAdvancedRepository(
+        ctx.db,
+        ctx.userId,
+        ctx.timezone,
+        sensorStore,
+        ctx.accessWindow,
+      );
       const models = await repo.getPedalDynamics(range.days);
       return models.map((model) => model.toDetail());
     },

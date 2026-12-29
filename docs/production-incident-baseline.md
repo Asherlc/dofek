@@ -1,5 +1,2278 @@
 # Production Incident Baseline
 
+## 2026-12-27 (UTC) — Recovery body reads queued behind redundant percentage filters
+
+- **Evidence and impact.** The mobile Recovery overview's synthetic empty replay
+  showed five regular ClickHouse reads before the change and four after; the
+  dashboard read count was unchanged, and the final context read was unchanged.
+  The initial visible Body Overview wait was at 2026-12-26 22:08:40 UTC; the
+  matching HTTP request took 106 ms and its handler 99 ms. Axiom recorded held
+  reads at queue depths 0, 1, and 2 with waits of about 22, 34, and 46 ms. The
+  last read then ran for about 20 ms. Historical reads have no individual
+  names; mapping them to body reads is inferred from invocation order.
+- **Cause and fix.** Body-fat trend and prediction each requested rows filtered
+  to measurements with body fat, despite using only the independently selected
+  daily percentage. Their separate cache key admitted a duplicate ClickHouse
+  read. Both now share the existing weight-row read within the request and
+  access window, and skip null percentages before numeric conversion.
+  Recomposition retains its paired weight-and-percentage query and cache
+  behavior.
+- **Validation and follow-up.** The focused unit regression failed before the
+  change and passes after it, including concurrent trend/prediction reads and
+  null-row parity. A real ClickHouse regression covers separate first weight
+  and percentage selections, missing-percentage interpolation, paired
+  recomposition, and limited-access isolation. After release, compare
+  sanitized Recovery queue waits and read counts with this synthetic baseline.
+
+## 2026-12-25 (UTC) — Mobile Overview context wait attribution incomplete
+
+- **Evidence and impact.** An iPhone Overview wait was interrupted at
+  2026-12-25 03:22:12.307 UTC. The matching `mobileDashboard.dashboardV2`
+  request took 321 ms, with 223 ms context including 69 ms session lookup and
+  79 ms procedure time including 64 ms admitted work. Context remaining after
+  session lookup was 154 ms. At 2026-12-24 22:25:24.729 UTC,
+  `training.sportVolume` and `processing.status` took 108 ms together, with
+  37 ms context including 32 ms session lookup and 61 ms procedure time.
+  Remaining context was 5 ms. The interrupted wait's cause is unknown.
+- **Cause.** Access-window resolution was not separately measured. Other
+  context work could account for the 154 ms. The 1,018 ms overlapping request
+  included 254 ms session lookup, 200 ms checkout, and 196 ms active event-loop
+  time. It cannot be attributed to the Overview request or its wait.
+- **Measurement and follow-up.** Add `accessWindowMs` to existing
+  `trpc.slow_request` records only when access-window resolution is attempted.
+  Zero and failed calls are measured. Skipped calls omit the field. Compute
+  remaining setup as `contextMs - sessionMs - accessWindowMs`. The sequential
+  timers retain clock granularity and scheduling uncertainty. This does not
+  establish a cause or speedup.
+  See the [Axiom slow tRPC request guide](axiom-observability-runbook.md#slow-trpc-requests).
+
+## 2026-12-26 (UTC) — Overview insights reads contend in the ClickHouse queue
+
+- **Symptoms and evidence.** At Dec 25 03:22 UTC, a sanitized Axiom window
+  showed Overview findings waiting up to 2,227 ms in a 2,541 ms request. Four
+  insights ClickHouse reads were submitted in order while the shared queue had
+  two active slots. The first findings read waited 1,756 ms with two active
+  reads and two queued ahead. The first daily summary read waited 4 ms and held
+  a slot for 1,913 ms. The fourth body composition read waited 468 ms and held
+  a slot for 1,440 ms. A mobile Overview wait was interrupted after about
+  0.1–1 second. Queue contention is established. SQL execution cost is not.
+- **Change.** Each full insights computation now uses the existing concurrency
+  limiter to submit at most two of its four ClickHouse reads at once. The
+  Postgres reads and query behavior are unchanged. If a competing regular read
+  is already waiting in the shared FIFO queue, it can start on the first
+  released slot. This bounds outstanding compute reads but can extend their
+  completion when other work is queued.
+- **Synthetic validation and follow-up.** The deferred regression test failed
+  before this change with the competing read at delegate call index 4, the
+  fifth call. Acceptance requires index 2, the third call, while the first
+  compute read remains held. After release, compare sanitized Overview
+  section-wait and server timing aggregates in Axiom. Do not infer production
+  latency improvement from the synthetic ordering check.
+
+## 2026-12-23 (UTC) — Overview strength findings ranked unrelated groups
+
+- **Evidence and impact.** On Dec 22 UTC, four `insights.findings` calls took
+  383, 155, 112, and 437 ms. Their database times were 359, 132, 102, and
+  370 ms. A mobile Overview findings wait lasted about 0.1–1 second and ended
+  at 21:33:56 UTC ([sanitized Axiom timings](https://github.com/Asherlc/dofek/pull/3874#sanitized-axiom-timings)).
+  Other refresh impact is uncertain. The real PostgreSQL regression showed 15
+  rows ranked before and 13 after. This includes the source member of a
+  multi-member group. See the [integration regression](../packages/server/src/repositories/strength-progression-repository.integration.test.ts).
+- **Synthetic benchmark.** A disposable local PostgreSQL benchmark added 5,000
+  old same-owner activities and 5,000 recent other-owner activities. It also
+  added 200 strength sets and analyzed the fixture tables. Across five generated
+  query EXPLAIN ANALYZE runs per version, median times were 77.344 ms before
+  and 3.064 ms after. Rows ranked fell from 10,015 to 13. Ordered results were
+  identical and nonempty ([saved synthetic benchmark](https://github.com/Asherlc/dofek/pull/3874#saved-synthetic-benchmark)).
+  These synthetic timings do not establish production latency.
+- **Change and validation.** `getStrengthProgression()` now supplies the
+  existing `fitness.activity_groups_in_window` source with UTC date bounds that
+  enclose its unchanged rolling timestamp predicate. A same-run comparison
+  confirmed identical ordered results. The real database regression checks the
+  rows ranked and existing result semantics. Repository and findings unit
+  suites pass.
+- **Release follow-up.** Pending release. After release, compare
+  `insights.findings.strength_timing` `dbMs` and mobile Overview findings waits
+  with these observations.
+
+## 2026-12-21 (UTC) — Activity metric source setup timing unresolved
+
+- **Symptoms and evidence.** Activity Detail's first chart load waits for source
+  choices or an error on web and mobile; cached chart data remains usable.
+  A sanitized Axiom `dofek-logs` event for `dofek-web` `trpc.slow_request` at
+  2026-12-21 17:22:26.582 UTC recorded `activity.metricSources` at 2,238 ms.
+  Its first `clickhouseReads` entry had `offsetMs: 462`, `waitMs: 0.038`, and
+  `postAdmissionMs: 1,771`. No matching sampled spans were found. The event has
+  no revision label; nearby build signal `b1a7471a9` is not event revision
+  evidence. Original main had route-only timing
+  ([source](https://github.com/Asherlc/dofek/blob/26957e5bd23dbbdf7b74803616f2f2ad00b44d43/packages/server/src/trpc-timing.ts#L174)).
+  User impact beyond the observed wait is unknown.
+- **Cause.** Unresolved. Evidence does not attribute the wait to identity
+  resolution, the owned sensor window, hardware lookup, v2 ancestry/log-session
+  work, or synchronous source-tree construction. This is separate from the
+  activity rotation path.
+- **Measurement.** Add optional numeric, caller-local timings to the existing
+  completed `activity.metricSources` slow procedure record. Keep first-read
+  offset and ClickHouse queue fields independent; omit stages that did not run.
+  Preserve errors and measure failed waits. No inputs or identifiers are added.
+- **Follow-up.** After confirmed release, compare equivalent slow events,
+  counts, first-read offset, stage timings, joins, queue wait, and residual.
+  Measurements do not claim a latency improvement.
+
+## 2026-12-27 (UTC) — Active sync queue lookup timing unresolved
+
+- **Symptoms and evidence.** One sanitized Axiom `trpc.slow_request` event
+  recorded 396 ms total and 378 ms in `sync.activeSyncs` at 18:09:16.107 UTC,
+  including 375 ms in queue enumeration and no progress reads. History, detail,
+  and status calls overlapped. No linked client evidence or sampled child spans
+  were available.
+  The deployed web source was confirmed as `5e5873b58` by production run
+  `52146781468`, job `161263204403`. The event's serving revision was not
+  recorded. Its queue implementation matched main.
+- **Cause and impact.** The delay is known to be within queue enumeration, but
+  the evidence does not distinguish Redis server latency from client-side queue
+  behavior. Client impact is unknown because the overlapping calls cannot be
+  linked to the server event.
+- **Measurement.** Record numeric dispatch duration, queue count, returned job
+  count before filtering, median queue-call duration, separate maximum
+  durations for empty and nonempty queue results, and event-loop active time
+  and maximum tick lateness to the existing guarded slow-request timing. Empty
+  and nonempty results are proxies for extra hydration work. Similar delays
+  across queues suggest a common wait, while an isolated maximum suggests an
+  outlier. Event-loop activity and lateness indicate process pressure. These
+  measurements do not establish Redis server latency or isolate job-fetch work.
+  If enumeration fails, only queue and event-loop durations are available.
+  Progress duration is recorded only when progress reads are attempted. Failed
+  enumeration does not publish a partial distribution. No identifiers or new
+  logs are added.
+- **Follow-up.** Compare these fields on a later slow event after release. No
+  speedup is claimed.
+
+## 2026-12-22 (UTC) — Active sync progress-read timing unresolved
+
+- **Evidence and impact.** Axiom recorded a 334 ms `trpc.slow_request` at
+  21:33:20.435 UTC. `sync.activeSyncs` took 327 ms. Sibling procedures in the
+  batch also took 250 ms and 226 ms. The Data Sources list and history screens
+  each had a mobile waiting event in the 0.1–1s bucket at 21:33:20.466 UTC.
+  Time correlation alone does not establish that a particular client and
+  request are linked. Run this query in Axiom to check the timings.
+
+  ```apl
+  ['dofek-logs']
+  | where _time between (datetime(2026-12-22T21:33:20.435Z) .. datetime(2026-12-22T21:33:20.467Z))
+  | where body in ('trpc.slow_request', 'client_display_wait')
+  | extend fields = ['attributes.custom']
+  | where body == 'trpc.slow_request' or tostring(fields.surface) in ('data-sources', 'data-sources-history')
+  | project _time, body, totalMs = fields.totalMs, procedures = fields.procedures, surface = fields.surface, duration = fields.duration, state = fields.state
+  ```
+
+  Batching interference still prevents attributing the full visible wait to
+  `sync.activeSyncs`.
+- **Cause.** The record contained no phase timings, so parallel queue
+  enumeration and filtered progress reads could not be separated. No blank
+  screen was inferred.
+- **Measurement.** `sync.activeSyncs` now records only numeric queue and
+  accumulated progress-read durations in the existing slow-request event,
+  including failures. It adds no identifiers or logs and preserves hard errors.
+- **Follow-up.** After release, compare these phases with total duration on a
+  later slow record. No speedup is claimed.
+
+## 2026-12-21 — Automatic npm releases stalled
+
+- **CI validation.** [Unit Tests on PR #3842](https://github.com/Asherlc/dofek/actions/runs/50960180950/job/157321125684) failed in `pnpm exec vitest run --project unit --coverage` with `bash: line 37: /dev/stdout: No such device or address`. On Linux, Bash could not reopen the Node child process output socket for appending. A local Linux reproduction failed with that path and passed with a regular file. The tests now use a temporary output file, matching [GitHub Actions step outputs](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#setting-an-output-parameter). This blocked validation of the repair and did not affect running applications.
+- **Impact.** At diagnosis, npm had only three of the 16 versions in [version PR #3347](https://github.com/Asherlc/dofek/pull/3347). Newer climbing changes were unavailable to npm consumers.
+- **Registry failure.** In [run 49664354390](https://github.com/Asherlc/dofek/actions/runs/49664354390), `pnpm release:npm:publish` encountered an OIDC exchange HTTP 404 and then `[E404] 404 Not Found - PUT https://registry.npmjs.org/@dofek%2foura-ble`. [Oura package settings](https://www.npmjs.com/package/@dofek/oura-ble/access) showed an expired trusted publisher for `Asherlc/dofek` and `release-npm.yml`. The expired entry was removed. Recreating the connection required a second security-key confirmation.
+- **Build failure.** At `3c14e8877`, [Verify public packages](https://github.com/Asherlc/dofek/actions/runs/50937514465) failed running `lerna run build --stream` with `SyntaxError: The requested module 'minimatch' does not provide an export named 'minimatch'`. The workspace forced 3.1.4 over Lerna 10.1.3’s declared 11.0.8. [Version discovery](https://github.com/Asherlc/dofek/actions/runs/50937513669) masked the same failure as an empty change set.
+- **Repair and validation.** Restored Lerna’s declared dependency and propagated discovery failures through both workflows. [Lerna 10.1.3](https://github.com/lerna/lerna/blob/v10.1.3/libs/core/src/lib/describe-ref.ts) used [git describe without --tags](https://git-scm.com/docs/git-describe), which ignored lightweight release tags, so new annotated tags mark the commits introducing each version. In an isolated clone all 16 tags resolved to `8881b2a1e`. A second run preserved them and Lerna selected 11 packages for the next patch, including climbing-catalogue.
+- **Recovery.** Confirm the replacement Oura connection and complete its [first trusted publish within two days](https://docs.npmjs.com/trusted-publishers/). Verify the 13 outstanding versions and tags before running [version discovery](../.github/workflows/version-npm.yml) again on green main.
+
+## 2026-12-20 (UTC) — Terraform Apply lacked Linux AMD64 provider checksums
+
+- **Impact and evidence.** Release was held after [Terraform Apply run 50661343648, job 156325243342](https://github.com/Asherlc/dofek/actions/runs/50661343648/job/156325243342) failed during `terraform apply -input=false -auto-approve -lock-timeout=5m`. The first fatal error was `Required plugins are not installed`. Follow-up runs [50682349654](https://github.com/Asherlc/dofek/actions/runs/50682349654) and [50688501982](https://github.com/Asherlc/dofek/actions/runs/50688501982) remained held by pending publication `8709063937`.
+- **Cause.** The lockfile had no Linux AMD64 content hashes for Aiven `4.66.0` and OpenSearch `2.6.0`. Read-only init accepted the provider archives, but Linux AMD64 validation rejected their unpacked contents because the platform hashes were absent.
+- **Fix and trust.** Added only the Linux AMD64 `h1` hashes generated by the scoped command `terraform providers lock -platform=linux_amd64 registry.terraform.io/aiven/aiven registry.terraform.io/opensearch-project/opensearch` for those two providers. Terraform verified both self-signed packages with the same key IDs as CI. Existing hashes and provider pins are preserved. See HashiCorp's
+  [dependency lock file documentation](https://developer.hashicorp.com/terraform/language/files/dependency-lock).
+- **Recovery boundary.** An authorized operator must inspect the original run
+  and actual Terraform/Swarm state as required by the [deployment runbook](../deploy/README.md#infrastructure-and-application-releases)
+  before recovery. Publication remains pending.
+
+## 2026-12-21 (UTC) — Activity power-zone latency attribution unresolved
+
+- **Evidence and impact.** Axiom recorded `activity.powerZones` at 17:22:32.482 UTC with `trpc.slow_request` total 3,844 ms and procedure duration 3,838 ms. Its four ClickHouse read enqueue offsets were 111, 111, 156, and 3,802 ms from procedure start. The third read included 1,272 ms queued and 91 ms after admission. The fourth read took 32 ms. No sampled span explains the gap from about 1,519 ms to 3,802 ms. The web client streams results and the mobile client batches them, but the client responsible for this request is unknown. Signal `b1a7471a9` was present at 17:19:56 UTC. Builds `b1a7471a9` and `44ffe219d` did not establish request attribution.
+- **Cause and fix.** The contribution of activity lookup/enrichment, the Postgres dated threshold query, normalized power, activity-window resolution, and zone read was not established. `activity.powerZones` now records only fixed-name elapsed durations at those existing await boundaries in the existing slow-request record. Query and response semantics are unchanged.
+- **Validation and follow-up.** Focused deterministic regression tests verify real phase measurement, skipped phase omission, procedure isolation, and privacy. After release, inspect a new slow `activity.powerZones` record to locate the elapsed phase contribution. These measurements do not establish that the same phase caused the earlier sample or that production latency improved. See the [Axiom slow tRPC request guide](axiom-observability-runbook.md#slow-trpc-requests) and [instrumentation](../packages/server/src/trpc-timing.ts).
+
+## 2026-12-20 (UTC) — Sleep analysis repeated episode joins
+
+- **Symptoms and impact.** Axiom mobile Sleep visible waits on Dec 19 at 19:12:50 UTC were 2–5 seconds. On Dec 20 at 07:51:16 UTC they were 1–2 seconds. `recovery.sleepAnalytics` took 2,474/1,613 ms and 2,469/1,606 ms after admission. `recovery.sleepConsistency` took 2,359/1,622 ms. Five `sleep.stagesByDate` procedures took 732–4,780 ms.
+- **Evidence and cause.** Both visible-wait events preceded startup of server `b1a7471a9` at 08:12–08:13 UTC on Dec 20. ClickHouse `system.query_log` showed 3,296 of 3,502 ms and 645 of 730 ms in analysis for standalone stage reads. `sleep.lateWorkouts` spent 1,989 of 2,378 ms and 1,191 of 1,355 ms in shared bounded wake analysis. No separate activity bottleneck was seen. [#3767](https://github.com/Asherlc/dofek/pull/3767) had removed two onset joins on main. [#3782](https://github.com/Asherlc/dofek/pull/3782) optimized Overview only. The seven-join baseline was measured on `b1a7471a9`, where the main sleep episode query still joined groups again to collect source details.
+- **Fix.** [`clickhouse-sleep-episodes.ts`](../src/db/clickhouse-sleep-episodes.ts) now keeps group evidence in window aggregates while provider-restricted winners and onset remain scoped. Real `EXPLAIN PLAN` join counts fell from 7 to at most 5. The [`sleep-episode-range.integration.test.ts`](../packages/server/src/repositories/sleep-episode-range.integration.test.ts) covers chart and bounded wake semantics. See the [ClickHouse query log documentation](https://clickhouse.com/docs/operations/system-tables/query_log).
+- **Synthetic validation.** In the matched range suite, excluding retries, median elapsed chart reads fell from 434 to 95 ms (14 each) and wake reads from 323 to 93.5 ms (two each). Median query analysis fell from 328.8 to 57.7 ms for chart and 264.3 to 46.3 ms for wake. Host load varied, so these results do not establish a production speedup.
+- **Follow-up.** After release, compare mobile Sleep visible waits and ClickHouse query analysis for the same reads.
+
+## 2026-12-24 (UTC) — Mobile Sleep visible waits lacked separate trend and stage signals
+
+- **Evidence and impact.** `recovery.sleepAnalytics` recorded one 518 ms request
+  and `sleep.stagesByDate` one 1,005 ms request. Visible impact and cache status
+  are unknown. These server timings do not establish what appeared on screen.
+- **Cause.** The mobile route reported the trend through the shared `sleep`
+  surface. That surface uses a 1-second threshold and includes refresh states. It did
+  not separately measure selected-night stages. The underlying request-time
+  cause is unknown.
+- **Change and follow-up.** Mobile now records visible waiting-only trend and
+  selected-night stage waits independently. Date/range changes interrupt
+  the matching wait. After release, compare aggregate `client_display_wait`
+  observations by surface, state, outcome, and duration. This does not prove
+  first paint or a speed improvement.
+
+## 2026-12-20 (UTC) — Activity merge latency attribution unresolved
+
+- **Evidence and impact.** At 03:26:21 UTC, one successful activity merge
+  action took 305 ms. Its procedure duration was 300 ms.
+  `transactionMs` was 287 ms and `refreshSchedulingMs` was 12 ms. No matching
+  sampled trace was available. User impact is unknown.
+- **Cause.** Unresolved. The available timing did not attribute the transaction
+  duration to its entry, account-erasure fence, repository stages, or completion.
+- **Change and follow-up.** Add fixed numeric transaction-entry, fence,
+  repository-stage, and completion durations to `activity.merge.timing` without
+  changing merge behavior. After release, compare the new stages with the
+  procedure and transaction durations. See the
+  [Axiom observability runbook](axiom-observability-runbook.md).
+
+## 2026-12-20 (UTC) — Training chart and weekly volume shared a slow mixed batch
+
+- **Symptoms and impact.** At 01:00:44 UTC, `trpc.slow_request` recorded a
+  7,748 ms mixed request. `pmc.chart` took 7,739 ms. `training.weeklyVolume`
+  took 4,341 ms, including 2,281 ms of queue wait. The regular queue had two
+  busy slots while Activity Detail work overlapped. No sampled parent trace
+  was available. Actual user-visible impact is unknown.
+- **Evidence.** The chart's first read was enqueued at 1,440 ms, waited
+  2,114 ms, and spent 109 ms admitted. Its second read was enqueued at
+  7,683 ms, waited 0 ms, and spent 43 ms admitted. About 4,021 ms from the
+  first read's completion to the second read's enqueue is unexplained. Web
+  Training Overview matches the mixed streaming query set. Mobile
+  `trainingV2` uses a different request path.
+- **Cause and limits.** The remaining chart time and the origin of off-screen
+  refresh work are unknown. Queue overlap does not establish that Activity
+  Detail caused the delay, and the server record does not prove that either
+  chart was visible or waiting for first data.
+- **Diagnostic follow-up.** Add numeric `pmcChart` stage durations to
+  `trpc.slow_request` with `parametersMs`, `countMs`, `activitiesMs`,
+  `visibilityMs`, `powerMs`, `currentThresholdMs`, and `buildMs`.
+  `activitiesMs` includes the first ClickHouse read. `powerMs` covers the
+  PostgreSQL lookup and only the second ClickHouse read. Add only a coarse allowlisted
+  `trainingScreen` dispatch hint for streamed batches combining
+  `activity.byId` with `pmc.chart` or `training.weeklyVolume`. Compare aggregate
+  PostHog `client_display_wait` observations for `training-chart` and
+  `training-weekly-volume` above 100 ms to distinguish waiting, refresh, and
+  inactive work without joining events to individual requests. The dispatch
+  hint is not proof of a refetch or visible wait. See
+  [Slow tRPC requests](axiom-observability-runbook.md#slow-trpc-requests),
+  [`PmcRepository.getChart`](../packages/server/src/repositories/pmc-repository.ts),
+  [tRPC request handling](../packages/server/src/trpc.ts), the
+  [web tRPC client](../packages/web/src/lib/trpc.ts),
+  [web Training route](../packages/web/src/routes/training/index.tsx), and the
+  [Training insights panel](../packages/web/src/components/TrainingInsightsPanel.tsx).
+- **CI correction.** [Stryker shard 2](https://github.com/Asherlc/dofek/actions/runs/50653869013/job/156305712223)
+  initially scored 66.67%, below the 75% threshold. Mutation survivors showed
+  static enum coverage was attributed only to a route test, while the serializer
+  tests reused an already initialized module. A redundant missing-input check
+  also survived. Accepted screen cases now reload the module for each value,
+  and the schema uses Zod's optional enum parsing.
+
+## 2026-12-18 (UTC) — Activity chart read phases were not separated
+
+- **Symptoms and impact.** At 16:37:52 UTC, `trpc.slow_request` recorded a 1,469 ms request with an `activity.stream` procedure, 3 ms of queue time, and 1,179 ms inside the procedure after queue admission. The chart store timer was 1,184 ms. This does not establish a user-visible wait.
+- **Evidence and cause.** The stream store read accounted for nearly all of the procedure duration, while the chart read had no query/body/mapping breakdown. Existing evidence did not attribute that time to ClickHouse execution, network transfer, client rendering, or visible demand.
+- **Measurement.** The existing `activity.chart_read` event now carries optional completed `getStream` query, body/JSON, row mapping, and ClickHouse elapsed fields for `activity.stream` and `activity.heartRateContext`. The scope is isolated per async read. Request behavior, SQL, parameters, limiter, and errors are unchanged.
+- **Limits.** Query time ends when response headers arrive and includes driver, server, and transport. ClickHouse `elapsed_ns` is a potentially overlapping header snapshot. Body/JSON time combines transfer and decoding. None establishes pure network/CPU time or a visible client wait. See the [chart-read observability notes](axiom-observability-runbook.md#activity-detail-chart-reads).
+- **Follow-up.** After release, inspect the next occurrence for the same chart read and compare these phases. Check client visibility separately. No latency improvement is claimed.
+
+## 2026-12-15 (UTC) — DOFEK-SERVER-3B inactive PeerDB slots
+
+- **Impact.** At 01:36:12 UTC on release `3d96bacbb`, all three required
+  replication slots were inactive with `wal_status = 'reserved'`. Replication
+  may have been delayed. No user impact was verified.
+- **Evidence.** On Dec 15, Axiom recorded seven unexpected Postgres disconnects
+  across three services at 01:35:22 UTC. Sentry events SERVER-9G, 97, and 8X
+  recorded database recovery at 01:35:23 UTC, 49 seconds before the slot
+  observation. The 10-minute Axiom window contains no reader evidence. The
+  [deployment workflow run](https://github.com/Asherlc/dofek/actions/runs/49434960731/job/152169544643)
+  stopped at server admission before apply. The December 15 check finished and
+  detected idle readers. Nov 23 and Dec 8 pre-pin events are covered by
+  [#3681](https://github.com/Asherlc/dofek/pull/3681). The December 15 check
+  includes the pin. [#3756](https://github.com/Asherlc/dofek/pull/3756) covers
+  connection or query failures before a report is available.
+- **Cause and intent.** An unexpected database interruption is evidenced, but
+  the exact reader cause/trigger and maintenance intent are unknown. Timing
+  does not establish that a deployment caused the interruption or that slots
+  recovered.
+- **Status and follow-up.** Issue remains open. The change adds telemetry only.
+  After rollout, verify the next inactive-slot health report and follow the
+  [CDC health runbook](clickhouse-cdc-health-runbook.md) to correlate timings
+  with deployment boundaries and confirm recovery from subsequent checks.
+- **Dec 20 follow-up.** On Dec 15 at 01:35:22 and 05:04:21 UTC, Linux killed a
+  PostgreSQL process when the database container reached its 2 GiB memory limit.
+  The kernel journal matched both kills (`CONSTRAINT_MEMCG`) to the same
+  container, which had run since June with zero restarts. Axiom recorded seven
+  unexpected disconnects in the first incident and four in the second. One
+  second after each kill, image dispatch (SERVER-8X) failed while PostgreSQL
+  was recovering. The Dec 12 connection limit was a separate incident.
+- **Limits and follow-up.** Both interruptions coincided with a failed
+  `insights.compute` read matching the query changed in
+  [#3720](https://github.com/Asherlc/dofek/pull/3720). The database logs had
+  rotated, so we cannot identify the killed process's query or establish why
+  readers remained idle at 01:36:12. Both issues remain open. Release `3d96bacbb`
+  lacked #3720. The [Dec 16 release](https://github.com/Asherlc/dofek/actions/runs/49832746160)
+  included it. The last recorded database memory kill was at 05:14:50 UTC on
+  Dec 16, before that release. We found no further kills through 16:17 UTC on
+  Dec 20. Check the [CDC health runbook](clickhouse-cdc-health-runbook.md) if it
+  recurs.
+
+## 2026-12-24 (UTC) — SERVER-8X read failure backend attribution
+
+- **Evidence gap.** Dec 15 SERVER-8X coincided with PostgreSQL recovery and
+  memory kills, but the failed reader's backend was not identified. No
+  causation or resolution was established.
+- **Follow-up.** The existing `insights.nutrition_read` failure event now
+  includes `postgresBackendPid` only when the driver associates that
+  exact failed read with a valid backend. If SERVER-8X recurs, compare the PID
+  with the PostgreSQL termination log for the same database instance and
+  timestamp. A PID mismatch indicates a different process; host and container
+  PID namespaces can differ ([PostgreSQL activity statistics](https://www.postgresql.org/docs/current/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY-VIEW),
+  [node-postgres pool release event](https://node-postgres.com/apis/pool#release)).
+  A missing PID is inconclusive. This evidence does not establish causation or
+  resolve the incident.
+
+## 2026-12-18 (UTC) — PR CI dbt setup could not fetch SQLFluff
+
+- **Evidence.** In [CI run 50375460827, integration shard 2/5](https://github.com/Asherlc/dofek/actions/runs/50375460827/job/155414560989) and [shard 3/5](https://github.com/Asherlc/dofek/actions/runs/50375460827/job/155414560927), the shared failing invocation was `pnpm exec vitest run --project integration --coverage --shard=2/5` or `pnpm exec vitest run --project integration --coverage --shard=3/5`. dbt run/compile setup was blocked. The first fatal error was `Failed to download and build sqlfluff-templater-dbt`, caused by `Failed to connect to github.com port 443`. The shared SQLFluff Git pin was fetched even for dbt alone. An isolated cold, locked dbt setup reproduced the Git dependency with Git HTTPS disabled only for that command.
+- **Fix.** Pin both SQLFluff packages to published version 4.4.0, which includes [ClickHouse MATERIALIZED CTE support](https://github.com/sqlfluff/sqlfluff/releases/tag/4.4.0), and remove the Git source override. Published matching packages remove that Git source dependency while preserving `dbt-clickhouse`.
+- **Follow-up.** External checkout and package index availability are still required. Verify the affected CI groups after the change.
+
+## 2026-12-18 (UTC) — Activities response tail had no phase evidence
+
+- **Symptoms.** A mobile Activities `calendar.weekListV2` request sampled at 05:07:40.813 UTC returned HTTP 200 in 145.22 ms (n=1 over 100). A nearby screen wait sample at 05:07:40.978 fell in the 0.1–1 s band and contained timing only. Both clients can retain previous data. Whether they did so for this sample is unknown. The nearby timing establishes correlation only.
+- **Evidence.** The sole procedure took 67.82 ms with 0.14 ms of queue wait and a 60.59 ms child HTTP read. `trpc.slow_request` recorded 144 ms total, 4 ms of context including 1 ms of session lookup, one procedure at offset 5 ms lasting 68 ms, and 71 ms after completion.
+- **Limits.** Release `d0e37365a` and main `7c683b13e` recorded only finish and close boundaries. #3771 and #3785 did not split response time. The cause of the 71 ms remains unresolved.
+- **Measurement.** `trpc.slow_request` now records optional numeric `beforeWriteHeadMs` and `writeHeadToFinishMs` around the first `writeHead` entry. The hook records entry before the underlying call. It does not establish that headers were sent, network delivery, client receipt, or any single cause. The fields split server time already inside `tailMs`. See [Slow tRPC requests](axiom-observability-runbook.md#slow-trpc-requests).
+- **Follow-up.** After release, find another occurrence and compare the two phases with the unclassified tail. Recheck client-side wait evidence as nearby correlation only. No latency improvement is claimed.
+
+## 2026-12-16–17 (UTC) — Overview sleep duration trend was slow
+
+- **Symptoms.** Web and mobile Overview requested `dailyMetrics.trends` with duration. Six slow Axiom batches showed server durations from 623 to 4,383 ms. Both web replicas already included [#3711](https://github.com/Asherlc/dofek/pull/3711). The server delays could hold up Overview data. We could not establish how long users waited or whether cached data was visible.
+- **Evidence.** At 05:04:32 UTC on December 17, a 1,910 ms batch spent 1,904 ms in trends. The matching ClickHouse duration query took 1,802 ms, including 1,473 ms in analysis. CPU contention contributed. The query did not scan sleep stages. The full episode fields and repeated joins were unnecessary.
+- **Fix.** [`clickhouse-sleep-episodes.ts`](../src/db/clickhouse-sleep-episodes.ts) now serves duration through one grouped projection while preserving shared overlap and source-selection rules. [`daily-metrics-sleep-duration.integration.test.ts`](../packages/server/src/routers/daily-metrics-sleep-duration.integration.test.ts) covers the duration path.
+- **Local validation.** The first nine successful synthetic duration reads in the integration suite had median ClickHouse query time of 215 ms before and 65 ms after, and median analysis time of 183 ms before and 45 ms after. All 11 duration tests passed, including priority, provenance, and local wake date.
+- **Follow-up.** Production effect is unverified. After release, compare uncached Axiom and ClickHouse timings.
+
+## 2026-12-23 (UTC) — Overview duration query removed redundant priority work
+
+- **Impact and evidence.** On Dec 22, two Axiom `trpc.slow_request` batches took 512 and 400 ms. `dailyMetrics.trends` accounted for 498 and 378 ms. One recorded mobile display wait was 0.1–1 s, but cache visibility and exact user wait are unknown. Matching ClickHouse reads took 413 and 181 ms, including 214 and 131 ms of analysis. Queue wait was 3 ms. The second read retained about 110 ms of unexplained delay.
+- **Diagnosis and change.** Both reads used the same duration-only projection and did not scan sleep stages. Analysis dominated ClickHouse execution. The duration path also materialized `active_sleep` and joined the same sessions again to apply device priorities. It now joins matching device priorities directly in `ranked`, keeps only the longest pattern with `QUALIFY`, and leaves shared `ranked` and island materialization intact.
+- **Matched local validation.** On unchanged SQL, 12 synthetic reads had median query time 61 ms and analysis 43.030 ms. After the change, 12 reads had medians of 46 ms and 28.464 ms. Temporary-table counts were 3 before and 2 after. The focused real-engine suite passed 12 tests, including overlapping patterns and both providers in provenance. These local results do not establish production improvement.
+- **Follow-up.** Most residual delay in the production samples occurred before ClickHouse query start; its cause remains unknown. After release, compare matching production query analysis with Axiom trends and mobile display-wait measurements. Do not assume the query change removes the full delay.
+
+## 2026-12-26 (UTC) — Overview trends source waited for other inputs
+
+- **Evidence and impact.** Seven reviewed `dailyMetrics.trends` slow-request matches showed the daily metrics source started after the other route inputs. On Dec 25, one request had about 593 ms between the first reads finishing and the trends source starting. This motivated timing the processing-status read. In one request at 05:53:11.598 UTC, the trends procedure duration was 608 ms. Approximate timestamp and query-shape matching found a 438 ms admitted duration-only read, about 95 ms before ClickHouse started, 344 ms in the engine including 225 ms of analysis, and a later 24 ms read. These are approximate correlations and do not establish a complete additive breakdown or the cause of the remaining interval. Exact client impact is unverified.
+- **Fix.** Start the trends repository read as the last input in the existing `Promise.all`, sharing the already-started resting-heart-rate promise. Add route-only numeric timings for initial dispatch offset and resting-heart-rate, baseline, processing-status, optional sleep-duration, and trends elapsed time. The slow-request serializer includes only those named fields for `dailyMetrics.trends`.
+- **Validation and SQL assessment.** The focused unit command passed 62 tests. A disposable local ClickHouse comparison ran ten alternating queries. Reference and candidate rows matched, while the candidate was slower in median wall time and `QueryAnalysisMicroseconds`. No SQL change was made. Production timing after the code change is not yet verified.
+- **Follow-up.** On the next slow Overview report, inspect the route-local phase timings in `trpc.slow_request` and compare `trendsMs` with the existing ClickHouse read timing and query-log analysis. Preserve the distinction between application elapsed time and ClickHouse analysis. Do not attribute the residual gap without matching evidence. See [daily metrics trends](../packages/server/src/routers/daily-metrics.ts) and [tRPC slow-request timing](../packages/server/src/trpc-timing.ts).
+
+## 2026-12-24 (UTC) — Sleep chart analysis repeated device-priority work
+
+- **Evidence and impact.** At 11:59:15.158 UTC, Axiom iPhone Sleep recorded `recovery.sleepAnalytics` at 518/485/470/0.10 ms for request/procedure/ClickHouse HTTP/queue. At 11:59:47.146 UTC, it recorded `sleep.stagesByDate` at 1,005/994/987/0.17 ms. The ClickHouse query log shows overlapping chart reads at 11:59:15.178, 11:59:15.184, and 11:59:15.207 UTC taking 690/563/475 ms, including 549.5/368.6/327.9 ms of analysis. Exact per-read attribution is ambiguous. The 11:59:47.165 UTC chart read for the stage request took 988 ms, including 665.3 ms of analysis, and used three temporary tables.
+- **Cause and fix.** Episode analysis materialized `active_sleep` and joined the sessions again to resolve device priorities. It now uses the duration path's direct device-priority join and longest-pattern `QUALIFY`, without materializing `active_sleep` or building a separate match CTE. Shared `ranked` and `ranked_islands` materialization remains. Provider fallback, member provenance, chart/wake semantics, and the non-episode view are preserved. See the [sleep episode query](../src/db/clickhouse-sleep-episodes.ts), [range integration test](../packages/server/src/repositories/sleep-episode-range.integration.test.ts), and [ClickHouse query log documentation](https://clickhouse.com/docs/operations/system-tables/query_log).
+- **Matched local validation.** The single-worker range test measured 15 chart reads before and after. Median query time moved from 87 to 70 ms, median analysis from 51.488 to 35.551 ms, and temporary tables from 3 to 2. These local measurements do not establish production improvement.
+- **Follow-up.** After release, compare matching Axiom and ClickHouse timings.
+
+## 2026-12-18 (UTC) — Processing status and visible loading
+
+- **Evidence.** At 14:34:48.722 UTC on release `d0e37365a`, Axiom recorded a 190 ms mobile batch. `processing.status` finished last at 142 ms. The next longest handler took 91 ms in the same batch. No child spans were saved. The cause and effect on other content remain unknown. A separate 162 ms request may have been a poll and is excluded.
+- **Impact and follow-up.** The mobile widget renders nothing while loading. Web records visible waits over 100 ms with fixed labels `activities-processing`, `overview-processing`, and `sleep-processing`. Compare PostHog `client_display_wait` events with server traces after release.
+
+## 2026-12-17 (UTC) — Activity Detail source selection read excessive sensor data
+
+- **Impact.** Activity Detail took about 1–2 seconds to display.
+- **Evidence.** At 02:32:56 UTC, a trace recorded a 1771 ms batch. `activity.metricSources` took 1758 ms with under 1 ms of queue time. Its HTTP child took 1353 ms. The matching ClickHouse query log recorded 307,569,248 bytes read. At 02:33:49 UTC, the same query ran inside the `heartRateContext` default source fallback.
+- **Cause and fix.** The query expanded full historical samples before filtering by measurement time. It now reads measurement timestamps first, expands only matching account/provider/receipt-day groups, and checks exact times so late uploads remain covered.
+- **Follow-up.** Timestamp arrays are still scanned. After release, compare production query bytes and durations for similar uncached requests.
+
+## 2026-12-22 (UTC) — Activity source catalog repeated temperature timestamp scans
+
+- **Evidence.** At 17:22:26.582 UTC on December 21, a request took 2,238 ms in `activity.metricSources`. The matching ClickHouse query took 1,825 ms and read 67,070,847 bytes. Uncached charts wait for the source lookup. About 462 ms elapsed before enqueue, while enqueue-to-admission was about 0.038 ms. CPU contention was present, so the database read is not the sole established cause. The exact client-visible wait remains unknown.
+- **Cause and fix.** The catalog query reused `temperature_candidates` in two CTE consumers, while ClickHouse normally inlines common table expressions. The [catalog query](../packages/server/src/repositories/activity-metric-sources-repository.ts) now uses a materialized CTE with `enable_materialized_cte = 1`. The exported stream query keeps its prior SQL. ClickHouse documents this behavior in [WITH clause](https://clickhouse.com/docs/reference/statements/select/with).
+- **Local validation.** The synthetic 64 × 2,048 timestamp regression in [the integration test](../packages/server/src/repositories/activity-metric-sources-repository.integration.test.ts) read 2,103,420 bytes before the fix and 1,051,392 bytes after it. The complete file passed all 21 tests after the change.
+- **Follow-up.** After release, compare bytes and elapsed query time for similar uncached catalog requests. The 462 ms before enqueue remains unexplained and needs separate post-release timing. No production improvement is claimed.
+
+## 2026-12-16 (UTC) — Provider pages had overlapping request durations without client wait attribution
+
+- **Evidence.** At 18:09:26.927 UTC, `sync.providerStats` took 168 ms within a 205 ms request. ClickHouse took 30 ms after admission. At 18:09:28.008 UTC, `processing.status` took 1,275 ms, `providerDetail.logs` 1,170 ms, `sync.logs` 1,095 ms, and `sync.activeSyncs` 1,090 ms within a 1,286 ms request. A single nearby mobile list sample recorded a provider-logo wait. It does not directly correlate to these requests. The list also requests `providerDetail.logs`.
+- **Impact and cause.** The actual user-visible wait and its underlying cause remain unknown. These server timings do not establish that users waited for the full request duration.
+- **Measurement.** New `client_display_wait` events record fixed `surface`, `state`, `outcome`, and `duration` fields for provider history, stats, and visible processing-status waits. Processing is measured on web, where the widget is visible during its initial load. The mobile widget renders null while loading. After release, compare `waiting`, `refresh`, and `inactive` for `data-sources-history`, `data-sources-stats`, `provider-history`, and `provider-stats` with server traces in matching time windows. `data-sources-processing` and `provider-processing` report only `waiting`. These measurements add attribution. No latency improvement is claimed.
+
+## 2026-12-16 (UTC) — DOFEK-SERVER-9W CDC health failure before catalog reconciliation
+
+- **Symptoms.** The CDC monitor reported a failure during the release `49832746160` live check. The error came from a running replication health check at 16:00:13 UTC. No user impact was established. Both web drains finished normally.
+- **Evidence.** The monitor failure aligned with a same-second PeerDB catalog login rejection in the `28` class before reconciliation completed. The client-facing class and the exact step were not established from the monitor output. Catalog login reconciled at 16:01:46 UTC, and the next monitor passed at 16:04:37 UTC. See the [release job](https://github.com/Asherlc/dofek/actions/runs/49832746160/job/153560683409) and the [PostgreSQL errcodes appendix](https://www.postgresql.org/docs/current/errcodes-appendix.html).
+- **Fix.** The monitor change is diagnostic only and keeps the failure path bounded to `scripts/check-clickhouse-cdc.ts`. It now records only fixed tags for `source`, `target`, `phase`, and validated `sqlstate_class` or `unknown` without copying raw error detail.
+- **Follow-up.** If the monitor fails again, inspect the bounded tags first and compare them with the reconciliation timing before widening diagnosis. No deployment change was made here.
+
+## 2026-12-16 (UTC) — Recovery reads queued in separate waves
+
+- **Evidence.** Axiom recorded the `mobileDashboard.recovery`
+  `trpc.slow_request` event at 18:09:30.943 UTC: 227 ms response, 219 ms
+  procedure, three reads enqueued at 52 ms and finished by 133 ms, then three
+  enqueued at 150–151 ms and finished by 215 ms. Maximum wait was 17 ms.
+  The [GitHub Actions job](https://github.com/Asherlc/dofek/actions/runs/49832746160/job/153588210946)
+  verifies source revision `d0e37365a`.
+- **Fix.** [`loadMobileRecoveryTab`](../packages/server/src/services/mobile-recovery-tab.ts)
+  starts independent reads together and keeps dependent reads chained to their
+  inputs. The [synthetic regression](../packages/server/src/services/mobile-recovery-tab.test.ts)
+  showed the independent body read waiting on personalization.
+- **Follow-up.** Initial load versus refresh and user impact are unknown.
+  Compare read overlap and total duration after release.
+
+## 2026-12-15 (UTC) — DOFEK-MOBILE-2M WHOOP upload timeout alerted instead of counting
+
+- **Impact.** Delayed upload only. No data loss was proven. The reservation
+  stayed pending and later retried.
+- **Evidence.** On build `a8e908471` at 05:10:12 UTC, URLSession reported
+  `NSURLErrorDomain` -1001 after the request started, with no reply. Only the
+  retry had a matching server receipt. The phone acknowledged and retired the
+  batch at 05:10:56 UTC. Attempt timing and recovery logs already existed,
+  but `-1001` was missing from the expected transport-error policy, so it
+  alerted as an exception. The lower-level network trigger remains unknown.
+- **Fix.** [`WhoopUploadOutcome`](../packages/mobile/modules/whoop-ble/ios/WhoopUploadOutcome.swift)
+  now gates `transport_error` outcomes in `NSURLErrorDomain` with
+  `NSURLErrorTimedOut` as expected interruptions. The reservation stays
+  pending for retry, and `lastUploadError`, the breadcrumb, and the
+  failed-attempt log are preserved. [`reportNativeUploadOutcome`](../packages/mobile/modules/whoop-ble/ios/WhoopBleUploadRuntime.swift)
+  emits one bounded `whoop.upload.timeout` count per timeout and no
+  exception. HTTP 408 handling and `-1005`-only sensor-receipt acceptance are
+  unchanged. See the [module README](../packages/mobile/modules/whoop-ble/README.md#automatic-recovery-and-queue-diagnostics).
+- **Limitations.** This counts timeouts without alerts and does not fix the
+  underlying stall. Recovery is proven only by acknowledgment and retirement
+  of the same batch.
+
+## 2026-12-19 (UTC) — WHOOP live uploads timed out before request start
+
+- **Symptoms and impact.** During the 24 hours ending near 16:00 UTC, 35 live `-1001` timeouts appeared on release `4dd9ab8e4`. Uploads were delayed. Available evidence does not establish data loss.
+- **Evidence.** Eighteen single-transaction fetches started 1–23 ms after task creation, with no DNS lookup, connect, request start, or request-header bytes. Seventeen of those 18 attempts had no reported path transition. Eleven other attempts started a request without an end, and six ended a request without a response. The latest exception was on Dec 16 at `a8e908471`. PR #3752 counts these timeouts but does not alert on them.
+- **Cause.** Unknown. The ephemeral URLSession does not enable connectivity waiting by default. An observed network path status does not establish whether a task was waiting or whether the host was reachable.
+- **Measurement and follow-up.** [DOFEK-MOBILE-2M](whoop-ble-protocol.md#correlating-an-interrupted-upload) adds the path status already observed at live-task submission to the existing attempt log without changing upload behavior. Compare the next release's logs and recovery outcomes. Treat this field as correlation only because it cannot identify the timeout cause.
+
+## 2026-12-17 (UTC) — Password reset request took 656 ms
+
+- **Evidence and impact.** One successful password reset request completed at
+  05:03:52.600 UTC. Both password-reset forms await the server request, and no
+  web spans were available. The cause remains unresolved.
+- **Diagnostic change.** The server now records one private
+  `password_reset_service_timing` entry per service call with only service and
+  database duration bands. Compare `service_duration_ms` and `db_duration_ms`
+  with the elapsed time in the existing web server completion message.
+  Database time covers the lookup and
+  protected transaction, including locks and commit or rollback, plus small
+  local token work, minus the nested email await. Comparing the measurements
+  can bound time outside the database, including possible delivery, against
+  database time or time outside the service. The coarse bands cannot identify
+  a slow substep, and no speedup is claimed.
+- **Remaining risk.** The bands contain no identifying fields and cannot
+  isolate email delivery from other service work.
+
+## 2026-12-16 (UTC) — Account erasure dispatch failures lacked a step
+
+- **Evidence and impact.** [DOFEK-SERVER-8Z](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-8Z)
+  recorded nine failed polls on `3d96bacbb`. Axiom worker logs at 05:14:43 and
+  05:14:50 UTC had no linked trace. The earlier report preceded the reported
+  database memory kill by seven seconds. The cause and any delay to users remain unknown.
+- **Follow-up.** The [dispatcher](../src/jobs/account-erasure-outbox.ts) used one
+  generic report for five steps. After release, check `stage` and `failureClass`
+  on the next Sentry event and worker error log. `infrastructure` means the
+  [classifier](../src/lib/retryable-infra-error.ts) recognized a known pattern.
+  Other failures are `unknown`. [Synthetic tests](../src/jobs/account-erasure-outbox.test.ts)
+  cover redaction and polling. Erasure and retry behavior are unchanged.
+
+## 2026-12-26 (UTC) — Mobile Overview first dashboard read timing unresolved
+
+- **Symptoms and evidence.** The initial mobile Overview card can wait about
+  0.1–1 second for its first `mobileDashboard.dashboardV2` result. Stale data
+  remains visible during refetch. A sanitized `trpc.slow_request` record at
+  05:53:11.214 UTC showed 276 ms total and 246 ms for the procedure. A
+  separate handler timing record at 05:53:11.181 UTC showed 225 ms. Its
+  ClickHouse read was admitted after 7 ms enqueue time and 0.24 ms queue wait,
+  then spent 218.22 ms admitted. Sampled traces from 05:53:10–12 UTC had no
+  queue span. Read-only `system.query_log` showed one matching query shape
+  starting at 05:53:10.987 UTC and taking 18 ms. The records share no
+  identifier, so the timestamps alone cannot confirm a match. How much of the
+  218 ms the database used remains unknown. These records do not establish
+  user-visible paint time.
+- **Change and validation.** The existing generic ClickHouse query phases are
+  attached to the dashboardV2 procedure as numeric `queryOffsetMs`, `queryMs`,
+  `clickHouseElapsedMs`, `bodyAndJsonMs`, and `mapRowsMs`. The existing exact
+  query match now correlates its timed read with ClickHouse `query_id`. The
+  query offset separates work before dispatch from query and response
+  processing. No SQL, cache, queue, or client behavior changes. Validation
+  covers synthetic delayed phases, query ID correlation, and redaction. No
+  latency improvement is claimed.
+- **Remaining risk and follow-up.** The sampled event has no service revision,
+  and the serving build cannot be inferred from nearby deployment records.
+  After a release, compare the next matching slow request's enqueue and
+  admission timing with the query header, body decoding, and row mapping to
+  classify the read delay.
+
+## 2026-12-17 (UTC) — Foreground mobile Overview wait
+
+At 02:32:34 UTC, mobile Overview waited for data and then became ready. The
+request took 109 ms, including less than 1 ms in the queue. The 85 ms handler
+included a 77 ms HTTP call. The [Overview service](../packages/server/src/services/dashboard-overview.ts)
+fetched up to 90 daily rows to show one recent night. In a local ClickHouse
+comparison with dense synthetic history, keeping the two newest dates cut the
+result from 90 rows to 2 with the same bytes scanned. Dashboard timings now
+omit account and date fields. The effect on phone loading time is unknown.
+After release, compare handler times and foreground Overview waits.
+
+## 2026-12-15 (UTC) — Overview request had no completion record
+
+- **Symptoms.** During 01:34:46–01:35:23 UTC, `insights.compute` errored after 36,948 ms with no matching HTTP completion or sampled spans. A separate completion taking 51,588 ms at 05:04:21 UTC shows the same path can finish normally. Client state and any database contribution are unknown, and user impact is not established.
+- **Evidence.** A filtered Axiom lookup on the matching slow record and trace over 01:30–01:50 UTC returned 15 records (6 slow, including the 36,948 ms error) with no `[web]` completion. Direct container logs for the same window held the slow record and 420 HTTP completions but none for `insights.compute`. The 51,588 ms completion is a positive control. Release `3d96bacbb` on both web replicas logged slow requests only at response finish, so a connection that closed first left no request summary. This proves the observation gap, not a close or its cause. Root cause remains unresolved.
+- **Diagnostics added.** Query procedures now register when they start, and a `res.once("close")` listener guarded by `res.writableFinished` emits one trace-correlated `trpc.slow_request` record at close for requests over 100 ms with a started query. It sets `closedBeforeFinish: true`, uses close time as `totalMs`, omits `tailMs`, and retains the first 32 completed and pending invocations separately with omitted counts. Fast and mutation-only requests emit nothing. No URLs, inputs, or errors are logged, and nothing attributes the close to the client. Query, cancellation, and upload behavior are unchanged. See [`TrpcTiming.finish`](../packages/server/src/trpc-timing.ts) and [Slow tRPC requests](axiom-observability-runbook.md#slow-trpc-requests).
+- **Tests.** [`index.test.ts`](../packages/server/src/index.test.ts), [`trpc-timing.test.ts`](../packages/server/src/trpc-timing.test.ts), and [`trpc.test.ts`](../packages/server/src/trpc.test.ts) cover normal finish, early close, and suppression.
+- **Remaining risk and follow-up.** The signal covers only requests over 100 ms in which a query started. Mutation-only early closes stay silent, and a close record does not establish who closed the connection or why. After release, check `closedBeforeFinish` records on the affected trace and interpret `pendingProcedures` as work in flight at close, not as proof of cause.
+
+## 2026-12-17 (UTC) — Activity Detail panel reads competed in a mixed batch
+
+- **Evidence and impact.** Axiom at 02:33:48.023 UTC recorded a 3,259 ms native Activity Detail batch. The devices read took 3,245 ms with waits of 72, 661, 1,661 and 81 ms and reads of 251, 73, 136 and 120 ms. `heartRateContext` took 2,588 ms, including 499 ms queued and 1,652 ms reading. Stream and ghost-session reads took 935 ms and 1,172 ms. The header was visible and a refresh marker was present. Panel wait and user impact are unknown.
+- **Cause and scope.** Mobile stream, HR zones and climbing heart-rate context were enabled after metric sources resolved on Overview, causing eager chart reads. Local tests show three chart requests enabled before the gate and zero on climbing Overview after it, with all three enabled on Performance. The mobile hook gates HR zones and climbing context on Performance. Stream also runs on Overview for cycling without recorded summary power to discover power for training stress score. Web renders charts inline and is unchanged. No wall-time savings are established.
+- **Remaining uncertainty and follow-up.** The source of the queue delay and actual user-visible wait remain unknown. After release, compare mixed-batch requests from Overview before and after the gate, then compare Performance wait and its requested reads. Reassess whether unrelated reads remain in the same batch before attributing the delay.
+
+## 2026-12-15 (UTC) — WHOOP HTTP 409 upload rejections lacked conflict evidence
+
+- **Background.** The [2026-12-11 DOFEK-MOBILE-2B incident](incidents/2026-12-11-dofek-mobile-2b.md)
+  recorded validated HTTP 409 upload rejections whose issuer and reason
+  remained unknown. Delivery to the broker was delayed about 58 minutes.
+  That incident is not attributed by this change.
+- **Diagnostics added.** Validated HTTP 409 outcomes now carry one finite
+  `conflictEvidence` value (`cloudflare_dns_1001`, `cloudflare_error`,
+  `trpc_conflict`, or `unknown`) in the existing Sentry upload outcome and
+  attempt log. No raw header values, response bodies, or URLs are stored, and
+  delivery behavior is unchanged. See
+  [Diagnosing validated HTTP 409 upload rejections](whoop-ble-protocol.md#diagnosing-validated-http-409-upload-rejections).
+- **Follow-up.** At the next validated 409, read `conflictEvidence` beside the
+  stage, status, origin-validation, outbox state, and blocked stream before
+  choosing remediation. For `trpc_conflict`, check the existing origin
+  `upload_response` for a matching 409. For `cloudflare_dns_1001`,
+  investigate DNS. Use the label as a clue. It cannot explain earlier
+  incidents. Oversized transport errors omit the field.
+
+## 2026-12-26 (UTC) — Mobile Training climbing volume delayed sibling charts
+
+- **Evidence and impact.** A sanitized Axiom `dofek-logs` `trpc.slow_request`
+  at Dec 24 22:25:34.904 UTC recorded a 219 ms mobile Training request.
+  Strengths ran from 5 to 98 ms after the request began. Volume ran from 6 to
+  217 ms. Strengths finished 119 ms before volume. The visible strengths wait
+  was reported as roughly 0.1–1 second. Exact client attribution is unavailable.
+  One matching request was observed in four days. Web already streams these
+  calls. See the earlier [climbing strengths measurement in #3821](https://github.com/Asherlc/dofek/pull/3821).
+- **Cause.** The mobile tRPC batch held strengths and other siblings behind
+  the non-streaming volume query. The server's internal timing cause remains
+  unknown and needs separate investigation.
+- **Fix and validation.** Route only `climbing.volumeOverTime` through the
+  existing individual-query link. Preserve its input and response. A link
+  regression verifies strengths and a climbing sibling still batch and finish
+  while volume is held. No SQL, chart, measurement, or web change.
+- **Release follow-up.** After mobile release, compare existing display
+  measurements and request timing separately. Client batching does not explain
+  the server's internal 211 ms.
+
+## 2026-12-20 (UTC) — `climbing.strengths` request timing
+
+- **Evidence and impact.** Axiom `dofek-logs` [`trpc.slow_request`](axiom-observability-runbook.md#slow-trpc-requests) filtered to `climbing.strengths` from Dec 20 01:00:43 UTC inclusive to 01:06:39 exclusive showed a mixed batch taking 4,569 ms, followed by 58 slow standalone calls. This pattern is consistent with polling. User impact is unknown.
+- **Cause.** Unknown. The observations do not establish whether polling caused the elapsed time or a visible wait.
+- **Signal and follow-up.** Add the `climbing-strengths` surface to client `client_display_wait`. After release, compare aggregate duration buckets over 100 ms for waiting, refresh, and inactive states in mobile Axiom and web PostHog against the slow calls. No remediation or latency improvement is claimed.
+
+## 2026-12-20 (UTC) — Climbing strengths ranked unrelated activity groups
+
+- **Evidence.** At 01:00:43 UTC, a Training batch took 4,569 ms. Climbing strengths took 4,552 ms. Four later reads took 300–849 ms. A [PostgreSQL integration test](../packages/server/src/repositories/climbing-strengths-repository.integration.test.ts) reproduced two rows entering the `ranked` CTE when the selected window has one. An older unrelated activity was included. Production impact is unverified.
+- **Change.** Climbing strengths now selects activity groups with `fitness.activity_groups_in_window` for its date range. The shared CTE keeps its existing default source for other callers. Log enrichment is unchanged.
+- **Follow-up.** After deployment, compare PostgreSQL child durations. Ranked input counts are available only from local query plans.
+
+## 2026-12-14 (UTC) — Climbing log attachment lacked a phase breakdown
+
+- **Evidence.** Three successful `attachClimbingLogEntry` completions on release `3d96bacbb` took 108 ms, 113 ms and 112 ms with no retained child spans. That release predates main's 150 ms shared slow-request timing, so the totals were not measured with it. The cause and the actual client wait are unknown. Clients keep the action pending through the mutation and the following refresh by design.
+- **Diagnostics added.** [`attachClimbingLogEntry`](../packages/server/src/routers/climbing.ts) now logs one successful-only `climbing.attachClimbingLogEntry.timing` record. `associationMs` covers the eligibility check plus write and `invalidationMs` is wall time waiting for the parallel clears. No identifiers are logged. [`climbing.test.ts`](../packages/server/src/routers/climbing.test.ts) covers distinct durations and the association and cache failure paths.
+- **Follow-up.** After release, compare both fields with the matching completion on the same trace in Axiom. The list read in #3729 is part of the client refresh that follows the mutation. Behavior is unchanged and no performance improvement is claimed.
+
+## 2026-12-15 (UTC) — MCP consent interaction lacked a safe aggregate duration/status label
+
+At 08:15 UTC an authorization start took 1043 ms. A nearby consent request returned 400. We cannot tell whether they came from the same visit or whether consent was slow.
+
+The [server](../packages/server/src/index.ts) could log the interaction identifier and query values. Its duration metric could include the identifier when no route template was available. [Synthetic tests](../packages/server/src/index.test.ts) reproduced both problems. Both outputs now use `/interaction/:uid`, even for malformed consent paths. Consent behavior is unchanged.
+
+After release, compare aggregate durations and counts for that fixed label by method and status.
+
+## 2026-12-14 (UTC) — Activity merge wait lacked a phase breakdown
+
+- **Symptoms.** A `dofek-logs` query for `activity.merge` over 04:40:20–04:40:48Z found one successful request at 04:40:24.139Z taking 307 ms. The same trace had one log and no retained spans. The client platform, loading state, filters, and end-to-end wait are unknown. A database pressure spike about 19 seconds later does not establish cause. No user-visible delay was established.
+- **Gap.** Release `3d96bacbb` predates #3712 (`ec060e214`). The merge mutation awaits the fenced transaction, then awaits cache invalidation and analytics refresh scheduling before returning. Neither await exposed its own duration when tracing skipped the request.
+- **Diagnostics added.** [`activity.merge`](../packages/server/src/routers/activity.ts) now logs one `activity.merge.timing` record per committed merge with `transactionMs` and `refreshSchedulingMs`. The fields are rounded `performance.now` durations with no user, activity, or job identifiers. A null analytics job still emits the record. [`activity.test.ts`](../packages/server/src/routers/activity.test.ts) covers distinct durations and the committed timeout/null-job path.
+- **Follow-up.** After release, compare the two fields with `trpc.slow_request` on the same trace. The record does not include queue execution or worker time. Behavior is unchanged and no performance improvement is claimed. See [Slow tRPC requests](axiom-observability-runbook.md#slow-trpc-requests).
+
+## 2026-12-14 (UTC) — Delayed background uploads lacked provider setup attribution
+
+- **Evidence.** Axiom recorded six provider setup delays exceeding five seconds between 01:15 and 01:35 UTC. At 01:22:27 UTC the setup took 39.52 seconds while the batch took 166 milliseconds. A sampled combined statement reached 43.11 seconds.
+- **Attribution limits.** The evidence does not attribute network loss to the database and does not establish client receipt for any batch.
+- **Local tests.** PostgreSQL waited separately for an account check, another account rewriting identical provider details, and a pending connection deletion. The production cause remains unresolved.
+- **New measurements.** A successful [provider setup](../src/db/tokens.ts) taking at least one second logs `Slow provider setup` with four durations and no identifiers. `throughFenceMs` includes planning and the account deletion check. `catalogMs` covers the provider write. `connectionMs` covers the connection insert or conflict check through result projection. These use [PostgreSQL wall time](https://www.postgresql.org/docs/18/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT).
+- **Next check.** After release, compare the three intervals with `totalMs`, the elapsed time around the database call. If the intervals are short, inspect pool checkout and server delays on the same trace. The intervals alone cannot identify the blocking transaction. Locks, retries, and receipts are unchanged.
+
+## 2026-12-16 (UTC) — Activity processing still blocked after PostgreSQL memory kills
+
+- **Impact.** At 05:16 UTC the processing ledger showed 99 activity
+  operations with metric replication running, six with it queued, and four
+  with analytics queued. The live Kafka-to-ClickHouse consumer's committed
+  offset stayed at `325290159`, the same offset observed on December 14. Two
+  checks measured 24,916,110 and 24,918,220 records of lag while the R2 archive
+  had zero and 516 records of lag. The affected-user count and any data loss
+  remain unverified. See the [processing diagnosis](processing-status-runbook.md#diagnosis)
+  and [Kafka freshness checks](metric-stream-redpanda-r2-runbook.md#freshness-checks).
+- **Cause.** The analytics build reserved at 04:37:19.670365 UTC on December
+  14 lost its PostgreSQL session before its dbt child had a verified terminal
+  outcome. Axiom recorded the session loss at 04:43:59.599 UTC. The December 16
+  read-only snapshot found the same `analytics-build` reservation with
+  `quiescent=false` and `query_terminal=false`, no individual ClickHouse
+  query ID, and its PostgreSQL backend absent. At 05:07:40.269 UTC the worker failed before
+  starting dbt with
+  `Analytics resource metric-stream-source is BLOCKED: verified recovery must establish that the previous executor and ClickHouse requests terminated`.
+  The live sink also uses that publication guard. See the
+  [December 14 incident](#2026-12-14-utc--postgresql-memory-pressure-interrupted-an-analytics-build),
+  [ownership guard](../src/analytics/analytics-query-owner.ts), and
+  [sink implementation](../src/metric-stream/clickhouse-sink.ts).
+- **Recurring database failure.** The kernel logged three PostgreSQL
+  memory-cgroup kills at 05:11:02, 05:12:28, and 05:14:50 UTC. The database
+  service had a 2 GiB memory limit. PostgreSQL logged the `fitness.v_nutrition_daily`
+  read on the killed backends at 05:12 and 05:14 UTC, then accepted connections
+  again at 05:14:51 UTC. Production web and worker still ran `3d96bacbb`, which
+  predates the merged [nutrition read change](https://github.com/Asherlc/dofek/pull/3720).
+  Server publication stopped at
+  `Error: unresolved server publication 8515752423 (PENDING); verify the original deploy job before rerunning its receipt finalizer`.
+  The original run failed during Terraform Apply with
+  `Failed to request discovery document` after a timeout reaching HCP Terraform.
+  GitHub skipped the stack and receipt finalizer. The latest successful
+  release skipped the server deploy.
+  See the [original failure](https://github.com/Asherlc/dofek/actions/runs/49135073241/job/151147426366),
+  [blocked release](https://github.com/Asherlc/dofek/actions/runs/49680632503),
+  and [successful mobile release](https://github.com/Asherlc/dofek/actions/runs/49689717882).
+- **Recovery and follow-up.** Diagnosis was read-only. The production block
+  remains. The verified handoff requires approval for a controlled publisher
+  pause, proof that the old executor and ClickHouse work have stopped, and
+  preservation of the original intent and reservation. Verify that the
+  reservation retires, sink offsets advance, and activity analytics and cache
+  stages complete. The pending release also requires reconciliation against
+  the original failed job and live image before the nutrition change can ship.
+  Comparing both broker offsets confirmed that archive ingestion continued
+  while serving lag grew. The proposed runbook wording is “When activity
+  processing stalls, compare both consumer offsets and inspect the analytics
+  reservation before interpreting a running replica as healthy.”
+  See the [verified handoff](incidents/2026-11-10-sentry-remediation.md#analytics-recovery-and-prevention)
+  and [publication recovery](../deploy/README.md#publication-recovery).
+- **December 16 follow-up.** At 14:57 UTC the December 14 reservation still
+  blocked publication. The live sink remained at offset `325290159` with
+  31,153,071 records pending. R2 lag was 516. At 15:02 UTC the earliest
+  Kafka live offset was `279381131`, so the next record was still within
+  the [seven-day retention window](../deploy/kafka/topic-policy.json).
+  The [reconciler](../src/processing/processing-reconciler.ts) closes
+  outstanding work after 12 hours without fresh output. At 15:03 UTC, 269
+  activity operations started since the reservation had a metric-stream
+  `processing_stalled` failure and none had an open reconciliation job.
+  After recovery, recheck those operations against exact batch receipts
+  and counts, then verify analytics and cache completion.
+- **Prevention.** At 15:00 UTC the production nutrient view still used the
+  old lookup. [PR #3720](https://github.com/Asherlc/dofek/pull/3720) awaits
+  deployment. [PR #3702](https://github.com/Asherlc/dofek/pull/3702) added
+  ownership checks and cleanup for future failures before Terraform apply.
+  The older pending release still needs separate reconciliation.
+  The [batch lag query](../scripts/loading-performance-monitors.ts) returned
+  no rows in an hour with four blocked builds. A trial Axiom query for
+  session loss or blocked publication detected the December 14 session loss
+  by 04:45 UTC and had zero matches from 04:05 to 04:35 UTC. The proposed
+  alert and production recovery await approval.
+- **December 16, approved recovery (UTC).** Web and worker matched the last
+  verified release. The failed Terraform initialization had skipped the
+  stack, so we marked only publication `8515752423` inactive. The
+  [server release](https://github.com/Asherlc/dofek/actions/runs/49832746160)
+  deployed `d0e37365a` with the nutrition fix. The production view now looks
+  up record identity. Publication `8604951017` succeeded at 16:22.
+- **Verified replay.** We paused the independent resync and drained publishers
+  including web. The recorded PostgreSQL backend was gone. We verified no
+  remaining executor, ClickHouse requests, unfinished writes or pending
+  erasures. Under the publication lock we marked only the abandoned execution
+  terminal and quiescent, retaining the original intent and timestamp.
+  Analytics admitted that reservation at 16:26:38. Web was healthy again at
+  16:26:55. All 49 main models and subsequent passes succeeded. The worker
+  recorded 847 datasets without failures and reported success at 16:39:33.
+  We restored all original replicas and the independent resync by 16:39:41.
+  A fresh reservation at 16:41:33 confirmed the old one had retired.
+- **Detection and remaining work.** The [publication alert](performance/loading-monitors.md)
+  fired on its first check and delivered email at 15:36. It cleared at 16:42.
+  The live consumer passed offset `325290159` without a reset. At 16:50 it
+  still trailed by 32,197,070 records while R2 had caught up. At 16:41,
+  285 operations had recorded the metric stall. Recheck exact receipts and
+  counts, then follow the latest activity analytics and cache facts through
+  completion. [PR #3755](https://github.com/Asherlc/dofek/pull/3755) covers
+  future late receipts separately from the deployed nutrition fix.
+- **Historical receipts.** For 15 stalled operations, all 252 batch IDs and
+  counts matched across Postgres and ClickHouse. We checked the account
+  fences and requested one existing reconciliation job per operation. The
+  reconciler verified both activity paths. The first 12 were ready before
+  the 16:56 build. All 12 recorded successful activity and sensor summaries
+  at 17:02. The [cache check](../src/processing/cache-processing.ts) at
+  17:04 explicitly skipped all 12 because no cached view needed refreshing.
+  Verify subsequent arrivals and watch retention until the live queue drains.
+  No new PostgreSQL memory kill was observed during recovery. The cost of a
+  live nutrition read remains unverified.
+- **Regression checks.** The [initial PR checks](https://github.com/Asherlc/dofek/actions/runs/49843454682)
+  failed at `Run Stryker` with `Final mutation score 0.00 under breaking threshold 75`
+  on the live consumer. The reconciler scored 71.43. Exercising a completed
+  marker through the real callback covered both paths. The consumer releases
+  the publication intent before requesting reconciliation so a dispatch
+  failure can retry without retaining that intent.
+
+- **December 19 follow-up.** The December 14 and 16 snapshots showed both
+  proofs missing. Individual build (DOFEK-SERVER-83) and reconciliation
+  (DOFEK-SERVER-9D) refusals on `d0e37365a` did not record which proof was
+  missing. After release, check the [owner report](../src/analytics/analytics-query-owner.ts)
+  for `previous_owner_quiescent` and `previous_query_terminal`. Each false
+  value means that completion was unconfirmed. The owner report sets
+  `owner_session_error_observed` only after a session error. The [build runner](../src/analytics/dbt-build.ts)
+  reported session loss separately in DOFEK-SERVER-9E on `3d96bacbb`. None of
+  these observations authorize recovery.
+
+## 2026-12-17 (UTC) — Activity PR blocked by native CI cleanup
+
+- **Impact.** [PR #3755](https://github.com/Asherlc/dofek/pull/3755)
+  remained blocked after its iOS archive and WHOOP simulator tests passed.
+  The [mobile gate](https://github.com/Asherlc/dofek/actions/runs/49860013285/job/153917106888)
+  and [CI gate](https://github.com/Asherlc/dofek/actions/runs/49860013285/job/153917314486)
+  both rejected the cancelled native job. Production was unaffected.
+- **Evidence.** On December 16, the [native job](https://github.com/Asherlc/dofek/actions/runs/49860013285/job/153642990831)
+  took over seven minutes each to record resources and show compiler cache
+  statistics. A [successful job](https://github.com/Asherlc/dofek/actions/runs/49859347926/job/153642547741)
+  took one second for each step on the same runner image with the same
+  restored DerivedData key. `Post Cache DerivedData` was the first failed
+  step. The original restore matched the primary key, so the
+  [pinned cache action](https://github.com/actions/cache/blob/55cc8345863c7cc4c66a329aec7e433d2d1c52a9/src/saveImpl.ts#L48-L55)
+  would skip the upload. The retained log ended before the failed step.
+  GitHub cancelled the job during cleanup with
+  `The job has exceeded the maximum execution time of 6h0m0s`.
+- **Recovery.** The [diagnostic job](https://github.com/Asherlc/dofek/actions/runs/49860013285/job/153994554217)
+  passed on another runner at the same revision, including cache and
+  cleanup. [Both gates passed](https://github.com/Asherlc/dofek/actions/runs/49860013285/attempts/2).
+  The runner image and restored cache key differed between attempts.
+  The trigger for the slowdown and the post step failure remains unknown.
+  If this recurs, compare step times with the last retained log timestamp
+  and inspect the archive artifact before changing build settings.
+
+## 2026-12-14 (UTC) — PostgreSQL memory pressure interrupted an analytics build
+
+- **Impact and evidence.** At 04:40:43 UTC the kernel killed a PostgreSQL
+  backend with signal 9 during a nutrition read. Other sessions were terminated.
+  PostgreSQL was ready again at 04:40:44 UTC. Axiom recorded a mixed web batch
+  of 39,316 ms and `insights.compute` at 39,261 ms. The evidence does not tie
+  the exact request to a backend. The analytics worker's PostgreSQL connection
+  ended at 04:40:43.918 UTC.
+  [SERVER-9D](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-9D)
+  reported BLOCKED at 04:40:45 UTC,
+  [SERVER-9E](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-9E)
+  surfaced a lost session at 04:43:59 UTC, and
+  [SERVER-84](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-84)
+  reported an analytics refresh aborted before completion at 05:38:06 UTC.
+  The operator's filtered Kafka consumer group output from the
+  [freshness checks](metric-stream-redpanda-r2-runbook.md#freshness-checks)
+  lists each group, committed offset and lag in records under each UTC time.
+
+  ```text
+  2026-12-14T14:26:52Z
+  live-sink 325290159 4148841
+  live-archive 329438500 500
+  2026-12-14T14:27:11Z
+  live-sink 325290159 4150953
+  live-archive 329440596 516
+  ```
+
+  The ClickHouse offset (`live-sink`) stayed still as its backlog grew. The
+  R2 archive (`live-archive`) advanced. These readings show a delay in
+  ClickHouse. They cannot establish whether any data was lost.
+- **Ownership evidence.** [DOFEK-SERVER-83](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-83)
+  regressed. Analytics and replay refused `metric-stream-source` through
+  14:16:46 UTC, and the issue was still seen at 14:22:39 UTC on `3d96bacbb`.
+  A read-only PostgreSQL snapshot at 14:24:40 UTC showed an `analytics-build`
+  reservation from 04:37:19.670365 UTC with `quiescent=false`,
+  `query_terminal=false` and a NULL `query_id`. The false `query_terminal` with
+  a null `query_id` records a [dbt child](../src/analytics/analytics-query-owner.ts#L156-L172)
+  whose completion was unconfirmed. The recorded backend was absent. The
+  session was lost before terminal proof. Retries cannot prove remote completion.
+  The prior verified recovery is in
+  [PR #3686](https://github.com/Asherlc/dofek/pull/3686) and the
+  [December 11 incident](incidents/2026-12-11-dofek-server-83.md).
+- **Earlier interruption.** Both days’ database logs show the same
+  Insights read when PostgreSQL stopped. At 03:51:45 UTC on December 13,
+  [SERVER-98](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-98)
+  reported a dropped connection.
+  [SERVER-97](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-97),
+  [SERVER-95](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-95),
+  [SERVER-93](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-93),
+  [SERVER-92](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-92),
+  [SERVER-91](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-91) and
+  [SERVER-8X](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-8X)
+  reported database recovery. These errors followed the memory kill. This
+  evidence covers only the December 13 occurrence of
+  [SERVER-8X](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-8X).
+- **Cause and risk.** The fail-closed gate in
+  [analytics-query-owner.ts](../src/analytics/analytics-query-owner.ts#L170-L185)
+  keeps ownership when a dbt child has no verified completion. The
+  [session-loss regression](../src/analytics/analytics-query-owner.integration.test.ts#L230)
+  covers this state. [analytics-worker.ts](../src/analytics-worker.ts) reports
+  the failed cycle. No query or retry change was made.
+- **Release follow-up (separate).** Pending deployment `8515752423` blocks
+  [PR #3720](https://github.com/Asherlc/dofek/pull/3720) (`e11a5188f`), which
+  narrows the expensive nutrition lookup. That change was absent from
+  `3d96bacbb`. Terraform Apply failed with "Failed to request discovery document"
+  in [run 49135073241](https://github.com/Asherlc/dofek/actions/runs/49135073241).
+  [Run 49245493806](https://github.com/Asherlc/dofek/actions/runs/49245493806)
+  was also blocked. The release investigation is separate. After rollout, check
+  `insights.nutrition_read` duration and outcome in Axiom, then check memory
+  kills, connection losses and SERVER-83 admission failures. No production
+  changes were made for this entry.
+- **Analytics abort follow-up.** Axiom recorded four worker failures from 04:53 to 05:38 UTC on `3d96bacbb`. The generic error left the kind of follow-up and its final outcome unknown. After rollout, check the [worker's](../src/jobs/worker-events.ts) Sentry tags `jobType` and `outcome` for `aborted_retrying`, `aborted_terminal` or `terminal_after_abort`. Search the worker logs for `Activity analytics follow-up` and `queue_completed` to count later completions by type. Erasure can skip work, so verify refresh and cache state separately.
+- **Operator checks (separately authorized only).** Capture the exact current
+  owner privately. Fence all publishers, including standalone processes. Verify
+  the old executor, its dbt child and the recorded backend are gone. Confirm no
+  active or queued ClickHouse work, including mutations, distributed writes and
+  asynchronous inserts, and no pending erasure. Use the verified exact-owner
+  handoff under the resource advisory lock, preserving the intent and the
+  original reservation, as in the
+  [activity sensor replay rollout](clickhouse-read-model-deploy-runbook.md#activity-sensor-replay-timestamp-rollout)
+  and the
+  [November 10 verified procedure](incidents/2026-11-10-sentry-remediation.md#analytics-recovery-and-prevention).
+  The old December 11 seed does not apply. If any owner field changes or any
+  proof is missing, stop before handoff. After handoff, verify the original
+  reservation is re-admitted and retires, downstream datasets and cache are
+  correct, the next cycle is fresh and has a new reservation, readiness is
+  healthy and sink offsets keep moving.
+
+## 2026-12-14 (UTC) — Slow progress checks during provider sync
+
+- **Evidence and impact.** At 04:57:18 UTC, Axiom recorded a successful
+  531 ms request with two `sync.syncStatus` calls and no matching child
+  spans. The next 19 status-only requests took 7–21 ms. When resuming a job, the
+  [web](../packages/web/src/components/DataSourcesPanel.tsx#L264-L285) and
+  [mobile](../packages/mobile/app/providers/index.tsx#L351-L387) provider
+  lists show initial progress from `activeSyncs`. Later updates wait for
+  `syncStatus`. We cannot tell whether someone tapped Sync or saw a delay.
+- **Cause.** Unknown. The affected release predates #3712, so it recorded no slow request summary to attribute the delay. #3712 on main measures whole procedures but lacks per-call phase timings for `sync.syncStatus`.
+- **Remaining risk.** These timings help diagnose future delays. No mitigation
+  has been applied, so the delay may recur.
+- **Follow-up.** `sync.syncStatus` now records bounded per-call phase timings (`lookupMs`, `progressMs`, `invalidateMs`, and normalized `status`) in the slow-request summary, omitting unattempted fields and excluding identifiers, user data, provider names, error messages, and progress values. See the [status handler](../packages/server/src/routers/sync.ts) and [slow tRPC request fields](axiom-observability-runbook.md#slow-trpc-requests). At the next occurrence, compare the two calls against shared setup and siblings.
+
+## 2026-12-21 (UTC) — Slow activity photo comparison
+
+Sanitized `activity.images.timing` logs recorded 19 successful procedure timings
+and seven slow comparisons, from 636.71 to 1937.84 ms. Seven separate HTTP
+completions, two batches and five singles, ran from 17:22:20 to 18:16:59 UTC.
+They cannot be mapped to a screen or device. Users may have waited longer for
+initial photos, though the logs do not establish what they saw. The cause
+within comparison time remains unresolved. The new `originalReadMs` field is
+the cumulative measurement for actual image reads. After release, subtract it
+from inclusive `comparisonMs` to estimate remaining processing and scheduling
+time. Read time is elapsed wait and can include scheduling. Image processing
+may still dominate.
+
+## 2026-12-17 (UTC) — Slow activity image member lookup
+
+- **Evidence and impact.** Native thumbnail and detail photo waits were observed
+  from 02:32:30 to 02:34 UTC across 29 `activity.images.timing` events. Member
+  lookup had a 111 ms median. Signing stayed below 1 ms. The resolved activity
+  ID lookup was inexpensive, while the full `fitness.v_activity` sensor query
+  processed unrelated groups.
+- **Fix.** Owned groups without revisions, provider-absent members, or date
+  boundary ambiguity use an indexed member lookup. Existing canonical window
+  handling remains in place for exceptional groups. In a synthetic fixture
+  with 500 unrelated groups, peak rows fell from 1010 to 2, shared hit blocks
+  from 1559 to 3, and membership-statement time from 5.557 ms to 0.044 ms.
+  The [integration test](../packages/server/src/repositories/activity-image-members.integration.test.ts)
+  covers the targeted query shape.
+- **Remaining risk.** Complex groups still use the full canonical window query
+  and retain its higher cost. This change has not been confirmed in a release.
+- **Follow-up.** After release, compare the same `activity.images.timing`
+  signal to confirm member lookup latency improved and check whether complex
+  groups remain a material contributor.
+
+## 2026-12-13 (UTC) — PostgreSQL ran out of memory during an Insights read
+
+- **Symptoms and evidence.** At 03:51:44 UTC a 2 GiB memory limit killed a
+  PostgreSQL backend using 780792 KiB anonymous RSS while a second backend used
+  528392 KiB anonymous RSS. The kernel reported `CONSTRAINT_MEMCG` and
+  PostgreSQL reported signal 9. Connection losses followed before recovery.
+  People lost web queries and background jobs were interrupted. At 03:51:45 UTC
+  Sentry recorded 10 issues on `3d96bacbb`. Axiom recorded worker and live sink
+  terminations and two overlapping `insights.compute` calls lasting 27831 ms
+  and 17264 ms.
+- **Cause.** The failed projection and its two date bounds match the nutrition
+  read in [InsightsRepository](../packages/server/src/repositories/insights-repository.ts).
+  The exact backend to request association and the work behind the second
+  backend remain unknown. A local PostgreSQL 18.3 reproduction of the
+  [0207](../drizzle/0207_nutrition_resolution_work.sql) per-entry count that
+  expands field and visibility edit history produced 44,648 Recursive Union
+  loops for 40 entries and 40 targets in the
+  [integration test](../packages/server/src/repositories/insights-nutrition.integration.test.ts).
+- **Fix.** The targeted forward-only
+  [migration 0210](../drizzle/0210_nutrition_nutrient_identity.sql) narrows the
+  nutrient view source. The nutrient lookup now matches each food entry to its
+  edit history by account, provider and record key. It no longer walks
+  unrelated field and visibility edits for every lookup. Nutrient overrides and
+  source attribution remain unchanged. After the migration, the previously
+  failing test passed locally within the 3,440 loop ceiling and all 41 focused
+  integration tests passed locally.
+- **Follow-up.** After `release`, verify the Axiom `insights.nutrition_read`
+  `durationMs` and `outcome` values. Subtract `durationMs` from completion time
+  to compare outstanding reads and note that duration includes pool wait. Check
+  memory kills and connection losses.
+
+2026-12-12 18:12:46 UTC. [Terraform Apply](https://github.com/Asherlc/dofek/actions/runs/49008206224/job/150741532020)
+failed with first fatal "Failed to request discovery document" while getting
+https://app.terraform.io/.well-known/terraform.json after 4 attempts. The stack
+job was skipped and the underlying connectivity cause remains unresolved.
+Pending server receipt 8499735804 for b0692204f blocked later release admission
+including [45cae50fe](https://github.com/Asherlc/dofek/actions/runs/49030479423/job/150813067838),
+so users stayed on the prior server. At 21:56 UTC the original run was verified
+terminal and both web replicas and the worker were running healthy on successful
+receipt 8491840533 (8691ee9bb), with no failed candidate live. Only the never-live
+receipt 8499735804 was marked inactive using the
+[publication recovery runbook](../deploy/README.md#publication-recovery), and all
+118 records were rechecked with none unresolved. HCP reachability remains open
+before infrastructure releases. The data PR had no infrastructure diff from the
+live release, and the canonical web-stack is available if HCP is unavailable.
+
+## 2026-12-13 (UTC) — WHOOP simulator bridge test missed callbacks in CI
+
+- **Impact and evidence.** The mobile gate and overall CI gate failed. No
+  production impact was demonstrated. The **Test WHOOP Expo bridge in
+  Simulator** step ran `pnpm --filter dofek-mobile test:ios:bridge 27.2`.
+  The first fatal line was `WhoopURLSessionTransportTests.swift:209`
+  "Asynchronous wait failed" after 1 second for the Account task canceled
+  case. Four consecutive tests missed callbacks.
+  [Failed job](https://github.com/Asherlc/dofek/actions/runs/49134038910/job/151144180118) ·
+  [Result artifact](https://github.com/Asherlc/dofek/actions/runs/49134038910/artifacts/16685912374).
+  The run passed 47 of 51 tests.
+- **Timing.** All five SDK fixture DNS errors happened before the transport
+  tests. Only the final task errors clustered 22–42 seconds later near
+  callback recovery.
+- **What is proven.** Five cleanup tests attempted SDK network traffic.
+  The log-only recorder let two synthetic errors reach the SDK transport
+  and the guard prevented external delivery.
+- **Cause unresolved.** The cause of the callback delay remains unknown.
+- **Fix and validation.** The SDK test fixture is now isolated so it
+  captures both errors and fails on any unexpected network send.
+  [Sentry test helpers](../packages/mobile/modules/whoop-ble/ios/BridgeTests/sentry-test-helpers.swift) ·
+  [Transport test helpers](../packages/mobile/modules/whoop-ble/ios/BridgeTests/transport-test-helpers.swift) ·
+  [Transport tests](../packages/mobile/modules/whoop-ble/ios/BridgeTests/WhoopURLSessionTransportTests.swift).
+  Locally on 27.0 all 51 tests passed with no SDK requests. Production
+  code and timeout limits are unchanged.
+- **Next occurrence.** Filter exported test stdout for only the
+  `WHOOP bridge transport` markers. Group them by the random test-only
+  label. Compare `startLoading`, `taskState=2` for cancellation or
+  `taskState=3` for completed, `responseFinished` as protocol handoff
+  only, and `stopLoading` with the XCTest failures. Do not record raw
+  request URLs or payloads or identifiers.
+
+## 2026-12-19 (UTC) — WHOOP simulator bridge completion stalled in CI
+
+- **Symptoms and impact.** The **Test WHOOP Expo bridge in Simulator** step
+  ran `pnpm --filter dofek-mobile test:ios:bridge 27.2` and failed in CI.
+  The first fatal assertion was
+  `WhoopURLSessionTransportTests.swift:192`:
+  `Asynchronous wait failed: Exceeded timeout of 3 seconds, with unfulfilled expectations: "Background completion delivered".`
+  Impact was limited to the blocked CI run.
+  [Failed job](https://github.com/Asherlc/dofek/actions/runs/50515224936/job/155878930078).
+- **Evidence and cause.** The log showed `startLoading`, then the initial
+  task-state observation 4.36 seconds later without a response marker. The
+  original failure was the background-completion timeout. Restoration
+  assertions were reported under retry with `-999`. A controlled full
+  console pipe blocked the fixture in `startLoading` at `NSLog`/`writev`
+  until the pipe was drained. The
+  fixtures also shared a global URLProtocol handler, and teardown could leave
+  cancellation callbacks pending. Why the hosted runner delayed console
+  output remains unknown.
+- **Fixture fix.** `URLProtocol` handlers are now stored on each request.
+  Diagnostic `NSLog`, task labels, and task-state KVO were removed. The test
+  delegate forwards session callbacks and teardown awaits invalidation for
+  both session types. A teardown regression checks cancellation of an active
+  restored task. See [transport test helpers](../packages/mobile/modules/whoop-ble/ios/BridgeTests/transport-test-helpers.swift),
+  [transport tests](../packages/mobile/modules/whoop-ble/ios/BridgeTests/WhoopURLSessionTransportTests.swift),
+  and [fixture tests](../packages/mobile/modules/whoop-ble/ios/BridgeTests/WhoopURLSessionTransport+FixtureTests.swift).
+- **Validation and follow-up.** Local validation passed 16 macOS XCTest cases
+  in an isolated Darwin Foundation bundle and passed iOS SDK typechecking.
+  On future hosted bridge failures, compare the first failed assertion's
+  source line with session timestamps. The hosted console-delay cause remains
+  unresolved.
+
+## 2026-12-12 (UTC) — MCP tools/call latency lacked a stage breakdown
+
+- **Evidence.** Between 08:02 and 16:03 UTC, 12 completed MCP `tools/call`
+  calls recorded HTTP durations of 513–1,713 ms. The `mcp.request` log range
+  for the same calls was 513–1,710 ms. The observed queue waits were at most
+  1 ms and no matching spans were retained. Caller purpose and user impact
+  are unknown.
+- **Instrumentation.** Terminal `mcp.request` logs now add only reached
+  `pre_tool_ms`, `tool_ms` and `post_tool_ms` stages for `tools/call`. Marks
+  wrap the shared tool callback in
+  [authorized-tool.ts](../packages/server/src/mcp/authorized-tool.ts) and use
+  the existing finish/abort logging in
+  [route.ts](../packages/server/src/mcp/route.ts). Regression coverage is in
+  [route-lifecycle.test.ts](../packages/server/src/mcp/route-lifecycle.test.ts).
+- **Next check.** After release, inspect the next slow completed `tools/call`
+  events to classify whether time fell before, inside or after the callback.
+  An abort inside the callback should show elapsed `tool_ms` without
+  `post_tool_ms`.
+
+## 2026-12-20 (UTC) — MCP initialize duration lacked request setup stages
+
+- **Evidence.** On release `b1a7471a9`, a connected client waited for one web `initialize` request that took 190 ms. Its corresponding MCP request took 189 ms between 21:36:21 and 21:36:23 UTC. Authentication was accepted. The trace was shared and no matching spans were retained, so the delay's cause is unknown.
+- **Instrumentation.** The existing [terminal record](../packages/server/src/mcp/route.ts) adds rounded `verify_ms`, `access_window_ms`, `server_create_ms`, and `transport_connect_ms` for completed setup stages. When `pre_tool_ms` is present, it includes these setup stages. Tool execution remains separately timed. Non-`tools/call` requests also record `protocol_ms` from `handleRequest` through response finish or abort. [Lifecycle tests](../packages/server/src/mcp/route-lifecycle.test.ts) cover distinct stage durations, early verification rejection, redaction, and shared setup without including tool time.
+- **Next check.** On the next slow occurrence, compare these stages on the same request record.
+
+## 2026-12-17 (UTC) — MCP activity search lacked timing inside the tool
+
+- **Evidence.** At 22:33:35.578 UTC on web release `d0e37365a`, one successful interactive `search_activities` request took 661 ms over HTTP. Axiom recorded 660 ms in `mcp.request`, with 20 ms before the callback, 626 ms inside and 15 ms after. The client waited for the result. Human presence is unknown. Four queue waits were each below 1 ms and no child spans were retained. The cause inside the callback remains unknown.
+- **Change.** The existing terminal log adds rounded milliseconds only for stages reached. Access covers setup through the access window, repository time includes visibility and any second lookup, and preparation includes optional enrichment and formatting. An abort measures through disconnect. The shared error handler reports failures once without the previous filter details. Search behavior is unchanged.
+- **Next check.** After release, filter `dofek-logs` to `mcp.request` for `search_activities` on the new build. Compare `search_access_ms`, `search_repository_ms` and `search_prepare_ms` against `tool_ms` under `attributes.custom` on the next slow completion. Investigate the largest stage before tuning. These timings alone cannot identify a particular query.
+
+## 2026-12-21 (UTC) — MCP activity search visibility work
+
+- On December 20 at 21:36:23–21:36:25 UTC, release `b1a7471a9`, including [#3797](https://github.com/Asherlc/dofek/pull/3797), recorded seven successful connected client calls waiting for results. HTTP durations were 218–649 ms and `search_repository_ms` ranged from 197–624 ms. Access and preparation each took at most 3 ms. User intent, filters and UI state are unknown. A shared trace showed seven queue waits under 1 ms, with no attribution to these calls and no retained child spans. The production breakdown inside the repository remains unknown.
+- With 2,000 synthetic groups per account across two accounts, the first page spent a median 48.71 ms checking visibility and 29.68 ms calling ClickHouse. Building parameters took 0.20 ms. Checking a valid cursor past the last item repeated both reads and took an extra 70.47 ms. The [visibility query](../packages/server/src/repositories/activity-visibility-repository.ts) now ranks only the caller’s groups, cutting ranked rows from 4,000 to 2,000. [Search](../packages/server/src/repositories/activity-list-repository.ts) checks permissions once per request, including during cursor validation. ClickHouse still determines which dates match.
+- The same 30-day compact search returned 30 distinct results across three pages of ten. Over seven runs after two warmups, median first-page time fell from 78.71 to 67.04 ms, page two from 92.00 to 79.82 ms and the empty page from 141.93 to 96.39 ms.
+- Production improvement is unverified. After the fixing release, compare `search_repository_ms` on the next slow completed `search_activities` event with the December 20 range. This duration does not identify which repository operation accounts for the time.
+
+## 2026-12-20 (UTC) — MCP activity details lacked timing inside the tool
+
+- **Evidence.** At 03:27:52 UTC, Axiom `dofek-logs` recorded a `mcp.request` for one successful `get_activity_details` call on release `d0e3736`. It took 563 ms over HTTP, with a 562 ms `mcp.request` duration and a 519 ms callback duration. Recorded queue waits were each below 1 ms. Connected apps waited for the reply. No child timings were available, so the slow stage and root cause remain unknown. The report covered one completion in the preceding 48 hours.
+- **Instrumentation.** The existing request timing now records rounded durations for activity lookup, grade preference, the three parallel detail reads, and response preparation. The terminal snapshot reports only reads that have settled by then, including rejected reads. No request values or error text are retained.
+- **Next check.** On the next slow completion after release, compare `details_lookup_ms`, `details_preference_ms`, `details_strength_ms`, `details_climbing_ms`, `details_finger_loading_ms`, and `details_prepare_ms` with `tool_ms`. The parallel read durations overlap and must not be summed. Investigate the largest stage. No speed claim is established by the existing evidence.
+
+## 2026-12-15 (UTC) — MCP authorize lacked navigation and CIMD fetch breakdown
+
+- **Symptoms.** Slow `/authorize` starts on release `3d96bacbb` could not be attributed: no timing event was live to separate local storage, issuer processing, and the outbound CIMD metadata fetch, nor browser navigation from programmatic automation.
+- **Evidence.** Release `3d96bacbb` predates #3716 (`3155a1dd1`), so no `mcp.oidc.timing` event existed in production. Axiom web logs showed four slow starts, one with an outbound trace: a programmatic client at 1043 ms including a ~997 ms outbound GET (each local SQL under 15 ms). Two starts (236 ms, 253 ms) had no sampled server spans, class unknown; one crawler excluded. A nearby interaction 400 cannot establish a person. No linked human wait or platform evidence exists, so user impact and human cause are unresolved. A seven-day scan found no slow sampled browser-like start, but sampling and user agents do not establish absence of impact.
+- **Diagnostics added.** [`timing.ts`](../packages/server/src/mcp/oidc/timing.ts) logs on authorize only: `oidc_navigation` (`navigation` for a [W3C Fetch Metadata](https://www.w3.org/TR/fetch-metadata/) top-level document navigation, `automation` for bot/program/prefetch signals, else `unknown`) and `oidc_cimd_fetch_ms` when authorize initiates the outbound CIMD GET with `redirect: "manual"` ([oidc-provider v9.12.2](https://github.com/panva/node-oidc-provider/blob/v9.12.2/lib/helpers/client_id_metadata_document.js)). [`oauth-route.ts`](../packages/server/src/mcp/oauth-route.ts) classifies headers; [`config.ts`](../packages/server/src/mcp/oidc/config.ts) wires the fetch. Raw headers, URLs, and identifiers are never stored. Tests cover classification, CIMD boundaries, errors, and a real `Client.find` through MSW.
+- **Follow-up.** Query Axiom for `body == 'mcp.oidc.timing'` with `oidc_route == 'authorize'`; filter by `oidc_navigation` and compare `oidc_cimd_fetch_ms` against `oidc_duration_ms` and `oidc_persistence_ms`. Absence of `oidc_cimd_fetch_ms` means no CIMD fetch was initiated in that callback — the client may be cached or pre-registered, or the provider coalesced onto an in-flight fetch started by a concurrent request. Rejected fetches are still measured, so absence does not indicate rejection. See [Remote MCP](mcp.md#remote-mcp) for the query. Diagnostics only: no auth, caching, security, or speedup claim.
+
+## 2026-12-21 (UTC) — CIMD fetch outcomes remain unresolved
+
+- **Evidence / impact.** On 2026-12-20 UTC, Axiom recorded an authorize event at 21:18:17 UTC with a 262 ms total, including a 200 ms CIMD fetch and 39 ms persistence. Navigation was unknown. At 21:36:20 UTC, a successful refresh event took 151 ms inside the OIDC event and 152 ms for the outer request, including a 79 ms CIMD fetch and 36 ms persistence. No retained child spans or linked human wait establish user impact or the cause of the remaining time. Automated redirects are excluded from these observations.
+- **Change.** `mcp.oidc.timing` adds one optional `oidc_cimd_fetch_result` field: `full_response` for HTTP 200, `not_modified` for HTTP 304, `other_response` for other HTTP responses, `failed` for rejection, and `multiple` after more than one measured completion in the same request scope. The existing last fetch duration and response/error behavior remain. No headers or request URLs are recorded. Fetch timing ends at response headers or rejection and does not isolate remote server time. The pinned [oidc-provider v9.12.2 CIMD implementation](https://github.com/panva/node-oidc-provider/blob/v9.12.2/lib/helpers/client_id_metadata_document.js) sends an unconditional GET on a cache miss and accepts HTTP 200. This instrumentation does not change caching, freshness, or security behavior.
+- **Follow-up / status.** The cause and user impact remain unresolved. On the next slow authorize or refresh event, compare the result with fetch and persistence durations, then investigate with additional retained evidence. Absence of the result means no measured fetch completed in that scope and does not establish why.
+
+## 2026-12-18 (UTC) — Slow MCP token callback stages remained unresolved
+
+- **Evidence and impact.** Release `d0e37365a` recorded successful token callbacks with total and persistence durations of 233/46 ms, 187/55 ms, and 151/37 ms. The residual work could not be attributed to a stage. No saved child spans or linked user wait establish user impact.
+- **Cause and mitigation.** Cause remains unknown. Privacy-safe timing records grant type, non-storage time before consumption, and time from grant success to response finish. CIMD fetch timing also covers token callbacks. The pinned v9.12.2 consumption events are observed without reading event arguments or request data.
+- **Remaining risk and follow-up.** The timings do not identify the operation behind the estimated middle interval or prove anyone waited. After release, compare callback and stage durations by grant type. A missing fetch duration can reflect coalescing. No latency improvement is claimed. See [MCP timing details](mcp.md#remote-mcp).
+
+## 2026-12-12–13 (UTC) — MCP OAuth callback timing was opaque
+
+- **Symptoms and impact.** Axiom web completions recorded three authorization
+  redirects at 209 ms (2026-12-12 11:19:21 UTC), 290 ms (21:42:30 UTC), and
+  234 ms (2026-12-13 05:15:07 UTC), and one successful token exchange at
+  188 ms (2026-12-12 15:26:52 UTC). No user-visible delay was reported; the
+  only gap was that these totals could not be split between issuer work and
+  local persistence.
+- **Root cause.** Unresolved. No matching persisted spans were found, and the
+  callback remainder includes issuer middleware and external metadata work, so
+  neither a storage nor an issuer bottleneck is proven.
+- **Fix.** Added privacy-safe `mcp.oidc.timing` telemetry for the fixed
+  `/authorize`, `/authorize/:uid`, and `/token` callbacks (see
+  [MCP authorization timing](mcp.md)). For the general web completion log,
+  those paths no longer have their query string parsed or carried into the
+  log; for the HTTP-duration metric, which already excluded the query
+  string, the route label is now the same fixed path instead of the raw
+  resume path, so the dynamic `:uid` value no longer becomes a label. No
+  authorization, protocol, session, or database behavior changed.
+- **Remaining risk and follow-up.** Compare `oidc_duration_ms` with
+  `oidc_persistence_ms` by route and outcome at the next slow occurrence; do
+  not tune storage or issuer settings from the pre-telemetry totals alone.
+
+## 2026-12-12 (UTC) — Analytics worker blocked the live sink and provider inventory counts diverged
+
+- **Impact and evidence.** The analytics worker blocked the live ClickHouse sink.
+  The live sink committed offset stayed at 311664712 from 15:29 to 15:36 UTC and
+  lag reached 958241 at 15:32. The Axiom batch finished at 15:37:12 after 548.14s.
+  At 16:36 UTC `pg_blocking_pids` again showed a 506s advisory wait behind
+  analytics. The broker caught up at 16:41:05 UTC at offset 312726044.
+  [Freshness checks](metric-stream-redpanda-r2-runbook.md#freshness-checks)
+- **Cause.** Source query discovery took 89.3s and `deduped_activities` spanned
+  about 321M sensor rows. The evidence does not attribute every second of the
+  batch or the later advisory wait to one query. This was a visibility delay.
+  No data loss was established.
+- **Local change and follow-up.** Local discovery, scope and grouping changes
+  address the source query path. They have not been deployed. After release,
+  monitor live sink lag and advisory waits during analytics runs and verify
+  the committed offset advances to the topic head.
+  [Metric stream runbook](metric-stream-redpanda-r2-runbook.md#freshness-checks)
+- **Provider inventory discrepancy.** At 16:22 UTC production PostgreSQL held
+  613 food entries and 772 health events while ClickHouse held 614 and 1029
+  active FINAL rows. The difference was 1 food and 257 health tombstones.
+  Each tombstone carried a zero UUID and an empty provider and shared an id
+  with a real row under another sorting key. Confirmed extra counts appeared
+  in three served `provider_stats` pairs. The latest version by id matched
+  the PostgreSQL digest. New readers that select the latest version by id
+  were tested locally. None of the three pairs was dirty at 16:29 UTC.
+  No production mutation was made.
+- **Provider change state and remaining work.** The materialized views in
+  [0059_provider_change_state.ts](../src/db/clickhouse-migrations/0059_provider_change_state.ts)
+  key changes by the incoming user and provider. A correction to a new sorting
+  key does not dirty the old key. ClickHouse documents this replacement risk
+  in its [PostgreSQL to ClickHouse modeling guidance](https://clickhouse.com/blog/postgres-to-clickhouse-data-modeling-tips-v2).
+  After deployment, invalidate the old keys and run a verified targeted
+  refresh for the affected pairs. Check raw erasure separately.
+- **Terraform discovery.** The automatic Terraform discovery timed out at
+  07:33 UTC in [run 48947293850](https://github.com/Asherlc/dofek/actions/runs/48947293850)
+  and remains unresolved. Local Terraform 1.16.6 HCP discovery also timed
+  out at TCP before TLS, and the local role rollout remains blocked. A
+  separate web release
+  [48945945147](https://github.com/Asherlc/dofek/actions/runs/48945945147)
+  was verified by 08:10 UTC. Check discovery from the affected runner before
+  the next infrastructure release.
+- **CI verification blocker for PR 3703.** At 17:48–17:49 UTC on Dec 12, the
+  [Metro](https://github.com/Asherlc/dofek/actions/runs/49004266676/job/150733078458)
+  and [Storybook](https://github.com/Asherlc/dofek/actions/runs/49004266676/job/150733819319)
+  jobs stopped in the shared `load-infisical-secrets` action. The first fatal
+  error came from `infisical login` with HTTP 401 “Access denied: OIDC claim
+  not allowed.” The production identity requires the main branch and an
+  approved workflow on main. Pull request builds cannot authenticate under
+  that policy. This blocked CI verification. No production availability
+  impact was established. Retain the restriction. The trusted build
+  isolation from [PR 3702](https://github.com/Asherlc/dofek/pull/3702) on
+  `9f4368b69` subsequently passed Metro and both Storybook jobs in
+  [run 49008677816](https://github.com/Asherlc/dofek/actions/runs/49008677816),
+  with the existing OIDC restriction intact.
+- **iOS CI verification blocker.** At 18:27 UTC the hosted macOS
+  [iOS job](https://github.com/Asherlc/dofek/actions/runs/49008677816/job/150743160393)
+  stopped in **Install CocoaPods dependencies**, running
+  `cd packages/mobile/ios && pod install`. The first fatal line was
+  `[!] CDN: trunk Repo update failed - 21 error(s)`. ReachabilitySwift
+  specs on `cdn.jsdelivr.net` reported “Couldn't resolve host name”, and
+  the log shows CocoaPods adding trunk even after restoring Pods. The
+  [watchOS job](https://github.com/Asherlc/dofek/actions/runs/49008677816/job/150743160520)
+  had the same exact failure at 18:37 UTC. Independently, the exact podspec
+  URL returned HTTP 200 locally.
+  Verification was blocked and no production impact was established. The
+  runner DNS cause remains unresolved. Verify the hosted `pod install`.
+  No bypass was used.
+
+## 2026-12-13 (UTC) — Activity image request lacked a phase breakdown
+
+- **Impact.** At 03:51:30 UTC two standalone `activity.images` requests were reported at 281 ms and 241 ms. Initial group resolution precedes the remaining owned lookup. That left 263 ms and 232 ms after resolution. Axiom had one group resolution and one HTTP completion per request. The delay source is unresolved. A user could have waited for visible photos.
+- **Evidence.** A structured log search over 03:51:28–34 UTC found two records with aggregate durations only. Trace and error-reporting searches had no phase breakdown. No earlier phase signal was available.
+- **Change.** Successful activity image requests now emit one structured timing event. The event records elapsed time for member lookup, image records, storage comparison and signing. It carries no request, image or metadata values. Response and error behavior are unchanged.
+- **Next check.** After release, search dofek-logs for body equal to activity.images.timing and compare memberLookupMs, imageRecordsMs, comparisonMs and signingMs under attributes.custom with the aggregate durations. This is a diagnostic signal only. No speedup is claimed.
+
+## 2026-12-13 (UTC) — Slow findings requests during and outside a queue burst
+
+- **Impact.** Unknown. Axiom covered standalone `insights.findings` from
+  Dec 12 08:00 to Dec 13 16:06 UTC, with under 5 ms queue waits on the seven
+  outside the burst. Four slow successful Findings completions of
+  1779–2008 ms arrived between 03:51:18.937 and 03:51:29.831 UTC, with a peak
+  queue wait of 811.5 ms. Seven other slow successes of 126–339 ms outside
+  the interruption remain unexplained, and two HTTP 500s in the interruption
+  have a separate owner. No child spans were recorded on the 11 slow
+  successes, so the branch holding each response was not identifiable.
+- **Telemetry.** The [findings service](../packages/server/src/services/insights-findings.ts)
+  emits one `insights.findings.timing` record per successful evaluation
+  with fixed numeric offsets from a single monotonic start for each launched
+  branch. The checks run concurrently. Compare the offsets without adding
+  them. The largest value shows which check finished last. `sharedInputMs`
+  marks the common read used by `anomalyMs` and `healthStatusMs`, and its
+  wait is included in each dependent offset.
+- **Follow-up.** After release, compare each record's highest offset with
+  the existing queue logs for the same trace. The cause of the remaining
+  slow cases is unresolved until that evidence exists.
+
+## 2026-12-11 (UTC) — Overview nutrition read was slow
+
+- **Impact and attribution.** At 17:26 UTC, the Overview nutrition read took about
+  6 seconds. Other PostgreSQL reads were also slow in the same minute, so the
+  evidence supports a transient broad slowdown but does not establish how much
+  of the delay came from nutrition resolution alone.
+- **Fix.** The [0207 migration](../drizzle/0207_nutrition_resolution_work.sql)
+  rewrites the three canonical nutrition views. It collects each day's source
+  provenance in the existing resolution group, counts effective nutrients for
+  the single input entry, and constrains the canonical nutrient join by owner,
+  while preserving resolution decisions, provenance, and nullable totals.
+- **Validation.** In a same-session synthetic PostgreSQL comparison for a
+  90-day read with 32 owned rows and 4,000 other-account rows, median execution
+  fell from 403 ms to 25 ms with identical results. The
+  [focused regression test](../packages/server/src/repositories/insights-nutrition.integration.test.ts)
+  bounds repeated processing of unrelated rows without a timing assertion.
+- **Remaining risk.** Query plans for all-history reads can vary, and production
+  follow-up is pending.
+
+## 2026-12-13 (UTC) — Overview spent time calculating unused sleep onset
+
+Six successful iPhone Overview batches took 867–1,625 ms. Axiom logged
+833–1,412 ms for `dailyMetrics.trends` and at most 78 ms of queueing.
+In the matching windows on December 12 at 23:33 and December 13 at 06:33
+and 10:34 UTC, the ClickHouse query log showed the sleep duration read took
+763–1,251 ms. The other matched database reads took at most 62 ms.
+
+The [episode query](../src/db/clickhouse-sleep-episodes.ts) also looked up
+individual sleep stages to estimate when sleep began. Overview uses the
+recorded duration and stage totals. Its query now skips the onset calculation.
+The [duration regression](../packages/server/src/routers/daily-metrics-sleep-duration.integration.test.ts)
+checks the result without the stage detail table. Full sleep analysis still
+[tests onset evidence](../packages/server/src/repositories/sleep-episode-onset.integration.test.ts).
+
+After a warm-up, ten pairs of local ClickHouse reads on the same synthetic
+records alternated which query ran first. Median query time fell from 356 ms
+to 237 ms. Production impact remains unverified. After release, compare
+uncached trends times and matching duration reads with the windows above.
+Other work in the same batch can still delay Overview.
+
+## 2026-12-17 (UTC) — Calendar list summary scan
+
+- **Impact and evidence.** One 1–2 second calendar list wait ended near a single procedure completion at 02:32:37 UTC. One 2–5 second wait ended near two procedure completions at 02:32:41 UTC, with ambiguous pairing. Three corresponding first ClickHouse reads included the extra cycling power join, each scanned 13,529 rows, and took 422–649 ms. This overhead does not explain the entire wait. The [regression test](../packages/server/src/repositories/activities-calendar-repository.integration.test.ts) failed when 8,192 unrelated rows exceeded a 1,024-row read cap.
+- **Fix and follow-up.** The [calendar repository](../packages/server/src/repositories/activities-calendar-repository.ts) now reads latest, non-deleted activity summaries directly. After release, verify the same query no longer scans unrelated cycling power rows and compare elapsed time and queue time separately. No post-release result is recorded yet.
+
+## 2026-12-17 (UTC) — Findings analysis repeated episode joins
+
+Two native `insights.findings` requests at 02:33:32.093 and 02:33:38.148 UTC
+took 2,399 ms and 918 ms. Their `sleepChangeMs` offsets were 2,391 ms and
+900 ms. Admission waits were 3 ms and 2 ms. ClickHouse analysis took 2,093 ms
+and 654 ms. Attachment completion can wait for findings. Overview reads
+findings. The specific screen for these requests is unknown.
+
+Both onset sources independently joined the same episode grouping. The
+[sleep episode query](../src/db/clickhouse-sleep-episodes.ts) now selects onset
+candidates by session and aggregates them in the existing final grouping,
+preserving winner rules. The [findings integration test](../packages/server/src/repositories/sleep-change-findings.integration.test.ts)
+checks the populated plan's join budget. Its plan went from 9 joins to at most
+7, and 18 tests passed. Across the last five matching synthetic reads (one per
+query, excluding retries), median analysis time fell from 327 ms to 168 ms and
+median elapsed time from 398 ms to 205 ms.
+
+Production effect is unverified. After release, compare `sleepChangeMs` and
+ClickHouse query analysis.
+
+## 2026-12-17 (UTC) — DOFEK-MOBILE-3M WHOOP secure connection failure
+
+- **Evidence and impact.** At 07:29 UTC, build `1797441889` on commit
+  `695544338` had one live pending upload. The URLSession error was
+  `NSURLErrorDomain` `-1200`. Its final transaction reported fetch only, no
+  secure-connection or request-start time, and zero request-header bytes. The
+  immediate CFNetwork SSL hints were domain `3` and code `-9816`, matching
+  `errSSLClosedNoNotify`. The same batch was confirmed recovered and retired at
+  07:30 UTC with matching `recoveredFromUploadAttemptId`. No missing data is
+  established.
+- **Cause and status.** The initiator and reason remain unresolved. The absent
+  phase timestamps do not establish where the failure occurred.
+- **Follow-up.** Native telemetry adds bounded phase and SSL-category labels
+  for this URL error and strips its original user info before reporting. This
+  is diagnostic only, with no deployment or mitigation claimed. On a
+  compatible build, compare these labels with the final transaction and
+  same-attempt recovery evidence. Apple references include [URLSession
+  transaction metrics](https://developer.apple.com/documentation/foundation/urlsessiontasktransactionmetrics),
+  [secure connection failed](https://developer.apple.com/documentation/foundation/urlerror/secureconnectionfailed),
+  and [errSSLClosedNoNotify](https://developer.apple.com/documentation/security/errsslclosednonotify).
+
+## 2026-12-11 (Pacific) / 2026-12-12 (UTC) — Strength requests still built source links for every group
+
+- **Impact.** At 06:04 UTC the median of three Axiom connector requests each was 605 ms for Trends, 869 ms for activity search
+  and 886 ms for detailed Strength. After a pause, the same 90-day Strength request took 1,883 ms.
+- **Cause and fix.** A separate PostgreSQL plan spent 1,440 of 1,713 ms building links for 1,961 groups. Limiting the lookup
+  to the requested activities’ member IDs took 284 ms in one read-only probe. All 288 rows matched. Check the full connector
+  again after deployment, including the first request after a pause.
+- **Releases.** The [sensor rollout](https://github.com/Asherlc/dofek/actions/runs/48929837702/job/150494988830)
+  verified 11582a2ab at 05:22 UTC (8489871232). The [Strength rollout](https://github.com/Asherlc/dofek/actions/runs/48933855260/job/150509185301)
+  verified 348fbf4f2 at 06:03 (8490399021). Both used the manual web-stack workflow.
+- **Remaining risk.** [Terraform initialization](https://github.com/Asherlc/dofek/actions/runs/48930663658/job/150492343651)
+  again timed out during HCP discovery before automatic stack deployment. We marked 8489771588 inactive after verifying web
+  and worker still matched 8488419730. Check discovery from the affected runner before the next infrastructure release.
+- **iOS.** The [signed archive](https://github.com/Asherlc/dofek/actions/runs/48927752654/job/150482405630) hit the 30-minute limit.
+  That revision produced no new TestFlight build. The server fixes shipped independently. The [next archive](https://github.com/Asherlc/dofek/actions/runs/48932093460/job/150496722587)
+  and [TestFlight upload](https://github.com/Asherlc/dofek/actions/runs/48934566002/job/150504683499) succeeded.
+  The cause of the overrun remains unresolved. Compare build phase durations and cache hits across these two jobs
+  before the next iOS release to investigate the risk of another missed build.
+
+## 2026-12-12 (UTC) — WHOOP uploads rejected after earlier success
+
+- **Impact.** The server rejected three WHOOP uploads with HTTP 401 after
+  earlier uploads had succeeded. The affected batches remained pending in the
+  on-device queue.
+- **Cause and disposition.** The original root cause and the final
+  disposition of the rejected batches are unknown. No retry or authentication
+  behavior was changed for this incident, and no production rollout of a fix
+  is claimed.
+- **Diagnostics added.** Server session rejection now records a finite reason
+  (`missing`, `expired`, or `unrecognized_or_revoked`) on rejected WHOOP
+  uploads, and the mobile app emits privacy-safe `whoop_upload_auth` lifecycle
+  and upload events so a recurrence can be diagnosed. See
+  [Diagnosing WHOOP upload authentication rejections](whoop-ble-protocol.md#diagnosing-whoop-upload-authentication-rejections).
+- **Follow-up.** Check whether WHOOP upload 401 rejections recur. If they do,
+  use the new telemetry to determine whether the submitted credential was
+  current or superseded, when it was last verified, and why the server
+  classified the session.
+- **Separate CI failure.** Hosted CI for this correction failed at a sign-in
+  step before any app build or preview started, so it provides no evidence
+  about the WHOOP 401 handling. The workflow change uses test-only settings
+  for validation and trusted preview publication from main after a successful
+  same-repository CI run. Hosted verification of that publication path is
+  still pending.
+
+## 2026-12-11 (Pacific) / 2026-12-12 (UTC) — Slow Strength history lookup and blocked HCP releases
+
+- **Deployment and evidence.** PR #3693 [job](https://github.com/Asherlc/dofek/actions/runs/48917762027/job/150455878160) receipt
+  8488419730 verified 03:10 UTC on source 386218351. At 02:57 UTC the controlled full connector read on live #3693 measured
+  search_activities 927ms and get_strength_progression 7756ms. The coverage statement alone measured 2622ms.
+  A separate EXPLAIN showed 1957 recording origin loops.
+- **Comparison and pending change.** Ranges of means from two production database probes per query across five activity reads
+  comparing #3688 to #3693 moved from 719–1447ms to 102–246ms. This comparison is separate from the prospective connector
+  change narrowing prior and coverage reads with distinct member equality while keeping current names. Live timing remains pending.
+- **HCP release risk and follow-up.** Automatic release jobs [150468881597](https://github.com/Asherlc/dofek/actions/runs/48921722203/job/150468881597) and
+  [150470966316](https://github.com/Asherlc/dofek/actions/runs/48924141112/job/150470966316) failed in HCP discovery. `terraform init -lock-timeout=5m`
+  failed with "Failed to request discovery document" after four attempts hit the context deadline. Neither job reached the stack.
+  Live specs, replicas, and worker match 8488419730. Stale receipts 8488890874 and 8488964062 are inactive with auto_inactive=false.
+  Before the next infrastructure release check Terraform discovery connectivity from the affected runner.
+  Verify the next automatic deployment receipt before treating releases as restored.
+
+## 2026-12-12 (UTC) — Apple Health sync rejections lacked linked diagnostics
+
+- **Evidence.** The server rejected two Apple Health uploads and two attempts
+  to write sync history within a few seconds.
+- **Impact.** Sync may have been delayed. The logs cannot establish whether
+  any data was lost or a valid sign-in stopped working.
+- **Cause unresolved.** The logs lack a way to match the server's reason for
+  each rejection to the phone's sign-in state at the time.
+- **Follow-up.** PR #3704 adds a random reference for each rejection and
+  preserves the existing sign-in checks. After release, use the
+  [Axiom runbook](axiom-observability-runbook.md#healthkit-auth-rejection-correlation)
+  to check the next rejection and look for later success on the same account.
+
+## 2026-12-11 (UTC) — iOS provider detail waits for record counts
+
+- **Impact.** At 19:16:45 UTC an iOS provider detail request took 2.805 seconds. On
+  a foreground load, the app could already show its provider header but had to
+  wait for the shared response to display new history and processing status.
+  Previously loaded results could remain visible during refresh. The trace does
+  not establish what was already cached on the device.
+- **Evidence and cause.** `sync.providerStats` took 2.789 seconds. Its
+  `clickhouse.queue_wait` span took 2.410 seconds with both regular read slots
+  occupied in the same web process. ClickHouse traces identified the active
+  reads as the sleep episode lookup and daily oxygen and skin temperature
+  overlay, with engine times of 4.556 and 5.537 seconds. The count read from
+  `analytics.provider_stats FINAL` took 27 ms in ClickHouse and 134 ms over
+  the outbound HTTP request. `providerDetail.logs` and `processing.status`
+  finished their server work in 78 ms and 368 ms, respectively. The iOS batch
+  delivered these results only after counts finished. Job-specific sync-status
+  polling was absent from this request.
+  [Queue tracing](../packages/server/src/repositories/limited-activity-sensor-store.ts)
+  · [Count query](../packages/server/src/repositories/sync-repository.ts).
+- **Fix.** iOS requests counts separately from history and processing status.
+  The web server runs the same count query through its existing dashboard
+  queue. The complete counts still use the same read model, climbing record
+  totals, and cache. Both web-process queue limits and the workers' separate
+  database access remain in place. Web already streams batch results.
+  [iOS transport](../packages/mobile/lib/trpc-links.ts)
+  · [Web transport](../packages/web/src/lib/trpc.ts).
+- **Validation and follow-up.** An isolated replay held both regular slots
+  with controlled stand-ins for the long reads, used the iOS transport, and
+  executed the count query against local ClickHouse. History and status
+  delivery fell from 2.43 seconds to 0.38 seconds with simulated sibling
+  response times. The count query's queue wait fell from 2.41 seconds to below
+  1 ms. The workspace ClickHouse `system.query_log` recorded 3 ms of engine
+  time for the same normalized query in both runs. The count stayed 918.
+  With both dashboard slots held, history and status still arrived while counts
+  waited in the dashboard queue. After a release, compare foreground delivery,
+  the same count query's wait and execution time, and dashboard queue wait.
+  [Loading performance runbook](performance/loading-performance-runbook.md).
+
+## 2026-12-13 (UTC) — Slow native Apple sign-in, bottleneck unknown
+
+- **Evidence.** A native Apple sign-in succeeded in 1024 ms at 03:51:16.811 UTC
+  with no retained child spans. A later success at 06:32:57 UTC took 375 ms
+  logged (376 ms trace, 298 ms outbound). Existing logs timed only the whole
+  operation, so the slow stage was not identifiable. No client-side cause
+  beyond the server wait was established.
+- **Diagnostics added.** The [native Apple handler](../packages/server/src/routes/auth/apple-native.ts)
+  now logs rounded `appleValidationMs` (Apple exchange plus local signing and
+  parsing), `identityLookupMs`, `transactionMs`, and `sessionCreationMs`
+  on success, with fixed messages that carry no account ID or raw error text.
+  `transactionMs` covers the whole fenced transaction including both
+  write-fence locks, user resolution, session creation, and commit, and
+  `sessionCreationMs` is the nested session portion of it.
+- **Follow-up.** The bottleneck is still unknown. After release, check the
+  next slow occurrence in `dofek-web` success events by projecting the four
+  numeric fields from `attributes.custom` and comparing them with a normal
+  sign-in.
+
+## 2026-12-18 UTC — Slow session checks without saved traces
+
+On web release `d0e37365a`, Axiom request logs showed 323 ms checking the
+session during a 540 ms activity image read at 14:34:51.727. Setup took 383 ms
+and the handler took 151 ms. A mixed Overview request at 14:34:48.295 spent
+189 ms of its 6,075 ms on the session check. The visible wait is unknown.
+Neither request had saved child spans. The same code on `7c683b13e` kept
+database and event loop timings only on recording spans.
+
+The cause of the waits remains unknown. [Slow lookup logs](axiom-observability-runbook.md#session-lookup-timing)
+preserve evidence without changing session decisions. After release, compare
+the next slow lookup with pool pressure and database time. Confirm any suspected
+checkout delay with a sampled trace before changing the pool.
+
+## 2026-12-11 UTC — Slow session check during a mobile Settings load
+
+One successful Settings request took 749 ms. The PostgreSQL session query
+round trip took 499.6 ms after a 0.135 ms connection checkout. Of 5,166 sampled
+session lookups from December 11 00:00 through December 12 12:00 UTC, only
+this one exceeded 100 ms. The cause remains unknown. The trace established
+no connection to the later database connection shortage.
+
+The [session lookup timings](axiom-observability-runbook.md#session-lookup-timing)
+measure database and Node.js time within each traced lookup. Local tests
+distinguished a held table lock from a blocked event loop. After release,
+check the next slow trace for the same pattern. A specific database wait or
+server pause still needs independent confirmation.
+
+## 2026-12-26 (UTC) — Training summary read waited behind volume
+
+- **Evidence and impact.** On December 24 at 22:25:25 UTC, Training on iPhone showed a short wait. The standalone request took 407 ms. In the 348 ms measured by `mobileDashboard.trainingV2.timing`, the independent `hangboarding_summary` read was sixth in a four-slot queue. It waited 148 ms and ran for 179 ms, finishing last. The regression test reproduced the delayed start.
+- **Direct fix.** Start the independent hangboarding summary immediately after grade progression and before volume-by-grade in the existing bounded read queue. The concurrency cap, result mapping, and timing fields remain unchanged.
+- **Remaining risk and follow-up.** Release timings are needed to establish production effect. Recheck the displaced reads, especially volume-by-grade and session summaries, for increased waits or completion time.
+
+## 2026-12-14 (UTC) — Training V2 handler time lacked per-branch attribution
+
+A single standalone response at 03:18:44 UTC took 321 ms with 312 ms inside
+the handler and a maximum ClickHouse queue wait of 3 ms. The separate 368 ms
+response combined four chart calls. Its longest ClickHouse queue wait was
+51 ms. Neither total identifies the slowest read. The cause and screen
+impact remain unknown.
+
+The V2 handler now emits one structured `mobileDashboard.trainingV2.timing`
+event with `totalMs` and a serialized `phases` list for the nine fixed
+branches. Each phase records `offsetMs` from handler start, `waitMs` for a
+local limiter slot and `durationMs` of admitted work. The private-field
+text log was removed and execution is unchanged.
+
+After release, check the next slow `trainingV2` event by trace. Compare
+`offsetMs + durationMs` within each wave without summing overlapping
+branches. Cross-check `clickhouse.queue_wait` for database queueing, #3712
+for mixed-batch attribution and #3736 for screen visibility before assigning
+cause.
+
+## 2026-12-13 (UTC) — Slow tRPC requests lacked per-procedure attribution
+
+- **Evidence.** One HTTP request took 156 ms, but its resolver measured only
+  36 ms. No sampled trace was available. The slow query warning covered
+  only cache misses with over 500 ms of handler work. A separate 8143 ms
+  request had four queue waits of up to 4030 ms. The queue logs identified
+  the batch but omitted the name of the waiting procedure.
+- **Impact and cause.** User-visible impact and the underlying cause remain
+  unknown.
+- **Follow-up.** After the request-local timing in
+  [trpc-timing.ts](../packages/server/src/trpc-timing.ts) is released, check
+  the next occurrence with the
+  [slow tRPC request fields](axiom-observability-runbook.md#slow-trpc-requests)
+  (`trpc.slow_request`, per-procedure offsets and durations, `tailMs`, and
+  the `trace_id` join) before attributing a cause.
+- **2026-12-14 follow-up.** The
+  [Axiom completion log review](https://github.com/Asherlc/dofek/pull/3740)
+  found ten possible screen requests in the 101–149 ms range. User impact
+  and cause remain unconfirmed. In this range the summary requires a
+  recorded query. Mutation-only requests and requests that fail during
+  [context creation](../packages/server/src/index.ts#L426-L487) have no
+  summary in this range. At 150 ms or more,
+  [both are included](../packages/server/src/trpc-timing.ts#L81-L111).
+  After release, check the next occurrence using the
+  [slow tRPC request fields](axiom-observability-runbook.md#slow-trpc-requests).
+
+## 2026-12-11 (UTC) — Daily pace curve timed out in ClickHouse
+
+- **Impact and evidence.** The production Running page request started at
+  21:42:05 UTC on 2026-12-11. The `durationCurves.paceCurve` procedure took
+  120.049 s, and the timeout was logged at 21:44:05.469 UTC. The Axiom search
+  window was 21:41:55–21:44:20 UTC. It covered `trpc.procedure` events
+  filtered to `durationCurves.paceCurve` and four `clickhouse.queue_wait`
+  spans that topped out at 138.408 ms.
+  [Observability runbook](./axiom-observability-runbook.md#queries)
+- **Root cause.** `getPaceCurveRows` joined eligible activities to all of a
+  user's speed samples by `user_id` only, then filtered by timestamp. For
+  users with many activities and samples this amplified the join before the
+  time-window predicates could prune it.
+- **Fix.** Expand each eligible FINAL activity to the UTC dates touched from
+  `started_at` through its effective end (`ended_at`, or `started_at + 12
+  hours` when null) and join samples on `user_id` plus canonical
+  `recorded_date`. Exact timestamp, range, and access checks still select
+  eligible samples, and pace is computed as before.
+- **Validation.** On pinned local ClickHouse with production query settings,
+  the new regression measured
+  `JoinResultRowCount = 52924620` before the fix and failed its bound of
+  30× the 360,000 seeded samples (10,800,000). Run the focused case with
+  `pnpm test:integration -- analytics/models/read_models/activity_pace_curve.integration.test.ts -t 'joins pace samples by user and recorded date' --retry=0`.
+  The full pace integration file passed 18/18 and the server store unit
+  suite passed 31/31. On a matched all-history local fixture (180
+  activities, 1,080,000 samples), ClickHouse query-log measurements using
+  `query_duration_ms` and `ProfileEvents['JoinResultRowCount']` give the
+  original method 13.882–17.228 s and 469,813,860 joined rows, versus the
+  revised method 0.704–0.994 s and 8,423,460 joined rows, with identical
+  points. The limited-access check returned the same points with the
+  original method in 1.192–1.516 s and the revised method in 0.102–0.242 s.
+  [Pace integration test](../analytics/models/read_models/activity_pace_curve.integration.test.ts),
+  [ClickHouse query log](https://clickhouse.com/docs/reference/system-tables/query_log),
+  [benchmark results in PR #3690](https://github.com/Asherlc/dofek/pull/3690).
+- **Remaining risk / follow-up.** Release is pending. After rollout, verify
+  pace-curve latency and errors return to normal and no ClickHouse timeout
+  recurs for daily running users.
+
+## 2026-12-11 (UTC) — Floating PeerDB catalog image interrupts CDC (DOFEK-SERVER-3B)
+
+- **Impact and recovery.** The CDC health monitor saw inactive PeerDB
+  replication slots with reserved WAL on November 18 at 23:14:39.540 (provider
+  inventory and sensor priority), November 23 at 01:24:45.725 (sensor priority),
+  and December 8 at 05:28:51.879 (all three flows). The affected flows had
+  normalized new batches by 23:19:38.453, 01:31:16.975, and 05:33:51.873,
+  respectively. The December 8 deployment passed its CDC causal markers at
+  05:36:47. On December 11, all three slots were active with reserved WAL,
+  the health monitor passed, and synced and normalized cursors matched with
+  no pending batch. Sentry recorded zero attributed users. The exact
+  replication interruption durations and any user-visible staleness remain
+  unverified.
+  [November 18 event](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-3B/events/94e5dd090ec2450d9b6cbe985e4aa13c/)
+  · [November 23 event](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-3B/events/f700e79c4b204637aaab3a01a6fbc0fb/)
+  · [December 8 event](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-3B/events/017ef566a6d042d1965f9e7ac7e6af36/).
+- **Root cause.** `Apply dependency stack before migrations` resolved a new
+  multi-architecture index for `postgres:18-alpine` and Swarm replaced the
+  single PeerDB catalog task on each of the three releases. The retained task
+  specs differ only at `ContainerSpec.Image`. The November 23 replacement
+  selected the same ARM64 image as its predecessor. The December 8 task
+  was created at 05:28:15.409. Temporal logged `connect: connection refused`
+  to the catalog at 05:28:18.891, then a catalog DNS failure at 05:28:18.990.
+  The health check found all three slots inactive with 87,696 retained WAL
+  bytes each. Later index changes on December 9 and 11 again replaced the
+  catalog task while selecting the same ARM64 image as on December 8.
+  [November 18 deploy](https://github.com/Asherlc/dofek/actions/runs/44417812218/job/135203785486)
+  · [November 23 deploy](https://github.com/Asherlc/dofek/actions/runs/45076129674/job/137426725800)
+  · [December 8 deploy](https://github.com/Asherlc/dofek/actions/runs/47992565792/job/147228988455)
+  · [Docker image resolution](https://docs.docker.com/reference/cli/docker/stack/deploy/).
+- **Stock reproduction.** An isolated ARM64 Swarm on Docker Engine 29.5.2
+  ran the production catalog service definition with a synthetic password,
+  a disposable volume, and an unrelated service. `docker pull --platform
+  linux/arm64` resolved the current pinned index to ARM64 manifest
+  `sha256:529fa6f100dd3362fc5b69b5202def03967083406037ab20033ad0748ac70d0a`.
+  After `docker stack config -c /tmp/stack.yml` passed, the fixture used
+  `docker stack deploy -c /tmp/stack.yml --with-registry-auth --detach=true dofek3b`
+  to move from the December 9 index
+  `sha256:4239b4eefbca93fc6c8acc998198c6fdccfdf74d1c05f4aebf882998bdc01411`
+  to the floating alias. Swarm replaced the catalog task with the same ARM64
+  manifest. A second redeploy with the exact pin below rolled the unrelated
+  service and preserved the catalog task ID, manifest, and seeded row.
+- **Implemented prevention.** The stack pins the verified live reference
+  `postgres:18-alpine@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58`.
+  It matches the official `18.7-alpine3.25` index and the current production
+  PostgreSQL 18.7 / Alpine 3.25.0 container. The existing prefetch and
+  `pg_isready` probe use the same immutable digest from the stack.
+  Runtime preflight rejects caller-supplied catalog image drift before apply.
+  Workflow contract tests protect the pin across checked-in apply overlays.
+  Production rollout is pending. On the first authorized release,
+  verify that the catalog task and ARM64 manifest stay in place, all slots
+  remain active, normalization advances, and the CDC causal markers pass.
+  [Official image source](https://github.com/docker-library/postgres/tree/d01214e73b32f5c9795c54fc70ee169fbb9ea03d/18/alpine3.25)
+  · [Stack definition](../deploy/docker-compose.yml#L568)
+  · [Prefetch](../.github/workflows/deploy-web-stack.yml#L655)
+  · [Rendered-stack validation](../.github/workflows/deploy-web-stack.yml#L701)
+  · [Catalog readiness probe](../.github/workflows/deploy-web-stack.yml#L1181).
+
+## 2026-12-13 (UTC) — WHOOP capture disk-write warning recurred and matched write attribution is diagnostic only
+
+- **Warning.** [DOFEK-MOBILE-2Q](https://east-bay-software.sentry.io/issues/7852012407/)
+  recorded another handled MetricKit disk-write warning at
+  2026-12-13 05:27:46.860 UTC on reporting build `1797058697` (`8691ee9bb`).
+  The reported stack again showed a WAL frame write (`walWriteOneFrame`/`pwrite`)
+  through append and store transaction code. No thread was marked crashed and
+  capture completeness for the reported window remains unverified. The
+  [2026-12-11 investigation](incidents/2026-12-11-dofek-mobile-2q.md) is
+  historical background only.
+- **Sentry Logs.** Four daily records with
+  `operation=whoop_queue_write_summary` and `report_build=1797058697` have
+  `period_start` and `period_end` values covering 2026-12-11 08:00 UTC
+  through 2026-12-12 08:00 UTC. No record proves a matching window for the
+  December 13 warning. MetricKit diagnostic periods need not align with the
+  report timestamp.
+- **Axiom.** Two records in dataset `dofek-logs` with
+  `service.name=dofek-mobile`, body `[whoop-ble] capture_snapshot` and
+  `attributes.custom.appBuild` `1797058697` fall in 2026-12-13 04:00–05:00 UTC
+  with `reservationWalPagesWritten` present. They carry reservation pages
+  only and cannot attribute writes to append or acknowledge on the reporting
+  build.
+- **Cause and diagnostic.** The root cause remains unresolved. The anonymous
+  `whoop_queue_write_window` report compares capture, reservation and
+  acknowledgement over the same interval. It records page writes, checkpoint
+  observations and missing measurements without changing how the queue saves
+  data. See
+  [TestFlight queue write diagnostics](../packages/mobile/modules/whoop-ble/README.md#testflight-queue-write-diagnostics).
+- **Follow-up.** Run a matched physical-iPhone capture before claiming any
+  reduction or cause because local SwiftPM and simulator runs cannot prove
+  physical disk-write behavior.
+
+## 2026-12-09 (UTC) — WHOOP disk-write warnings recur after direct chunk uploads
+
+- **Impact and evidence.** DOFEK-MOBILE-2Z reached five handled MetricKit
+  warnings for one user, with zero crashed threads. Two December 7 warnings
+  came from build `1796603883`. At 17:40:19 UTC on December 9, build
+  `1796702831` reported an app-wide write total of 4.29 GB. Both builds contain
+  the direct chunk upload change. The December 7 stacks show WAL commits
+  during reservation and acknowledgment. The December 9 stack shows the
+  acknowledgment commit again. Later logs in the same trace show successful
+  upload acknowledgments. Delivery for the batch in the diagnostic stack
+  remains unverified.
+  [December 7 reservation](https://east-bay-software.sentry.io/issues/7857169057/events/7bd0c796e4694fe9bcb3fe93e5f11055/)
+  · [December 7 acknowledgment](https://east-bay-software.sentry.io/issues/7857169057/events/479ad32a3cb84c7eb3bc9465134c8628/)
+  · [December 9 diagnostic](https://east-bay-software.sentry.io/issues/7857169057/events/92179c093e434b11988bb3f8b8332f1f/)
+  · [Trace](https://east-bay-software.sentry.io/explore/traces/trace/84e5fc15811d4326acc37c47d9883a11)
+  · [Write reduction](https://github.com/Asherlc/dofek/pull/3602)
+  · [MetricKit write totals](https://developer.apple.com/documentation/metrickit/mxdiskwriteexceptiondiagnostic/totalwritescaused).
+- **Native build boundary.** The raw MetricKit reports identify builds
+  `1795054733` (`35500faed`) and `1796334044` (`776bf661b`) before #3602.
+  The three later warnings came from `1796603883` (`cd36aafe4`) and
+  `1796702831` (`8912146f2`), both with #3602. All five predate #3657.
+  [November 19 report](https://east-bay-software.sentry.io/issues/7857169057/events/4947244e01c34372b2c78a16e8465f59/)
+  · [December 3 report](https://east-bay-software.sentry.io/issues/7857169057/events/a2cb6c1d64c24c00b3a7fab8c74cccc6/).
+- **Daily signpost evidence.** The latest queue summary for build
+  `1796702831` covers December 7 at 08:00 UTC through December 8 at 08:00 UTC.
+  It reports 19.38 MB of logical writes across 88 acknowledgment intervals
+  and 44.03 MB summed across all four measured queue stages. The summary
+  predates the December 9 warning.
+  [Queue telemetry](https://east-bay-software.sentry.io/explore/logs/?project=4511073386627073&logsQuery=WHOOP+queue+write+summary&statsPeriod=7d).
+- **Production write volume and delivery.** Axiom capture snapshots from
+  December 8 at 19:36 UTC through December 9 at 15:37 UTC recorded 30,033
+  new reservations and 3,241,103 WAL pages with zero cache spills in one
+  uploader lifetime. At 1 KiB per page plus the 24-byte frame header, that
+  accounts for about 3.40 GB of logical WAL frame writes from reservations
+  alone. The session ends about two hours before the Sentry event, and the
+  diagnostic's per-path physical write share remains unknown. Redpanda
+  accepted 30,031 distinct batches from the same queue generation during
+  that interval, plus 250 from 17:35 to 17:45 UTC around the warning.
+  [Reservation counters](https://github.com/Asherlc/dofek/pull/3368)
+  · [Axiom and publication queries](whoop-ble-protocol.md#diagnosing-capture-upload-and-visibility)
+  · [SQLite WAL frame format](https://sqlite.org/fileformat.html#wal_file_format).
+- **Reproduced write amplification.** The release still inserts a complete
+  uncompressed JSON request body into the `batches` table on reservation and
+  deletes it on acknowledgment. Reuse the existing capture-to-acknowledgment
+  replay at `8912146f2` with 600 notifications and `secure_delete = ON` on the
+  store connection. All 61,200 samples were acknowledged in 160 uploads.
+  In a temporary experiment, persisting an empty value for that column
+  while still generating and writing the same transport body cut reservation
+  WAL pages from 18,924 to 6,968 and acknowledgment pages from 19,026 to
+  7,095. Total WAL writes dropped from 50.12 MB to 25.08 MB. With the body
+  retained and secure deletion off in a separate replay, acknowledgment
+  pages fell to 2,593, confirming the additional cost of zeroing freed pages
+  in the fixture. These runs isolate write costs. The empty body cannot
+  support restored uploads, and the affected iOS connection's secure-delete
+  mode was not sampled.
+  [Stored body and acknowledgment](https://github.com/Asherlc/dofek/blob/8912146f24e339290e994e79d92a7a6f5a23e0b8/packages/mobile/modules/whoop-ble/ios/WhoopBleSampleStore.swift#L235)
+  · [Replay fixture](../packages/mobile/modules/whoop-ble/Tests/WhoopBleSampleStore%2BInboxWriteTests.swift)
+  · [SQLite secure deletion](https://sqlite.org/pragma.html#pragma_secure_delete).
+- **Device and prior work.** The November 28 investigation already measured
+  the 5.76 GiB queue file and attempted a File Activity trace. A read-only
+  copy of the current phone's WAL on build `1796830132` adds the missing
+  occupancy measurement. Its latest committed database header records
+  6,034,703 free pages out of 6,034,769 total. The retained file size reflects
+  free pages available for reuse. The new trace attempts yielded no capture,
+  and App Store Connect returned no diagnostic resource for either affected
+  build. PR #3309 addressed secure deletion on sign-out, #3472 tuned
+  checkpoints, #3602 removed per-sample expansion, and #3460 compressed the
+  transport body. The affected builds still persisted the uncompressed
+  body in SQLite. Validate the storage change against durable retry,
+  upgrade and rollback, and erasure on a debuggable iPhone build.
+  [Previous device investigation](#2026-11-23--whoop-upload-queue-checkpoints-caused-excessive-ios-disk-writes)
+  · [Sign-out purge](https://github.com/Asherlc/dofek/pull/3309)
+  · [Checkpoint change](https://github.com/Asherlc/dofek/pull/3472)
+  · [Transport compression](https://github.com/Asherlc/dofek/pull/3460)
+  · [SQLite free page list](https://sqlite.org/fileformat.html#free_page_list).
+- **Implemented write reduction.** New reservations keep the batch identity
+  and references to the saved readings. The uploader rebuilds JSON when it
+  sends a pending reservation. Existing reservations with a stored body keep
+  using those bytes through acknowledgment. In matched macOS replays with
+  SQLite secure deletion enabled, accounted writes fell from 10.69 MB to
+  5.57 MB across 12,240 confirmed readings and 33 uploads. The longer replay
+  confirmed 61,200 readings in 160 uploads on each revision. WAL writes fell
+  from 50.12 MB to 25.08 MB, and total accounted writes fell from 53.39 MB to
+  28.24 MB. The total includes WAL bytes, estimated bytes for distinct pages
+  in the final checkpoint, and temporary upload file bytes. The real SQLite
+  tests exercise retry after reopen for both queue formats and preserve a
+  pre-upgrade pending body's exact bytes. The native build with #3657,
+  `1796912000`, finished uploading to TestFlight on December 10 at 14:54:20 UTC.
+  Physical acceptance remains open. On a rebuilt iPhone app, compare
+  reservation and acknowledgment writes per confirmed sample during matched
+  sustained background capture, then verify server publication and local
+  retirement across offline retry and app reopen.
+  [Reservation implementation](../packages/mobile/modules/whoop-ble/ios/WhoopBleSampleStore.swift)
+  · [Replay fixture](../packages/mobile/modules/whoop-ble/Tests/WhoopBleSampleStore%2BInboxWriteTests.swift)
+  · [#3657](https://github.com/Asherlc/dofek/pull/3657)
+  · [TestFlight upload](https://github.com/Asherlc/dofek/actions/runs/48571398016/job/149240224451)
+  · [Physical-device audit](ios-physical-device-release-audit.md)
+  · [Related Sentry issue DOFEK-MOBILE-2Q](https://east-bay-software.sentry.io/issues/7852012407/).
+
+## 2026-12-09 (UTC) — Redis timeout stopped the Fly sync runner
+
+- **Impact.** Fly's Kilter and Tension sync capacity went offline at 10:20 UTC
+  for about 5 hours and 22 minutes.
+  Oracle's web, Redis, and worker services retained their running tasks, and
+  Axiom recorded web and worker activity after the exit. No affected user or
+  failed sync was identified in the evidence reviewed.
+  [Oracle handoff and Fly capacity](../deploy/fly-runner/README.md#production-setup).
+- **Evidence.** Fly readiness failed at 10:20:13 UTC. Sentry recorded an
+  uncaught `ioredis` `Command timed out` error at 10:20:15.035 UTC on Machine
+  `8dd959be564728`, release `18a97a31a`. The Oracle gateway logged two Fly
+  Redis connections closing about six seconds before the exception. Fly
+  reported `exit_code=0`, `oom_killed=false`, and `requested_stop=false` at
+  10:20:16 UTC.
+  [DOFEK-SERVER-8W event](https://east-bay-software.sentry.io/issues/7890469777/events/568010bd3b894817b8d8da339adc5e5e/).
+- **Why Fly stayed stopped.** Production initializes both Sentry and PostHog
+  exception autocapture. Each SDK defers the fatal exit when it sees the
+  other's uncaught-exception handler. A local reproduction with the pinned
+  SDKs and an ioredis command timeout captured the exception in Sentry and
+  exited `0` with both handlers enabled. Sentry alone, or Sentry configured to
+  own the fatal exit with both enabled, captured the exception and exited `1`.
+  Fly's `on-failure` policy restarts after nonzero exits.
+  [Application setup](../src/lib/sentry.ts#L77)
+  · [Sentry handler](https://github.com/getsentry/sentry-javascript/blob/11.12.0/packages/node/src/integrations/onuncaughtexception.ts)
+  · [PostHog handler](https://github.com/PostHog/posthog-js/blob/posthog-node%405.56.2/packages/node/src/extensions/error-tracking/autocapture.ts)
+  · [Fly restart policy](https://docs.fly.io/machines/guides-examples/machine-restart-policy).
+- **Timeout and recovery.** Redis kept running. Its retained slow log, with a
+  10 ms execution threshold, had no entries from 10:15 to 10:25 UTC. The log
+  covers server command execution and does not measure tunnel latency. The
+  exact command and reason for the timeout remain unresolved. Record the
+  failed Redis operation before shutdown cleanup on a recurrence. The Machine
+  was started at 15:42 UTC. Its private readiness check passed, and the
+  portable sync slot was renewing in Oracle Redis. After rollout, Axiom
+  recorded Tension attempts from the same Machine at 23:18:21.024 UTC on
+  December 9 and 23:18:20.206 UTC on December 10. Each matched one successful
+  scheduled Tension sync in Dofek's PostgreSQL history. The Axiom `returned`
+  outcome alone can coexist with a sync failure recorded by Dofek. Sentry
+  recorded one matching production error through December 11 at 05:40 UTC.
+  Fly's subsequent exits in that window aligned with deployment drains.
+  [Sync history status](../packages/providers-meta/src/sync-log-presentation.ts)
+  · [Redis slow log](https://redis.io/docs/latest/commands/slowlog/)
+  · [Sync attribution query](../deploy/fly-runner/README.md#see-which-host-ran-sync-jobs)
+  · [December 11 Fly drain and restart](https://github.com/Asherlc/dofek/actions/runs/48696580761/job/149693347121).
+- **Diagnostic defect.** Local fault injection used stubbed I/O and the pinned
+  ioredis timer. Timeouts in the selector's slot-release `EVAL` and the worker's
+  shared Redis `QUIT` each replaced the initial error with the same
+  `Command.js:207` frame seen in the incident.
+  The Sentry trace has no command span to identify whether either cleanup path
+  ran. Preserving the first error and recording the cleanup phase would keep
+  that evidence available on recurrence.
+  [Selector cleanup](https://github.com/Asherlc/dofek/blob/18a97a31a562ed96647ad2bab472c222560ea547/src/jobs/portable-sync-queues.ts#L213)
+  · [Worker cleanup](https://github.com/Asherlc/dofek/blob/18a97a31a562ed96647ad2bab472c222560ea547/src/jobs/portable-sync-worker.ts#L64)
+  · [Sentry trace](https://east-bay-software.sentry.io/explore/traces/trace/aba45ed13ff44a5f9835171329eeba94).
+- **Prevention and validation.** The portable worker explicitly configures
+  Sentry to exit on a fatal exception with PostHog autocapture active. In the
+  production Linux image with the patch mounted, a simulated ioredis timeout
+  reached a local Sentry receiver and exited `1`. An isolated container with
+  the same `on-failure` policy restarted once, reported readiness HTTP 200, and
+  completed a fixture Kilter job against real Redis. PostHog delivery on that
+  fatal path is best effort because Sentry flushes its own client before exit.
+  PR #3655 shipped as `a8d46b7f` to the same Fly Machine, which passed private
+  readiness at 19:43:11 UTC on December 9.
+  [Portable worker startup](../src/jobs/portable-sync-worker.ts)
+  · [PR #3655](https://github.com/Asherlc/dofek/pull/3655)
+  · [Verified production rollout](https://github.com/Asherlc/dofek/actions/runs/48378622779/job/148583057417).
+
+## 2026-12-13 — iPhone freeze telemetry for DOFEK-MOBILE-1P and DOFEK-MOBILE-3G
+
+- **Reported behavior.** During each reported freeze, the iPhone app briefly
+  stopped responding to input. The reports do not establish which action was
+  interrupted. No mitigation or fix for either freeze is verified. This
+  change adds diagnostics only.
+- **Evidence and unresolved cause.** No root cause is established for either
+  freeze. DOFEK-MOBILE-1P on 1d0ccca98 surfaced a system event-loop wait
+  about six seconds after app start before #3634. DOFEK-MOBILE-3G on
+  386218351 included app_hang_timeline and a roughly 1.07 s MetricKit hang,
+  with UI frames but no confirmed blocking operation. DOFEK-MOBILE-1P
+  predates the lifecycle/route timeline, and DOFEK-MOBILE-3G's report window
+  and timeline use different clocks, so overlap cannot be inferred from the
+  existing reports.
+- **Telemetry added.** Startup phases (`javascript`, `authentication`,
+  `splash-hide`), real `service-bootstrap` work from the root layout, and
+  actual foreground-focus processing now record bounded latest start/end
+  offsets on the existing per-launch hang timeline. Generic startup
+  telemetry excludes `service-bootstrap`, and the synthetic skipped
+  service bootstrap emits nothing. See [app hang telemetry](../packages/mobile/modules/app-hang-telemetry/README.md#javascript-phases).
+- **Interpretation limits.** A start with no end at capture is a lead, not
+  proof of a blocked phase; writes are receipt-ordered but queued, only the
+  latest interval per phase is kept, and previous-process MetricKit reports
+  omit the timeline under Sentry Cocoa 9.34.0's scope guard
+  ([module README](../packages/mobile/modules/app-hang-telemetry/README.md#interpretation-limits)).
+- **Follow-up.** A new native build is required; do not ship this JavaScript
+  to older runtimes via OTA. After release, check the next DOFEK-MOBILE-1P/3G
+  event for same-process phase intervals before attributing a cause.
+
+## 2026-12-19 — DOFEK-MOBILE-1P startup timeline follow-up
+
+- **Symptom and evidence.** A 2.0–2.8 s non-fully-blocking iPhone AppHang was
+  reported on December 18 at 19:12:33 UTC on release `b34a9e968`. The timeline
+  showed foreground at 6,658 ms, a JavaScript marker at 6,912 ms, and focus
+  processing complete at 7,060 ms. These receipts do not establish cause.
+- **Diagnostics and follow-up.** Cause remains unproven. Added first-receipt
+  native startup markers for comparison after a native rebuild, within the
+  same launch. They are diagnostics only. See the
+  [module README](../packages/mobile/modules/app-hang-telemetry/README.md#startup-milestones).
+- **Separate investigation.** DOFEK-MOBILE-3G concerns a delayed December 12
+  MXHangDiagnostic and remains unresolved. Keep it separate from this launch
+  timeline.
+
+## 2026-12-08 (UTC) — SwiftLint blocked the iOS hang telemetry PR
+
+- **Impact and evidence.** The **Run SwiftLint** step for PR #3634 ran
+  `swiftlint lint --strict --reporter github-actions-logging` and exited 2.
+  Its first error was that `lastAccessibilityNotificationMilliseconds`
+  exceeded the 40-character identifier limit. The failure blocked mobile CI
+  for the PR. [Failed job](https://github.com/Asherlc/dofek/actions/runs/48134909040/job/147721431808).
+- **Cause and fix.** The pre-push checks omitted the separate SwiftLint
+  command. The field is now `lastAccessibilityNotificationMs` and the Sentry
+  payload retains the same key and value. [PR #3634](https://github.com/Asherlc/dofek/pull/3634).
+- **Validation and follow-up.** Strict SwiftLint passed locally across the
+  same 256 Swift files, and all seven timeline tests passed. Run strict
+  SwiftLint alongside the Swift tests before pushing native changes.
+
+## 2026-12-08 (UTC) — Alpine Edge package drift blocked server publication
+
+- **Impact and evidence.** The December 7 server release for `3d504777` recorded
+  pending deployment `8357443653`, then failed in **Publish the portable
+  worker image for this release**. The stack apply and receipt finalizer
+  never ran. Later server releases stopped at the unresolved receipt.
+  A read-only Swarm check found both web replicas and the worker running
+  source `abe18343` at digest
+  `sha256:911cc8a7171281f4fcf8c8766e6dd55daabbe78cc62a0eef232618e1cf9d13f1`.
+  That source and digest match successful deployment receipt `8337556951`.
+  [Original job](https://github.com/Asherlc/dofek/actions/runs/47893655168/job/146891880141)
+  · [Blocked retry](https://github.com/Asherlc/dofek/actions/runs/47967266142/job/147158022619).
+- **Cause and correction.** The FIT decoder build requested
+  `cmake=4.3.4-r0` from Alpine Edge. The first fatal output was
+  `ERROR: unable to select packages`. Edge offered `cmake-4.5.1-r0`,
+  which could not satisfy that pin. The decoder builder now installs
+  CMake 4.5.1 from binary wheels with SHA-256 hashes for both target
+  architectures. The pinned vcpkg tool manifest specifies CMake 4.4.0.
+  [Published wheels](https://pypi.org/project/cmake/4.5.1/)
+  · [Pinned vcpkg tool manifest](https://github.com/microsoft/vcpkg/blob/9e593bb18ea69cc5095e012465dcd675a822ed0d/scripts/vcpkg-tools.json).
+- **Local validation.** Both production image targets built and passed all
+  five FIT decoder tests on their deployment architectures. Both final images
+  decoded the fixture. The server image applied PostgreSQL and ClickHouse
+  migrations, returned healthy readiness checks, and served the web app.
+- **Recovery and prevention.** Verify the original failed candidate's
+  identity is absent from the live web and worker tasks before retiring
+  the pending receipt. Confirm both services and the successful receipt
+  for the next deployment. Building the exact portable worker target
+  in CI before reserving a production deployment would surface future
+  build failures before a receipt is created.
+  [Publication recovery](../deploy/README.md#publication-recovery).
+
+## 2026-12-08 (UTC) — WHOOP cancellation fixture blocked iOS CI
+
+- **Impact and evidence.** The **Test WHOOP Expo bridge in Simulator** step
+  ran `xcodebuild test -quiet -project Pods/Pods.xcodeproj -scheme ExpoWhoopBle-Unit-BridgeTests`
+  and exited 65, failing both the Mobile Build Gate and CI Gate for PR #3630.
+  The uploaded result bundle recorded
+  `API violation - multiple calls made to -[XCTestExpectation fulfill]`
+  for “The stale snapshot canceled the legacy task,” called from
+  `WhoopTransportURLProtocol.stopLoading()`. An earlier main run recorded
+  the same failure.
+  [PR job](https://github.com/Asherlc/dofek/actions/runs/47951564841/job/147091193315) ·
+  [PR result bundle](https://github.com/Asherlc/dofek/actions/runs/47951564841/artifacts/16120732013) ·
+  [Earlier main run](https://github.com/Asherlc/dofek/actions/runs/47930019692).
+- **Cause and fix.** The shared test protocol routes stop callbacks to the
+  currently installed observer. The test could accept late callbacks from
+  earlier fixtures because it matched any background request. The result bundle
+  does not identify which request triggered the duplicate fulfillment. The
+  observer now requires the current fixture's unique request URL and its background
+  delivery marker. XCTest still checks for duplicate fulfillment, and the
+  test still requires the ordinary task with the same identifier to finish.
+  [Transport test](../packages/mobile/modules/whoop-ble/ios/BridgeTests/WhoopURLSessionTransportTests.swift).
+- **Validation and follow-up.** All 44 tests passed locally with
+  `pnpm --filter dofek-mobile test:ios:bridge`. Verify the native build and
+  required gates on the updated PR head.
+  For further simulator crashes, retrieve the uploaded result bundle and
+  inspect the first test failure before changing build or timeout settings.
+  [CI debugging guide](ci-debugging.md#reading-ios-build-errors).
+
+## 2026-12-07 — Apple rejected upload to the closed iOS version train
+
+- **Impact.** The automatic release for `3d504777` published an OTA update,
+  but Apple rejected signed iOS build `1796667269`. Dofek `1.01` remained
+  available on the App Store. The pending TestFlight upload receipt blocked
+  later iOS uploads until reconciliation.
+  [Production release](https://github.com/Asherlc/dofek/actions/runs/47893655168) ·
+  [Upload job](https://github.com/Asherlc/dofek/actions/runs/47893655168/job/146890441241).
+- **Cause and evidence.** The **Export IPA & Upload to TestFlight** step ran
+  `xcodebuild -exportArchive` with the archive's fixed marketing version
+  `1.0.0`. Apple required a higher version and reported that the `1.0.0`
+  prerelease train was closed. A later exact version-and-build query returned
+  no build in App Store Connect.
+- **Fix and follow-up.** Marked the rejected upload's original receipt
+  (`8357892229`) inactive at 22:56 UTC after confirming that App Store Connect
+  had no matching build. Main releases use `1.2.<first-parent commit count>`
+  and submit the exact processed build for automatic publication after
+  approval. Verify the first green main release's signed archive, upload
+  receipt, and App Review submission. A rejected version or a conflicting draft
+  blocks later versions until an operator resolves it in App Store Connect.
+  [Deployment runbook](../deploy/README.md#app-store-submission) ·
+  [Apple's new-version requirements](https://developer.apple.com/help/app-store-connect/update-your-app/create-a-new-version).
+
+## 2026-12-13 — WHOOP mobile upload disconnects and timeouts
+
+- **Impact and evidence.** DOFEK-MOBILE-2K lost connection with `-1005` and
+  DOFEK-MOBILE-2M timed out with `-1001`. In the [Sentry aggregate] window
+  from 2026-11-29 16:16 UTC (inclusive) through 2026-12-13 16:16 UTC
+  (exclusive), there were 192 connection losses and 30 timeouts, and 4 of
+  those timeouts had no request start. The cause remains unknown.
+
+[Sentry aggregate]: https://east-bay-software.sentry.io/explore/logs/?logsQuery=operation%3Awhoop_upload_attempt+timestamp%3A%3E%3D2026-11-29T16%3A16%3A00Z+timestamp%3A%3C2026-12-13T16%3A16%3A00Z&project=4511073386627073&aggregateField=%7B%22groupBy%22%3A%22tags%5BtransportErrorCode%2Cnumber%5D%22%7D&aggregateField=%7B%22yAxes%22%3A%5B%22count%28%29%22%2C%22count%28tags%5BrequestStartedAtMs%2Cnumber%5D%29%22%2C%22count%28tags%5BfetchStartedAtMs%2Cnumber%5D%29%22%5D%7D&mode=aggregate&logsAggregateSortBys=-count%28%29&start=2026-11-29T16%3A16%3A00&end=2026-12-13T16%3A16%3A00
+- **Change and validation.** The final URLSession transaction now also reports
+  domain-lookup, connect, and secure-connection start/end times in Unix
+  milliseconds plus request/response header byte totals (including preserved
+  zeros) on the existing failed/recovered attempt log only. Ordinary success
+  stays quiet. Focused synthetic interrupted, recovered, partial, and reused
+  projections were validated in XCTest ([422 tests, 0 failures][xctest-422]
+  from the full `swift test` run) before release. See
+  [correlating an interrupted upload](whoop-ble-protocol.md#correlating-an-interrupted-upload).
+
+[xctest-422]: https://github.com/Asherlc/dofek/actions/runs/49142712546/job/151174471077#step:7:1
+- **Remaining risk and follow-up.** Verify in the next release by joining
+  `uploadAttemptId` phase gaps to origin/Cloudflare response evidence and
+  server publication for the same attempts. Do not classify a cause from
+  absent client phases alone.
+
+## 2026-12-07 — WHOOP uploads recovered after iOS connection loss
+
+- **Symptoms and impact.** Sentry grouped 176 lifetime `NSURLErrorDomain -1005`
+  events from one user. All 11 events on iOS build `1796603883` occurred while
+  Dofek was in the background on an iPhone using Wi-Fi or cellular. The latest
+  three occurred within 65 ms at 16:49:59 UTC. Each event reported a pending
+  native outbox reservation awaiting a validated acknowledgment.
+  [Sentry issue](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-2K) ·
+  [Latest event](https://east-bay-software.sentry.io/issues/7848698610/events/ce28e6cc74d349b1a3b560de3e9da1dc/).
+- **Cause and recovery.** iOS reported that the connections were severed during
+  upload. The cause of the disconnects remains unresolved. Axiom matched each
+  event's batch ID and queue generation to Redpanda publication 31–62 seconds
+  later. All 2,180 source samples in the 11 reservations were accepted. Four
+  batches had also been published before iOS reported the disconnect, and the
+  retry published them again. All three streams continued publishing from the
+  same queue generation after the 16:49 UTC failures. The existing uploader
+  kept the reservations eligible for retry. A 30-second per-stream delay limits
+  capture-triggered retries. An explicit lifecycle flush can retry sooner.
+  [Apple's URL loading error](https://developer.apple.com/documentation/foundation/nsurlerrornetworkconnectionlost-swift.var) ·
+  [Shipped upload policy](https://github.com/Asherlc/dofek/pull/3612) ·
+  [Server publication telemetry](../packages/server/src/lib/sensor-upload-telemetry.ts).
+- **Remaining evidence.** Exact native acknowledgment and downstream visibility
+  for the matched batches remain unverified. The investigation was read-only in
+  production. For the next alert, match the batch ID and generation and check
+  publication on both sides of the error timestamp. Check for a later
+  reservation on the same stream and verify chart visibility if the user
+  reports missing data.
+  [WHOOP diagnostic procedure](whoop-ble-protocol.md#diagnosing-capture-upload-and-visibility).
+
+- **December 11 follow-up.** Sentry recorded 332 lifetime events across 13
+  iOS builds for one user. In the December 8–11 instrumented cohort, 128
+  failed attempts mapped to 99 outbox reservations. All 17,801 source samples
+  reached Redpanda. The shipped uploader validated the acknowledgments and
+  retired all 99 reservations. Retirement took up to 78 seconds
+  after the last failure and 3 minutes 49 seconds after the first. Redpanda saw
+  repeat publication for 37 reservations. Downstream visibility and recovery
+  outside the matched cohorts remain unverified.
+  [Sentry issue](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-2K).
+
+  On build `1796949098`, the origin published the last failed reservation's
+  16 samples at 03:13:45.501 UTC and finished HTTP 200 at 03:13:45.512. The
+  phone recorded HTTP 200 and 43 response-body bytes before reporting `-1005`
+  at 03:13:50.035 without validating the acknowledgment. The retry published
+  the same reservation and retired it at 03:14:22. Across the cohort, 37 failed
+  attempts matched an origin HTTP 200, including 25 with HTTP 200 recorded on
+  the phone. The interruption's trigger remains unknown. Request-level edge
+  logs and device network diagnostics were unavailable.
+  [Exact event](https://east-bay-software.sentry.io/issues/7848698610/events/34d5f3d07c5845d8b9510e2fb723e7c7/) ·
+  [Failed attempt](https://east-bay-software.sentry.io/explore/logs/?project=-1&logsPinned=01a26317bdc47bb3b988f6df929c6be1) ·
+  [Native retirement](https://east-bay-software.sentry.io/explore/logs/?project=-1&logsPinned=01a263183d0271a6bf30fa05efa60d05).
+
+  The 2M timeouts affected three of the same reservations on separate attempts.
+  The 2B HTTP 409s shared an app session and affected distinct reservations.
+  [2M timeouts](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-2M) ·
+  [2B HTTP 409s](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-2B).
+
+- **December 11 receipt follow-up.** A sampled `sensorRecords` upload finished
+  with HTTP 200 and broker publication at the origin and an HTTP 200 response
+  with body bytes at the phone before URLSession reported
+  `NSURLErrorNetworkConnectionLost` (`-1005`). The phone retained the
+  reservation and a retry published the same records again. The trigger for
+  the connection loss remains unlocated. The receipt described in
+  [Independent upload streams and retention](whoop-ble-protocol.md#independent-upload-streams-and-retention)
+  echoes the validated batch identifiers after broker publication of the full
+  nonempty input. The native uploader accepts a complete matching receipt on
+  `-1005` for `sensorRecords` at HTTP 200 from the configured origin on the
+  exact percent-encoded route with no query or fragment when `inserted`
+  equals the reserved sample count. Acceptance retires the reservation through
+  the existing transaction and reports the transport error once. Interruptions
+  without a valid matching receipt still retry and can republish.
+  [Sensor-records router](../packages/server/src/routers/whoop-ble-sync.ts) ·
+  [Background uploader](../packages/mobile/modules/whoop-ble/ios/WhoopBleBackgroundUploader.swift)
+
+- **December 12 follow-up (IMU stream).** At 12:32 UTC on native release
+  `a00dfce47`, HTTP 200 was returned but the phone reported
+  `NSURLErrorNetworkConnectionLost` (-1005), leaving the motion upload queued.
+  Sentry and Axiom correlation confirmed the server published the same reservation
+  twice. The phone validated the retry and retired the reservation 37 seconds
+  later.
+  [December 12 motion-upload evidence](incidents/2026-12-12-whoop-motion-upload-evidence.md)
+
+  The Dec 10–12 instrumented IMU cohort has 45 connection-loss attempts across
+  34 reservations. All 34 had matched broker publication and mobile retirement.
+  Seven had repeat publication. 42 attempts recorded zero response-body bytes.
+  Three HTTP 200 attempts each recorded 44 transferred response-body bytes with
+  no response-end timestamp. Those three matched completed origin responses and
+  the same byte count on successful retries.
+
+  Apple's transferred response-body byte metric includes framing and encoding.
+  Apple's transaction metrics state that the response-end timestamp is absent
+  when the transaction aspect did not complete. The byte count alone cannot
+  establish that the app received complete JSON. The current IMU handler returns
+  only the inserted count. PR #3691's identity-bearing receipt applies to
+  `sensorRecords`. This establishes recovery and repeat broker work in the
+  cohort. It leaves the trigger, decoded first-response content, and downstream
+  duplicate visibility unresolved. It supports keeping the existing durable
+  retry. A targeted change needs evidence of a complete matching response
+  delivered to the uploader or an independently proven retry defect, plus a
+  failing motion-specific regression.
+  [Apple's transferred response-body byte metric](https://developer.apple.com/documentation/foundation/urlsessiontasktransactionmetrics/countofresponsebodybytesreceived) · [Apple's transaction metrics](https://developer.apple.com/documentation/foundation/urlsessiontasktransactionmetrics) ·
+  [Independent upload streams and retention](whoop-ble-protocol.md#independent-upload-streams-and-retention) ·
+  [PR #3691](https://github.com/Asherlc/dofek/pull/3691)
+
+## 2026-12-07 — StoreKit subscription failure reported twice
+
+- **Impact.** One production subscription attempt by one user failed at 15:13:49
+  UTC. Native `StoreKitError.unknown (Code: 2)` and JS `Unable to Complete Request`
+  arrived about 10 ms apart on the same trace.
+  [Native event](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-3D) ·
+  [JS event](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-3E) ·
+  [Trace](https://east-bay-software.sentry.io/explore/traces/trace/f24942461745420cac560ca2b701afd8)
+- **Cause.** The native bridge captures the StoreKit error with `SentrySDK.capture`
+  before rejecting with `APP_STORE_BILLING_ERROR`, and the JavaScript subscription
+  handler reported the same failure to Sentry again. Restore and other async billing
+  operations shared the same bridge rejection path. The underlying purchase
+  failure remains unresolved.
+  [Bridge](../packages/mobile/modules/app-store-billing/ios/AppStoreBillingModule.swift#L159-L168) ·
+  [Apple StoreKitError.unknown](https://developer.apple.com/documentation/storekit/storekiterror/unknown.md)
+- **Purchase evidence.** A 14-day Sentry search found one occurrence under each
+  billing error tag. On build `1796412961`, the Settings screen enabled
+  Subscribe after loading a product with a display price. Axiom recorded
+  `POST /api/trpc/billing.appStorePurchaseContext?batch=1 200 14ms`
+  at 15:13:37 UTC. StoreKit threw before Dofek could verify a transaction, and
+  the native event exposed no underlying error. App Store Connect showed the
+  product approved and available in the US when checked. The build was
+  distributed through both the App Store and internal TestFlight, leaving
+  the environment and transaction outcome unconfirmed.
+  [Shipped Settings screen](https://github.com/Asherlc/dofek/blob/480efb1190670a074c954c80b1cb54732238e24e/packages/mobile/app/settings.tsx#L802-L816) ·
+  [Shipped purchase wrapper](https://github.com/Asherlc/dofek/blob/480efb1190670a074c954c80b1cb54732238e24e/packages/mobile/lib/app-store-billing.ts#L67-L77) ·
+  [Apple TestFlight purchase environment](https://developer.apple.com/documentation/technotes/tn3186-troubleshooting-in-app-purchases-availability-in-the-sandbox)
+- **Evidence queries.** In Sentry project `dofek-mobile`, search the 14 days
+  ending December 7 at 15:21 UTC with
+  `environment:production app_store_billing.operation:purchase` and
+  `environment:production source:app-store-billing-subscribe` as separate
+  filters. In Axiom `dofek-logs`, filter `service.name` to `dofek-web`
+  and search for `billing.appStorePurchaseContext` from
+  `2026-12-07T15:13:37Z` to `2026-12-07T15:13:38Z`.
+- **Fix and follow-up.** The app passes a `sentryAlreadyReported` flag at the existing
+  telemetry boundary, so the native error yields one Sentry event while JavaScript
+  still records PostHog and OTel. Settings still receives the original error, and
+  other bridge and server errors keep their Sentry reports. The focused regression
+  verified that the native rejection propagates without a second Sentry event, that
+  PostHog and OTel remain, and that another bridge error still reports. After
+  rollout, check for repeat events.
+  [Billing service](../packages/mobile/lib/app-store-billing.ts) ·
+  [Telemetry](../packages/mobile/lib/telemetry.ts) ·
+  [Regression test](../packages/mobile/lib/app-store-billing.test.ts)
+- **Apple attribution.** The adapter called `Product.purchase` with the cached
+  product. The native stack shows the bridge catching and reporting the error.
+  Apple’s `.unknown` case carries no underlying error. The app lifecycle
+  breadcrumbs leave the purchase UI and the scene at purchase start unknown.
+  Sentry’s `production` label identifies Dofek’s deployment environment.
+  [Shipped StoreKit adapter](https://github.com/Asherlc/dofek/blob/480efb1190670a074c954c80b1cb54732238e24e/packages/mobile/modules/app-store-billing/ios/AppStoreBillingService.swift#L251-L301) ·
+  [Native event and breadcrumbs](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-3D)
+- **Verified rollout.** iOS build `1796692851` included the duplicate-report fix
+  and the native purchase diagnostics. It uploaded to TestFlight on December 8
+  at `02:08:27 UTC`. App Store Connect listed it as Ready for Distribution under
+  version `1.2.3313`. The server diagnostics were verified in production on
+  December 8 at `05:52:19 UTC`.
+  [Duplicate-report fix](https://github.com/Asherlc/dofek/pull/3626) ·
+  [Purchase diagnostics](https://github.com/Asherlc/dofek/pull/3627) ·
+  [TestFlight receipt](https://api.github.com/repos/Asherlc/dofek/deployments/8366394433/statuses) ·
+  [App Store version record](https://api.appstoreconnect.apple.com/v1/appStoreVersions/ea19dcf6-716b-4eac-82dd-23c56cbe005a) ·
+  [Server deployment receipt](https://api.github.com/repos/Asherlc/dofek/deployments/8369517857/statuses)
+- **Recurrence evidence.** Use the purchase attempt ID to find the mobile,
+  native, and server records. In the 14-day Sentry search ending December 11
+  at `05:43 UTC`, the original event was the only native billing error and there
+  were no events tagged `purchase_attempt_id`. Recovery of the original attempt
+  remains unverified. If StoreKit still reports a generic error, record how the
+  affected iPhone installed Dofek and capture a sysdiagnose immediately after
+  the failure.
+  [Purchase diagnostics runbook](axiom-observability-runbook.md#app-store-purchase-attempts)
+
+## 2026-12-04 — PostgreSQL rejected provider sync history connections
+
+- **Impact and evidence.** PostgreSQL logged two `FATAL: sorry, too many clients
+  already` rejections at 07:31:35 and 07:31:37 UTC. The first coincided with a
+  failed `providerDetail.logs` request for Apple Health sync history. An iOS
+  error on the same trace confirms one affected user. The December 6 triage
+  found no later matching rejections in retained database logs or the
+  seven-day Sentry search. A later request batch containing the procedure
+  returned HTTP 200. [Server event](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-8R/events/e6a22a4ce3964e44b7727422d0fbe022/) ·
+  [iOS event](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-38/events/9e311a02ed0244ebbcec2f36ea2779ff/)
+- **Cause and remaining risk.** PostgreSQL ran out of client connections before
+  executing the query. Two web replicas and a worker can account for 30 of
+  the 40 slots, before other services and replacement tasks are counted. The
+  services that occupied the slots during the incident are unknown. The
+  collector allowlist filtered out the web and worker pool gauges until
+  [PR #3616](https://github.com/Asherlc/dofek/pull/3616) enabled them.
+  [PostgreSQL error source](https://raw.githubusercontent.com/postgres/postgres/REL_18_STABLE/src/backend/storage/lmgr/proc.c) ·
+  [Pool configuration](../src/db/index.ts) · [Swarm configuration](../deploy/docker-compose.yml)
+- **Local validation.** With the production 40-slot limit, three ten-slot web
+  pools and nine modeled worker and CDC sessions left room for one operator
+  connection. A second operator connection reproduced SQLSTATE `53300`. A
+  subsequent local benchmark used the same database limit and background
+  connection count, three web instances, and up to 12 concurrent users
+  sending uncached dashboard and provider-detail batches. All 288 HTTP batches
+  succeeded across the 10-, 9-, and 8-connection settings, which left one,
+  four, and seven slots free, respectively. At 12 concurrent users, the
+  eight-connection setting increased p95 checkout time from 525 ms to 672 ms.
+- **Follow-up.** Verify that the web and worker pool gauges arrive in Axiom
+  after the collector rollout. Collect those gauges and session counts by
+  service across representative workload and a release to size background
+  pools. Validate the eight-connection candidate against the full production
+  connection budget and monitor checkout and request latency.
+  [Axiom pool gauges](axiom-observability-runbook.md#postgresql-pool-gauges) ·
+  [Connection diagnostics](../deploy/README.md#postgres-connection-diagnostics)
+
+## 2026-12-04 — Kafka rejected iPhone motion uploads
+
+- **Impact.** Two production `inertialMeasurementUnitSync.pushSamples` requests
+  from one account and iPhone failed at 23:20:39 and 23:21:05 UTC. Each request
+  contained 5,000 samples, with overlapping recording windows. The second
+  request's trace links the broker error to the mobile background accelerometer
+  sync error. The phone advances its sync cursor only after every upload in the
+  window succeeds. [Server issue](https://east-bay-software.sentry.io/issues/7883369335/)
+  · [Mobile trace](https://east-bay-software.sentry.io/explore/traces/trace/6b89d062c3074ac79f1b70b3432ec409)
+  · [Client cursor](../packages/mobile/lib/inertial-measurement-unit-sync.ts#L118-L135)
+- **Cause and evidence.** Kafka rejected the producer's record batch with
+  `KafkaJSProtocolError: The request included a message larger than the max
+  message size the server will accept`. A read-only `kafka-configs.sh --describe`
+  query confirmed the live metric-stream topic's 1,048,588-byte record-batch
+  limit. The producer chunks at 900,000 bytes of JSON values alone. Each record
+  also includes the device partition key and Kafka framing. With 5,000 synthetic
+  iPhone accelerometer samples, the existing producer sent two chunks whose
+  values totaled 899,551 and 899,589 bytes. KafkaJS 2.2.4 encoded those chunks
+  at 1,058,408 and 1,058,446 bytes, both above the live limit.
+  [Producer](../src/metric-stream/redpanda-producer.ts#L66-L89)
+  · [Kafka topic configuration](https://kafka.apache.org/44/configuration/topic-configs/#topicconfigs_max.message.bytes)
+- **Fix and verification.** The shared producer now budgets UTF-8 keys and
+  values, the batch header, and per-record framing before sending each chunk.
+  On the pinned Apache Kafka 4.4.0 image, the old producer failed with
+  `MESSAGE_TOO_LARGE`. The updated producer published all 5,000 synthetic
+  accelerometer records, and a consumer read them back in order.
+  [Kafka record batch format](https://kafka.apache.org/44/implementation/message-format/)
+- **Remaining risk.** The production requests' exact encoded sizes and a later
+  successful sync remain unverified. Confirm production recovery after deployment.
+
+## 2026-12-13 (UTC) — Slow visible display waits were not attributable from HTTP timing
+
+Client telemetry had no signal joining screen visibility to whether usable content was on screen.
+From 2026-12-12 08:00 to 2026-12-13 16:06 UTC, 11 successful HTTP requests involving findings took more than 100 ms.
+Four of those requests took at least 1 second and the first slow findings log line was at 23:33:00.825 UTC on 2026-12-12.
+Slow agenda loads were a separate observation and are not included in the 11 findings total.
+HTTP timing alone does not show the platform or whether the screen was visible or already showed usable data.
+The original user impact and the cause of the slow findings requests are unknown.
+The [client_display_wait tracker](../packages/telemetry/src/display-wait.ts) records at most one event per segment lasting at least 1 second.
+Each event carries only surface, state, outcome and a duration bucket as its measurement properties.
+Those four properties are the measurement itself while SDK transport metadata remains separate delivery context around the event.
+After release, group web PostHog and mobile Axiom events primarily by state and then by surface, outcome and duration to see visible waiting separately from refresh and inactive time.
+
+## 2026-12-14 (UTC) — Detail and provider visible waits were not attributable from server timing
+
+Both web servers ran [3d96bacbb](https://github.com/Asherlc/dofek/commit/3d96bacbbc4ac1f42b7a4dd8f540fc1ea2f10f75), which predates [the first display measurements](https://github.com/Asherlc/dofek/pull/3722).
+Between 04:40 and 05:00 UTC, Axiom showed Activity Detail batches taking 574–2854 ms, Data Sources 1563 ms and provider records 119 ms.
+A training request took 321 ms at 03:18 UTC. Its exact mobile build is unknown.
+Server timings cannot tell us whether viewers saw a loading screen, so the original impact remains unknown.
+
+The [display tracker](../packages/telemetry/src/display-wait.ts) measures segments over 100 ms for activity details, the displayed performance stream, Data Sources, provider details, provider records and mobile training.
+On the Training overview, it measures the Training Load card separately from weekly volume.
+It skips polling queries and unselected sections. Overview, Sleep and the Activities list retain their one-second threshold.
+After release, group web PostHog and mobile Axiom `client_display_wait` events by surface, state, outcome and duration bucket.
+Compare `waiting` with `refresh` and `inactive`. These measurements do not change loading speed.
+
+## 2026-12-15 (UTC) — Overview and Activities visible waits now report over 100 ms
+
+The [display tracker](../packages/telemetry/src/display-wait.ts) now reports `waiting` segments over 100 ms for Overview, Overview findings, Activities, the Activities summary and activity photos. Refresh and inactive segments on those screens are excluded, so background polling and hidden time do not count as visible waits. On Dec 15 UTC, the dashboard request took 117 ms (26 ms handler), the shared summary and status request took 375 ms without separate attribution, and photo requests took 101 and 118 ms. The prior one-second cutoff and missing summary and photo timers left visible impact unknown; these are request timings, not display durations. This telemetry-only change does not alter loading behavior. After release, group `client_display_wait` events by surface, state, outcome and duration bucket and verify the visible waits.
+
+## 2026-12-16 (UTC) — Recovery and Body Overview visible waits
+
+At 18:09 UTC, an Axiom `mobileDashboard.recovery` reply took 227 ms
+(219 ms procedure time). The original latency cause, app build and viewer
+impact remain unknown. The gap was a missing tracker on the shared screen.
+The [display-wait tracker](../packages/telemetry/src/display-wait.ts) now
+records Recovery and Body Overview waits over 100 ms. Surface `body` covers
+Body Overview only. [Heart Rate is a separate screen](../packages/mobile/app/body.tsx),
+so missing events there cannot imply a fast load.
+
+After release, group `client_display_wait` by surface (`recovery` or `body`),
+state (`waiting`, `refresh` or `inactive`), outcome and duration bucket.
+This makes no speed claim.
+
+## 2026-12-16 (UTC) — Food log wait and read attribution were unconfirmed
+
+One matching request took 171 ms total. Context took 4 ms and `food.byDateV2` took 163 ms. Its visible effect and server read costs remain unknown, so the server delay is unproven. Separately, both clients reproduced a refetch defect where an empty entries array showed loading despite a usable response. The empty-result diagnostic was removed to avoid logging user and date identifiers. See the [mobile screen](../packages/mobile/app/food.tsx), [web page](../packages/web/src/pages/NutritionPage.tsx), and [food router](../packages/server/src/routers/food.ts).
+
+After release, inspect anonymous `client_display_wait` events with surface `nutrition` and durations over 100 ms. Mobile sends them to Axiom and web sends them to PostHog. Group by waiting, refresh, and inactive state, outcome, and duration.
+
+For `trpc.slow_request`, parse `procedures` and inspect optional `foodByDate` timings on successful reads. Compare `settingsMs` plus the larger of `entriesMs` and `nutritionMs` because those reads overlap. Cache hits omit these fields. Confirm signals on released builds. These measurements do not establish a production performance fix.
+
+## 2026-12-04 — iOS dashboard connection loss triggered an issue alert
+
+- **Impact.** One production iOS user had a dashboard query fail on the
+  Activities screen at 15:19:49 PST. Sentry sent an issue alert for the
+  failed query. [Sentry event](https://east-bay-software.sentry.io/issues/7883368220/)
+- **Evidence and cause.** tRPC wrapped the native fetch error
+  `fetch failed: The network connection was lost.` The telemetry classifier
+  recognized this connection loss only during session restoration. The cause
+  of the underlying disconnect and subsequent query recovery are unconfirmed.
+  [Apple connection-loss semantics](https://developer.apple.com/library/archive/qa/qa1941/_index.html)
+- **Fix and follow-up.** Count recognized React Query connection drops under
+  `handled_failure` with kind `connection_lost`. The app still surfaces the
+  failed query. After mobile rollout, confirm that a subsequent dashboard
+  request succeeds after a reproduced connection drop, check PostHog for the
+  count, and check Sentry for recurrence from the new release. [Reporting policy](sentry.md#handled-operational-failures)
+
+## 2026-12-17 (UTC) — Activity detail waits need client-side attribution
+
+At 02:33:48 UTC, Axiom recorded a 3.26 s batch with overlapping reads for rotation inventory, Ghost Sessions, the chart stream and chart context. Server timings include polling, so the visible delay remains unknown.
+
+The [display tracker](../packages/telemetry/src/display-wait.ts) measures foreground fetches over 100 ms for mounted rotation and Ghost panels without cached data. For Performance, it measures context only while context alone keeps the initial chart loading. Processing polls and inactive time are excluded. Loading behavior is unchanged.
+
+After release, group `client_display_wait` events in web PostHog and mobile Axiom by surface, state, outcome and duration. A completed fetch can still show a processing message.
+
+## 2026-12-20 (UTC) — Activity rotation device inventory parsed repeated metadata
+
+- **Evidence.** Axiom recorded `activitySensorRotation.devices` at 824 ms in an 840 ms batch at 01:00:29 UTC, with under 1 ms queued and a 575 ms final read. At 03:26:26 and 03:26:58 UTC, procedures took 1,911 and 1,123 ms, including final reads of 1,126 and 764 ms. Matching ClickHouse inventory query-log reads took 567, 1,119, and 760 ms. Visible waiting versus background work is unknown. #3772 deferred charts. #3773 measured visible waits.
+- **Fix and measurement.** [`ActivitySensorRotationRepository`](../packages/server/src/repositories/activity-sensor-rotation-repository.ts) groups repeated per-device metadata before extracting names and types. Query scope and evidence order are unchanged. A local synthetic benchmark with 200,000 repeated-metadata rows, one warm-up pair, then 15 alternating pairs returned identical rows and reduced median time from 108 to 76 ms. The [integration case](../packages/server/src/repositories/activity-sensor-rotation-repository.integration.test.ts) checks that the latest nonempty name and type can come from different readings and excludes a newer out-of-window label.
+- **Risk and follow-up.** Grouping may help less if metadata becomes unique per sample. After release, recheck inventory read duration and `client_display_wait` for `activity-rotation`.
+
 ## 2026-11-30 — Provider failure counters absent from Axiom
 
 - **Impact.** Operators could investigate provider errors in production logs
@@ -230,6 +2503,82 @@
   passing on the deployed Machine version and Axiom events from both hosts.
   [Passing CI job](https://github.com/Asherlc/dofek/actions/runs/45409126832/job/138499652967)
   · [Host attribution query](../deploy/fly-runner/README.md#see-which-host-ran-sync-jobs)
+
+## 2026-12-27 (UTC) — Sleep late-workouts timing attribution remains provisional
+
+- **Evidence and impact.** One sanitized `sleep.lateWorkouts` request took
+  781 ms overall, with a 702 ms procedure and a 689 ms ClickHouse read. Its
+  admission interval was negligible. Overlapping query-log activity contained
+  a plausible 689 ms query with 448 ms of analysis, but no exact read ID linked
+  the two. The mobile comparison waits for a fresh answer to respect access
+  changes. Its exact visible wait is unknown. Cause and broader user impact are
+  unknown.
+- **Instrumentation and follow-up.** The existing [timed-read correlation
+  runbook](axiom-observability-runbook.md#correlating-timed-sleep-and-overview-reads)
+  now includes `sleep.lateWorkouts`. Compare its `postAdmissionMs` with the
+  exact matched ClickHouse `query_duration_ms` and inspect analysis separately.
+  Timing attribution is provisional. This observation does not establish a
+  speed change.
+
+## 2026-12-26 (UTC) — Sleep trend request-time ClickHouse analysis cost
+
+- **Evidence at 05:53 UTC.** The request trace for `recovery.sleepAnalytics`
+  was 705 ms and its slow-request log reported 704 ms. It recorded 673 ms
+  procedure time and 0.14 ms queue. Outbound timing was 659 ms, while its
+  admitted read interval was 663 ms. A nearby visible Sleep wait was 0.1–1 s.
+  Four overlapping chart reads used two temporary tables each and spent 487–921 ms
+  in ClickHouse, including 266–605 ms in query analysis. See the
+  [sanitized timing record](https://github.com/Asherlc/dofek/pull/3918#sanitized-timing-record).
+  `sleep.stagesByDate` took 1,203, 348, and 276 ms. Admitted reads were exactly
+  484 + 699 ms for the first request, 336 ms for the second, and 250 ms for the
+  third. `recovery.sleepConsistency` took 866 ms admitted in a 1,303 ms batch.
+- **Cause and limitation.** Request-time ClickHouse analysis is material, but
+  overlapping reads prevent one-to-one attribution to client waits. CPU
+  contention also remains possible. Queueing and Overview are excluded.
+- **Telemetry and follow-up.** Timed reads on the three procedures now carry a
+  server-generated ID through ClickHouse `query_id` and the existing
+  `trpc.slow_request` read timing. After release, match IDs in ClickHouse
+  `system.query_log` to the same slow-request read entries and compare query
+  duration, analysis time, and per-read timing for comparable requests. No
+  latency improvement is established by the current evidence. See the
+  [range integration test](../packages/server/src/repositories/sleep-episode-range.integration.test.ts),
+  [limited store](../packages/server/src/repositories/limited-activity-sensor-store.ts),
+  and [Axiom runbook](axiom-observability-runbook.md).
+
+## 2026-12-13 (UTC) — Mobile Sleep screen cold-load delay from a shared tRPC batch
+
+A sanitized Axiom trace at 03:51:22 UTC showed the first slow parent at 4989 ms
+with five child handlers starting 8 ms later. Processing took 300 ms, stages
+1912 ms, analytics 2018 ms, consistency 3158 ms, and late workouts 4968 ms.
+The spans recorded [ClickHouse query slot acquisition](../packages/server/src/repositories/limited-activity-sensor-store.ts)
+before each operation. Late workouts waited 1954 ms and 807 ms while both slots
+were occupied and one request was queued. The child POSTs took 989 ms and 580 ms,
+and a 1948 ms HTTP span sat under analytics. Device frame and cache state were
+not observed.
+
+The user impact is a potential cold-load delay for the Sleep stage chart and
+the trend. Cached data follows normal loading rules. Web already streams its
+queries. The mobile link used one non-streamed batch for all five reads. The
+single response waited for the slowest read.
+
+The direct mobile fix routes recovery.sleepAnalytics and sleep.stagesByDate
+through the individual path in [trpc-links.ts](../packages/mobile/lib/trpc-links.ts)
+and keeps the other reads batched. Its [regression test](../packages/mobile/lib/trpc-links.test.ts)
+holds the late-workouts batch and asserts both chart records arrive first.
+In a synthetic replay stages moved from 4990 ms to 1929 ms and the trend from
+4990 ms to 2033 ms, with all 20 synthetic records identical in one replay per
+version. Three Sleep reads remain batched and finish near 5 s. The split adds
+two HTTP requests per cold load.
+
+Production follow-up should measure device cold-load timings and decide whether
+the remaining three reads need separate routing.
+
+## 2026-12-26 (UTC) — Mobile Sleep batch delayed status delivery
+
+- **Evidence.** At 05:53:45.245 UTC, a mixed mobile Sleep batch finished in 1,303 ms. Status was ready at +86 ms and consistency at +926 ms. Trend and consistency occupied both regular query slots when the comparison queued for 645 ms. It ran for 594 ms after admission. The same slow comparison was last to finish in three mixed batches from Dec 20–26. Axiom grouped trend, consistency, and comparison on one service instance. Sleep-stage work ran elsewhere.
+- **Impact.** This establishes delayed response delivery within the batch. User-visible impact is unknown.
+- **Fix.** Route `recovery.sleepConsistency` and `sleep.lateWorkouts` through the existing one-item batch link. This adds two HTTP requests for this group. POST transport, queue behavior, and access rules stay unchanged. The [transport regression](../packages/mobile/lib/trpc-links.test.ts) checks status and chart delivery while both reads are held, then consistency delivery while the comparison remains held. The [mobile transport](../packages/mobile/lib/trpc-links.ts) keeps each read independent.
+- **Follow-up.** After mobile release, compare split response delivery and wait times across service instances. Production improvement is not yet verified.
 
 ## 2026-11-23 — Sleep heart-rate refresh consumes ClickHouse CPU
 
@@ -37970,6 +40319,28 @@ Proposed checklist improvement: run the actual CI [Squawk checks](https://squawk
 - **Validation and retrospective:** Native CTest passed four targets and the adapter passed 33 tests. The exact retained original recovered 8,675 complete records and 89 device observations, with its hash unchanged. Importer/model/repository checks passed 167 unit tests; real Postgres passed 20 activity tests and two provider-upsert tests. The additive migration was applied only to verified loopback Postgres; root/server/web/mobile typechecks passed after fixture corrections. Retained originals enabled exact reproduction and exposed footer and damaged-chain risks in naive recovery. For similar work, use systematic debugging and native protocol tests; proposed FIT runbook wording: “Count only messages completed before the declared data boundary, retain the original, and distinguish successful recovery from complete source integrity.” No retry, timeout, or resource-limit increase was introduced.
 
 The full unit/mobile tier on recovery commit `a0403de` passed 1,468 files and 24,381 tests, with two files and 19 tests skipped, in 998.34 seconds using stock `--maxWorkers 1`; the process exited zero. After merging main's canonical Expo alignment, frozen installation, full lint, root/server/web/mobile typechecks, Expo dependency validation, 371 focused tests, and the one-worker mobile tier (209 files, 2,145 tests) all passed. The reviewed recovery diff outside this incident entry is unchanged. Visual and native screen-reader runtime checks remain unverified because browser automation timed out and neither browser had a usable GUI window. No production release or replay is claimed.
+## 2026-12-19 (UTC) — DOFEK-SERVER-9X activity image discovery deadlock
+
+- **Symptoms and impact.** On release `d0e3736`, a photo discovery failed during
+  sync once at 22:30:26 UTC. Broader impact is unknown.
+- **Evidence and cause.** The PostgreSQL log at 22:30:05 UTC reported
+  `deadlock detected`. Activity image discovery locked its activity row and
+  waited in `reject_account_erasure_write`. The sync writer held the account
+  lock and waited to check its foreign key against the locked activity. This
+  matches the opposing lock order in [`activity-images.ts`](../src/db/activity-images.ts)
+  and [`write-metric-stream.ts`](../src/metric-stream/write-metric-stream.ts).
+  PostgreSQL documents that row-level locks can conflict and that transactions
+  can deadlock when acquiring locks in inconsistent orders
+  ([explicit locking](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-DEADLOCKS)).
+- **Fix and reproduction.** Activity image discovery and completion now acquire
+  the account write fence before locking owner rows. The integration regressions
+  reproduced the lock cycle for both operations with PostgreSQL `40P01` before
+  the fix. The tests are in
+  [`activity-images.integration.test.ts`](../src/db/activity-images.integration.test.ts).
+- **Follow-up.** The fix has not been verified in production. After release,
+  check for recurrence and assess the affected sync scope. No deployment or
+  production recovery is claimed.
+
 ## 2026-11-11 — Activity-image claim deadlock investigation (unresolved)
 
 - **Failure / impact:** [DOFEK-SERVER-7E](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-7E) still records two production failures, at November 2 23:14:00 UTC and November 3 05:22:40 UTC. The failed operation is `UPDATE fitness.activity_image_work SET state='processing',attempts=attempts+1,processing_at=now() WHERE id=$1::uuid AND state IN ('pending','retryable_failure') AND available_at<=now() RETURNING id`; the underlying fatal error is `deadlock detected`. Read-only inspection on November 11 found both exact work IDs (`196df471-e2ed-4afe-9fbb-ded57de2788a` and `0b542948-0289-4096-b95a-79058a0c2f12`) stored with one attempt and no processing timestamp or error code. That establishes eventual acquisition, not removal of the deadlock cause.
@@ -41232,3 +43603,2239 @@ Local qualification and CI are separate from production throughput acceptance. T
   in audit results came from registry data. Use the exact main audit and
   production publisher result to confirm release eligibility before starting
   analytics recovery.
+
+## 2026-12-01 — Analytics publication replay exceeded the production query deadline
+
+- **Impact and recovery.** Following the successful production release, the
+  controlled recovery paused web and background publishers. After confirming
+  that the old database session and ClickHouse work had ended, the operator
+  released the abandoned publication guard at 3:02 PM PT. Web was back to
+  two healthy replicas with HTTP 200 by 3:06 PM PT. An existing queue rate
+  limit delayed the next analytics claim until 3:16 PM PT. The analytics
+  backlog remained after that attempt.
+  [Production release](https://github.com/Asherlc/dofek/actions/runs/46758358715).
+- **Evidence.** ClickHouse query `145b72bd-8794-4bd4-b590-4dc006b1501d`
+  timed out at 3:25 PM PT with code 159 after 241 seconds. It materialized
+  17,961,224 historical replay keys, read 565,950,562 rows, used 9.78 GB of
+  tracked query memory, and wrote zero rows. The earlier timed-out attempt
+  read 677,138,271 rows. With the deployed materialized common table
+  expressions, the daily replay still exceeded its deadline. The
+  replacement guard remained in place after its executor exited.
+- **Follow-up.** On isolated fixtures, the existing scoped dbt path used
+  less memory per query and omitted 94 and 245 tombstones at two fixture
+  sizes. A replay limited to historical data matched the full model on
+  that fixture. The production batch also included daily sensor changes.
+  Check the analytics queue limiter before scheduling the next controlled
+  recovery so its timing accounts for the next eligible claim.
+
+## 2026-12-01 — Grouped activity replay dropped shared sensor deletion markers
+
+- **Impact and cause.** Isolated replay omitted a deletion marker when
+  published rows from multiple activity groups shared a daily sensor key.
+  The stale-sample `INNER ANY JOIN` retained one left row for the shared
+  key. If a later activity scope filtered that row out, the selected group
+  lost its deletion marker. The same join could also omit a marker in an
+  unscoped replay for two unchanged groups with the same sensor key.
+  [ClickHouse JOIN semantics](https://clickhouse.com/docs/reference/statements/select/join#supported-types-of-join).
+- **Correction.** Preserve each matching published row in the stale-sample
+  join. The batch has one row per complete join key, including the activity
+  ID for historical replay. Materialize the fallback candidates during
+  incremental replay so the live and stale branches reuse the aggregate.
+- **Validation and remaining risk.** On ClickHouse 26.10.3.7, the full replay
+  and six scoped replays over 1,296,000 published rows produced identical
+  stored rows and appended payloads before merges, excluding the generated
+  refresh version. Both produced 174,934 deletion markers. With 2,592,000
+  published rows, the unscoped query exceeded the isolated 3 GiB limit.
+  Twelve scoped queries completed with a peak of 0.76 GB per query and
+  185.95 million total rows read. Production had 17.96 million historical
+  replay keys. Its effective scopes, total cost, and backlog recovery remain
+  to be verified before another attempt.
+
+## 2026-12-01 — Mobile home findings sent an empty POST body
+
+- **Impact and cause.** The mobile home screen failed to load findings.
+  The reported build force-posted `insights.findings` with an undefined input.
+  This produced an empty HTTP request body. The tRPC adapter returned HTTP
+  400 with `Unexpected end of JSON input` before procedure input validation.
+- **Correction and evidence.** The home screen supplies `{}` as input. A
+  loopback run with the mobile link and tRPC adapter returned HTTP 400 for
+  the empty body and HTTP 200 for `{}`. The home-screen test checks the input
+  passed to the query. Verify MOBILE-38 after its mobile release.
+
+## 2026-12-01 — Mobile request timeout and WHOOP service discovery lacked failure context
+
+- **Impact and evidence.** MOBILE-39 reports an `insights.compute` timeout
+  while the app was in the background. A nearby Axiom trace had a slow response
+  and a different trace ID. MOBILE-35 reports that an iPad could not connect
+  to a WHOOP strap. The native journal showed three `NO_SERVICE` aborts and
+  zero frames. Both causes remain unresolved.
+  [MOBILE-39](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-39)
+  · [MOBILE-35](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-35).
+- **Diagnostics.** The mobile transport records the failed phase, elapsed
+  time, and bounded procedure names for active requests. It preserves the
+  original exception and omits request contents and URLs. The existing WHOOP
+  journal entry records whether discovery returned services, the known
+  service UUIDs it returned, and the last selection path for that peripheral
+  when available. The JavaScript and Swift regressions cover these fields.
+- **Follow-up.** Verify the transport warning on the next failure and the
+  discovery fields on the next affected native build. Correlate any new
+  timeout with the originating operation before changing load behavior.
+  A device capture is still needed to identify services outside the
+  app's requested UUID list.
+
+## 2026-12-02 (UTC) — Unscoped activity sample replay blocked publication again
+
+- **Impact.** The analytics worker reported `activity_sensor_sample: PARTIAL
+  SUCCESS (1/2)` at 08:56:33. Seven datasets failed processing, and the
+  dependent `cycling_activity_power_metrics` model did not run. At 09:01:33,
+  the next build failed before dbt with `Analytics resource metric-stream-source
+  is BLOCKED`. Axiom and Swarm logs still showed the same refusal at 20:53:04.
+  Sentry counted 576 occurrences across the issue's lifetime. The number of
+  affected users remains unknown.
+  [Sentry event](https://east-bay-software.sentry.io/issues/7838431803/events/4f3a6da81abe4fe3b5d3949f29059af4/).
+- **Cause and evidence.** ClickHouse query
+  `b5c0c603-4b74-4c27-b55b-ad2fb74d42e2` failed at 08:55:39 with code 159,
+  `Timeout exceeded: elapsed 240010.079 ms, maximum: 240000.000 ms`.
+  It read 613,508,485 rows and reported 4,581 written rows. The compiled
+  SQL had no packed activity scope. The failed dbt child left the
+  `analytics-build` owner admitted at 08:47:23.671329 with `quiescent=false`,
+  `query_terminal=false`, and no individual query ID. The next worker
+  refused admission at the ownership guard.
+  [ClickHouse query log](https://clickhouse.com/docs/operations/system-tables/query_log)
+  · [Ownership guard](../src/analytics/analytics-query-owner.ts).
+- **Replay bottleneck.** The processor profile recorded 2,847 input rows
+  expanding to 1,055,972,586 rows in one join. A filter passed more than a
+  billion rows to the next join, which took 155 seconds before the timeout.
+  `EXPLAIN PLAN` on the captured SELECT showed stale-sample reconciliation
+  joining activity groups to batch samples on user ID alone before applying
+  the activity and sample keys. The seven existing append reconciliation
+  tests passed on workspace ClickHouse 26.11.1.2942. Those fixtures exercise
+  payload and deletion marker correctness at smaller cardinalities.
+  [ClickHouse processor profile](https://clickhouse.com/docs/operations/system-tables/processors_profile_log)
+  · [Activity sensor model](../analytics/models/read_models/activity_sensor_sample.sql).
+- **Model correction and qualification.** Compare user ID and activity ID
+  as one tuple in the stale-sample group join. The real dbt regression
+  reduced the largest join from 34,304,000 to 65,536 rows and produced the
+  expected 6,554 tombstones. A synthetic batch with 2,847 same-user groups
+  and 371,106 daily samples exhausted workspace ClickHouse memory in the old
+  model. The corrected insert finished in 2.533 seconds under the same
+  240-second query deadline. The largest join emitted 364,416 rows. Both
+  the appended and final payloads matched all 364,416 expected rows,
+  including 36,442 tombstones. Production replay remains to be verified.
+- **Mitigation and remaining risk.** Read-only checks found the recorded
+  PostgreSQL backend absent and observed zero active non-read ClickHouse
+  queries, unfinished mutations, distributed write files, or buffered
+  asynchronous inserts. The owner remains blocked. These snapshots were
+  taken with publishers running. Verified recovery requires a controlled
+  publisher pause and proof that the previous executor and its requests
+  have terminated. PR #3595 bounds daily sensor input only when an explicit
+  activity scope is supplied. The scheduled replay that timed out still
+  needs a production-scale qualification before another recovery attempt.
+  [Scoped replay PR](https://github.com/Asherlc/dofek/pull/3595)
+  · [Verified recovery procedure](incidents/2026-11-10-sentry-remediation.md#analytics-recovery-and-prevention).
+- **Retrospective and follow-up.** The owner reservation narrowed the Axiom
+  and ClickHouse search to the failed build. Add the compiled SQL's scope
+  check to replay qualification so scoped test results can be matched to
+  the recovery command. Verify a successful analytics cycle and advancing
+  processing backlog before closing the issue.
+
+## 2026-12-02 (UTC) — Public web fallback returned 503 after release
+
+- **Impact and evidence.** Traefik recorded two GET responses with HTTP 503
+  from `web-unavailable@file`, at 23:38:25 and 23:38:31. This router has no
+  upstreams. Both replacement web tasks were created at 23:38:15, and the
+  first startup logs arrived at 23:38:25. The two responses establish a routing
+  interruption around task replacement. Total user impact is unknown because
+  the access-log pipeline records 5xx responses and drops client and path fields.
+  [Fallback router](../deploy/traefik-web-unavailable.yml)
+  · [Traefik log fields](axiom-observability-runbook.md#traefik-server-error-access-logs).
+- **Cause and recovery.** Traefik switched to its fallback while web tasks
+  were unavailable. The trigger for the task replacement remains unresolved.
+  The release job verified the web image and both replicas earlier and finished
+  at 23:35:32. Axiom application health spans were present in every minute
+  from 23:16 through 23:36. The replacement tasks were running at 23:38:26,
+  and successful application requests were recorded at 23:40:53. The
+  investigation was read-only. [Production release](https://github.com/Asherlc/dofek/actions/runs/46990165063)
+  · [Web stack job](https://github.com/Asherlc/dofek/actions/runs/46990165063/job/143855947888).
+- **Follow-up.** For a recurrence, capture the Swarm service update event and
+  compare public route status with exact task readiness timestamps. Identify
+  task replacement separately from any client transport delay that spans it.
+
+## 2026-12-03 (UTC) — Sensor rotation tests blocked PR checks
+
+- **Impact.** The server unit suite and three Stryker shards failed on PR #3599.
+  The change was still under review. No production impact was observed.
+- **Cause and evidence.** The Unit Tests assertion in `packages/server/src/router.test.ts`
+  failed with `to have a length of 60 but got 61`. The `pnpm exec stryker run
+  stryker.ci.config.json --mutate "$MUTATE_FILES"` step failed its initial test
+  run on the same assertion. The new sensor rotation router was registered in
+  the application and omitted from the test fixture's expected router list.
+  [Failing CI run](https://github.com/Asherlc/dofek/actions/runs/47146471343).
+- **Fix and validation.** Updated the test fixture to include the sensor rotation
+  router and retained the exact router inventory assertion. Once the Stryker initial run
+  passed, the local rotation service shard scored 60.21%, below the 75% gate.
+  Added coverage for mixed-axis projection and integration, invalid readings,
+  and the stale-sample cutoff. The same shard then passed at 92.39%. The hosted
+  server unit suite and all ten Stryker shards passed on PR #3599.
+  [Hosted revalidation](https://github.com/Asherlc/dofek/actions/runs/47187448721).
+- **Remaining risk.** Future top-level router registrations can break the
+  inventory assertion if their fixture changes are omitted.
+- **Follow-up.** Include `router.test.ts` when verifying a top-level tRPC
+  registration change. Run the changed-line mutation shard locally for new
+  motion calculations.
+
+## 2026-12-03 (UTC) — Redis cache rate limit blocked web E2E setup
+
+- **Impact.** PR #3599 could not complete its protected web E2E check. The
+  application image built and browser tests were waiting for test dependencies.
+  No production service was affected.
+- **Cause and evidence.** The `Start e2e dependencies` step ran
+  `docker compose -f docker-compose.e2e.yml up -d --wait --no-build db clickhouse redis account-erasure-minio redpanda`.
+  The first fatal line was the manifest lookup for `mirror.gcr.io/redis:8.6.3-alpine`
+  returning `429 Too Many Requests`. The public registry cache rate-limited
+  the runner before Redis started.
+  [Failed job](https://github.com/Asherlc/dofek/actions/runs/47180334306/job/144519545794).
+- **Fix.** Verified both registries publish Redis 8.6.3 Alpine as OCI index
+  `sha256:d146f83b1e0f02fc27c26a50cee39338c736674c5959db84363e6ae3cd9e02d2`.
+  The E2E stack pulls that same immutable image from Docker Hub. Google
+  describes its public registry as an optional cache.
+  [Registry cache documentation](https://docs.cloud.google.com/artifact-registry/docs/pull-cached-dockerhub-images).
+- **Validation.** The Docker Hub amd64 manifest pulled successfully. The local
+  isolated stack completed database migrations and dbt builds. Redis reported
+  healthy, `/readyz` succeeded, the app served the activity page, and the
+  anonymous rotation request returned 401. The hosted web E2E job passed.
+  [Hosted revalidation](https://github.com/Asherlc/dofek/actions/runs/47187448721/job/144545284368).
+- **Remaining risk and follow-up.** Uncached pulls still depend on Docker Hub
+  availability and rate limits. If startup fails again, check for HTTP 429 in
+  the image pull before investigating container readiness.
+
+## 2026-12-03 (UTC) — Integration shard timed out after tests passed
+
+- **Impact and evidence.** On PR #3599, shard 2 passed all 88 files under
+  `pnpm exec vitest run --project integration --coverage --shard=2/5`.
+  The first fatal line was `The operation was canceled.` in
+  `Upload integration coverage to Codecov` at the 20-minute job limit.
+  The merged coverage check could not run. Production was unaffected.
+  [Integration shard](https://github.com/Asherlc/dofek/actions/runs/47194016893/job/144571789188).
+- **Cause.** Service startup took 4 minutes 20 seconds. The default uv
+  cache glob then took 148 seconds to walk the workspace and find files
+  to hash, including Python manifests installed under `node_modules`.
+  The job reached coverage upload with about 11 seconds left.
+- **Fix.** Use the four tracked Python manifests and lockfiles as the
+  integration job's uv cache inputs. This removes the unnecessary filesystem
+  scan while keeping cache invalidation tied to dependency metadata.
+  [setup-uv cache input](https://github.com/astral-sh/setup-uv/blob/1db35dd8eee11c5894872e0b383ae6c406cf738d/README.md#caching).
+- **Validation.** Hosted uv setup took one or two seconds on every shard.
+  All five shards completed. Shard 2 uploaded coverage and timing data,
+  finishing in 11 minutes 6 seconds.
+  [Hosted revalidation](https://github.com/Asherlc/dofek/actions/runs/47199702333/job/144591043916).
+- **Remaining risk and follow-up.** Cold service image pulls and runner load
+  still vary. If this recurs, compare service startup, uv cache key calculation,
+  test execution, and upload timings before proposing another change.
+
+## 2026-12-03 (Pacific) — Cold iOS archive blocked WHOOP PR #3604
+
+- **Impact.** The production dependency audit passed. In iOS Native Build,
+  `xcodebuild archive` was generating the app's debug symbols when GitHub
+  stopped the step. The first fatal line was
+  `The action 'Archive (Release, no signing)' has timed out after 25 minutes.`
+  The bridge suite never ran, and Mobile Build Gate and CI Gate failed.
+  [Failed iOS job](https://github.com/Asherlc/dofek/actions/runs/47273424977/job/144843222073).
+- **Build conditions and recovery.** The runner built without restored CocoaPods
+  or DerivedData caches, and all 1,076 cacheable compiler calls missed.
+  A concurrent cold `main` archive passed in 11 minutes 4 seconds and later
+  published the matching CocoaPods entry and a DerivedData entry under the
+  workflow's restore prefix. A subsequent `main` run restored both and
+  archived in 17 minutes 30 seconds. The reason the PR's cold archive took
+  longer remains unresolved.
+  [Cache-producing job](https://github.com/Asherlc/dofek/actions/runs/47273862986/job/144843262509)
+  · [Passing archive](https://github.com/Asherlc/dofek/actions/runs/47289660874/job/144895275141)
+  · [GitHub cache matching](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#cache-key-matching).
+- **Follow-up.** Check the cache restores, archive and simulator bridge
+  results on the [PR's checks](https://github.com/Asherlc/dofek/pull/3604/checks).
+  A fully cold archive can still exceed the deadline. For a recurrence,
+  compare cache creation and restore timestamps before changing the build
+  budget.
+- **SwiftLint on the merge candidate.** When CI checked the PR against the
+  updated `main`, the Run SwiftLint step exited 2 with
+  `Class body should span 400 lines or less excluding comments and whitespace: currently spans 401 lines (type_body_length)`.
+  The PR's historical IMU test and the base branch's added queue assertion
+  combined to put `WhoopBleSampleStoreTests` over the limit. SwiftLint 0.65.1
+  reproduced the error locally on the exact merge tree. The sensor-record
+  erasure tests now live in a separate extension of the same XCTest class
+  with their test names and assertions intact. The corrected merge tree passed
+  strict SwiftLint and all 343 WHOOP Swift tests locally, including the
+  three tests that moved.
+  [Failed SwiftLint job](https://github.com/Asherlc/dofek/actions/runs/47365544628/job/145154887109).
+
+## 2026-12-04 (UTC) — Trends downgrade fixture crossed midnight in CI
+
+- **Impact and evidence.** The required integration shard 2 on WHOOP PR #3604
+  failed on `b90ce48c6` at `pnpm exec vitest run --project integration --coverage --shard=2/5`.
+  The first failing assertion in `trends-data.integration.test.ts:161`
+  expected two activities in the first eligible daily bucket and received one.
+  The shard finished within its deadline and the physical erasure test passed.
+  Production was unaffected. [Failed shard](https://github.com/Asherlc/dofek/actions/runs/47444072180/job/145429826719).
+- **Cause.** Rides began at the test runner's current UTC time minus whole
+  days. At about 23:20 UTC, the paid bucket included 15 heart-rate samples
+  after midnight from a ride that began before the free-history window.
+  The limited query excluded that ride by its start time and returned the
+  40 samples from the eligible ride. A local run at 23:31 UTC reproduced
+  the same activity-count mismatch against Postgres and ClickHouse.
+  [Trend read model](../src/db/clickhouse-activity-trend-read-model.ts).
+- **Fix and validation.** Seed rides and samples from one timestamp per
+  ride anchored at noon UTC. Keep the entitlement logic and full aggregate
+  assertions. All four cases in the real-database suite passed with retries
+  disabled. Check the fixture's ride start and sample dates when paid and
+  limited aggregates disagree at the first eligible bucket.
+
+## 2026-12-04 (UTC) — Integration shard timed out on WHOOP PR #3604
+
+- **Impact and evidence.** Shard 2 on `b35e680e1` failed at
+  `pnpm exec vitest run --project integration --coverage --shard=2/5`.
+  GitHub Actions timed out the step after 12 minutes. The ClickHouse physical
+  erasure case took 357 seconds with one retry, up from 109 seconds in the
+  preceding passing run with the same server and fixture code. Production
+  was unaffected. [Failed shard](https://github.com/Asherlc/dofek/actions/runs/47390209927/job/145243662565)
+  · [Prior passing shard](https://github.com/Asherlc/dofek/actions/runs/47368345914/job/145166037195).
+- **Fixture fix.** The local ClickHouse 26.11 run recorded 366 bulk fixture
+  inserts entering the asynchronous queue. The test awaits each one before
+  sending the next. Use synchronous writes for those already-batched fixture
+  inserts and keep the row volumes, memory assertions, physical erasure
+  checks and deadlines. [ClickHouse insert routing](https://clickhouse.com/docs/concepts/features/operations/insert/async-insert-select).
+- **Integration validation.** Both row-volume proofs passed with retries
+  disabled. The 366 local bulk inserts took 5.1 seconds in total on the
+  synchronous path, down from 15.9 seconds, and logged zero async queue
+  entries. The physical erasure case took 114 seconds in the local run before
+  the fixture edit and 108 seconds after it. Both local runs used the workspace
+  ClickHouse with retries disabled. Runner and erasure runtimes can still vary.
+  Check per-case durations and retries if the shard runs out of time again.
+  [Hosted checks](https://github.com/Asherlc/dofek/pull/3604/checks).
+
+## 2026-12-03 — Registry mirror quota blocked Web E2E
+
+- **Impact and cause.** Buildx setup in Web E2E ran
+  `docker pull mirror.gcr.io/moby/buildkit:buildx-stable-1`. Artifact Registry
+  rejected the pull because it exceeded the US multi-region requests-per-minute quota.
+  Cypress never started, so the required check blocked PR #3601.
+  [Failed job](https://github.com/Asherlc/dofek/actions/runs/47191973778/job/144562102031).
+- **Correction and validation.** Web E2E and Image Vulnerability Scan pull
+  the BuildKit builder directly from Docker Hub at the same digest served
+  by the mirror. GitHub-hosted runners are exempt from Docker Hub's rate
+  limits. The pinned image started BuildKit v0.35.1 and built a smoke-test
+  image locally. Verify both jobs in GitHub Actions.
+  [GitHub Actions limits](https://docs.github.com/en/actions/reference/limits#docker-hubs-rate-limit-for-github-actions).
+
+## 2026-12-03 (UTC) — WHOOP upload acknowledgment disk-write warning recurred
+
+- **Impact and evidence.** Sentry reopened DOFEK-MOBILE-2Z with its second
+  event for one user. At 22:58:47 UTC, build `1796334044` reported 1.07 GB of
+  writes during the MetricKit diagnostic period. The November 19 event for
+  the same issue reported 17.18 GB and recorded the same stack. No thread
+  crashed in the December event. Sample delivery impact remains unverified.
+  [December event](https://east-bay-software.sentry.io/issues/7857169057/events/a2cb6c1d64c24c00b3a7fab8c74cccc6/)
+  · [November event](https://east-bay-software.sentry.io/issues/7857169057/events/4947244e01c34372b2c78a16e8465f59/).
+- **Write path and remaining uncertainty.** The stack shows `pwrite` in
+  SQLite's WAL commit under `WhoopBleBackgroundUploader.completed`. After
+  validating the server acknowledgment, this path deletes the reserved
+  samples and batch and updates confirmation counters in one transaction.
+  The December build includes the previous checkpoint change. The event
+  provides an app-wide diagnostic-period total, and the bytes attributable
+  to this transaction and the source of the remaining write volume are
+  unresolved.
+  [Upload completion](../packages/mobile/modules/whoop-ble/ios/WhoopBleBackgroundUploader.swift#L329)
+  · [Checkpoint change](https://github.com/Asherlc/dofek/pull/3472)
+  · [Apple MetricKit diagnostic](https://developer.apple.com/documentation/metrickit/mxdiskwriteexceptiondiagnostic).
+- **Corroborating telemetry.** The app-emitted WHOOP queue-write logs for
+  earlier build `1796182597` cover December 1 at 08:00 UTC to December 2 at
+  08:00 UTC. They report 116.7 MB of logical writes across 203 acknowledgment
+  intervals and 73.3 MB across 204 reservation intervals. Acknowledgment was
+  the largest measured queue stage in that report.
+  [Sentry acknowledgment log](https://east-bay-software.sentry.io/explore/logs/?project=-1&logsPinned=01a23a89fea678fa9f26b220a28a4aee)
+  · [Sentry reservation log](https://east-bay-software.sentry.io/explore/logs/?project=-1&logsPinned=01a23a89fea370acb0409c6c7632d0d8).
+- **Follow-up.** Check the daily summary for the affected build when it
+  arrives. Use Instruments File Activity on a debuggable Release build
+  during sustained capture and upload to measure database and WAL writes
+  across acknowledgments and verify the associated samples reach the server.
+  [WHOOP queue write diagnostics](../packages/mobile/modules/whoop-ble/README.md#testflight-queue-write-diagnostics)
+  · [Apple disk-write profiling](https://developer.apple.com/documentation/xcode/reducing-disk-writes).
+- **Implemented and measured locally.** The native uploader reserves compressed
+  chunks directly and retires them after a valid acknowledgment. Existing
+  indexed rows can drain with their original reservation identities. The same
+  macOS replay confirmed 12,240 samples in 33 uploads on the indexed upload
+  path at `3cf1d46b7` and the direct chunk upload path at `3bb31591f`. The
+  accounted total fell from 17.19 MB to 7.11 MB (58.7%), including WAL frames,
+  estimated writes for distinct pages in one final checkpoint, and upload
+  body file bytes. Body sizes vary slightly with randomly generated batch IDs.
+  To reproduce, extract `packages/mobile/modules/whoop-ble` at `3cf1d46b7`
+  and `3bb31591f` into separate temporary directories. Copy
+  `Tests/WhoopBleSampleStore+InboxWriteTests.swift` from the candidate copy
+  over the previous copy. To display the results on passing and failing runs,
+  add the following line just before the write-budget assertion in both
+  temporary test copies.
+
+  ```swift
+  print(acknowledged, bodies, wal.count, checkpointBytes, bodyBytes, totalBytes)
+  ```
+
+  The values are confirmed samples, uploads, WAL bytes, checkpoint bytes,
+  body bytes, and total bytes, in that order. From each native package directory,
+  run `swift test --filter testCaptureThroughAcknowledgmentStaysWithinWriteBudget`.
+  The indexed path fails only the 15.45 MB write-budget assertion. The chunk
+  path passes.
+  A persisted counter keeps exact queue counts within 1,000 SQLite instructions
+  in a 10,000-chunk backlog regression. An owner-change regression clears a
+  similarly sized backlog within 4,000 instructions and verifies that the
+  next owner's counts update correctly.
+  The same SQLite file also completed an upgrade, acknowledgment and partial
+  erasure under the previous native code, and a return to the candidate.
+  Production write volume and sample delivery still need verification with a
+  rebuilt app on a reachable iPhone.
+  [Replay regression](../packages/mobile/modules/whoop-ble/Tests/WhoopBleSampleStore%2BInboxWriteTests.swift)
+  · [Queue design](superpowers/specs/2026-12-03-whoop-chunk-upload-design.md).
+
+## 2026-12-04 (UTC) — DOMPurify advisory blocked the WHOOP PR's dependency audit
+
+- **Impact and cause.** The Dependency Audit job for PR #3602 failed at
+  `pnpm audit --prod --audit-level=high --ignore-registry-errors`. Its first
+  high-severity finding was GHSA-hrxw-jjj6-2g2j for DOMPurify `3.4.17`, pinned
+  by the existing workspace override and pulled in by web PostHog. The audit
+  exited with code 1 and blocked the required CI Gate. The PR remained open and
+  no production release ran from it. [Failed audit](https://github.com/Asherlc/dofek/actions/runs/47247525568/job/144754536086)
+  · [Security advisory](https://github.com/advisories/GHSA-hrxw-jjj6-2g2j).
+- **Fix and verification.** The existing override and lockfile now pin DOMPurify
+  `3.5.1`. The original audit reproduced locally before the change and exited
+  zero afterward, with three low and 22 moderate findings. The hosted audit
+  and the required checks verify the updated revision before merge.
+  [DOMPurify release](https://github.com/cure53/DOMPurify/releases/tag/3.5.1)
+  · [PR checks](https://github.com/Asherlc/dofek/pull/3602/checks).
+
+## 2026-12-04 (UTC) — DOMPurify advisory blocked the IMU replay PR
+
+- **Impact and evidence.** The Dependency Audit for PR #3603 failed at
+  `pnpm audit --prod --audit-level=high --ignore-registry-errors`. Its first
+  blocking finding was high-severity `GHSA-hrxw-jjj6-2g2j` through
+  `packages/web → posthog-js → dompurify`. The audit exited 1 and blocked the
+  repository checks for the PR. [Failed audit](https://github.com/Asherlc/dofek/actions/runs/47248082083/job/144757401313).
+- **Cause and fix.** The workspace pinned DOMPurify 3.4.17, which falls in the
+  advisory's affected range below 3.5.0. The existing override and its lockfile
+  entry now pin 3.5.1, the latest stable release at the time of the fix.
+  [Advisory](https://github.com/advisories/GHSA-hrxw-jjj6-2g2j) · [DOMPurify 3.5.1](https://github.com/cure53/DOMPurify/releases/tag/3.5.1).
+- **Validation and remaining risk.** A frozen install linked 3.5.1 through
+  PostHog. The same audit command and repository dependency-security checks
+  passed locally, along with workspace lint and typechecks, the production web
+  build, and 134 targeted web tests. The audit still reports 22 moderate and
+  three low findings.
+
+## 2026-12-05 (UTC) — WHOOP upload backlog leaves an activity without rotation
+
+- **Impact.** The activity from 17:42:00 to 18:22:59 UTC had no sensor
+  rotation replay. The canonical activity had WHOOP, Apple Health, and Peloton
+  members. The replay query found zero motion samples for the activity window.
+  [Replay query](../packages/server/src/repositories/activity-sensor-rotation-repository.ts).
+- **Production evidence.** An account- and time-scoped check found no replay
+  input or motion receipt for the interval and no activity motion delivery
+  records for its members. The latest WHOOP orientation sample was at
+  16:14:44 UTC. The last IMU upload published samples through 16:19:30 UTC,
+  and ClickHouse recorded receipts through the same sample time.
+  [Upload and visibility checks](whoop-ble-protocol.md#diagnosing-capture-upload-and-visibility).
+- **Device evidence and cause.** The 17:36:36 UTC device snapshot showed
+  streaming, 453,896 pending IMU samples, three active uploads, and no IMU
+  acknowledgment since 16:19:34 UTC. A later copy of the phone's SQLite
+  counters showed 1,073,596 staged IMU samples and the same last acknowledgment.
+  At the time of the incident, the uploader reserved one batch per stream and
+  used file-backed background URLSession tasks. iOS controls when transfers
+  submitted in the background run. Which scheduling or network condition held
+  the tasks remains unresolved. The current trial uses an ordinary URLSession
+  with a finite UIKit execution window for new submissions.
+  [Native uploader](../packages/mobile/modules/whoop-ble/ios/WhoopBleBackgroundUploader.swift)
+  · [Apple background transfer scheduling](https://developer.apple.com/documentation/foundation/urlsessionconfiguration/isdiscretionary).
+- **Mitigation.** After two remote foreground attempts timed out, the operator
+  opened Dofek. An IMU task created at 16:19:40 UTC completed at 19:23:48 UTC,
+  and new batches reached the server. Delivery paused again after the app
+  returned to the background. At 19:29 UTC, raw storage contained 2,460 WHOOP
+  orientation readings across the workout. By 19:36 UTC the replay read model
+  returned all 2,460 usable readings for one device, and the activity had no
+  pending motion delivery record. Higher-rate motion uploads remained behind
+  the interval. The activity page requires sign-in, so recovery was verified
+  at the serving query.
+  [Foreground sync](../packages/mobile/lib/background-whoop-ble-sync.ts).
+- **Follow-up.** Measure the gap between capture and server acknowledgments
+  on a locked physical phone.
+  Include both metrics in the release check. A connected strap can continue
+  collecting while delivery falls behind. The single-task design's release
+  validation already called for a locked-phone test under weak cellular coverage.
+  [Previous physical-device evidence](evidence/ble-collection-20261114/README.md)
+  · [Single-task upload change](https://github.com/Asherlc/dofek/pull/3460).
+- **WHOOP iOS comparison.** Replayed the retained official-app Bluetooth
+  capture with the 13 history-offload tests. The capture shows five acknowledged
+  history chunks with 71 stored records. The phone had WHOOP 5.81.0, build
+  797255, installed. CoreDevice did not expose the bundle, the App Store download
+  tool had no account session, and Instruments reported the wireless device as
+  offline. WHOOP's iOS phone-to-cloud upload scheduling remains unverified.
+  [Captured Bluetooth behavior](whoop-ble-protocol.md#historical-offload-checkpoint)
+  · [WHOOP App Store listing](https://apps.apple.com/us/app/whoop/id933944389).
+
+## 2026-12-05 (UTC) — Google OAuth callback returned HTTP 500 on an account-link conflict
+
+- **Impact and evidence.** At 19:14:32 UTC, one Google callback returned
+  `Login failed — please try again`. Axiom recorded one Google identity callback
+  failure in the preceding seven days, corroborated by the Swarm web log and
+  Sentry. Both production web replicas were running at investigation time.
+  [Sentry issue](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-8T).
+- **Cause.** Google authorization completed. The callback's auth-account upsert
+  rejected the write because the Google identity was already attached to a
+  different Dofek user than the callback targeted. The callback returned a
+  generic HTTP 500 before issuing a session. The affected user confirmed the
+  flow started from Settings → Linked Accounts, which targets the current
+  Dofek account.
+  [Deployed account-linking guard](https://github.com/Asherlc/dofek/blob/701f7709fc2c22ee93a77cbc574537beba4673d0/packages/server/src/auth/account-linking.ts#L175-L200)
+  · [Deployed callback](https://github.com/Asherlc/dofek/blob/701f7709fc2c22ee93a77cbc574537beba4673d0/packages/server/src/routes/auth/identity-callback.ts#L180-L227).
+- **Correction and validation.** The Google linking callback now returns HTTP
+  409 with a message that names the conflict and gives two next steps. It
+  responds before requesting Google token revocation for this conflict. The
+  route regression verifies the conflict response, the warning, and the absence
+  of a new session or a revocation request. Production recovery remains
+  unverified.
+- **Follow-up.** The original callback attempted to revoke the incoming token
+  after the rejected write. Google documents that token revocation removes
+  existing OAuth grants for the project. Whether this attempt affected an existing
+  grant remains unverified. After deployment, use a dedicated Google test
+  identity linked to one Dofek test account and attempt to link it from a
+  second account. Verify the HTTP 409 guidance and corresponding server
+  warning, then verify Google sign-in still reaches the original test account.
+  Check the original callback's telemetry for a Google revocation response
+  before attributing any renewed consent prompt to this incident.
+  [Google token revocation](https://developers.google.com/identity/protocols/oauth2/web-server#tokenrevoke).
+
+## 2026-12-07 (UTC) — R2 listing interrupted import cleanup
+
+- **Impact and evidence.** At 17:22:25 UTC, the production worker skipped
+  orphan-object cleanup for one scheduled pass. Sentry recorded three HTTP 500
+  responses to `ListObjectsV2` on `dofek-imports` with prefix `imports/`,
+  followed by one handled `InternalError`. Axiom and Swarm logs corroborated
+  the same failure. The list runs after the upload-record repair loop and before
+  orphan deletions. No failed user upload was identified from this event.
+  [Sentry event](https://east-bay-software.sentry.io/issues/7887254830/events/6a3c96c6cb474274935ad0b623dcbe7d/)
+  · [Deployed reconciler](https://github.com/Asherlc/dofek/blob/abe18343d37b0694b06447051414ee1ce2b6475f/src/jobs/file-upload-reconciliation.ts#L93-L111).
+- **Cause and recovery.** R2 returned server errors on all three attempts.
+  Cloudflare's public history did not identify a matching R2 incident, so the
+  provider-side cause remains unknown. At 17:25:50 UTC, a read-only
+  `ListObjectsV2` from the same worker container returned HTTP 200 on the first
+  attempt for the same bucket and prefix. Listing recovered without operator
+  intervention. At 17:52:24.212 UTC, Axiom recorded a scheduled
+  `ListObjectsV2` from the same worker for the same bucket and prefix that
+  returned HTTP 200. Completion of the 17:37 UTC pass and any specific orphan
+  deletions remain unverified.
+  [Cloudflare status history](https://www.cloudflarestatus.com/history)
+  · [Axiom recovery trace](https://app.axiom.co/asherlc-9e63/query?initForm=%7B%22apl%22%3A%22%5B%27dofek-traces%27%5D%20%7C%20where%20trace_id%20%3D%3D%20%27d99c73f4bbea10a04a5a424f3e61e7a0%27%20%7C%20project%20_time%2C%20name%2C%20%5B%27attributes.http.response.status_code%27%5D%2C%20%5B%27attributes.aws.s3.bucket%27%5D%2C%20%5B%27attributes.url.query%27%5D%22%2C%22queryOptions%22%3A%7B%22quickRange%22%3A%227d%22%7D%7D)
+  · [Upload recovery runbook](file-upload-architecture.md#recovery-and-cleanup).
+- **Reporting.** PR #3629 moved confirmed terminal R2 HTTP 5xx errors from
+  Sentry to the `external.http.server_errors` metric after SDK retries. The
+  worker continues to log failures and run on its 15-minute schedule.
+  [Reporting change](https://github.com/Asherlc/dofek/pull/3629)
+  · [Verified production deployment](https://github.com/Asherlc/dofek/actions/runs/48696580761).
+- **Follow-up.** If the failure recurs, capture the R2 response request ID and
+  repeat the same read-only bucket and prefix listing from the worker. Sentry's
+  HTTP breadcrumbs identified the operation and retry count, while the generic
+  exception did not include provider request identifiers.
+
+## 2026-12-13 (UTC) — CocoaPods trunk source add failed in mobile CI
+
+- **Impact and evidence.** The
+  [failed watch `pod install`](https://github.com/Asherlc/dofek/actions/runs/49158436170/job/151222125289)
+  exited 1 after CocoaPods tried to clone the public CDN as a Git repository,
+  reporting only "Unable to add a source" without the underlying reason. No
+  production impact. All of these jobs ran on the same runner image
+  (20261123.0387.2). The failed and successful watch jobs also shared the same
+  Pods cache, while the successful iOS job used its own cache. Both successful
+  jobs completed cold CDN source adds in
+  [run 49153457099 watch job](https://github.com/Asherlc/dofek/actions/runs/49153457099/job/151205790406)
+  and [iOS job](https://github.com/Asherlc/dofek/actions/runs/49153457099/job/151205790420).
+- **Cause (unresolved).** In CocoaPods 1.17.0, `cdn_url?` returns false
+  silently on HTTP error, socket error, YAML syntax error, or metadata with
+  no latest version, and `create_source_with_url` tries to clone the source
+  with Git and wraps its failure without the inner reason unless verbose mode
+  is on
+  ([upstream `sources_manager.rb` lines 35-94](https://github.com/CocoaPods/CocoaPods/blob/1.17.0/lib/cocoapods/sources_manager.rb#L35-L94)).
+  The Git fallback shows the probe returned false and the add error was the
+  wrapped form, but which silent probe branch fired and why the add failed
+  remain unknown.
+- **Mitigation.** Both `pod install` steps in `build-mobile.yml` now preload
+  `packages/mobile/cocoapods-trunk-diagnostics.rb` by absolute path so Ruby
+  children keep working after `pod` changes directory. The observer writes
+  fixed `[cocoapods-trunk-diag]` lines to stderr for errors at the two manager
+  rescue sites for the exact public trunk URL. It does not change the install
+  or its exit status. The `probe=` field gives the reason the CDN check fell
+  back. The HTTP status is included only when it is safely available. The
+  `add=` field gives the Git or CDN add path. The `cause=` field gives the
+  immediate underlying system-call bucket. It gives `unknown` when there is
+  no specific cause.
+- **Remaining risk and recurrence check.** Errors outside the two rescue
+  sites keep their normal output and get no diagnostic line. An add error
+  that propagates unwrapped past the manager is one such case. If
+  `pod install` fails again, read the `[cocoapods-trunk-diag]` lines in the
+  "Install CocoaPods dependencies" step.
+
+## 2026-12-07 (UTC) — GitHub Actions disruption delayed PR #3629 verification
+
+- **Impact and evidence.** GitHub reported Actions queueing and execution delays
+  at 19:32 UTC. At 19:50 UTC the CI workflow for the updated PR head had yet to
+  appear in `gh run list`, delaying merge verification. No production user
+  impact was identified from the delay. [GitHub incident](https://www.githubstatus.com/incidents/53t083fsgv4t)
+  · [PR #3629](https://github.com/Asherlc/dofek/pull/3629).
+- **Cause and validation.** GitHub applied mitigations and reported a remaining
+  backlog. GitHub had not published the underlying cause at the time of the
+  check. The earlier failed PR run had separately exposed an account-erasure
+  test fixture that returned HTTP 500 to both Brevo and PostHog while expecting
+  a single failure. The updated fixture isolates the failing vendor, and focused
+  network fixtures cover the missing upstream 5xx branches. The full local
+  server unit suite and affected mutation checks passed. [Earlier failed unit job](https://github.com/Asherlc/dofek/actions/runs/47890873120/job/146881384427).
+- **Follow-up.** Verify the required checks on the PR head as Actions processes
+  the backlog. Merge verification remains pending until those checks finish.
+
+## 2026-12-08 (UTC) — Stale integration timings overloaded shard 5
+
+- **Impact and evidence.** The command
+  `pnpm exec vitest run --project integration --coverage --shard=5/5` passed
+  all 753 tests across 89 files in 729.82 seconds. GitHub reported that the
+  step timed out after 12 minutes, blocking PR #3631 before coverage upload.
+  Production was unaffected.
+  [Failed shard](https://github.com/Asherlc/dofek/actions/runs/47968902131/job/147150508073)
+  · [PR #3631](https://github.com/Asherlc/dofek/pull/3631).
+- **Cause and fix.** The older timing baseline left 77 of 440 current test files
+  unmeasured. On the same successful run's measurements, the old allocation
+  ranged from 423 to 637 seconds of test-file work per shard. The stock timing
+  merger regenerated the baseline from all five verified artifacts of one
+  [successful run](https://github.com/Asherlc/dofek/actions/runs/47962868627).
+  The refreshed baseline distributes approximately 543 measured seconds to each
+  shard under the existing five-shard, 12-minute configuration.
+- **Validation and follow-up.** The real sequencer assigned all 440 discovered
+  files exactly once with a measurement for each. The 40 timing and sequencing
+  unit tests passed. Confirm recovery on the refreshed commit's hosted CI run.
+  If runtime drifts again, compare measured shard work and refresh from a
+  coherent five-shard artifact set as described in the
+  [testing guide](testing.md#duration-balanced-integration-shards).
+
+## 2026-12-08 (UTC) — WHOOP motion hidden after a late activity import
+
+- **Impact and evidence.** The 15:30–16:50 UTC climbing activity showed no
+  Sensor rotation. The live sink recorded 37,353 WHOOP IMU receipts for
+  15:30:00–15:36:13.530 UTC. The last batch reached the broker at 16:53:56,
+  and the first matching activity row was created at 17:30:01 UTC. The
+  mobile connection journal reported a disconnect at 15:36:22 UTC.
+- **Cause and recovery.** The activity-scoping check ran before the matching
+  activity existed, so it kept the receipt and left the vectors in R2.
+  Verified 71 matching archive objects and replayed them through the
+  [activity IMU operator procedure](metric-stream-redpanda-r2-runbook.md#replay-archived-imu-for-an-activity).
+  Queued the normal analytics refresh and confirmed all 37,353 vectors in the
+  motion projection. The activity reader returned a ready WHOOP and playable
+  frames at the start and at 360 seconds. The live sink and archive consumer
+  had zero broker lag after the replay.
+- **Remaining risk and follow-up.** Motion ended near minute six of the
+  80-minute activity. Later samples were absent from the upload evidence.
+  The automatic recovery change uses the existing archive replay path for
+  future late activity imports. Receipts written before archive locations
+  were recorded still use the operator procedure.
+- **Follow-up verification.** A fresh production query at 22:24 UTC found
+  37,353 upload receipts and 37,353 playback rows with the same recording
+  bounds. A read-only scan of the 31,468 records then pending in the live
+  sink found no later motion for this account in the activity window.
+  The reconnect journal records a Bluetooth timeout and a later history
+  window with zero managed history requests and zero historical IMU packets.
+  [Sanitized production results](evidence/2026-12-08-whoop-motion-recheck.json)
+
+## 2026-12-08 (UTC) — Activity deduplication exceeded the scoped SQL limit
+
+- **Impact and evidence.** The integration command
+  `pnpm exec vitest run --project integration --coverage --shard=3/5` failed
+  during the 10,000-activity incremental refresh for PR #3636. The first
+  fatal error was ClickHouse code 62, `Max query size exceeded`. The
+  `deduped_activities` insert was 263,542 bytes against a 262,144-byte
+  limit. Production was unaffected.
+  [Integration job](https://github.com/Asherlc/dofek/actions/runs/48170306957/job/147847413738)
+  · [PR #3636](https://github.com/Asherlc/dofek/pull/3636).
+- **Cause.** The recording-app match repeated SQL expressions in a model
+  that already carries a 213,336-byte encoded activity scope. The same
+  revision's integrity tests scored 68.49% against the 75% mutation floor,
+  and spell check rejected an identifier and protocol fixture terms.
+  [Mutation job](https://github.com/Asherlc/dofek/actions/runs/48170306957/job/147847712838)
+  · [Spell check job](https://github.com/Asherlc/dofek/actions/runs/48170306957/job/147846239813).
+- **Correction.** Reuse normalized source labels, title parsing, duration,
+  and pair bounds in the ClickHouse model. Add integrity cases for invalid
+  origin evidence and mismatched copy intervals. Register the protocol
+  vocabulary used by the fixtures.
+- **Validation and follow-up.** The local 10,000-activity incremental
+  insert succeeded at 260,243 bytes, leaving 1,901 bytes below the parser
+  limit. The affected mutation shard killed all 60 mutants and spell check
+  passed. Verify the same checks on the updated PR head. If this limit is
+  reached again, use the full statement sizes from the scoped refresh
+  test, including dbt's incremental insert and introspection wrappers.
+
+## 2026-12-09 (UTC) — WHOOP reconnect replay omitted historical IMU
+
+- **Impact and evidence.** Live WHOOP IMU parsing stopped at 15:28:07 and
+  resumed at 15:37:05 after an automatic reconnect. The phone's native journal
+  recorded a completed passive replay in the 15:37:05–15:39:05 window with
+  615 R18 biometric frames, zero `0x34` historical IMU packets, and zero
+  historical IMU samples queued. Axiom confirmed the reconnect and resumed
+  IMU parsing. Seven earlier completed replay windows for the same strap in
+  48 hours of Axiom data also carried R18 frames and zero historical IMU
+  packets, including 386 R18 frames in the window ending at 15:28:13.
+- **Cause and mitigation.** Subsequent automatic attempts timed out during
+  service discovery or encryption before the 15:37 reconnect. Dofek-managed
+  history was disabled, so Dofek sent no history request during the replay. The
+  investigation used read-only device and Axiom access. Why the passive replay
+  omitted raw motion remains unresolved.
+- **Follow-up with the WHOOP app open.** A bounded Kafka read starting at
+  15:39:05 returned 286 raw IMU packets for the strap, all R21 (`0x2B/21`),
+  with strap timestamps from 15:38:56 to 15:43:41. The read found zero `0x34`
+  packets and zero raw IMU packets timestamped inside the gap. Axiom confirmed
+  decoded IMU uploads continued through 15:44:10, with the earliest sample in
+  the follow-up batches timestamped 15:39:03.
+- **App binary and later evidence.** The installed WHOOP build matched the
+  inspected IPA, 5.81.0 (797255). Its foreground timer can request history
+  after five minutes, later than the first follow-up read. The next bounded
+  Kafka read found 368 more R21 packets timestamped 15:43:42–15:49:49, all
+  after the gap, and zero `0x34` packets. The active iPhone session had no
+  ATT write trace, so the timer firing and raw flash contents remain unknown.
+  [WHOOP iOS history request timing](whoop-ble-protocol.md#whoop-ios-history-request-timing)
+- **Wi-Fi HCI trace with Bluetooth toggled on the iPhone.** Apple Bluetooth
+  logging captured the strap link down from 15:59:48 to 16:01:06. After
+  `GET_HELLO` at 16:01:07, the client sent `GET_DATA_RANGE` and
+  `SEND_HISTORICAL_DATA` at 16:01:10 and 16:01:11. The strap finished five
+  acknowledged chunks with 240 R18 frames, 78 timestamped inside the outage.
+  A second pull started at 16:03:33 and returned 144 newer R18 frames. The
+  second range response advanced both the read and trim pages from 84,999 to
+  85,015. Both pulls reached `HISTORY_COMPLETE`. Through 16:06:29, the trace
+  contained zero `0x34` packets and zero `0x69` writes. R21 motion resumed at
+  16:01:07 and contained zero frames from the outage. A test of strap-side raw
+  saving before disconnect is needed to establish whether the same offload
+  can recover raw motion. The trace establishes transfer behavior and leaves
+  raw flash contents unresolved.
+- **Raw-saving test setup.** The Mac probe discovered the WHOOP MG after
+  iPhone Bluetooth was turned off. The strap rejected the Mac's notification
+  subscription for insufficient encryption and its `GET_HELLO` write for
+  insufficient authentication. On the bonded iPhone, LightBlue listed the
+  strap but could not connect while iOS held the link. The trace confirmed
+  zero `0x69` writes. Dofek was relaunched and resumed IMU uploads.
+- **Bonded iPhone session-saving test.** A locally built, separately
+  provisioned temporary iPhone helper attached to the paired WHOOP MG over
+  the existing bond and sent session-saving enable `0x69 [01, 01]` at
+  16:31:37 UTC. The capture showed an ATT write response. Toggling iPhone
+  Bluetooth in Control Center produced a
+  confirmed HCI disconnect at 16:32:14.690 UTC and reconnect at
+  16:33:29.492 UTC (74.802 seconds). About nine seconds after reconnect,
+  the stock WHOOP app sent `GET_DATA_RANGE` and `SEND_HISTORICAL_DATA`,
+  acknowledged four chunks, and reached `HISTORY_COMPLETE` at
+  16:33:51.935 UTC. The transfer returned 91 R18 frames, 75 stamped in the
+  gap, with zero historical IMU packets (`0x34`) and zero R21 IMU frames
+  dated in the gap. Live R21 resumed at 16:33:30 UTC. Disable
+  `0x69 [01, 00]` at 16:34:04 UTC also received an ATT write response.
+  The capture showed no matching firmware reply to either write.
+  Session-saving state and offline IMU retention remain unknown. The
+  temporary app, signing profile, and bundle registration were removed.
+  iPhone Bluetooth was restored and Dofek was relaunched.
+  [WHOOP iOS history request timing](whoop-ble-protocol.md#whoop-ios-history-request-timing)
+- **Capture reanalysis.** `GET_HELLO` reported MG firmware `50.44.1.0`.
+  The two temporary probe `0x69` writes were the only commands without
+  four-byte alignment. The firmware sent no reply to either 17-byte frame.
+  All 121 aligned commands received a matched reply. Format 1 framing
+  pads the five-byte command body to eight bytes before CRC and length
+  calculation, yielding a 20-byte frame. The probe left session-saving
+  activation unverified. The official iOS app wrote
+  `enable_r22_packets=2` before and after the gap, and the strap
+  returned success on all 20 feature writes on each side. The capture
+  contained zero `0x2F`/R21 and zero `0x34` frames. NOOP captured
+  `0x2F`/R21 on firmware `50.40.1.0`. Its `50.42.1.0` configuration
+  reference interprets a stored 2 as off for the master flag. Raw IMU
+  retention during the gap remains unresolved.
+  [Format 1 framing](https://github.com/ryanbr/noop/blob/main/docs/PROTOCOL_TRANSPORT.md#format-1-framing)
+  · [NOOP hardware capture](https://github.com/ryanbr/noop/pull/455)
+  · [Feature flag inventory](https://github.com/ryanbr/noop/blob/main/docs/PROTOCOL_CONFIGURATION.md#feature-flag-inventory).
+- **Padded `0x69` enable retest.** On December 9 at 17:16:03.534 UTC, the
+  temporary helper sent a padded 20-byte revision-1 `0x69` enable on the
+  existing iPhone bond. The firmware returned result 1 (`SUCCESS`) at
+  17:16:03.564 UTC, 30 ms later. iOS retained the same HCI connection
+  across WHOOP and Dofek process restarts. Offloads completed at
+  17:17:33.326 and 17:21:10.593 UTC. The capture contained 575 CRC-valid
+  historical six-axis IMU frames of type `0x2F` and layout 21, with zero
+  `0x34` frames. All 33 captured replay chunks reported the number of wire
+  frames. The capture included 550 adjacent R18 and R21 pairs at the same
+  record index and timestamp. Forty R26 frames interleaved at earlier
+  indices while indices within each layout advanced. There were 303 unique
+  R21 frame timestamps after the enable reply, spanning 17:16:04.319 to
+  17:21:06.319 UTC. Some frames
+  also predated the write. The capture establishes raw IMU replay on MG
+  firmware `50.44.1.0`. Acquisition during a disconnected interval remains
+  unresolved. Developer launch attempts to send disable timed out. At
+  17:29 UTC, the helper displayed a firmware `0x24` response with result
+  1 (`SUCCESS`) after the user tapped disable. The helper and its
+  temporary signing registration were removed.
+- **Remaining risk and follow-up.** Installed iOS build `1.2.3314 (1796702831)`
+  records history for up to two minutes after reconnect. The
+  [expanded observer](https://github.com/Asherlc/dofek/pull/3654) landed after
+  this build and can report historical frames arriving outside that window.
+  Repeat the physical reconnect with an iOS build that decodes historical
+  R21 and confirms recording on the strap before disconnect. Compare the
+  source timestamps of individual historical IMU samples with the measured
+  Bluetooth outage. Count samples inside that interval and record whether
+  Dofek initiated the request.
+  [WHOOP history telemetry](whoop-ble-protocol.md#reconnect-history-telemetry)
+
+## 2026-12-13 (UTC) — Activities list readiness read the full location table
+
+- **Symptoms.** Two `calendar.weekListV2` requests finished at 03:51:22.960
+  and 03:51:30.364 UTC. They took 1,615 and 2,553 ms, with 1,595 and
+  2,534 ms inside the procedure. Actual client display time is unknown.
+- **Evidence and cause.** For each request, the start of the
+  [map check](../packages/server/src/repositories/activity-route-preview.ts)
+  in ClickHouse query history was within 15 ms of its queue admission log.
+  The checks took 841 and 688 ms and each read 22,651,631 rows
+  (362,482,370 bytes). Queue waits totaled about zero and 445 ms respectively.
+  Other work also contributed to the delay. Joining on `(user_id, activity_id)`
+  alone did not restrict the scan to the requested routes. A
+  synthetic comparison on 2,097,152 rows returned identical results while
+  reading 2,097,154 rows before and 8,194 rows after an explicit key
+  restriction.
+- **Fix.** `getActivityMapReadiness` now adds `location.user_id = {userId:UUID}`
+  and `location.activity_id IN {routeActivityIds:Array(UUID)}` in `route_state`
+  while preserving `FINAL`. The original joins still enforce the same history
+  and hidden-entry rules. No settings changed. The
+  [integration regression](../packages/server/src/repositories/activity-route-preview.integration.test.ts)
+  reproduced the excessive read with TOO_MANY_ROWS at 8,192 rows over a 1,024
+  row bound before this predicate.
+- **Follow-up.** Release is pending. After rollout compare queue wait and
+  matching database rows read and procedure timing under comparable load.
+
+## 2026-12-10 (UTC) — Climbing map hydration delays uncached Activities loads
+
+- **Symptoms and impact.** The user reported slow Activities loads. On
+  December 10, the signed-in web list was the slowest procedure in two
+  HTTP 200 batches that took 14,314 ms and 11,026 ms. Across the trailing
+  seven days, 19 of 41 logged batches containing the list exceeded five
+  seconds. The batch p95 was 16,201 ms. These batches can contain other
+  procedures and include authenticated and unauthenticated requests.
+  The selected filters and the time at which cards appeared are unknown.
+- **Evidence.** The first slow-list line in the two sampled requests was
+  at 06:09:51.591 UTC in Axiom `dofek-logs`, trace
+  `8261c31bb52c74d027c73c119efee1c7`. It reported
+  `procedure=calendar.weekListV2`, `db_duration_ms=14270`,
+  `total_duration_ms=14283`, and `cache_hit=false`. The second line at
+  14:32:42.522 UTC recorded 10,997 ms in the resolver and 11,014 ms
+  total on a cache miss, trace `1362d2934ba645371247038c553f5b1a`.
+  The matching HTTP spans were absent from `dofek-traces`. Read-only
+  database logs around each request recorded initial ClickHouse list
+  reads of 413 ms and 314 ms, followed by PostgreSQL climbing-log
+  hydration statements of 9,874 ms and 7,320 ms. These statements match
+  the climbing map location query by SQL shape and order. The overview
+  calls also took 11,353 ms and 8,149 ms.
+- **Root cause.** On a cache miss, the list waits for PostgreSQL to
+  load full climbing-log entries for cards missing GPS centroids.
+  That load includes pitches, grades, and attempts before the list
+  can return the source map locations. The earlier cycling FTP fix
+  left this separate cost on the list's critical path.
+  [List enrichment](../packages/server/src/repositories/activities-calendar-repository.ts#L220)
+  · [Climbing log hydration before the fix](https://github.com/Asherlc/dofek/blob/8129037c4b3c47e59943e92daf766c3aaf819f18/packages/server/src/repositories/climbing-activity-log-entry-repository.ts#L364).
+- **Retrospective.** HTTP logs found the slow requests even when their
+  traces were missing. PostgreSQL slow-statement logs and ClickHouse
+  query history then isolated the list's expensive stage. The Paseo tab
+  redirected to sign-in, so browser paint timings remain unverified.
+  Add the database-log fallback and trace correlation limits to the
+  loading runbook for future investigations.
+
+- **Implementation.** The full-access Activities map lookup uses the
+  selected activity members to read source pin data without loading
+  attempt and pitch detail. It runs the existing full resolver when
+  provider consolidation or indoor session context can affect the
+  pins. That resolver skips the repeated activity-group join for
+  full-access map requests. Limited-access requests use the scoped
+  resolver, which checks the group's current date at the pin read.
+  A PostgreSQL test moves the group outside the allowed dates between
+  reads and verifies its pins are excluded. The overview still runs
+  its own query.
+- **Verification.** The PostgreSQL regression reproduced attempt-table
+  access in the old query plan and verified that a native-pin lookup
+  skips it after the change. Seven paired reads per scenario on an
+  isolated PostgreSQL fixture with 20 cards, at least 120 climbing logs,
+  and 1,000 other activities returned identical pins. The full-access
+  median fell from 210 ms to 22 ms for native pins and from 205 ms to
+  54 ms with overlapping providers. Lint, workspace typechecks,
+  28,048 unit and mobile tests, and 55 focused database tests passed.
+  These times cover the map lookup only. Compare uncached list and
+  overview timings after deployment to measure the remaining batch
+  latency.
+- **PR validation.** The initial `Check Server / Stryker (0)` run
+  blocked the merge with a final mutation score of 40.85% against the
+  75% threshold. The stock changed-line command reproduced the score
+  locally. Added unit cases that exercise provider overlap, indoor
+  session location, Kaya ascent pairing, and access-window handling.
+  The corrected changed-line run passed at 84.15%.
+  [Initial mutation job](https://github.com/Asherlc/dofek/actions/runs/48603787950/job/149358812246).
+
+## 2026-12-10 Activity history used the sensor representative's sport
+
+- **Impact and evidence.** A December 9 climbing session displayed a Cardio icon
+  and matched the Cardio filter in activity history. A read-only comparison for
+  that group returned `climbing` from `fitness.v_activity_group` and `cardio`
+  from `analytics.deduped_activities FINAL`. All four source records had reached
+  ClickHouse. The Peloton copy had 415 eligible sensor samples, and the WHOOP
+  and Apple Health copies supplied the more specific climbing type.
+- **Root cause.** The history model took the activity type from its
+  sensor-bearing representative, while detail used the Postgres group type.
+  The web card mapped the history type to the Cardio icon.
+- **Fix and validation.** The analytics model now copies the Postgres group
+  type and modality, and the application uses that classification for sport
+  display and filtering. The database regression failed with `cardio` before the
+  change. It passed for both unscoped and scoped refresh after the change, with the
+  Cardio member still supplying sensor data. A real bridge test also verified
+  type changes, removal and restoration. The workspace migration and full dbt
+  build passed.
+- **Follow-up.** Verify the production card and detail after deployment and the
+  next successful analytics refresh. For a future mismatch, compare the group
+  row in both databases before inspecting the rendered title or icon.
+  [Activity deduplication runbook](clickhouse-activity-dedup-runbook.md)
+- **Remaining production risk.** The mismatch may persist in production until
+  this fix is deployed and a successful analytics refresh completes.
+
+### PR validation follow-up
+
+The shared changed-lines coverage step reported 0% for the classification
+schema. The server mutation shard scored 50% after flipping a redundant default
+argument in the historical view builder. A colocated schema test brought local
+changed-lines coverage to 100%. Making the builder argument optional preserved
+the SQL for both historical and current migrations and brought the focused
+mutation score to 100%. Both real migration tests passed.
+[Shared coverage job](https://github.com/Asherlc/dofek/actions/runs/48616442742/job/149403344663)
+· [Mutation job](https://github.com/Asherlc/dofek/actions/runs/48616442742/job/149404541368)
+
+### Production rollout blocked on December 10
+
+- **Impact.** The climbing activity still showed the Cardio icon after the
+  classification fix merged. Both web replicas and the worker were running
+  `a8d46b7f7b36f189a55de457e00f2ff9a5efb445` on the digest recorded in verified
+  server receipt `8419924078`. The public health endpoint returned `ok` and
+  the worker and analytics worker each had one running replica.
+- **Cause and evidence.** The earlier release for `ac69bfd8c` opened receipt
+  `8451076838`, then stopped in **Deploy Infra / Terraform Apply** at
+  `terraform init -lock-timeout=5m`. The first fatal error was `Failed to
+  request discovery document` for `app.terraform.io`, followed by `context
+  deadline exceeded`. HashiCorp reported suspending HCP Terraform during its
+  security investigation. The stack job was skipped. The later release for
+  `5b2c6ec25` stopped at **Admit forward-only server publication and record
+  intent** with `unresolved server publication 8451076838 (PENDING)`.
+  [Terraform job](https://github.com/Asherlc/dofek/actions/runs/48622905040/job/149426861335)
+  · [HashiCorp incident](https://status.hashicorp.com/incidents/01M9DS6RZCX399J3JDHHHVJ65W)
+  · [Classification release job](https://github.com/Asherlc/dofek/actions/runs/48655011414/job/149540401445).
+- **Recovery.** The operator approved retiring receipt `8451076838` after
+  rechecking that web and worker still matched the prior verified release.
+  The `web-stack` target published CI-validated source `5d0df5890` without a
+  Terraform apply. GitHub finalized receipt `8460420371`, and both web replicas,
+  the worker, and the analytics worker reported the expected image digest.
+  Public `/healthz` returned `ok`. [Production release](https://github.com/Asherlc/dofek/actions/runs/48696580761)
+  · [Publication recovery](../deploy/README.md#publication-recovery).
+- **Validation.** ClickHouse applied migration `0137_activity_group_type` at
+  02:48:16 UTC on December 11. `deduped_activities` succeeded at 03:03:04 UTC.
+  The exact activity row and the authenticated activity-list response then
+  returned `climbing`, where both had returned `cardio` before the release.
+  All 125 focused page, card, and icon tests passed. The Paseo browser tab
+  required sign-in, so the rendered card was not inspected directly.
+
+## 2026-12-11 (UTC) — Activity merge PR failed spelling and mutation checks
+
+- **Impact and evidence.** PR #3668 was blocked in CI. The spell check
+  reported `Unknown word (GOWOD)`. `Run Stryker` reported
+  `Final mutation score 63.24 under breaking threshold 75` for the
+  activity repository and `Final mutation score 0.00 under breaking
+  threshold 75` for the activity router. The aggregate gates propagated
+  these failures. [Spell check](https://github.com/Asherlc/dofek/actions/runs/48712482043/job/149739011025)
+  · [Repository mutation job](https://github.com/Asherlc/dofek/actions/runs/48712482043/job/149739977883)
+  · [Router mutation job](https://github.com/Asherlc/dofek/actions/runs/48712482043/job/149739977831)
+- **Root cause.** The spelling dictionary lacked the recording app name.
+  Merge preview had integration coverage, while the mutation runner
+  selects unit tests. The repository unit tests also missed several
+  preview and persistence branches.
+- **Fix and validation.** Registered GOWOD and added unit tests for preview
+  validation and errors, original group selection, and the stored fields
+  after a merge. The same changed-line mutation commands passed locally
+  at 98.53% for the repository and 100% for the router. CSpell, 148 focused
+  tests, sandbox lint, and workspace typechecks passed.
+- **Follow-up.** After the review fixes, GitHub Spell Check rejected
+  `uppercased` in a UUID regression test title. Replaced it with `uppercase`
+  and reran Spell Check before pushing. [Spell check](https://github.com/Asherlc/dofek/actions/runs/48833773873/job/150156021364)
+- From 20:08 to 20:12 UTC, seven server jobs for PR #3668 stopped during
+  image setup. Requests to Docker Hub's token endpoint returned HTTP 500 or
+  504 responses or timed out while runners resolved ClickHouse, Oxia,
+  BuildKit, TimescaleDB, and Redis images. This blocked the merge checks
+  before those jobs reached their tests. The same image references later
+  resolved from the workspace, and Docker reported its registry operational.
+  The next GitHub run checks access from a fresh runner.
+  [CI run and BookKeeper setup artifact](https://github.com/Asherlc/dofek/actions/runs/48865355708)
+  · [PeerDB image setup](https://github.com/Asherlc/dofek/actions/runs/48865355708/job/150267670088)
+  · [Docker status](https://www.dockerstatus.com/).
+
+## 2026-12-11 (UTC) — Activity sensor-sample timeout after classification rollout
+
+- **Impact and evidence.** The first cycle recorded 13 failed datasets after
+  `activity_sensor_sample` completed one of two batches.
+  `cycling_activity_power_metrics` did not run. The affected user count is
+  unknown. ClickHouse query `00637ccf-db6b-4c9e-a60b-21e4133c3508` for the
+  December 11 batch read 956,221,028 rows and wrote zero rows before failing at
+  03:07:58 UTC with code 159, `TIMEOUT_EXCEEDED`, at the four-minute query limit.
+  The activity classification model had already published the corrected row on
+  release `5d0df5890`. Sentry recorded the child failure (8N) and then the build
+  failure (8M) in the same trace.
+  [Sentry trace](https://east-bay-software.sentry.io/explore/traces/trace/b18b00e3f5d547cb84e850677b1632dd)
+  · [ClickHouse query log](https://clickhouse.com/docs/operations/system-tables/query_log).
+- **Cause and verified scope.** The rollout published 1,246 group revisions at
+  03:02:13 UTC. Every retained before-and-after pair changed canonical type or
+  modality and had identical sensor inputs, including time bounds, source sync
+  time, membership, active membership, deletion state, and the `climbing_log`
+  flag. The sensor model uses the general group refresh timestamp, so it
+  selected 8,878,502 historical replay keys. The same batch and query hash had
+  completed in 19.068 seconds at 02:37:49 UTC with 169,690 replay keys. The
+  failed run used #3575's materialized replay inputs. The processor profile
+  attributed 82.544 seconds to the historical `deduped_sensor` read and 95.690
+  seconds to two `sensor_scalar_sample` fallback reads. Published-sample reads
+  accounted for 3.951 seconds of processor work.
+  [Classification change](https://github.com/Asherlc/dofek/pull/3659)
+  · [Deployed replay query](https://github.com/Asherlc/dofek/blob/5d0df5890541c8df6be89e0a002afe0d2f088b37/analytics/models/read_models/activity_sensor_sample.sql#L118)
+  · [Replay materialization](https://github.com/Asherlc/dofek/pull/3575)
+  · [ClickHouse processor profile](https://clickhouse.com/docs/operations/system-tables/processors_profile_log).
+- **Remaining risk and follow-up.** The next build refused admission for
+  `metric-stream-source` at 03:13:40 UTC (83). PostgreSQL recorded owner
+  `0c179cd8-5b53-4199-b1cd-faa8bfaa11f6` with intent `analytics-build`,
+  `quiescent=false`, `query_terminal=false`, and a null `query_id`. That owner
+  remained nonterminal at 05:38:26 UTC, when its PostgreSQL backend was absent.
+  At that checkpoint, the proposed sensor-only refresh timestamp still needed
+  approval and validation. The [approved recovery](#approved-recovery-on-december-11)
+  later restored production publication.
+  In the failed window, using the current group timestamp for legacy rows
+  would select the same cohort again. Using each verified predecessor timestamp
+  would leave 211 groups and 275,394 published sample keys in the two-day
+  replay. The true historical sensor timestamps are unknown. Any correction
+  needs separate approval and exact-version evidence. Drain the old dbt
+  writers before adding the column because the pinned adapter builds its
+  append column list from the destination schema. Recover only after an
+  approved publisher pause and proof that the prior executor and its requests
+  have terminated.
+  [First admission failure](https://east-bay-software.sentry.io/issues/DOFEK-SERVER-83/events/31e0e7420e7d47b28352558e7a99ecc5/)
+  · [Pinned dbt adapter](https://github.com/ClickHouse/dbt-clickhouse/blob/v1.10.3/dbt/include/clickhouse/macros/materializations/table.sql#L376)
+  · [Verified recovery procedure](incidents/2026-11-10-sentry-remediation.md#analytics-recovery-and-prevention).
+
+### Approved recovery on December 11
+
+- An earlier release failed during Terraform initialization and skipped the
+  server stack and receipt finalizer. Its pending deployment `8462100254`
+  blocked subsequent releases at target resolution. After confirming that
+  web and worker still matched the last verified image, the operator approved
+  marking that exact receipt inactive. The canonical web-stack release then
+  deployed #3673 and finalized successful receipt `8478315687`. ClickHouse
+  applied migration 0138 at 17:41:33 UTC.
+  [Failed prerequisite](https://github.com/Asherlc/dofek/actions/runs/48711655908/job/149736843104)
+  · [Blocked publisher](https://github.com/Asherlc/dofek/actions/runs/48831885978/job/150148272195)
+  · [Verified release](https://github.com/Asherlc/dofek/actions/runs/48833632794).
+- The operator drained seven services and the standalone resync, verified the
+  original executor and Postgres backend had terminated, and observed zero
+  active or queued ClickHouse requests and zero unfinished account erasures.
+  One scoped ClickHouse mutation seeded only the `sensor_replay_at` column
+  for the 1,246 verified activity versions. Each predecessor preserved the
+  original sensor inputs and supplied the conservative timestamp proxy.
+  Read-back matched all 1,246 timestamps with zero rows seeded outside that
+  cohort. One advisory-locked Postgres update marked the abandoned execution
+  terminal and quiescent. The replacement admitted the original
+  `analytics-build` reservation `2026-12-11 02:58:09.966057 UTC`.
+  [Migration and recovery boundary](clickhouse-read-model-deploy-runbook.md#activity-sensor-replay-timestamp-rollout).
+- Both sensor batches finished. The December 11 insert
+  `081e9924-6529-437e-90f8-fec7ec6f4cc5` ran in 31.582 seconds, read
+  628,044,887 rows, and wrote 171,851. The main dbt phase passed all 47 models.
+  The bounded drains and cycling power phase completed, and the recovered
+  reservation retired after 455 datasets were recorded with zero failures.
+  The 13 queued cache outcomes were recorded as skipped because no registered
+  caches needed warming. The first cycle crossed the startup readiness budget
+  during ghost-history and cache work. The task finished the cycle and exited
+  zero at 18:31:08 UTC as Swarm replaced it.
+  [Release evidence](https://github.com/Asherlc/dofek/actions/runs/48833632794)
+  · [Worker readiness implementation](../src/analytics-worker.ts).
+- Web returned HTTP 200 after the replacement admitted the original intent.
+  All publishers and the named resync returned to their recorded replica
+  counts or running state. The live ClickHouse sink moved from offset
+  `296230169` to `296249295` in the first post-restore observation and
+  the R2 archive remained current. Later Intervals.icu and Strava operations
+  completed analytics and cache processing for eight of the original
+  dataset pairs. Peloton and Withings committed fresh inputs, with five data
+  pairs still awaiting the metric-stream receipt. The original failures remain
+  in the append-only ledger.
+  [Processing evidence contract](processing-status-runbook.md#what-the-status-proves).
+- A subsequent cycle acquired a fresh reservation at 18:33:25 UTC, passed
+  both sensor batches and the cycling phase, and finished its cache step at
+  18:47:49.631 UTC. Analytics readiness returned `status=ok` with no last
+  failure. At 18:48:38 UTC, the live ClickHouse committed offset was
+  `296322647` and lag was 6,881,573 records. Lag fell from 6,931,515 at
+  18:46:50 as the sink resumed its own publication reservations. The archive
+  remained at the tip. All seven managed services were at their original
+  replica counts and public web health returned HTTP 200.
+- Follow-up work should distinguish a progressing first cycle from a stalled
+  worker in the rollout and health checks. Classification changed the general
+  activity revision used by the heart-rate coverage and location models, so
+  those consumers also need model-specific invalidation and load regression
+  tests. Add reconciliation for a pending release receipt when a prerequisite
+  conclusively failed before publication. DOFEK-SERVER-83 remains unresolved
+  while the remaining metric-stream receipts are pending.
+
+## 2026-12-11 (UTC) — Ghost Sessions detail read scanned wide source payloads twice
+
+- **Impact.** At 02:09:30 UTC, the Activity Detail batch took 13.474 s and
+  the Ghost Sessions procedure took 13.463 s. The panel stayed pending while
+  its database call spent 0.593 s in the application queue and 12.754 s
+  executing over HTTP. Six sampled calls took 5.98–19.32 s over five days.
+- **Cause.** The matching ClickHouse text log showed two reads of all 255
+  source-table marks across eight parts. The GPS projection read three marks.
+  CPU samples show string decompression and filtering, and the raw metadata
+  column held 224.6 MB compressed (1.85 GB uncompressed). The query evaluated
+  its members subquery twice. The user and group filters could not use the
+  table's activity ID sorting key to prune those reads.
+- **Fix.** The track evidence query uses FINAL to find member IDs from narrow
+  columns, then uses those IDs on the payload read. It applies the original
+  eligibility filters, signatures, marker checks, and erasure checks and
+  shares the scoped member result across both consumers. The two source
+  reads share a snapshot under the deployed ClickHouse default.
+  [Materialized WITH expressions](https://clickhouse.com/docs/reference/statements/select/with#materialized-common-table-expressions)
+  · [Snapshot behavior](https://clickhouse.com/blog/clickhouse-release-25-06#single-snapshot-for-select)
+- **Validation.** On the pinned local engine, the new regression failed at
+  69,397,473 bytes against a 16 MiB budget. It passes with the final query,
+  which read 776,096 bytes on an equivalent fixture. The larger synthetic
+  comparison with 17,823 unrelated rows measured 3,587 ms for the old query
+  and 68 ms for the combined prototype. The synthetic fixture used one
+  merged part and different payload compression. Focused integration tests
+  passed for the selected activity, comparisons, consent, history limits,
+  stale evidence, and erasure.
+  [Query-log counters](https://clickhouse.com/docs/reference/system-tables/query_log)
+- **Release and follow-up.** The sample predates the live 67974997a web
+  release, which still uses the same read. Axiom saw zero Ghost Sessions
+  requests from 18:04 to 23:26 UTC. Production impact remains to be measured
+  after rollout. Correlate a new Axiom span with the database text log by
+  query ID and compare execution time and marks read.
+  [ClickHouse text log](https://clickhouse.com/docs/reference/system-tables/text_log)
+
+## 2026-12-11 (UTC) — Slow activity and sensor reads after the latency release
+
+- Between 18:09 and 21:43 UTC on server revision `67974997a`, Axiom recorded
+  six standalone `insights.findings` requests taking 7.45–12.37 seconds.
+  At 21:40:30 UTC trace `feca2dc7cfde5b39ca64ca0dddafa549` recorded
+  `calendar.calendarData` at 11,013 ms and `insights.compute` at 11,380 ms.
+  The matching Postgres activity statement took 10,723 ms. These are server
+  durations. The logs do not establish when a cached screen first appeared.
+- Reproducing the activity read with 6,000 groups across two owners exposed
+  17,997,000 rejected join pairs for the bounds alone. The shared view
+  repeatedly searched group members. [Migration 0205](../drizzle/0205_activity_view_per_group_selection.sql)
+  calculates the bounds during representative selection and groups field
+  selection by activity. The [work regression](../src/db/activity-view-performance.integration.test.ts)
+  exercises this on Postgres. Local checks found no changes to any column in
+  either view across 460 groups. The larger fixture returned the calendar
+  and Insights activity projections in 75 ms and 77 ms respectively.
+- A separate bottleneck affected Trends and Findings. At 19:59:40 UTC,
+  `dailyMetrics.trends` took 12,262 ms. The matching sensor read spent about
+  5.64 seconds queued and 6.30 seconds executing. ClickHouse query
+  `system.query_log` recorded 250 MB selected. Filtering receipts by date
+  would miss delayed uploads and save little. Of 2,302,213 samples in the
+  live snapshot, 2,301,316 fell inside the measured 90-day window.
+- The failed [production attempt](https://github.com/Asherlc/dofek/actions/runs/48851674799/job/150219666661)
+  stopped at Terraform initialization during service discovery. It never
+  reached the stack. Its pending receipt blocked the next release. After
+  checking both web replicas and the worker against successful receipt
+  `8478315687`, the operator marked receipt `8480217786` inactive. The cause
+  of the discovery timeout remains unresolved.
+- Follow up after deployment with the [loading runbook](performance/loading-performance-runbook.md).
+  Compare uncached procedure durations and standalone HTTP requests separately.
+  Check queue time and ClickHouse work for the same window. Sparse slow logs
+  alone cannot show the latency distribution or verify visible feedback.
+
+## 2026-12-11 — WHOOP bridge tests selected an unavailable simulator runtime
+
+- **Symptoms and impact.** The iOS Release archive completed for PR #3687, but
+  the WHOOP Expo bridge tests could not start. The native build check blocked
+  the pull request.
+- **Evidence and cause.** The job used Xcode 27.2. The bridge runner selected
+  an iPhone 18 Pro on iOS 27.0 from its device inventory. When Xcode tried to
+  install the test host, it reported that the iOS 27.0 runtime path was missing.
+  The runner image lists iOS 27.2 iPhone simulators. The reason the selected
+  iOS 27.0 runtime was unusable on that runner remains unknown.
+  [Failed CI job](https://github.com/Asherlc/dofek/actions/runs/48886480443/job/150342211331)
+  · [Runner image inventory](https://github.com/actions/runner-images/blob/xcode-27-arm64/20261123.0387/images/macos/xcode-27-arm64-Readme.md#installed-simulators).
+- **Fix and follow-up.** CI passes Xcode's selected iOS Simulator SDK version
+  to the bridge test runner. The runner requires an available iPhone on that
+  runtime and reports a missing runtime directly. The CLI regression covers
+  the case where an older device appears first or is already booted. The
+  hosted native build and WHOOP bridge tests passed with the matching runtime.
+  [Bridge CI workflow](../.github/workflows/build-mobile.yml)
+  · [Bridge runner regression tests](../packages/mobile/scripts/test-ios-bridge.test.ts)
+  · [Passing native CI job](https://github.com/Asherlc/dofek/actions/runs/48897372978/job/150380123518).
+
+## 2026-12-11 (Pacific) — Terraform discovery timeout delayed the activity query fix
+
+- The automatic deployment stopped before the stack rollout when
+  `terraform init -lock-timeout=5m` failed with `context deadline exceeded`
+  after four HCP discovery attempts. A workstation request to the same endpoint
+  also timed out. The underlying cause remains unresolved. No infrastructure
+  files had changed. After verifying both web replicas and the worker against
+  the previous successful image digest, the operator marked receipt
+  `8486107658` inactive.
+  [Failed automatic production](https://github.com/Asherlc/dofek/actions/runs/48900033169/job/150389266285)
+- **Release.** [PR #3688](https://github.com/Asherlc/dofek/pull/3688) shipped as
+  `f3fbe6ea1` through the documented web-stack `sha-f3fbe6e`, with successful
+  receipt `8486478805`.
+  [Successful production job](https://github.com/Asherlc/dofek/actions/runs/48900803107/job/150416080616).
+  An unrelated optional signed iOS job timed out at the 30-minute cap and did
+  not gate the release.
+  [Timed-out optional iOS job](https://github.com/Asherlc/dofek/actions/runs/48895331059/job/150372427532)
+- Production database probes took 683–839 ms for Calendar, the Insights activity
+  query, Strength and climbing volume, and 1,363–1,531 ms for climbing attempts.
+  Postgres `EXPLAIN` showed 1,955 scans of `best_per_group` bounds with
+  three inferred pairs. [Migration 0206](../drizzle/0206_inferred_origin_group_bounds.sql)
+  computes inferred recording matches once. On a synthetic three-pair fixture
+  the calendar probe fell from 132 ms to 23 ms.
+- **Remaining risk and follow-up.** Axiom matching of live user timings is
+  pending, so no production speed improvement is claimed for 0206. Keep
+  monitoring analytics coverage before activating consumers and compare
+  uncached procedure durations with standalone HTTP requests using the
+  [loading runbook](performance/loading-performance-runbook.md).
+
+## 2026-12-12 (UTC) — HCP Terraform discovery blocked the server release
+
+- **Impact.** The automatic release for `3d96bacbb` stopped before the stack
+  update. Existing services were left in place.
+- **Evidence.** At 23:12 UTC the [Terraform job](https://github.com/Asherlc/dofek/actions/runs/49038553339/job/150839719546)
+  ran `terraform init -lock-timeout=5m`. Its first error was “Failed to request
+  discovery document” after four attempts to reach
+  `https://app.terraform.io/.well-known/terraform.json` timed out before
+  response headers. A read-only workstation request also timed out.
+- **Cause.** [HashiCorp](https://status.hashicorp.com/) reported suspending HCP
+  Terraform during its [security investigation](https://discuss.hashicorp.com/t/78844).
+  The timeout alone cannot establish customer data exposure.
+- **Mitigation and follow-up.** The release owner checked the live revision
+  and initiated a [stack-only release](https://github.com/Asherlc/dofek/actions/runs/49038905969)
+  for an unchanged infrastructure root. Keep infrastructure changes blocked
+  until service recovery, check for tenant notifications and review a fresh
+  plan against the authoritative state. Reconcile any pending deployment
+  against its originating attempt and live services before another release.
+- **Stack-only outcome.** The stack-only release's
+  [Login to GHCR step](https://github.com/Asherlc/dofek/actions/runs/49038905969/job/150847541381)
+  failed at 23:43:42 UTC with first fatal `Error response from daemon: Get
+  "https://ghcr.io/v2/": denied: denied`. The release owner confirmed GitHub
+  returned HTTP 401 for the configured `GHCR_TOKEN`. The reason remains
+  unknown. No stack apply or migrations ran.
+  Live web and worker remained `8691ee9bb`, and only the never-live
+  `8503954388` was marked inactive. The intended fix is a job-scoped
+  `GITHUB_TOKEN` with `packages: read`, validating a real image pull before
+  release per GitHub's
+  [container registry authentication guidance](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry).
+- **2026-12-13 UTC follow-up.** [Release 49044047951](https://github.com/Asherlc/dofek/actions/runs/49044047951)
+  used the job token from #3706 and successfully pulled and deployed
+  `3d96bacbb`. A repeat release skips an unchanged image. The proposed
+  [registry recovery procedure](../deploy/README.md#refresh-registry-access)
+  covers later pull failures after token expiry. It has not been run live.
+
+## 2026-12-12 (UTC) — PR cleanup failed to start on `pull_request_target`
+
+- The affected runs are
+  [PR cleanup](https://github.com/Asherlc/dofek/actions/runs/49038775138) and
+  [Dependabot](https://github.com/Asherlc/dofek/actions/runs/49040999776).
+  Both runs reported `startup_failure` before a job started, so there is no
+  failing command or log line. Four recent PR
+  cleanup runs failed to start on this event. Earlier `pull_request` runs
+  succeeded. The cause is unconfirmed. Check policy insights for GitHub's
+  [default event policy for affected public repositories](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)
+  before attributing these failures to it. No settings changed.
+- **Impact.** Previews may be retained and auto-merge may not run. The final
+  cleanup covers PRs closed during publication. Later closes still depend on
+  the close trigger. Verify end-to-end close cleanup before relying on it.
+- **2026-12-13 UTC follow-up.** [Another close run](https://github.com/Asherlc/dofek/actions/runs/49044032856)
+  reported `startup_failure` with zero jobs. The proposed [preview workflow](../.github/workflows/preview-closed.yml)
+  uses a permissionless `pull_request` close signal and verifies the live PR
+  on the default branch before deletion. Because GitHub can
+  [skip conflicted PRs](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request),
+  the [publisher](../.github/workflows/publish-previews.yml) also checks
+  for missed closes every six hours. The read-only selector found two
+  candidates during validation. No objects were deleted. After merge, verify
+  removal of both preview prefixes for a conflicted close and retention for
+  a reopened PR. The
+  separate Dependabot workflow still uses `pull_request_target`.
+
+## 2026-12-13 UTC — Preview sweep test failed on Linux
+
+[Server unit tests](https://github.com/Asherlc/dofek/actions/runs/49150021891/job/151195008917)
+blocked PR #3702 during `pnpm exec vitest run --project unit --coverage`.
+The first fatal error was `bash: line 29: /dev/stdout: No such device or address`.
+The test pointed `GITHUB_OUTPUT` at the [Node child process pipe](https://nodejs.org/api/child_process.html#optionsstdio).
+Bash on Linux could not reopen it for append. The same test passed locally on
+macOS and reproduced the error in a Linux container. With a temporary file
+matching [GitHub step outputs](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#setting-an-output-parameter),
+all six preview tests passed in the same Linux environment. Verify future
+shell fixture changes on Linux. No production objects were affected.
+
+## 2026-12-12 — iOS CI failed during ReachabilitySwift resolution
+
+The [iOS Native Build](https://github.com/Asherlc/dofek/actions/runs/49006720946/job/150736496810)
+blocked the mobile and overall CI gates before compilation. There was no
+production rollout. During `cd packages/mobile/ios && pod install`, CocoaPods
+reported `[!] CDN: trunk Repo update failed - 21 error(s):`. All 21 failures
+were DNS errors resolving `cdn.jsdelivr.net` for ReachabilitySwift podspecs.
+The cause of the runner's DNS failure remains unknown.
+
+[Expo Updates 58.0.23](https://github.com/expo/expo/blob/e9871f12a66edbf77a7ea798d81903483fc40069/packages/expo-updates/ios/EXUpdates.podspec#L51)
+declares ReachabilitySwift without a source, so a cold
+[CocoaPods resolver](https://github.com/CocoaPods/Core/blob/1.16.2/lib/cocoapods-core/cdn_source.rb#L107-L142)
+requested every missing version. The [Expo configuration](../packages/mobile/app.json)
+now selects the [5.2.4 source commit](https://github.com/ashleymills/Reachability.swift/commit/21d1dc412cfecbe6e34f1f4c4eb88d3f912654a6).
+A clean prebuild and empty CocoaPods cache resolved that commit without
+fetching ReachabilitySwift specs from the CDN. GitHub access is still required.
+Recheck the source pin when upgrading Expo Updates.
+
+## 2026-12-12 — Historical infrastructure artifacts in version control
+
+The deployment audit found saved Terraform plans and a state backup in public
+Git history. Saved operational files had been committed without a tracked-file
+gate. Credential exposure is confirmed. Unauthorized use and user impact are
+unknown. Removed saved artifacts and obsolete encrypted configuration on the
+remediation branch. CI now rejects these files. An offline comparison with
+verified historical snapshots confirmed that some credentials remained in
+use. GitHub acknowledged revocation requests. Production OIDC access was
+restricted at the issuer. Two main CI runs authenticated after the change.
+New telemetry credentials were provisioned. Confirm issuer-side retirement,
+verify the first rollout, rotate remaining credentials and audit access logs.
+Treat earlier configuration encrypted with a compromised key as exposed.
+Deleting files from the branch leaves historical copies accessible. Coordinate
+any history cleanup separately after rotation. See GitHub's
+[sensitive data remediation guidance](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository).
+
+## 2026-12-11 (Pacific, 2026-12-12 UTC) — First-release latency and repeated discovery failure
+
+- **Latency.** At 01:17–01:18 UTC the first release `f3fbe6ea1` produced five
+  standalone Findings requests in Axiom at 2,814–12,235 ms. Trace
+  `937ac59496a7124e9c6b2cf2cec40e6e` recorded a maximum `clickhouse.queue_wait`
+  of 12,094 ms. Postgres activity queries took 5–11 s during the same burst.
+  [PR #3693](https://github.com/Asherlc/dofek/pull/3693) merged as `386218351`
+  with rollout pending.
+- **Coverage.** The production check found no missing or dirty receipt days and
+  confirmed all 175 measured days matched exact versions. Counts and sums had
+  zero mismatches across 347 source groups. A read-only 90-day proposed overlay
+  took 27 ms for SQL only. Scheduled corrections can lag several 15-minute
+  cycles, so check Axiom again after release.
+- **Recurrence.** The HCP discovery failure recurred on release `69f35f1fb`
+  when `terraform init -lock-timeout=5m` reported "Failed to request discovery
+  document" for the `app.terraform.io` GET after four attempts hit a context
+  deadline. The stack and finalizer were skipped and the underlying
+  connectivity remains unresolved.
+  [Failed release attempt](https://github.com/Asherlc/dofek/actions/runs/48912861134/job/150432991861)
+- **Publication.** The next server target
+  [failed](https://github.com/Asherlc/dofek/actions/runs/48915639980/job/150441853947)
+  with "unresolved server publication `8487607758` (PENDING)". Service specs,
+  both web replicas and the worker matched `8486478805` by digest and source,
+  with no stack attempt. We marked only `8487607758` inactive
+  (`auto_inactive=false`, verified 01:55:59Z).
+
+## 2026-12-12 (UTC) — Idle web connections during a worker burst
+
+- **Impact.** PostgreSQL refused ten connections between 04:00:19 and
+  04:00:54 UTC at the 40-connection ceiling. Release `386218351` reported
+  two failures. Image outbox selection failed at 04:00:19 (DOFEK-SERVER-8X)
+  and the queued work deletion check failed at 04:00:29 (DOFEK-SERVER-8Y).
+- **Evidence.** The [Axiom pool gauges](axiom-observability-runbook.md#postgresql-pool-gauges)
+  showed one web instance with ten connections, all idle at 04:00:03, and
+  the other with eight, seven idle at 04:00:17. The worker's main pool grew
+  from two connections at 03:59:58 to seven at 04:00:28. The same two web
+  instances and one worker reported across the window. We observed no
+  rollout overlap.
+- **Cause and fix.** Keeping idle web connections open for five minutes
+  contributed to the shortage during the worker burst. The [web pool](../src/db/index.ts)
+  now releases connections after ten idle seconds and still allows ten
+  parallel clients. The [driver](https://node-postgres.com/apis/pool)
+  applies this timeout to clients returned to the pool.
+- **Validation and follow-up.** With a local PostgreSQL role limited to 18
+  connections, 17 idle web clients and one checked-out client prevented
+  the worker from connecting (SQLSTATE `53300`). After the change all 17
+  idle clients disconnected, the checked-out client could still query,
+  and the worker connected. Production validation is pending. Ownership
+  of other sessions remains unresolved. Capture [session counts by service](../deploy/README.md#postgres-connection-diagnostics)
+  during the next peak and compare them with the pool gauges.
+
+## 2026-12-20 (UTC) — PostgreSQL connection refusals during overlapping work
+
+- **Impact and evidence.** On server release `d0e3736`, `sync.providers`
+  (DOFEK-SERVER-9Y) and `processing.status` (DOFEK-SERVER-9Z) failed with
+  “too many clients.” PostgreSQL logged three refusals against its
+  40-connection limit at 04:01:18.947, 04:01:19.053, and 04:01:22.317 UTC.
+  Axiom pool gauges show the main worker pool growing from two clients at
+  03:59:30 to eight at 04:00:30. All eight were idle at
+  04:00:30, 04:01:00, and 04:01:30. At 04:01:15 one web instance had one
+  connection and it was idle. At 04:01:17 the other had ten connections and
+  all ten were idle. Sync work and a web burst overlapped.
+  There was no sampled queue. Staggered 30-second samples cannot assign all 40
+  connections or establish continuous idleness. The 04:01:20.325 UTC
+  DOFEK-MOBILE-38 event shares a trace with both server events. Its generic
+  error does not identify the failing procedure or explain the mixed issue.
+  See [pool gauges](axiom-observability-runbook.md#postgresql-pool-gauges),
+  [connection diagnostics](../deploy/README.md#postgres-connection-diagnostics),
+  and the [processing-status runbook](processing-status-runbook.md).
+- **Pool behavior and remaining risk.** The main `dofek-worker` pool now uses
+  ten-second idle eviction, like the web pool. Maximum pool size, the lock pool,
+  and error handling stay unchanged. The node-postgres
+  [pool option](https://node-postgres.com/apis/pool) evicts clients after the
+  configured idle interval. Earlier eviction may increase reconnect latency
+  and does not prevent another capacity burst. Check per-service session counts
+  and pool gauges at the next peak, alongside queue and request failures.
+  In a local PostgreSQL check, a disposable role limited to nine sessions had
+  one worker connection held and eight returned. A separate read failed
+  immediately with SQLSTATE `53300` in both runs. After eleven seconds, it
+  still failed with eight idle clients before the change and succeeded with
+  zero idle clients after it. The held client queried successfully in both
+  runs. The first worker query after idle was slower in the single changed
+  local run. That is not a production estimate, and this check does not show
+  that every refusal is prevented. See [pool configuration](../src/db/index.ts)
+  and its [unit test](../src/db/index.test.ts).
+
+## 2026-12-14 (UTC) — WHOOP interruptions triggered extra alerts
+
+- **Impact and evidence.** Routine iPhone connection losses raised error
+  reports. One confirmed upload had already left the queue. Another stayed
+  queued while offline. Regression tests also reproduced an alert when a
+  strap disconnected during a connection attempt.
+- **Cause and fix.** The [uploader](../packages/mobile/modules/whoop-ble/ios/WhoopBleBackgroundUploader.swift)
+  reported both the interrupted transfer and any separate cleanup failure.
+  It now keeps diagnostics for lost connections and offline transfers while
+  reporting real failures. The [classifier](../packages/telemetry/src/handled-failure.ts)
+  recognizes disconnects only during WHOOP connection attempts.
+- **Verification and follow-up.** Tests confirmed receipt handling, retry
+  and queue persistence across SQLite reopen, and a single report for failed
+  cleanup. Older
+  builds can still alert. After a native release, check the connection
+  journal for reconnection and upload outcomes for successful retries.
+
+## 2026-12-13 (UTC) — WHOOP startup reported a cancelled setup
+
+One iOS error came from a retired WHOOP startup. No user impact was confirmed.
+The [upload session](../packages/mobile/lib/whoop-upload-session.ts) threw when
+a newer setup or cleanup took over. The report cannot distinguish those triggers.
+
+The app now checks for cancellation before and after native setup. The
+[caller](../packages/mobile/lib/background-whoop-ble-sync.ts) skips collection
+and background delivery until configuration succeeds. [Overlap tests](../packages/mobile/lib/background-whoop-ble-sync.test.ts)
+reproduced the false error and verified that only the current setup proceeds.
+Check the next iOS build for recurrence and confirm genuine failures remain visible.
+
+## 2026-12-13 (UTC) — Activities summary delay
+
+- **Symptoms and evidence.** Axiom `dofek-logs` recorded
+  `calendar.activityOverview` at 03:51:21 and 03:51:29 UTC taking 528 ms and
+  1,939 ms, with resolver durations of 522 ms and 1,928 ms. Child spans were
+  absent.
+- **User impact.** A fresh summary waits for a visibility check. If neither
+  period has visible activities, the server skips both analytics reads. If
+  only the previous period has visible activities, it loads totals only.
+  Otherwise it loads totals and types in parallel. Skipped reads produce no
+  timing events. The logs do not show how long people waited on screen or
+  whether a cached summary was already visible.
+- **Cause.** Postgres checked overlapping date ranges twice for the same
+  summary. We reproduced that work in isolation. The logs cannot tell us how
+  much of the original delay it explains.
+- **Fix and validation.** The
+  [activity overview repository](../packages/server/src/repositories/activity-overview-repository.ts)
+  reads permissions once for both periods and marks current records using
+  the same date and access rules. With 2,500 synthetic groups and stubbed
+  analytics, the median of seven warm runs fell from 43.7 ms to 26.8 ms. The
+  host load varied. Production performance remains unverified.
+- **Follow-up.** After release, correlate `calendar.activityOverview.stage`
+  by trace with the slow procedure and existing queue waits, and compare
+  visibility with overlapping totals and types (including queue time). See
+  the [loading performance runbook](performance/loading-performance-runbook.md).
+
+## 2026-12-17 (UTC) — Activities summary waited behind concurrent reads
+
+- **Symptoms and impact.** At 02:32:40 UTC, Axiom recorded the Activities
+  summary ready after a reported 1–2 second visible wait.
+- **Evidence.** The mixed request starting at 02:32:38 UTC lasted 1,719 ms.
+  `insights.findings` held one ClickHouse queue slot for 1,756 ms. The week
+  list, two findings reads, and a baseline read then occupied the other slot.
+  The summary waited 448 and 674 ms for its two reads and finished last in the
+  batch. This proves same-instance contention, but not which caller issued
+  each findings read.
+- **Mitigation.** [Overview](../packages/mobile/app/(tabs)/index.tsx) now
+  pauses only `insights.findings` and `dailyMetrics.hrvBaseline` while the
+  screen is hidden. See [#3740](https://github.com/Asherlc/dofek/pull/3740).
+- **Follow-up.** After the next mobile release, compare visible Activities
+  summary waits and per-instance queue timing.
+
+## 2026-12-14 (UTC) — Activity Detail chart reads lacked final-read timing
+
+- **Evidence.** Axiom recorded three uncached Activity Detail batches at 04:40:30, 04:57:13, and 04:59:54 UTC on
+  sample `3d96bacbb`, which preceded [#3712](https://github.com/Asherlc/dofek/pull/3712) merging later on main. Batch
+  totals were 2,233 ms and 1,342 ms, with stream, hrZones, and heartRateContext durations of 2,202/946/1,743 ms
+  (3 acquisitions, max wait 467 ms) and 1,304/1,311/813 ms (3 acquisitions, max 615 ms). The third group is a mixed
+  trace with stream, hrZones, and heartRateContext durations of 1,978/1,845/1,440 ms and 14 acquisitions across the
+  trace (max 1,179 ms), with no batch total supplied. Nearby hits were 16 ms.
+  Both clients gate initial charts on source selection and retain previous data, so rendering impact is unknown. No
+  child spans or Axiom slow summaries were retained.
+- **Cause unresolved.** Queueing is established, but time cannot yet be attributed to the final chart read versus
+  preceding work.
+- **Measurement added.** The server now emits one `activity.chart_read` per attempted final chart store read in
+  `activity.stream`, `activity.hrZones`, and `activity.heartRateContext`, carrying only `procedure` and `durationMs`,
+  with failures logged and still rejecting unchanged. See the [Axiom runbook](axiom-observability-runbook.md#activity-detail-chart-reads).
+- **Follow-up.** After release, correlate `activity.chart_read` by `trace_id` and `procedure` against
+  `trpc.slow_request` totals and `clickhouse.queue_wait` on the same trace, following the runbook.
+
+## 2026-12-21 (UTC) — Activity Detail heart-rate zone read timing
+
+- **Evidence and impact.** At 17:22:32 UTC, an `activity.hrZones` procedure took 1,239 ms, including 27 ms of queue wait and 1,081 ms after the queue. No sampled spans, zone read mode, or per-phase timing were available. The cause and actual client-visible wait remain unknown.
+- **Measurement.** The existing `activity.chart_read` event now distinguishes `default` from `sourceSpecific` and measures query, JSON body, and row mapping phases with an optional safe ClickHouse elapsed snapshot. `sourceSpecific` may be the catalogue default sent by either client and does not establish a manual choice.
+- **Follow-up.** After release, inspect sanitized HR-zone event fields and compare retained phases with the existing request timing. The evidence does not establish a production latency improvement. See the [Axiom chart-read guidance](axiom-observability-runbook.md#activity-detail-chart-reads).
+
+## 2026-12-13 (UTC) — iPhone provider counts rejected before the count read
+
+- **Impact and evidence.** DOFEK-MOBILE-38. Two standalone mobile
+  `sync.providerStats` requests were rejected with HTTP 400 in about
+  6 ms on December 12 and 7 ms on December 13, so provider record
+  counts could not load on the affected screens. The server logged
+  `Unexpected end of JSON input` at 06:33:07.801 UTC on December 13.
+  The failure was in client transport before the count read. Actual
+  links against Express and syncRouter with synthetic storage reproduced
+  the mobile 400 before any count access, then returned 200 on both
+  platforms with history and status delivered while counts held.
+- **Cause.** The procedure declares no input. Routed through the
+  standalone link with a POST method override, the mobile client sent
+  an empty body, which the server's JSON parser rejected. The web
+  batch-stream transport encoded the same no-input query in a batch
+  body and succeeded.
+- **Fix.** Mobile now routes only this query through a dedicated
+  batch link, which encodes the absent input as a JSON body and keeps
+  counts delivery independent of provider-detail history and
+  processing status. Other procedures keep their existing routing.
+  [iOS transport](../packages/mobile/lib/trpc-links.ts) ·
+  [Regression test](../packages/mobile/lib/trpc-links.test.ts)
+- **Validation and follow-up.** The focused regression checks the
+  serialized body first, then isolated batch delivery of history and
+  status while counts are held. Verify provider counts load after
+  the next mobile release and that no further 400 responses occur
+  for this procedure.
+
+## 2026-12-14 (UTC) — Activity Detail batch repeated identical sensor-window reads
+
+- **Impact and evidence.** Activity Detail batches were slow while
+  several procedures in one request each repeated the same identity
+  resolution and visible sensor-window read for one activity.
+  Aggregated traces showed four overlapping consumers issuing four
+  resolutions and four view reads for a single requested id.
+- **Cause.** Each procedure created its own repository, so the
+  per-instance resolution cache never spanned the procedures in one
+  HTTP request.
+- **Fix.** Identical in-flight sensor-window lookups now share one
+  promise within a single authenticated request, keyed by the exact
+  requested id within the same user, timezone, and access scope.
+  Entries are removed when the read settles, including on error, so
+  nothing is retained across requests or after completion. Identity
+  resolution, access predicates, and hidden/absent behavior are
+  unchanged, and repositories without the shared map behave as before.
+- **Validation and follow-up.** The regression measures statement
+  counts on real PostgreSQL with synthetic data. Four overlapping
+  identical consumers without sharing performed four resolutions plus
+  four window reads and sharing one request performed one plus one with
+  equal results. Alias, member, and group ids remain separate lookups,
+  and cross-user or absent activities still return no window. After
+  release, confirm repeated reads per sampled mixed request drop in
+  aggregate telemetry. No page-speed claim is made from local counts.
+
+## 2026-12-20 (UTC) — Activity route identity and window wait remain unresolved
+
+- **Evidence and impact.** A 03:26:56 UTC `trpc.slow_request` sample took
+  159 ms. The mixed response included `activity.byId` at 8 ms, images at
+  121 ms, and `activity.route` at 151 ms. The first ClickHouse read queued
+  103 ms after the route started. Queue wait was 0.22 ms and post-admission
+  work was 47.25 ms. No retained trace was available, so the remaining route time
+  could not be split between identity resolution and a shared visible-window
+  wait. Web streams results, while current mobile separates the header.
+  Neither establishes a blocked screen or user-visible stall.
+- **Cause / fix.** The cause of the route's remaining wait is unresolved.
+  Add bounded numeric identity-resolution and visible-window elapsed durations
+  and a `joinedWindow` boolean to the existing slow request record for
+  `activity.route`. Preserve shared work and omit stages not awaited by that
+  caller. No query or client behavior changes.
+- **Release and follow-up.** Release `d0e37365a` included #3742 and predates
+  #3765 and #3783. Current `b1a7471a9` includes those later changes. This
+  instrumentation makes no speedup claim. After release, compare mixed-request
+  samples and retained traces to determine whether identity or window waiting
+  explains the remaining duration and whether users experienced a stall.
+
+## 2026-12-13 (UTC) — WHOOP encryption timeout misclassified as disconnect
+
+- **Impact and evidence.** An active init joined an automatic connection.
+  The native journal showed `CBErrorDomain` code 15 while `connecting`,
+  before service discovery, and streaming was subsequently reached.
+  The handler classified code 15 as `DISCONNECTED` instead of the
+  existing link-timeout classification. No sustained streaming is claimed.
+- **Cause.** Apple defines this code as
+  [encryption timeout](https://developer.apple.com/documentation/corebluetooth/cberror-swift.struct/code/encryptiontimedout),
+  but the handler mapped only connection-timeout code 6 in
+  `CBErrorDomain` to `.coreBluetoothTimeout`.
+- **Fix.** Map code 15 in `CBErrorDomain` to the existing
+  `.coreBluetoothTimeout` classification in
+  [WhoopBleConnectionManager+CoreBluetooth.swift](../packages/mobile/modules/whoop-ble/ios/WhoopBleConnectionManager+CoreBluetooth.swift),
+  preserving other errors, timing, and recovery.
+- **Follow-up.** Pending native release and field verification: after
+  release, confirm code 15 is classified as the existing link timeout
+  and that streaming is reached after such an interruption.
+
+## 2026-12-14 (UTC) — Climbing log lookup waited on sensor enrichment
+
+- **User impact.** Activity Detail on web waited on the attached-log panel
+  refresh after an attachment. Whether rendering was blocked or merely stale
+  was not reported and no user-visible error was demonstrated.
+- **Evidence.** The 05:00:01 UTC trace showed the attached-list procedure
+  was the slowest sibling in a 609 ms request at 601 ms. Three outgoing
+  ClickHouse requests spanned about 270 ms including the parallel pair. Its
+  longest stage was unused enrichment.
+- **Cause.** The [router](../packages/server/src/routers/climbing.ts) passed the
+  sensor store into `ActivityRepository.findById` for `activityLogEntries`.
+  That enrichment runs previews and map checks even though the handler uses
+  only the resolved activity id. The associator already omits the store.
+- **Fix.** Removed only the optional sensor-store argument in
+  `activityLogEntries` so `findById` skips enrichment while preserving group
+  membership resolution and the exact log response. The
+  [regression](../packages/server/src/routers/climbing.integration.test.ts)
+  primes the attached list empty under regular caching then refreshes both
+  lists at response version 5 and asserts zero sensor calls.
+- **Remaining risk and follow-up.** The map query was narrowed separately on
+  main, so the time saved is still unknown. After release, compare uncached
+  list times and verify that these three reads are gone.
+
+## 2026-12-14 (UTC) — Processing status read sorted all recent operations
+
+- **Evidence.** On Dec 14 at 04:59:54 UTC, `processing.status` took 542 ms
+  of a 993 ms request. The scoped read took 330 ms while other PostgreSQL
+  reads reached 536 ms. On Dec 11 at 19:16:45 UTC, a mixed trace showed the
+  scoped read at 267 ms with other PostgreSQL reads at most 9.1 ms. The
+  checks ran alongside visible screen loads. The traces cannot tell us how
+  long someone waited for the screen.
+- **Cause.** The processing index from
+  [migration 0056](../drizzle/0056_processing_status.sql) orders
+  `created_at DESC NULLS LAST`. Descending order defaults to nulls first in
+  PostgreSQL according to the [index ordering documentation](https://www.postgresql.org/docs/18/indexes-ordering.html).
+  The inner top-20 selection in
+  [listScopedProcessingOperations](../src/processing/processing-event-store.ts)
+  used plain `created_at DESC`, so the planner could not use the index order
+  and sorted matching recent operations. `created_at` is NOT NULL, so the
+  explicit null order does not change results.
+- **Fix and validation.** The inner order now states
+  `created_at DESC NULLS LAST` with `id DESC` unchanged. Filters, limit,
+  outer order, and joins are untouched. A synthetic PostgreSQL probe with
+  45,000 operations tied in threes went from 45,000 rows visited (13.698 ms)
+  to 21 rows (0.089 ms), and from 9,000 matching plus 36,000 filtered rows
+  (7.118 ms) to 21 plus 78 (0.035 ms) for a single provider. The
+  [regression test](../src/processing/processing-event-store-scoped.integration.test.ts)
+  seeds 10,000 tied operations, checks the exact 20 newest IDs including
+  tie order, and bounds rows visited on the real statement below 100. It
+  scanned all 10,000 rows before the fix. The existing event-store and
+  processing-repository integration suites pass with it.
+- **Remaining risk and follow-up.** Release is pending and no production
+  savings are claimed. The probe covers only this selection on synthetic
+  data, and sparse filters may behave differently. After release, compare
+  mixed-request timings and average buffer touches per scoped query against
+  the pre-change samples of 2,372 and 2,419 touches. Check sparse provider
+  filters separately. The history read deliberately keeps its existing
+  order.
+
+## 2026-12-17 (UTC) — Overview waited on provider sync history
+
+- **Evidence.** During two slow Overview loads, Axiom `sync.providers.timing`
+  events at 02:32:35.847 and 02:33:37.877 UTC recorded `totalMs` of 1582 and
+  2153. Their parallel read completion offsets from a common start were
+  `lastSyncTimesMs` 1316 and 1099, and `latestErrorsMs` 1128 and 1481. These
+  offsets are not additive. PostgreSQL statements matching the per-user `MAX`
+  reads exceeded one second without direct trace correlation. Each read grouped
+  the user's full sync history to find the latest timestamp. On real PostgreSQL,
+  the original SQL scanned 10,007 and 10,011 rows in the dense synthetic
+  regression fixture.
+- **Change.** [SyncRepository](../packages/server/src/repositories/sync-repository.ts)
+  now uses per-user lateral latest-row lookups through `fitness.provider`. The
+  latest-errors query checks for the highest-ID error at the newest timestamp.
+  [Integration regression](../packages/server/src/repositories/sync-repository.integration.test.ts)
+  covers dense history, ties, and user scoping.
+- **Follow-up.** After release, monitor the same timing fields. No live speedup
+  is claimed.
+
+## 2026-12-25 (UTC) — Mixed Overview provider completion and cache stage unclear
+
+- **Evidence and impact.** At 06:20:58.058 UTC, Axiom recorded a 103 ms
+  mixed request. The Overview procedures started about 6 ms after request
+  start. Trends took 4 ms, HRV baseline took 45 ms, and `sync.providers` took
+  92 ms and completed last. The request had a 5 ms tail. The 47 ms completion
+  gap is derived from the procedure timings, not a reported wait. Across the
+  Dec 24–26 inspection window, one of ten mixed summaries had providers
+  complete last. An earlier 274 ms request ended in trends. Nearby interrupted
+  and ready client waits cannot be joined to these server requests, so
+  individual UI impact is unknown. The client build
+  was unidentified.
+- **Cause.** Unresolved. Existing server timing did not say whether a mixed
+  batch used buffered or streamed transport, nor split `sync.providers` time
+  into cache lookup and resolver stages. Relevant server files in production
+  candidate `3901288b` and main `d0398ae3` agreed. Isolated insights work in
+  #3850 is not evidence about this mixed provider request.
+- **Change.** Add a fixed transport classification to the existing
+  `trpc.slow_request` record only for batches containing `sync.providers` and
+  `dailyMetrics.trends` or `dailyMetrics.hrvBaseline`. Record provider cache
+  hit and lookup duration, plus existing provider resolver stage timings, on
+  that procedure entry. Keep the existing over-500 ms resolver log and
+  request behavior. See [the Axiom runbook](axiom-observability-runbook.md#slow-trpc-requests),
+  [`TrpcTiming`](../packages/server/src/trpc-timing.ts), the [cache middleware](../packages/server/src/trpc.ts),
+  and the [provider resolver](../packages/server/src/routers/sync.ts).
+- **Remaining risk and follow-up.** The transport label describes server
+  response mode, not client rendering or a specific UI wait. After release,
+  compare mixed procedure offsets, durations, completion order, cache hit and
+  lookup time, and resolver stages in Axiom. Do not infer individual UI impact
+  from an unjoined client wait.
+
+## 2026-12-14 (UTC) — Connected-providers list read scanned all sync history
+
+- **Evidence.** At 04:57:19.310 UTC a `[trpc] Slow query` warning for
+  `sync.providers` recorded a 1517 ms resolver (1554 ms total). A PostgreSQL
+  statement finishing 8 ms earlier ran 1266.604 ms and matches that resolver's
+  per-user `MAX(synced_at)` scheduled-success aggregation; it has no request id.
+  A second warning at 04:59:37.572 UTC (632 ms resolver) remains unconfirmed.
+  For future calls lasting over 500 ms, the resolver emits one
+  `sync.providers.timing` event with stage durations and fixed read
+  labels. Match the next occurrence to its `trpc.slow_request` entry by
+  `trace_id` to attribute registration, the parallel reads, or cooldowns.
+  The seven read completion offsets share one common batch start and
+  must not be added together.
+- **Cause and fix.**
+  [getLastSuccessfulSyncTimes](../packages/server/src/repositories/sync-repository.ts)
+  aggregated all scheduled-success history. It now uses a per-provider lateral
+  latest-row lookup over `fitness.provider`
+  (`ORDER BY synced_at DESC, id DESC LIMIT 1`), matching
+  `getRecentLogsByProvider` and the user/provider index. No schema change.
+- **Validation.** Real-Postgres regression seeds 10,000 dense rows and bounds
+  scanned rows below 100: 10,010 before, passing on first attempt with
+  `--retry=0` after, with exact historical, missing, and cross-user results.
+- **Follow-up.** No production speedup is claimed. After release, compare
+  `sync.providers` resolver and PostgreSQL durations to the values above.
+
+## 2026-12-17 (UTC) — Slow connected-provider push history lookup
+
+- **Evidence.** During foreground Overview startup, `sync.providers.timing`
+  events at 02:32:35.847 and 02:33:37.877 UTC show push history finishing last,
+  1554 and 2138 ms after the parallel reads began. The requests took 1582 and
+  2153 ms in total. Matching PostgreSQL
+  statements took 1467.634 and 1475.926 ms, with no request IDs. Sibling reads
+  may also have contributed.
+- **Cause and fix.** The per-provider lateral lookup reran processing for each
+  provider. Local PostgreSQL 18 validation with 34 providers and 854 synthetic
+  operations reduced operation scans from 34 to 1 and shared buffer hits from
+  1082 to 653, with 9 rows returned in both cases. One local timing fell from
+  1.908 ms to 0.741 ms. The query now ranks qualifying updates once with
+  `ROW_NUMBER()` partitioned by provider and ordered by `synced_at DESC, id
+  DESC`, retaining the existing per-provider limit and provider catalog join.
+  The real regression initially failed at about 17 visited rows against the
+  bound of 12, then 15 tests passed.
+- **Follow-up.** Verify timings and query behavior after release. No live
+  improvement is claimed.
+
+## 2026-12-15 (UTC) — Slow logo request
+
+- **Evidence.** Axiom `dofek-logs`, service `dofek-web`, logo GET completions from 2026-12-14
+  01:35 through 2026-12-15 01:35 UTC. The slow completion was at 01:34:57.883 UTC on December
+  15. See the [Axiom observability runbook](axiom-observability-runbook.md).
+
+One of 106 logo requests in the day ending at 01:35 UTC took 232 ms. It succeeded, but no matching
+spans showed where the time went. User impact and cause remain unknown.
+
+For successful logo reads over 100 ms, compare `logo_to_static_ms`, `logo_lookup_ms` and
+`logo_transfer_ms` on the existing completion log. Logs and metrics use a fixed logo label. After
+release, compare these totals with anonymous `provider-logo` display waits, limited to one per
+minute per client. Web checks the viewport and mobile checks foreground state. Neither proves
+exactly when pixels appeared.
+
+Synthetic tests cover timing, redaction and both clients. Caching is unchanged.
+
+## 2026-12-15 (UTC) — DOFEK-MOBILE-2Q disk-write warning on a8e908471
+
+[DOFEK-MOBILE-2Q](https://east-bay-software.sentry.io/issues/7852012407/) recorded a
+handled disk-write warning on December 15 at 04:25 UTC on build a8e908471. No data
+loss was confirmed. A later snapshot at 05:33 UTC on the same build showed
+successful page measurements with no known checkpoint reads in any stage. We cannot
+tell whether the two reports cover the same period. The anonymous 05:33 UTC report
+in dofek-logs is available through the [Axiom query](https://app.axiom.co/asherlc-9e63/query?initForm=%7B%22apl%22%3A%22%5B%27dofek-logs%27%5D%20%7C%20where%20_time%20%3E%3D%20datetime%282026-12-15T05%3A33%3A00Z%29%20and%20_time%20%3C%20datetime%282026-12-15T05%3A34%3A00Z%29%20and%20%5B%27service.name%27%5D%20%3D%3D%20%27dofek-mobile%27%20and%20body%20%3D%3D%20%27%5Bwhoop-ble%5D%20whoop_queue_write_window%27%20%7C%20project%20_time%2C%20build%3Dtostring%28%5B%27attributes.custom%27%5D%5B%27nativeBuild%27%5D%29%2C%20appendMeasurementFailureCount%3Dtoint%28%5B%27attributes.custom%27%5D%5B%27appendMeasurementFailureCount%27%5D%29%2C%20appendCheckpointFullObservations%3Dtoint%28%5B%27attributes.custom%27%5D%5B%27appendCheckpointFullObservations%27%5D%29%2C%20appendCheckpointNotFullObservations%3Dtoint%28%5B%27attributes.custom%27%5D%5B%27appendCheckpointNotFullObservations%27%5D%29%2C%20appendCheckpointUnavailableReads%3Dtoint%28%5B%27attributes.custom%27%5D%5B%27appendCheckpointUnavailableReads%27%5D%29%2C%20reservationMeasurementFailureCount%3Dtoint%28%5B%27attributes.custom%27%5D%5B%27reservationMeasurementFailureCount%27%5D%29%2C%20reservationCheckpointFullObservations%3Dtoint%28%5B%27attributes.custom%27%5D%5B%27reservationCheckpointFullObservations%27%5D%29%2C%20reservationCheckpointNotFullObservations%3Dtoint%28%5B%27attributes.custom%27%5D%5B%27reservationCheckpointNotFullObservations%27%5D%29%2C%20reservationCheckpointUnavailableReads%3Dtoint%28%5B%27attributes.custom%27%5D%5B%27reservationCheckpointUnavailableReads%27%5D%29%2C%20acknowledgeMeasurementFailureCount%3Dtoint%28%5B%27attributes.custom%27%5D%5B%27acknowledgeMeasurementFailureCount%27%5D%29%2C%20acknowledgeCheckpointFullObservations%3Dtoint%28%5B%27attributes.custom%27%5D%5B%27acknowledgeCheckpointFullObservations%27%5D%29%2C%20acknowledgeCheckpointNotFullObservations%3Dtoint%28%5B%27attributes.custom%27%5D%5B%27acknowledgeCheckpointNotFullObservations%27%5D%29%2C%20acknowledgeCheckpointUnavailableReads%3Dtoint%28%5B%27attributes.custom%27%5D%5B%27acknowledgeCheckpointUnavailableReads%27%5D%29%22%2C%22queryOptions%22%3A%7B%22quickRange%22%3A%227d%22%7D%7D). If you open it
+later you may need to adjust the time range to include 05:33 UTC on December 15.
+
+Each stage now also records reason counts for unsupported, empty, failed and invalid
+checkpoint reads. These counts add up to the existing unavailable total. The
+checkpoint observation and durability behavior are unchanged. This change adds
+measurement only and does not mitigate the writes so the warning may repeat. Local
+tests exercised real SQLite. The cause of the disk writes is still unknown. After a
+new native release check one report and test on a physical iPhone before drawing
+conclusions. See the [whoop-ble module README](../packages/mobile/modules/whoop-ble/README.md#testflight-queue-write-diagnostics)
+for details on reading a single snapshot.
+
+## 2026-12-19 (UTC) — DOFEK-MOBILE-2Q follow-up
+
+- **Evidence and impact.** After #3744, overlapping anonymous snapshots showed
+  unavailable checkpoint reads despite valid page measurements. The
+  [DOFEK-MOBILE-2Q issue](https://east-bay-software.sentry.io/issues/7852012407/)
+  remains a disk-write warning; no data loss is confirmed.
+- **Cause and scope.** The cause remains unresolved. This follow-up adds
+  telemetry only and does not change queue or checkpoint behavior.
+- **Follow-up.** Verify the new upload-body write measurements after the next
+  native release. Interpret each event as one cumulative snapshot, which can
+  overlap another snapshot. See the module's
+  [TestFlight queue-write diagnostics](../packages/mobile/modules/whoop-ble/README.md#testflight-queue-write-diagnostics).
+
+## 2026-12-17 (UTC) — Slow Overview nutrition reads
+
+- **Evidence.** Six successful mixed requests waited for Overview on `d0e37365a`, including #3720. These are unsampled Axiom logs. The first request finished at 02:32:38.494 UTC after 4,383 ms total. Its compute stage took 4,226 ms and nutrition read took 4,063 ms. Across the six reads, nutrition took 2,053–4,063 ms. No matching sampled trace was found, and there is no evidence of another memory kill.
+- **Cause and mitigation.** Cause remains unknown. The [Insights repository](../packages/server/src/repositories/insights-repository.ts) now reports `databaseDurationMs` from the standalone nutrition query alongside the existing `durationMs`. This timing-only change does not claim a speedup. PostgreSQL's [`transaction_timestamp()` and `clock_timestamp()`](https://www.postgresql.org/docs/18/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT) measure from transaction start through the latest row projection.
+- **Follow-up.** After release, compare `databaseDurationMs` with `durationMs` in Axiom `insights.nutrition_read`. The difference includes checkout, transport, and validation. It cannot isolate pool wait.
+
+## 2026-12-21 (UTC) — Overview and Training nutrition reads spent seconds in PostgreSQL
+
+- **Symptoms and impact.** `insights.nutrition_read` recorded database/total durations of 4,097/4,871 ms at 17:22:20.715 UTC, 3,914/4,082 ms at 20:56:12.977 UTC, and 3,592/3,700 ms at 20:56:13.050 UTC. A mobile Overview wait was interrupted after roughly 1–2 seconds. Web Overview and Training stream the results of `insights.compute`. Mobile Overview batches that query. Request-level correlation to these reads and exact user impact were not established.
+- **Proven local cause.** The classification view's unconditional effective-nutrient count reached `fitness.food_entry_nutrient` for explicit-grain rows. The pre-fix synthetic classification plan counted 14 scan loops. The full plan also showed repeated human-record ledger traversal. These local plans do not establish the exact share of production latency.
+- **Correction.** Migration 0212 computes known grain once and gates the existing lateral count to rows requiring inferred grain. It keeps the exact projected nutrient count in a separate scalar subquery that grain-only projections can prune.
+- **Synthetic validation.** With 240 owned entries and 72 nutrient decisions, the 20-day full query fell from 174.943 to 90.708 ms. The 160-day query fell from 206.871 to 94.826 ms. Recursive rows×loops fell from 8,400 to 6,960 in both windows. The explicit-grain projection went from 14 `food_entry_nutrient` scan loops to zero. These are local synthetic measurements, not production timings.
+- **Follow-up.** After release, compare `insights.nutrition_read` database and total durations. Production improvement remains pending.
+
+## 2026-12-26 (UTC) — Overview nutrition read wait attribution
+
+- **Evidence and impact.** In Axiom's Dec 25 03:21:50–03:22:20 UTC window,
+  two `insights.nutrition_read` events recorded durations of 1,941 and 1,957 ms,
+  with `databaseDurationMs` values of 1,664 and 1,483 ms. The first matching
+  mobile Overview wait was interrupted after roughly 0.1–1 second. This does
+  not establish that the interrupted wait corresponds to either event or
+  identify a PostgreSQL wait cause.
+- **Change.** A still-pending read triggers one snapshot attempt after 750 ms,
+  only when the pool has an idle connection and no queued requests
+  ([pool counters](https://node-postgres.com/apis/pool)). A category is emitted
+  only for successful reads with unrounded PostgreSQL elapsed time of at least
+  750 ms. `unavailable` includes skipped attempts, a pending probe, or probe
+  failure. Other categories match the fixed nutrition query using backend PID
+  and transaction start; identifiers are excluded from telemetry.
+- **Limitations.** `pg_stat_activity` is a point-in-time view and can miss
+  transient waits. `no_reported_wait` does not establish CPU-bound execution;
+  `unmatched` and `unavailable` leave the cause unresolved. See the
+  [Axiom runbook](axiom-observability-runbook.md#slow-overview-nutrition-reads)
+  and the [PostgreSQL activity view documentation](https://www.postgresql.org/docs/current/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY-VIEW).
+- **Follow-up.** After release, compare several slow event categories with
+  `durationMs`, `databaseDurationMs`, and request completion. Keep the cause
+  unresolved unless later evidence supports an attribution.
+
+## 2026-12-20 (UTC) — Password login latency phases were unmeasured
+
+- **Evidence and impact.** At 07:50:20 UTC, one successful password login took 105 ms. No phase timings were retained. No wider impact was established, and the latency cause remains unresolved.
+- **Change and protections.** Successful interactive password login now records `accountLookupMs`, `passwordVerificationMs`, and `sessionCreationMs` on `auth.password_login`. `sessionCreationMs` includes the account-erasure write fence. Password verification, fencing, session handling, errors, and responses remain unchanged. Logs exclude identifiers and private fields.
+- **Follow-up.** After deployment, compare `attributes.custom.accountLookupMs`, `attributes.custom.passwordVerificationMs`, and `attributes.custom.sessionCreationMs` on `auth.password_login` events. Track session validation checks separately under [PR #3788](https://github.com/Asherlc/dofek/pull/3788).
+
+## 2026-12-26 (UTC) — Password login wait timing remains unresolved
+
+- **Evidence and impact.** At 05:53:10.704 UTC, Axiom recorded a successful
+  password login lasting 123 ms, with about 30.65 ms unexplained by the
+  existing measured phases. Deployment of revision `a10f17afe` is inferred
+  from the receipt in [run 51901214406](https://github.com/Asherlc/dofek/actions/runs/51901214406).
+  [PR #3823](https://github.com/Asherlc/dofek/pull/3823) introduced the original
+  account lookup, password verification, and session creation timers.
+  The cause and user impact beyond this observed wait remain unresolved.
+- **Read the next record.** In Axiom, find the next `auth.password_login` and
+  read the eight numeric fields `accountLookupMs`, `passwordVerificationMs`,
+  `sessionCreationMs`, `beforeBodyMs`, `bodyParsingMs`, `handlerMs`,
+  `responseMs`, and `totalMs`. The original three values here were 22.6, 42.1,
+  and 27.6 ms. `beforeBodyMs` includes routing and rate limiting. `responseMs`
+  includes cookie and redirect work through server finish.
+- **Interpret the phases.** `beforeBodyMs + bodyParsingMs + handlerMs +
+  responseMs = totalMs`. Subtract `accountLookupMs`, `passwordVerificationMs`,
+  and `sessionCreationMs` from `handlerMs` to isolate handler overhead. Compare
+  that residual and the four monotonic-clock phases with the 123 ms event to see
+  whether the unexplained time persists.
+
+## 2026-12-16 — Mobile session validation delay
+
+At 05:10:22 UTC, a mobile session check took 267.719 ms on the server.
+Acquiring a database client took 240.951 ms. The trace did not establish
+whether the pool was busy or the application was delayed. It also did not
+show whether someone was waiting. The affected revision predates the
+[session timing change](https://github.com/Asherlc/dofek/pull/3701).
+
+To reproduce the timings in Axiom while the trace is retained, select a
+time range covering 05:10:22 UTC on December 16, 2026. This query groups
+the two spans by trace and returns only durations.
+
+```apl
+['dofek-traces']
+| where _time >= datetime(2026-12-16T05:10:22.403Z) and _time < datetime(2026-12-16T05:10:22.405Z)
+| where ['service.name'] == 'dofek-web'
+| where ['attributes.http.response.status_code'] == 304 or name == 'pg-pool.connect'
+| summarize request = maxif(duration, ['attributes.http.response.status_code'] == 304),
+            checkout = maxif(duration, name == 'pg-pool.connect') by trace_id
+| project request, checkout
+```
+
+After the mobile update, filter Axiom mobile logs for `mobile_session_validation`
+and group `attributes.custom` by `path` and `foreground`. The
+[authentication provider](../packages/mobile/lib/auth-context.tsx) measures
+only the validation call. It skips checks that take 100 ms or less. If another
+restore, sign-in, or sign-out supersedes a check before it finishes, the app
+omits that check even if it was slow. For the remaining checks, `durationMs`
+is rounded to the nearest millisecond and capped at 60,000.
+Sign-in (`sign_in`) and restore without a user
+(`uncached_restore`) wait for the response. A `cached_refresh` leaves the
+session usable. Foreground means active when the request started and finished.
+The app may have been inactive in between. These anonymous samples cannot identify the original request.
+Compare with [server session timing](axiom-observability-runbook.md#session-lookup-timing)
+on recurrence. The cause and frequency remain open.
+
+## 2026-12-18 (UTC) — Activity Detail climbing entries refresh
+
+- **Impact and evidence.** At 16:37:57 UTC, Axiom recorded a 113 ms save on revision `d0e37365a`, followed by a mixed 485 ms refresh with 461 ms attributed to entries and an 18 ms offset. No child spans were sampled, and the paired client build is unknown. Both current Activity Detail hooks wait for entries and suggestions before clearing the pending state. The split of the 461 ms between server stages is unknown.
+- **Cause and fix.** In a synthetic PostgreSQL case with 5,000 unrelated activities and one attached log, warm medians across 12 reads were 42.64 ms for full activity validation versus 3.20 ms for calendar context. Entry loading fell from 699.84 ms to 39.82 ms by skipping the repeated activity-group join only for full-access requests. Grade preferences took about 0.75 ms and response mapping was under 0.01 ms. The router now validates through calendar context and reports successful per-stage timings. The entry repository reuses the already-selected members. These synthetic measurements do not establish production impact.
+- **Follow-up.** After release, inspect successful `climbing.activityLogEntries.timing` events and compare numeric `validationMs`, `preferenceMs`, `entriesMs`, and `serializationMs` with procedure total. Production improvement remains unverified.
+
+## 2026-12-17 (UTC) — Slow climbing log activity association
+
+- **Impact and evidence.** Axiom recorded one 113 ms save at 2026-12-17 02:33:31.883 UTC. The procedure took 107 ms, including 103 ms association, a 92.659 ms detail read, a 7.278 ms conditional write, and 4 ms invalidation. In eight alternating PostgreSQL `EXPLAIN ANALYZE` pairs with planning time, for one active member and 5,000 additional synthetic rows, median query time decreased from 54.21 ms to 0.30 ms and shared buffer hits from 15,207 to 9.
+- **Cause and fix.** The association loaded full activity detail to obtain calendar context. The repository now uses a minimal indexed lookup for eligible single-member groups and falls back to the canonical group view for complex groups. See [activity calendar lookup](../packages/server/src/repositories/activity-repository.ts) and [local date SQL](../packages/server/src/repositories/activity-local-date.ts).
+- **Remaining risk and follow-up.** Production improvement is unknown. After release, compare the next Axiom association and child read.
+
+## 2026-12-16 (UTC) — DOFEK-MOBILE-39 mixed mobile connection failures
+
+- **Impact and evidence.** [Individual events](https://east-bay-software.sentry.io/issues/DOFEK-MOBILE-39) show a query timeout on December 1 (361014009) and a secure connection failure saving observer sync history on December 15 (a8e908471). The latter failed during the request. The sync result is unknown.
+- **Cause and follow-up.** Both underlying causes remain open. Two history catches shared one label and Expo lost the native error code. The [mobile diagnostics](../packages/mobile/README.md#mobile-telemetry) distinguish the attempted result and available security category. Check both on the next compatible build. A generic failure still leaves the cause unresolved.
+
+## 2026-12-16 (UTC) — Slow static logo response (#3751, investigated Dec 17)
+
+- **Impact and evidence.** At 18:09:27.674 UTC, a native GET measured 166 ms. An earlier anonymous foreground display wait is a separate observation. At 18:09:27.840 UTC, an Axiom completion log recorded a successful fixed-route GET with 0 ms to static entry, 1 ms lookup, and 164 ms from `setHeaders` through response finish. One of 41 such GETs that day exceeded 100 ms. Timing alone cannot pair the foreground wait with the native GET or establish a client-visible speed change.
+- **Cause and follow-up.** The cause remains unknown. Server timing now records elapsed time from `setHeaders` to the first file data chunk on slow successful GETs when a chunk is observed. On the next occurrence, compare that interval with the remaining transfer time after release, calculated as `logo_transfer_ms - logo_first_chunk_ms`. Response `finish` means the last data was handed to the operating system, not confirmed received by the client ([Node.js stream `data` event](https://nodejs.org/api/stream.html#event-data), [HTTP `finish` event](https://nodejs.org/api/http.html#event-finish)).
+
+## 2026-12-18 (UTC) — Slow static logo lookup
+
+- **Axiom evidence.** Unsampled `dofek-logs` recorded one successful logo GET on release `d0e37365a` at 14:34:48.154 UTC: 436 ms total, 1 ms to static entry, 309 ms lookup, and 126 ms transfer. No child spans were saved. A mobile wait of 1–2 seconds at 14:34:48.279 UTC is time-correlated only. Cause remains unknown.
+- **Follow-up.** After release, on the same successful GET over 100 ms compare `logo_lookup_ms` with `logo_lookup_event_loop_active_ms` and `logo_lookup_max_tick_lateness_ms` from static entry to headers. High lateness suggests scheduling delay; low lateness and activity suggest waiting but do not prove disk delay. #3784 covers the first chunk after headers.
+
+## 2026-12-16 (UTC) — Activity image connection timeouts (DOFEK-SERVER-9Q and 9R)
+
+- **Impact.** Dispatch and backfill each failed once. The effect on users is unknown.
+- **Evidence.** On `3d96bacbb`, dispatch failed at 05:14:39.622 UTC and backfill at 05:14:49.626 UTC. Both preceded the database memory kill at 05:14:50.591 UTC tracked in #3720. Both matched the new client timeout in [pg-pool 3.14.0](https://unpkg.com/pg-pool@3.14.0/index.js), distinct from expiration in the checkout queue.
+- **Cause and follow-up.** The trigger is unresolved. Sampled pool counts cannot show whether this worker stalled. The [dispatcher](../src/jobs/activity-image-outbox.ts) adds the step name, timeout category, duration and maximum timer lateness to failure reports. On recurrence, compare the delay with the step duration and corresponding connection trace. A delay can occur anywhere in the step. The diagnostic does not prevent another timeout.
+
+## 2026-12-17 (UTC) — Activities summary ranked unrelated groups
+
+- **Impact and evidence.** Two native Activities requests waited over a second. Axiom recorded visibility stages of 504 ms and 1,115 ms for calendar.activityOverview at 02:32:39.909 and 02:33:37.650 UTC. The corresponding PostgreSQL reads took 501 ms and 1,113 ms. The first request also encountered separate ClickHouse queueing.
+- **Cause and fix.** The shared view ranked activities across users and history before applying the overview filters. Even joining candidate IDs outside the view left that work in place. [Migration 0211](../drizzle/0211_activity_group_window.sql) lets the [overview](../packages/server/src/repositories/activity-overview-repository.ts) select candidate groups by owner and padded UTC dates before ranking. It keeps whole groups, checks revisions across dates, and applies the original local dates and access rules after grouping.
+- **Validation and follow-up.** With 6,000 synthetic groups across two owners, PostgreSQL ranked 15 rows instead of 6,000 and returned the same 14 groups, seven current. Median database time over seven warm reads fell from 40.1 ms to 6.5 ms with analytics stubbed. After release, compare visibility and database durations separately from queue waits using the [loading runbook](performance/loading-performance-runbook.md). Production improvement remains unverified.
+
+## 2026-12-17 (UTC) — Integration shard 5 timed out
+
+- **Impact.** CI blocked PR #3770. Product behavior was unchanged.
+- **Evidence.** The [failed job](https://github.com/Asherlc/dofek/actions/runs/50158759632/job/154718024410)
+  reported `The action 'Run pnpm exec vitest run --project integration --coverage --shard=5/5' has timed out after 12 minutes.`
+  Only unit assertions changed since the [passing job](https://github.com/Asherlc/dofek/actions/runs/50154148876/job/154663344197).
+  Each of the 62 completed files took longer from module.queued to module.end.
+  Their combined time rose from 438.146s to 729.770s, leaving 30 unfinished.
+  The top three rose from 223.937s to 388.643s. Case time across all 62 rose
+  from 325s to 576s, so module collection alone cannot explain the difference.
+- **Cause unresolved.** Runs 50145296586, 50154148876, 50161787854, 50163149964
+  and 50163584135 assigned the same 454 files. Shard 5 measured 466–651s of
+  suite work against a 545s estimate. Neither consistent imbalance nor runner
+  contention was established. The baseline and time limit remain unchanged.
+- **Follow-up.** The new [runner pressure readings](testing.md#duration-balanced-integration-shards)
+  help compare the next timeout with a passing run. They do not prevent it.
+- **Hosted validation.** In [run 50176834818](https://github.com/Asherlc/dofek/actions/runs/50176834818),
+  all five jobs emitted both readings and uploaded coverage. The timing merger
+  confirmed the same 454 file assignments. Test steps took 452–689 seconds
+  under the unchanged 720-second limit. This verifies the readings only.
+
+## 2026-12-18 (UTC) — Integration shards timed out
+
+- **Impact.** CI blocked PRs #3788 and #3791.
+- **CI tooling.** [pnpm knip](https://github.com/Asherlc/dofek/actions/runs/50369549926/job/155392877185) reported `Unlisted binaries (1)` for `getconf`, now [declared as system-provided](https://knip.dev/reference/configuration#ignorebinaries).
+  The [spell check](https://github.com/Asherlc/dofek/actions/runs/50369549926/job/155392877180) rejected the same command name, now in the dictionary. Runtime still requires the command.
+- **Evidence #3788.** [Run 50343543731 job 155303359046](https://github.com/Asherlc/dofek/actions/runs/50343543731/job/155303359046)
+  timed out running `pnpm exec vitest run --project integration --coverage --shard=1/5`.
+  The first fatal message was `The action 'Run pnpm exec vitest run --project integration --coverage --shard=1/5' has timed out after 12 minutes.`
+  The passing comparison was [run 50223673636 job 154934937397](https://github.com/Asherlc/dofek/actions/runs/50223673636/job/154934937397).
+  Across the 81 files completed before timeout, reported durations summed to
+  711 seconds versus 489 seconds for those same files in the passing job. The
+  82nd of 89 files was queued.
+- **Evidence #3791.** [Run 50345945435 job 155312331100](https://github.com/Asherlc/dofek/actions/runs/50345945435/job/155312331100)
+  timed out running `pnpm exec vitest run --project integration --coverage --shard=5/5`.
+  Its first fatal message was `The action 'Run pnpm exec vitest run --project integration --coverage --shard=5/5' has timed out after 12 minutes.`
+  The passing comparison was [run 50343905526 job 155305414144](https://github.com/Asherlc/dofek/actions/runs/50343905526/job/155305414144).
+  Both completed the same 93 files, with 778 tests passing before timeout on
+  the failed run. Elapsed time was 718.14 seconds versus 537.15 seconds.
+- **Cause unresolved.** The [worker and coordinator CPU readings](testing.md#duration-balanced-integration-shards)
+  compare per-file worker and waited-child CPU with elapsed time, and report
+  coordinator CPU separately. They do not account for live or unreaped children
+  or separate database services. Shard 5 completed 93 files, but the file in
+  progress may be incomplete on timeout. The measurements do not establish the
+  cause of either timeout or prove that contention caused the slowdown.
+
+## 2026-12-17 (UTC) — Activity calendar query wait
+
+- **Evidence and impact.** One Axiom `trpc.slow_request` event at 05:04:48.487 UTC recorded a 198 ms request with `calendar.calendarData` taking 174 ms. There was no sampled parent trace. Whether anyone waited for the calendar is unknown.
+- **Cause.** Unknown. Older mobile revisions could query the calendar while collapsed. [The mobile change in #3662](https://github.com/Asherlc/dofek/pull/3662) already limits requests to the expanded calendar. The new measurements leave loading behavior unchanged.
+- **Follow-up.** After release, compare mobile Axiom and web PostHog `client_display_wait` samples for visible `training-calendar` waits over 100 ms with slow procedure `calendarReadMs`. This field includes repository work and is omitted when no read ran. There is no direct per-user join.
+
+## 2026-12-18 (UTC) — Mobile Overview findings waited for health status
+
+- **Impact.** The first request was near a visible 2–5 second wait. The second may have refreshed in the background.
+- **Evidence.** Unsampled Axiom logs on web release `d0e37365a` at 14:34:45.411 and 14:34:59.679 show 3342 and 3083 ms HTTP requests. The procedure took 3322 and 3070 ms. Health status finished last at 3310 and 3063 ms. Shared input finished at 255 and 138 ms. No child spans were saved. Nearby queue waits and reads cannot be attributed to this branch. The cause remains unknown.
+- **Follow-up.** After release, find slow `insights.findings.timing` events in `dofek-logs` where `healthStatusMs` finishes last. Compare the [service](../packages/server/src/services/insights-findings.ts) durations `healthStatusInputMs` (shared wait and preparation), `healthStatusBaselineMs`, `healthStatusTrendsMs` and `healthStatusProcessingMs` (local work before and after trends). Skipped stages are omitted. These durations are already included in the branch completion time. Trends includes both sensor and relational reads. Confirm the slow operation before changing queries. This measurement does not reduce the wait.
+
+## 2026-12-18 (UTC) — Integration CI reported a late account-erasure write rejection
+
+- **Impact and evidence.** The [integration CI job](https://github.com/Asherlc/dofek/actions/runs/50369549926/job/155396628166) ran `pnpm exec vitest run --project integration --coverage --shard=1/5` and exited 1 after 705 tests passed. Vitest reported `Unhandled Rejection` for the `auth_account` insert (SQLSTATE `55000`). The log also showed `PromiseRejectionHandledWarning`. This blocked CI with no known production impact.
+- **Cause and fix.** The test waited for erasure initiation before observing the write. A fast rejection could go unhandled. The test now calls `Promise.allSettled` immediately and checks the outcome once initiation releases the lock. A temporary PostgreSQL probe reproduced the failure before the fix and passed afterward. The test also passed with the write still pending when initiation returned.
+- **Follow-up.** Check the next integration CI run for recurrence.
+
+## 2026-12-18 (UTC) — Mobile Activity Detail header waited for chart sources
+
+- **Evidence and impact.** At 14:34:58.967 UTC, the Axiom request summary showed a successful 2,835 ms batch. `activity.byId` took 728 ms and `activity.metricSources` took 2,821 ms. A cold screen needs the first result to show the header. Nearby display waits could not be linked to this request.
+- **Cause and fix.** The [mobile client](../packages/mobile/lib/trpc-links.ts) received the entire batch at once. With metric sources held in a [controlled test](../packages/mobile/lib/trpc-links.test.ts), the header arrived only after release. Sending the header independently lets it arrive before release. This adds one request with session and access checks when grouped reads would otherwise coincide. The [four other reads](../packages/server/src/routers/activity.ts) still share lookups that the header already performed separately.
+- **Remaining risk and follow-up.** In a separate 3,185 ms request at 14:34:59.787 UTC, the header read itself took 3,174 ms with overlapping queue waits. This change cannot shorten that work. After mobile release, check slow-request summaries for header isolation, session and context cost, and remaining queue waits. Compare display waits separately.
+
+## 2026-12-18 (UTC) — Mobile Overview waited for findings
+
+- **Evidence and impact.** On web release d0e37365a, requests ending at 05:07:33.049 and 05:07:37.119 UTC took 127 and 166 ms. The display became ready within 23 ms of each response. Axiom recorded insights.findings taking 115 and 160 ms, with strengthMs last at 113 and 159 ms from the shared start. Both ClickHouse reads per request waited under 2 ms each and took 15–25 ms after admission.
+- **Cause and change.** No saved child spans separated the Postgres read from processing. The cause remains unknown. The strength repository now measures those steps without changing loading behavior.
+- **Follow-up.** After release, compare insights.findings.strength_timing with insights.findings.timing by trace in dofek-logs. Compare dbMs (including query setup, pool and driver wait), validationMs and processingMs. A short totalMs leaves work outside the repository to investigate.
+
+## 2026-12-18 (UTC) — WHOOP BLE joined-connect deadline test failed
+
+- **Impact.** CI failure only. No known app impact.
+- **Evidence.** The [Swift job](https://github.com/Asherlc/dofek/actions/runs/50345945435/job/155311410060), step “Run WHOOP BLE Swift tests” running `swift test`, reported at line 212 that the result count was 0 instead of 1, and at line 214 that the result was not the expected timeout. The checks previously started before the queue registered the timer. A controlled debugger confirmed early checks followed by exactly one timeout on the original deadline. Hosted callback ordering was not recorded.
+- **Fix.** The regression test now schedules its 50, 100, and 250 ms checks from one queue-side time anchor, with the disconnect between checks and before the original deadline.
+- **Remaining risk and follow-up.** Hosted queue scheduling can still vary. Verify the focused test and the WHOOP BLE Swift CI job after this change.
+
+## 2026-12-19 (UTC) — Activity list stage attribution unresolved
+
+- **Evidence and impact.** The December 18 `calendar.weekListV2` slow request recorded 848 ms total and 838 ms in the handler, with three ClickHouse reads. Candidate selection, visibility filtering, and concurrent enrichment were not separately measured. User impact is unknown.
+- **Cause.** Unresolved. Existing evidence does not establish which request stage accounted for the unmeasured time.
+- **Change and follow-up.** Add numeric per-procedure stage durations for week list requests without changing query or access behavior. After release, compare the stage durations with request totals and read timings before considering behavior changes.
+
+## 2026-12-19 (UTC) — Overview batch timings left section waits unknown
+
+- **Evidence and impact.** Axiom `trpc.slow_request` summaries on Dec 18 recorded one 3,089 ms request with trends and baseline work overlapping the request, and two requests of 880 and 1,626 ms where trends finished near the end. In the latter samples, compute work was short and the request completion gap after compute was 847 and 1,547 ms. No matching sampled traces were reported. Client-visible impact and attribution to any particular section remain unknown. The records do not establish a database cause.
+- **Scope and limitation.** Mobile uses batched tRPC requests. Web uses streamed batches. Existing wait reporting covers the main Overview and findings, but not each independent section. Mobile adds fixed label `overview-trends`, while web keeps `overview`. Both clients add `overview-insights` and `overview-baseline`. These labels report visible waiting segments over 100 ms. They do not link a client wait to a server request or establish exact paint time. See the [mobile Overview](../packages/mobile/app/(tabs)/index.tsx), [web Dashboard](../packages/web/src/pages/Dashboard.tsx), and [display-wait contract](../packages/telemetry/src/display-wait.ts).
+- **Follow-up.** After release, compare mobile section wait buckets from Axiom with web aggregate `client_display_wait` events from PostHog, then compare each with the server timing windows in Axiom. Treat the comparison as approximate because no per-user join or sampled trace links these client waits to server requests.
+
+## 2026-12-20 (UTC) — Processing alerts wait evidence incomplete
+
+- **Evidence and impact.** The Dec 20 Axiom `dofek-logs` query recorded `processing.alerts` totals of 232 ms at 01:00:40 UTC, 247 ms at 01:00:55 UTC, and 292 ms at 03:26:24 UTC. No user delay is confirmed, and the cause is unknown.
+- The same query feeds the bell and the screen, so only the visible Alerts screen now measures waits over 100 ms with no cached result.
+- **Follow-up.** After release, verify fixed-label `client_display_wait` events for `processing-alerts` in mobile Axiom and web PostHog. These client measurements do not establish cause or link waits to the server samples.
+
+## 2026-12-20 (UTC) — Climbing sessions repeated activity-log reads
+
+- **Evidence and impact.** At 03:28:45 UTC, Axiom `dofek-logs` recorded an `mcp.request` app duration of 383 ms and tool callback duration of 346 ms on build `d0e37365a8`. No useful child spans were retained. Repeated per-activity log reads were evidenced in the request path. Their actual contribution to the observed duration is unknown.
+- **Measurement and validation.** `get_climbing_sessions` now batches activity-log reads and records completed `climbing_list_ms`, `climbing_logs_ms`, and `climbing_observations_ms` phases. The synthetic integration case compares four individual reads with two batched reads; its matching-peer case uses three reads. The reported PostgreSQL suite passed 41/41 tests, including both query-count cases. See [`climbing-sessions-tool.ts`](../packages/server/src/mcp/climbing-sessions-tool.ts), [`climbing-activity-log-entry-repository.ts`](../packages/server/src/repositories/climbing-activity-log-entry-repository.ts), and the [batch integration cases](../packages/server/src/repositories/climbing-activity-log-entry-repository.integration.test.ts).
+- **Follow-up.** After release, compare the three phase durations with `mcp.request` total and callback duration in Axiom. These measurements can show phase contribution; no production latency improvement is established yet. See the [telemetry privacy regression](../packages/server/src/mcp/request-telemetry.test.ts).
+
+## 2026-12-20 (UTC) — Climbing strengths repeated Redis lookups
+
+- **Evidence and impact.** Axiom showed four `climbing.strengths` requests from 01:01:06–01:06:30 UTC taking 989–1,448 ms each. Samples contained 237 `GET`, 236 `HGETALL`, and 136–236 `EVALSHA` operations. Cold cards waited for enrichment; refresh retained existing data. Individual calls could not be attributed, and a separate SQL issue remains outside this evidence.
+- **Cause and fix.** Enrichment checked representative cache entries and BullMQ job state serially. Batch cache reads with Redis `MGET` and bounded concurrent queue-state checks reduce repeated lookup fanout while preserving source grouping, expiry, and fenced enqueue behavior.
+- **Follow-up.** After release, verify the cold-card request latency and Redis operation counts in Axiom. Investigate the separate SQL issue independently; these samples do not establish its cause.
+
+## 2026-12-20 (UTC) — ReachabilitySwift Git fetch blocked iOS validation
+
+- **Evidence and impact.** [PR #3812's native job](https://github.com/Asherlc/dofek/actions/runs/50584862248/job/156086158925) failed in Install CocoaPods dependencies. During `pod install`, Git reported `fatal: could not read Username for 'https://github.com': Device not configured` cloning ReachabilitySwift. The mobile build gate blocked the merge.
+- **Cause.** The pinned pod required a noninteractive Git clone. The runner received a credential challenge during ref discovery. The exact upstream trigger is unknown. An anonymous checkout of v5.2.4 resolved to the pinned commit, and its files matched the extracted archive.
+- **Fix and follow-up.** The [local podspec](../packages/mobile/plugins/ReachabilitySwift.podspec) selects the same source through [CocoaPods HTTP download and SHA-256 verification](https://guides.cocoapods.org/syntax/podspec.html#source). Archive availability remains an external dependency. Compare any changed archive with the pinned source before updating the checksum.
+
+## 2026-12-21 17:22:17.139 UTC — Session lookup delay cause unresolved
+
+- **Evidence and impact.** A `trpc.slow_request` took 2,160 ms. Its unsampled `session.slow_lookup` took 807 ms with three waiting pool clients, no idle clients at lookup start, and 329 ms event-loop active time. PostgreSQL timing was 0.802 ms before the latest statement and 0.028 ms through row projection. No saved trace was available. A specific user impact was not established.
+- **Cause.** Unknown. The available event did not attribute the unexplained interval.
+- **Fix and follow-up.** Unsampled slow lookups now record request checkout duration, acquire-to-continuation scheduling delay, and fresh-versus-reused client. `durationMs - checkoutMs` is the remaining lookup time. These timings distinguish intervals only. Inspect a matching trace and pool gauges before attributing a future delay.
+
+## 2026-12-20 01:06:25 UTC — Climbing findings timing lacked repository split
+
+- **Evidence and impact.** A standalone `insights.findings` event on `dofek-web` recorded 376 ms HTTP time, 370 ms procedure time, and 366 ms aggregate `climbingMs`, with no matching sampled span. The available record did not show how the parallel climbing volume and attempt reads split that time. Client impact and database attribution remain unknown. A nearby batch record was excluded because it could not be attributed to this standalone request.
+- **Change.** The findings timing log now records `climbingVolumeMs` and `climbingAttemptsMs`, each measured from its repository method invocation through resolution. Both reads remain parallel, and response and rejection behavior are unchanged.
+- **Follow-up and limitation.** After release, compare these fields in slow standalone findings logs with `climbingMs`. The durations include repository work and wait, so they do not by themselves identify a database cause.
+
+## 2026-12-20 (UTC) — WHOOP bridge cleanup failure test captured an orphan scan
+
+- **Evidence and impact.** The [WHOOP Expo bridge simulator job](https://github.com/Asherlc/dofek/actions/runs/50654910218/job/156308063226) failed in **Test WHOOP Expo bridge in Simulator**, running `pnpm --filter dofek-mobile test:ios:bridge 27.2`. `WhoopBleModuleTests.swift:151` reported `XCTAssertEqual` failed: 2 events versus 1. This blocked CI for #3824. No app impact is known.
+- **Cause.** Startup and a prior test can schedule an asynchronous `allTasks` scan. Its orphan error capture may run before this test disables uploads, so the test observes ordinary attribution alongside the expected cleanup event.
+- **Fix and follow-up.** Wait for uploader reconciliation to become idle before swapping the body directory used by the failure fixture. Verify the isolation fix in the next simulator run.
+
+## 2026-12-21 17:22:18 UTC — Weekly activity map preference read
+
+- **Evidence and impact.** Axiom on Dec 21 at 17:22:18.482 UTC recorded a 2,160 ms `calendar.weekListV2` batch, of which the handler took 1,325 ms. The handler recorded 618 ms groups, 516 ms source, 383 ms parallel sessions, 98 ms previews, and 90 ms readiness. These overlapping timings do not establish the production query split or user impact. Revisions `b1a7471a9` and `44ffe219d` still loaded the saved climbing grade preference before simple map pins were known.
+- **Change and validation.** Defer the preference read until map-pin details are needed. Simple map pins keep the same selected sources and ordering while eliminating the settings query (one fewer DB call on that branch); details continue using the same database, user, timezone, access window, and saved grade preference. Focused calendar unit suite passed 48/48.
+- **Remaining uncertainty and follow-up.** Production attribution and the end-to-end latency effect remain unknown. After release, compare `sourceLocationsMs` for `calendar.weekListV2`; the stage includes source-location work and any detail-only preference lookup, and does not independently identify database time.
+
+## 2026-12-24 (UTC) — Overview findings serialize recovery trend inputs
+
+- **Evidence and impact.** Two sanitized Overview server requests spent 181 ms
+  and 412 ms in findings. The first had a visible wait; whether the second
+  appeared to the user is uncertain. The second procedure spent 370 ms overall;
+  its shared input took 52 ms while trends took 307 ms. Production uses
+  PostgreSQL for the trend query. Broader user impact is uncertain.
+- **Direct fix and validation.** Recovery trend evaluation now starts its daily
+  metrics source read and shared resting-heart-rate input together, then issues
+  PostgreSQL only after both are ready. Baseline and trends already run
+  concurrently, and the baseline read now starts earlier too. Existing timing
+  keys remain; `healthStatusTrendsMs` now includes time waiting for the shared
+  input, while `healthStatusMs` measures the overlapping phase. Focused service
+  and repository unit suites cover pending input, database gating, rejection,
+  and query count.
+- **Release follow-up.** Pending release. Compare sanitized Overview findings
+  wait and health-status phase timing after release.
+
+## 2026-12-26 (UTC) — Overview findings recovery trend timing split
+
+- **Evidence and impact.** A visible iPhone Overview wait lasted about 0.1–1 second. Axiom `dofek-logs` `insights.findings.timing` events at 2026-12-24 22:23:46.910 UTC and 2026-12-26 05:53:11.239 UTC recorded `healthStatusTrendsMs` of 299 ms against 56 ms shared input (365 ms request, 319 ms procedure) and 251 ms against 71 ms shared input (318 ms request), respectively. Seven requests outside the saturation window had 101–372 ms findings and 74–342 ms trends. Sanitized request evidence is in [PR #3906](https://github.com/Asherlc/dofek/pull/3906). The cause within the backend remains unresolved. Traces do not identify the trends query. These overlapping timings do not establish user impact beyond the visible wait.
+- **Change and validation.** `getTrends` reports rounded source and query durations through an optional callback. Query timing starts after both parallel inputs are ready and includes query setup and result validation. Existing callers, results, SQL, errors, and timing fields remain unchanged. Findings timing adds only `healthStatusTrendsSourceMs` and `healthStatusTrendsQueryMs`. Fake-clock coverage exercises both input completion orders and a distinct query delay in the [repository tests](../packages/server/src/repositories/daily-metrics-repository.test.ts) and the [service tests](../packages/server/src/services/insights-findings.test.ts).
+- **Follow-up and limitation.** On the next occurrence, compare the larger overlapping input/source duration with `healthStatusTrendsQueryMs`, which includes setup, pool wait, and validation. The new timings separate these stages. They do not establish a speed improvement.
+
+## 2026-12-22 (UTC) — Overview findings health-status reads serialized
+
+- **Evidence and impact.** At Dec 21 20:56 UTC, Axiom recorded `insights.findings` health-status totals of 1,321/2,802 ms. Inputs took 42/83 ms, baseline took 228/1,363 ms, trends took 1,027/1,342 ms, and processing took 15/6 ms. Source inspection confirmed that baseline was awaited before trends started. A mobile Overview findings wait was interrupted after roughly 1–2 seconds. No direct client/server correlation or matching child spans were available. User impact beyond that wait is unknown.
+- **Measured contention.** The regular queue allowed two reads at a time. Fourteen waits were recorded, the longest lasting 1,249 ms. The logs do not identify which reads waited. Climbing findings finished last at 2,120/2,809 ms in the reviewed requests. Batch totals were 2,152/2,962 ms. These observations do not establish that contention caused the waits.
+- **Fix.** Start eligible independent baseline and trends reads together after shared inputs and join them before status processing. Preserve access gates and per-read timing fields. No query or client behavior changes.
+- **Remaining risk and follow-up.** Concurrent reads may still contend for backend capacity. Existing timings do not label individual read queue waits. After release, compare server phase timing and client wait buckets. The synthetic timing regression does not establish end-to-end savings.
+
+## 2026-12-21 (UTC) — WHOOP queue-save storage pressure remains unresolved
+
+- **Evidence and impact.** [DOFEK-MOBILE-2Q](https://east-bay-software.sentry.io/issues/7852012407/) reported an iPhone storage warning during queue saves on Dec 20 at 21:31 UTC on build `d0a95e6c5`. A separate anonymous Dec 21 snapshot cannot be attributed to that warning. User impact, frequency, and cause remain unknown.
+- **Measurement.** The anonymous queue-write window now includes compressed payload bytes inserted into `sample_chunks` by append transactions with successful SQLite page measurements. The synthetic controlled comparison retained the same chunk count and compressed payload total while measuring fewer SQLite pages with one notification transaction. This is diagnostic evidence only. It does not change batching or durability. See the [WHOOP queue-write diagnostics](../packages/mobile/modules/whoop-ble/README.md#testflight-queue-write-diagnostics).
+- **Follow-up and limitation.** After release, compare compressed bytes per measured append transaction with WAL pages per measured append transaction in one report. These values do not include checkpoint or main-database writes. They do not establish physical device bytes or the warning's cause.
+
+## 2026-12-23 (UTC) — WHOOP queue-save append shape measurement
+
+- **Evidence and status.** DOFEK-MOBILE-2Q remains a storage warning with unknown device cause. A local synthetic SQLite 3.54.0 comparison used 1 KiB pages, FULL WAL, the simplified staged trigger and two active indexes, with 150 commits per case. At the same 1,980 compressed bytes, one chunk averaged 7.79 cache writes and two 990-byte chunks averaged 10.75; with both indexes inactive, the two-chunk case averaged 5.28. This is synthetic evidence only and has no device attribution.
+- **Improvement and follow-up.** The existing anonymous queue-write window now groups measured append transactions by one small inserted chunk (at most 512 compressed bytes), one larger chunk, or multiple inserted chunks. Verify these counters in the next release alongside the existing append totals. No capture batching or durability behavior changed; the device cause remains unknown.
+
+## 2026-12-25 (UTC) — WHOOP queue append write amplification
+
+- **Evidence and scope.** Sentry recorded DOFEK-MOBILE-2Q on build `d750f1637`. A disk warning occurred on December 25 at 22:55 UTC while saving. No device snapshot is linked, so actual impact is unknown. The available MetricKit signpost window ends December 25 at 08:00 UTC, before the build; anonymous snapshots cannot associate that window with the warning. A separate SQLite experiment committed 400 synthetic 240-byte chunks with FULL synchronous WAL and 1024-byte pages. Retaining both chunk indexes wrote 2,239 aggregate pages; retaining only the `(stream, device, id)` index wrote 1,734. This is an isolated SQL result, not a physical-device measurement.
+- **Change.** Remove the redundant `(stream, id)` index. Reservation and partial erasure now seek per-device heads and advance by device and row ID through the retained index, consistent with SQLite's [query planner guidance](https://www.sqlite.org/queryplanner.html).
+- **Validation boundary and follow-up.** The focused native regression is intended to compare real SQLite cache writes and bound reservation VM work; no physical-device improvement is claimed. On the next release, compare `metric appendSingleSmallChunkWalPagesWritten / appendSingleSmallChunkCount` when the count is nonzero, as tracked in [PR #3873](https://github.com/Asherlc/dofek/pull/3873).
+
+## 2026-12-21 (UTC) — Activity stream read scanned unselected daily temperature history
+
+- **Evidence and impact.** Axiom recorded an Activity Detail batch at 17:22:32 UTC lasting 3,844 ms on Dec 21. `activity.stream` took 2,081 ms, including 16 ms of queue time, with 1,877 ms from query execution to response headers. The matching ClickHouse query log recorded 1,913 ms and 87,136,364 bytes read. Processor records showed two unnecessary daily-history timestamp scans despite the outer SQL filter being false. The controlled synthetic fixture measured 2,102,852 bytes before the fix and 132 bytes after it, with the expected power point returned.
+- **Cause and fix.** `getStream` included the daily temperature history SQL arm when skin temperature was not selected. It now adds that arm only when skin temperature is selected. See the [implementation](../packages/server/src/repositories/clickhouse-activity-sensor-store.ts) and [integration regression](../packages/server/src/repositories/activity-metric-sources-repository.integration.test.ts).
+- **Validation and follow-up.** The focused integration suite passed 22 tests and the unit/client suites passed 77 tests. This does not establish that the full Activity Detail delay is eliminated or that the change has been released. After release, compare `activity.chart_read` `queryMs` with matching ClickHouse query logs.
+
+## 2026-12-22 (UTC) — WHOOP cleanup fixture blocked the npm workflow PR
+
+- **Evidence and impact.** [CI on #3842](https://github.com/Asherlc/dofek/actions/runs/50980470802/job/157390317600) failed in Test WHOOP Expo bridge in Simulator. The Xcode report for the ExpoWhoopBle-Unit-BridgeTests scheme first reported “Uploader reconciliation did not become idle before body removal failure setup”. The next test threw a missing Sentry app.state error and left cleanup expectations unwaited. No app impact is known.
+- **Cause and fix.** Both tests depended on a timed idle check and replacing the shared upload directory to force a cleanup error. The check could expire before cleanup even began. The source of the missing app.state error remains unconfirmed. Each bridge test supplies a failing body-removal operation on its own module. Restore normal file removal before checking that configuration stays blocked until cleanup succeeds.
+- **Follow-up.** Check both tests in Simulator and monitor subsequent runs for independent Sentry cache failures.
+
+## 2026-12-22 (UTC) — Mobile Overview insights delayed metric cards
+
+- **Evidence and impact.** The Dec 21 Axiom slow-request summary recorded a 4,259 ms request. Baseline, trends and insights started 41 ms in and finished at 2,032, 2,793 and 4,254 ms. The server wrote headers only after insights finished. The visible waits were interrupted after 1–2 seconds, before those completions, so no faster actual visit or exact paint time is established. There is no client/server request join.
+- **Change and synthetic validation.** `insights.compute` now uses the existing individual-query link. The deferred synthetic test failed before the route change because only one request was made instead of two. After the change, it confirmed trends, baseline and status arrived while insights was pending, then confirmed the synthetic insights server error propagated after release. The focused mobile link suite passed. See the [mobile tRPC link](../packages/mobile/lib/trpc-links.ts) and [link regression test](../packages/mobile/lib/trpc-links.test.ts).
+- **Limitation and follow-up.** The synthetic result proves request independence, not a production latency saving. After release, compare mobile Overview section-wait aggregates with server timing windows in Axiom, treating them as approximate.
+
+## 2026-12-22 (UTC) — npm release skipped after a concurrent merge
+
+- **Evidence and impact.** [CI for #3842](https://github.com/Asherlc/dofek/actions/runs/51108198399) passed. In [the npm release](https://github.com/Asherlc/dofek/actions/runs/51116014828), “Confirm the tested commit is current” logged “A newer commit is on main” after #3846 merged. Publication and tagging were skipped despite a green workflow. The [version job](https://github.com/Asherlc/dofek/actions/runs/51116015247) deferred further bumps while packages remained unpublished.
+- **Cause and fix.** Independent checkouts of main required a quiet branch through CI and the native build. Pin versioning, native preparation and publishing to the successful push commit and verify ancestry and artifact identity. Defer stale manifest changes to the newer version run.
+- **Follow-up.** Verify the publish and tag steps individually, then check npm and the next version PR. Registry access and trusted publisher validation remain separate prerequisites.
+
+## 2026-12-22 (UTC) — Knip misidentified the npm registry query
+
+- **Evidence and impact.** [Check the full project](https://github.com/Asherlc/dofek/actions/runs/51128866774/job/157894205012) ran pnpm knip and reported “Unlisted binaries (1)” for view in release-npm.yml, blocking #3855.
+- **Cause and fix.** The installed Knip pnpm resolver treats unrecognized subcommands as external binaries. Scope the public registry setting to the pnpm lookup process. Verify the live range lookup plus full and production Knip checks. No dependency or lint exemption is required.
+
+## 2026-12-22 (UTC) — pnpm range lookup blocked publication
+
+- **Evidence and impact.** [Publish job](https://github.com/Asherlc/dofek/actions/runs/51139909306/job/157942594907) stopped in Check for newer npm versions. The first error was “[ERR_PNPM_PACKAGE_NOT_FOUND] No matching version found for @dofek/climbing-catalogue@>0.1.6”. Publication and tagging were skipped.
+- **Cause and fix.** The local launcher returned E404, but the pinned pnpm 11.17.0 executable returned its own range diagnostic. Accept only the no-match diagnostic for the specific package and range. Other lookup failures still stop the release.
+- **Validation and follow-up.** The pinned executable passed the live inventory and rejected an older climbing-catalogue version. Check the next publish and tag steps. Recheck the diagnostic when upgrading pnpm.
+
+## 2026-12-22 (UTC) — Application release invoked Terraform before stack publication
+
+- **Evidence and impact.** [Release run 51162717015](https://github.com/Asherlc/dofek/actions/runs/51162717015) entered `terraform apply -input=false -auto-approve -lock-timeout=5m` during an application release. The first fatal error began `Error: HEAD healthcheck failed` on OpenSearch; three user reads then failed while that provider was offline. The run did not establish a successful apply. [Run 51229765795](https://github.com/Asherlc/dofek/actions/runs/51229765795) stopped earlier with unresolved server publication 8771061777 in `PENDING`.
+- **Cause and durable change.** The [original reusable web environment](https://github.com/Asherlc/dofek/blob/713d207be1f6056923ef280f4dbeb0fe3a76910e/.github/workflows/deploy-web-environment.yml) defaulted `apply_infrastructure` to `true`; manual `web` and `all` explicitly enabled it, and the automatic server call inherited that default. The `terraform` change-detection flag selected the server path but did not cause Terraform to run. Application releases now publish through the stack path without an implicit apply. Before creating server intent, admission compares cumulative primary Terraform declarations with the latest verified successful server source; changed declarations or bootstrap require the latest successful matching `terraform-apply` record. Additive `h1:` and `zh:` package hashes are accepted; removals and other declaration changes require matching apply evidence. Terraform remains an explicit infrastructure-only operation ([current workflow](../.github/workflows/deploy-web-environment.yml)).
+- **Validation and remaining state.** Focused offline [environment workflow tests](../.github/workflows/deploy-web-environment.test.ts), [automatic selection tests](../.github/workflows/deploy-web.test.ts) and [manual workflow tests](../.github/workflows/deploy.test.ts) cover Terraform-flagged stack-only selection, declaration comparison, apply receipt checks and rejection before pending intent. Run 51229765795 stopped with server publication 8771061777 unresolved in `PENDING`; this entry records that historical state only. No live recovery was performed.
+
+## 2026-12-24 (UTC) — Integration shard 2 exceeded its time limit
+
+- **Evidence and impact.** In [run 51623722187](https://github.com/Asherlc/dofek/actions/runs/51623722187/job/159567282624), the first fatal line was `The action 'Run pnpm exec vitest run --project integration --coverage --shard=2/5' has timed out after 12 minutes.` Five files never finished, so the required integration check failed. Compared with [a passing run](https://github.com/Asherlc/dofek/actions/runs/51535541453/job/159274043722), 85 of the 86 completed files took longer. Worker plus child CPU rose from about 196 s to 351 s on the same runner image version.
+- **Cause.** The [timing baseline](../scripts/integration-test-timings.json) contained estimated weights for 17 files. Replaying the run with timings from all five jobs puts 728 s in shard 2, against 577–655 s in the other shards. The unexplained CPU increase on that runner remains unresolved.
+- **Fix and validation.** The existing `update-integration-test-timings.ts merge` refreshed the baseline from all five jobs of successful [run 51517474200](https://github.com/Asherlc/dofek/actions/runs/51517474200), with output byte-identical to its complete artifact. The repository sequencer still assigns all 455 files exactly once, and the busiest replayed shard drops to 691 s. Tests, coverage, and time limits are unchanged.
+- **Remaining risk and follow-up.** The replay excludes the five unfinished files and does not model runner speed. If shards keep approaching the limit with complete measurements, investigate the per-runner CPU difference.
+
+## 2026-12-24 (UTC) — Climbing volume request had an unexplained latency gap
+
+- **Evidence and impact.** At 22:25:34.904 UTC, a Training climbing batch took 219 ms with 5 ms of context time. The `climbing.volumeOverTime` procedure began at offset 6 ms and took 211 ms. A sibling procedure took 93 ms. No saved child spans identified the time within climbing volume repository setup or its awaited weekly read. The latency cause and user impact beyond this observed slow request are unknown.
+- **Instrumentation.** The slow request summary now records `repositorySetupMs` around climbing repository creation, including grade preference loading, and `weeklyReadMs` around the awaited volume query. Both measure approximate wall-clock time and are emitted only for `climbing.volumeOverTime`. This is diagnostic instrumentation and does not claim a speed improvement or establish which stage caused the observed latency.
+- **Remaining risk and follow-up.** Procedure work outside those two awaits remains grouped in procedure duration, and timing values include normal scheduling and measurement overhead. Compare additional slow requests to determine whether setup, the weekly read, or remaining procedure work accounts for the observed gap. Investigate a stage only if repeated evidence points to it.
+
+## 2026-12-25 (UTC) — Integration shard 1 exceeded its time limit
+
+- **Evidence and impact.** In [run 51719619923](https://github.com/Asherlc/dofek/actions/runs/51719619923/job/159884056622), the first fatal line was `The action 'Run pnpm exec vitest run --project integration --coverage --shard=1/5' has timed out after 12 minutes.` All 90 files and 748 tests had passed, but Vitest took 722.59 s and the step ended while finishing coverage. This blocked [PR #3896](https://github.com/Asherlc/dofek/pull/3896); no assertion failed.
+- **Cause.** Shard 1 was overweight. Its largest file, [activity-data-integrity-repair](../src/db/activity-data-integrity-repair.integration.test.ts), carried a 238 s weight in the [timing baseline](../scripts/integration-test-timings.json) but took 239–301 s in three later main runs and 350 s here. The other four shards needed 403–599 s. The runner was also slower: the same 90 files used 355 s of worker and child CPU, against 312 s in [passing run 51666433751](https://github.com/Asherlc/dofek/actions/runs/51666433751). That difference remains unexplained.
+- **Fix and validation.** The existing `update-integration-test-timings.ts merge` refreshed the baseline from all five jobs of run 51666433751, with output byte-identical to its complete artifact. Replaying the failed run's own timings lowers the busiest shard from 719 s to 597 s. Across three main runs it falls from 619–625 s to 520–599 s. Tests, coverage and time limits are unchanged.
+- **Remaining risk and follow-up.** That one file is about half a shard and cannot be divided by the sequencer, so a slow runner still hits it hardest. Consider reducing its repeated dbt builds.
+
+## 2026-12-25 (UTC) — Climbing guides refused or failed public reads
+
+- **Symptoms and impact.** The climb search site built on `@dofek/climbing-catalogue` showed 43 California places instead of 52 when KAYA failed, and its theCrag website lookup was denied (401/403) locally and in production.
+- **KAYA evidence.** A public area-routes read returned HTTP 200 with `INTERNAL_SERVER_ERROR`, "Error. Try again later.", on `webClimbsForLocation` and `data: null`, which also dropped the child areas requested in the same operation. Calls seconds apart succeeded, and the responses carried no 429, `Retry-After`, or rate-limit header. KAYA's server-side cause is unresolved. Separately, hand-written probe requests received a Cloudflare block page (403); the adapter's own requests still returned HTTP 200.
+- **theCrag evidence.** `/api/lookup/node` returned 403 with a Cloudflare "Sorry, you have been blocked" page, and the [API article](https://www.thecrag.com/article/API) also returned 403 to the same client. This is a block on automated access, not a request-format error. We do not try to get past it.
+- **Fix and remaining risk.** The KAYA adapter sends a read that hits this server error once more, immediately, through the caller's fetch. If the retry also fails, the first error stands: it surfaces on a first page, and on a later page the collected results are returned as truncated. theCrag needs approved [application API access](https://www.thecrag.com/article/API); no code change.
+
+## 2026-12-26 (UTC) — iOS foreground activation hang cause unresolved
+
+- **Evidence and impact.** A Dec 24 iOS release (commit `304ac4e64`, matching main `d0398ae3a`) had a partial hang of roughly 2–2.8 seconds. In the sampled launch, native launch-to-first-content was 179 ms; activation, first queued main callback, focus processing, route receipt, and splash completion clustered near 5.0–5.1 seconds. The sample does not establish a slow request or UI cause. Older 3G observations are excluded.
+- **Fix and validation.** Add bounded iOS-only receipts after the end of `splash-hide` and `foreground-focus`: one native main-queue callback and one independent JavaScript animation-frame callback, paired by a generation that drops callbacks superseded by a later phase start/end. The receipts reuse the launch clock and serial Sentry write path, with fixed keys and no request or user payloads. No focus, bootstrap, or UI behavior changes.
+- **Remaining risk and follow-up.** Receipt timing is diagnostic context, not proof of a hang, frame presentation, or cause. Verify a same-process event after installing a new native build; the timeline cannot be added to reports from a prior process. Keep the issue open until that evidence exists.
+
+## 2026-12-26 22:08:40 UTC — Recovery dashboard startup status serialization
+
+- **Evidence and impact:** Axiom `dofek-traces` for `mobileDashboard.recovery` on Dec 26, 2026 UTC showed one 106 ms request at 22:08:40.581 UTC with a 99 ms handler. The 23 ms PostgreSQL status read began at 22:08:40.588, before six ClickHouse reads starting 22:08:40.612–.614. See the sanitized evidence in [PR #3928](https://github.com/Asherlc/dofek/pull/3928).
+- **Cause and change:** Recovery startup awaited normalized processing status before starting independent reads. The route now passes a required scoped loader that starts once in the existing parallel read group.
+- **Validation and follow-up:** The delayed status test holds the status and first sensor read together and verifies both started before release. After release, verify the same span ordering in production. If required status fails, already-submitted independent reads may finish even though the request fails.
+
+## 2026-12-24 19:20:15 UTC — Motion delivery deadlock (DOFEK-SERVER-A0)
+
+- **Impact and evidence:** One sync failed. Broader impact is unknown. Read-only
+  PostgreSQL logs and catalog mapping confirmed the sync needed
+  `fitness.activity` while fence refresh needed
+  `fitness.provider_data_generation`. The [release workflow](https://github.com/Asherlc/dofek/actions/runs/51642368649) ran migrations from 19:20:09 to 19:21:14 UTC. The affected release was `64fa786ef`.
+- **Cause and fix:** Fence refresh dropped and recreated named triggers on all
+  managed tables, creating unnecessary conflicting relation locks. Migration
+  0213 reconciles only missing, mismatched, or obsolete named fences while
+  preserving recursive ownership and erasure checks.
+- **Validation and follow-up:** All 22 migration tests passed, including
+  concurrent access and trigger repairs. All 18 delivery, deletion, and erasure
+  PostgreSQL tests passed. `pnpm migrate` succeeded locally. Genuine fence
+  repairs still take table locks. Monitor later releases.
+
+PostgreSQL documents trigger catalog fields in
+[`pg_trigger`](https://www.postgresql.org/docs/18/catalog-pg-trigger.html) and
+relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/explicit-locking.html).
+
+## 2026-12-27 (UTC) — Overview strength findings wait remains unexplained
+
+- **Evidence and impact.** Overview wait interrupted, HTTP took 204 ms, with a 195 ms handler. A strength read took 163 ms while trends took 177 ms; the reads overlap. The `insights.findings.strength_timing` event measured `dbMs` 154.27 ms and 23.12 ms in nearby observations, with no retained child spans. User impact and underlying cause are unknown.
+- **Instrumentation.** The existing scoped event now separates pool checkout (`checkoutMs`) from post-checkout Drizzle/driver execution (`queryDriverMs`), both inside `dbMs`. No query, selection, or response behavior changes. See the [Axiom observability runbook](axiom-observability-runbook.md).
+- **Remaining risk and follow-up.** Overlapping requests and trends remain possible contributors; these intervals do not establish a cause. Compare later events with the same event keys and review request traces where retained. Do not infer a speedup from instrumentation.
+
+## 2026-12-27 (UTC) — Mobile Overview baseline waited for trends
+
+- **Evidence and impact.** Sanitized Dec 26 Overview timings recorded daily
+  mixed HTTP responses at 287/255 ms. Baseline completed in 132/95 ms, trends
+  in 274/246 ms, and provider checks in 217/114 ms. Approximate section waits
+  were interrupted then ready in the 0.1–1 s bucket. The full batch duration
+  is not attributable to baseline; there is no exact paint or savings measure.
+- **Cause and fix.** The mobile tRPC link batched
+  `dailyMetrics.hrvBaseline` with the slower trends and status reads. Route the
+  baseline through the existing individual-query link; trends and processing
+  status remain grouped. The deferred regression holds trends and proves only
+  baseline resolves before trends is released; insights errors afterward.
+- **Validation and follow-up.** The original-routing regression failed with
+  two requests instead of three. Synthetic request independence does not
+  establish a production latency saving. After release, compare sanitized
+  Overview section-wait aggregates with server timing windows in Axiom.

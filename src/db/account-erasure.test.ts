@@ -1,7 +1,23 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { ACCOUNT_ERASURE_SNAPSHOT_SUPPORT_REQUIRED } from "../account-erasure/snapshot-budget.ts";
-import { findAccountErasureStatus } from "./account-erasure.ts";
+import { createMockDatabase } from "../providers/test-helpers.ts";
+import { findAccountErasureStatus, withAccountErasureUserWriteFence } from "./account-erasure.ts";
+
+describe("withAccountErasureUserWriteFence", () => {
+  it("runs the transaction-start callback before fence SQL and the operation", async () => {
+    const { db, spies } = createMockDatabase();
+    const transaction = vi.spyOn(db, "transaction");
+    const onStart = vi.fn();
+    const operation = vi.fn().mockResolvedValue("done");
+
+    await withAccountErasureUserWriteFence(db, "user-id", operation, onStart);
+
+    expect(transaction).toHaveBeenCalledBefore(onStart);
+    expect(onStart).toHaveBeenCalledBefore(spies.execute);
+    expect(spies.execute).toHaveBeenCalledBefore(operation);
+  });
+});
 
 const token = "public-status-token";
 const row = {

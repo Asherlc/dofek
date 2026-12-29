@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { setupTestDatabase, type TestContext } from "../db/test-helpers.ts";
+import { executeWithSchema } from "../db/typed-sql.ts";
 import {
   appendProcessingStageEvent,
   createProcessingOperation,
@@ -43,6 +45,127 @@ describe("processing event store (integration)", () => {
       externalCorrelationKey: correlationKey,
       datasetKeys: ["activity", "hiking"],
     });
+  }
+
+  const datasetStateRowSchema = z.object({
+    has_output: z.boolean(),
+    analytics_sequence: z.coerce.number().nullable(),
+    analytics_status: z.string().nullable(),
+    cache_sequence: z.coerce.number().nullable(),
+    cache_status: z.string().nullable(),
+  });
+
+  interface DatasetState {
+    hasOutput: boolean;
+    analyticsSequence: number | null;
+    analyticsStatus: string | null;
+    cacheSequence: number | null;
+    cacheStatus: string | null;
+  }
+
+  type AppendEventInput = Parameters<typeof appendProcessingStageEvent>[1];
+  type SummaryStage = Extract<AppendEventInput["stage"], "analytics" | "cache_refresh">;
+  type EventStatus = AppendEventInput["status"];
+  type DatasetKey = NonNullable<AppendEventInput["datasetKey"]>;
+  type OutputPath = NonNullable<AppendEventInput["outputPath"]>;
+
+  async function getDatasetState(
+    operationId: string,
+    datasetKey = "activity",
+  ): Promise<DatasetState | undefined> {
+    const rows = await executeWithSchema(
+      testContext.db,
+      datasetStateRowSchema,
+      sql`SELECT has_output, analytics_sequence, analytics_status, cache_sequence, cache_status
+          FROM fitness.processing_dataset_state
+          WHERE operation_id = ${operationId}::uuid AND dataset_key = ${datasetKey}`,
+    );
+    const row = rows[0];
+    if (!row) return undefined;
+    return {
+      hasOutput: row.has_output,
+      analyticsSequence: row.analytics_sequence,
+      analyticsStatus: row.analytics_status,
+      cacheSequence: row.cache_sequence,
+      cacheStatus: row.cache_status,
+    };
+  }
+
+  function expectedDatasetState(partial: Partial<DatasetState>): DatasetState {
+    return {
+      hasOutput: false,
+      analyticsSequence: null,
+      analyticsStatus: null,
+      cacheSequence: null,
+      cacheStatus: null,
+      ...partial,
+    };
+  }
+
+  async function expectDatasetState(
+    operationId: string,
+    partial: Partial<DatasetState>,
+    datasetKey = "activity",
+  ) {
+    expect(await getDatasetState(operationId, datasetKey)).toEqual(expectedDatasetState(partial));
+  }
+
+  async function recordOutput(
+    operationId: string,
+    datasetKey: DatasetKey = "activity",
+    outputPath: OutputPath = "relational",
+    database: Parameters<typeof recordProcessingOutput>[0] = testContext.db,
+  ) {
+    return recordProcessingOutput(database, { operationId, datasetKey, outputPath });
+  }
+
+  async function appendEvent(
+    operationId: string,
+    input: Omit<AppendEventInput, "operationId" | "idempotencyKey"> & {
+      idempotencyKey?: string;
+    },
+    database: Parameters<typeof appendProcessingStageEvent>[0] = testContext.db,
+  ) {
+    const { idempotencyKey, ...event } = input;
+    return appendProcessingStageEvent(database, {
+      ...event,
+      operationId,
+      idempotencyKey: idempotencyKey ?? `state-${event.stage}-${randomUUID()}`,
+    });
+  }
+
+  async function appendSummary(
+    operationId: string,
+    stage: SummaryStage,
+    status: EventStatus,
+    datasetKey: DatasetKey = "activity",
+    database: Parameters<typeof appendProcessingStageEvent>[0] = testContext.db,
+  ) {
+    return appendEvent(operationId, { stage, status, datasetKey }, database);
+  }
+
+  async function insertStaleSummary(
+    operationId: string,
+    stage: SummaryStage,
+    status: EventStatus,
+    sequence: number,
+  ) {
+    await testContext.db.execute(sql`
+      INSERT INTO fitness.processing_stage_event
+        (sequence, operation_id, stage, status, dataset_key, idempotency_key)
+      OVERRIDING SYSTEM VALUE
+      VALUES (${sequence}, ${operationId}::uuid, ${stage}, ${status}, 'activity',
+        ${`state-stale-${stage}-${randomUUID()}`})`);
+  }
+
+  async function countNullDatasetRows(operationId: string) {
+    const rows = await executeWithSchema(
+      testContext.db,
+      z.object({ count: z.coerce.number() }),
+      sql`SELECT count(*)::integer AS count FROM fitness.processing_dataset_state
+          WHERE operation_id = ${operationId}::uuid AND dataset_key IS NULL`,
+    );
+    return rows[0]?.count;
   }
 
   it("reuses an operation for the same external correlation key", async () => {
@@ -406,6 +529,7 @@ describe("processing event store (integration)", () => {
     expect(await listProcessingDatasetsAwaitingCacheRefresh(testContext.db)).not.toContainEqual({
       operationId: operation.id,
       datasetKey: "activity",
+      userId,
     });
 
     await appendProcessingStageEvent(testContext.db, {
@@ -421,5 +545,417 @@ describe("processing event store (integration)", () => {
       datasetKey: "activity",
       userId,
     });
+  });
+
+  it("requires a matching processing output before awaiting cache refresh", async () => {
+    const operation = await createOperation();
+    await appendProcessingStageEvent(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      stage: "analytics",
+      status: "succeeded",
+      idempotencyKey: `analytics-without-output-${randomUUID()}`,
+    });
+    const target = { operationId: operation.id, datasetKey: "activity" as const, userId };
+
+    expect(await listProcessingDatasetsAwaitingCacheRefresh(testContext.db)).not.toContainEqual(
+      target,
+    );
+
+    await recordProcessingOutput(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "hiking",
+      outputPath: "relational",
+    });
+    expect(await listProcessingDatasetsAwaitingCacheRefresh(testContext.db)).not.toContainEqual(
+      target,
+    );
+
+    await recordProcessingOutput(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      outputPath: "relational",
+    });
+    expect(await listProcessingDatasetsAwaitingCacheRefresh(testContext.db)).toContainEqual(target);
+  });
+
+  it("treats the latest analytics and cache summaries as authoritative across retries and reopens", async () => {
+    const operation = await createOperation();
+    await recordProcessingOutput(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      outputPath: "relational",
+    });
+    const append = (
+      stage: "ingest" | "cdc" | "analytics" | "cache_refresh",
+      status: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "skipped",
+      extra: { outputPath?: "relational" | "metric_stream" } = {},
+    ) =>
+      appendProcessingStageEvent(testContext.db, {
+        operationId: operation.id,
+        datasetKey: "activity",
+        stage,
+        status,
+        ...extra,
+        idempotencyKey: `${stage}-${status}-${randomUUID()}`,
+      });
+    await append("ingest", "succeeded");
+    await append("cdc", "succeeded", { outputPath: "relational" });
+
+    await append("analytics", "skipped");
+    expect(await listProcessingDatasetsAwaitingAnalytics(testContext.db)).not.toContainEqual({
+      operationId: operation.id,
+      datasetKey: "activity",
+    });
+
+    // A newer queued summary reopens the dataset for another analytics attempt.
+    await append("analytics", "queued");
+    expect(await listProcessingDatasetsAwaitingAnalytics(testContext.db)).toContainEqual({
+      operationId: operation.id,
+      datasetKey: "activity",
+    });
+
+    await append("analytics", "succeeded");
+    expect(await listProcessingDatasetsAwaitingAnalytics(testContext.db)).not.toContainEqual({
+      operationId: operation.id,
+      datasetKey: "activity",
+    });
+    expect(await listProcessingDatasetsAwaitingCacheRefresh(testContext.db)).toContainEqual({
+      operationId: operation.id,
+      datasetKey: "activity",
+      userId,
+    });
+
+    await append("cache_refresh", "succeeded");
+    expect(await listProcessingDatasetsAwaitingCacheRefresh(testContext.db)).not.toContainEqual({
+      operationId: operation.id,
+      datasetKey: "activity",
+      userId,
+    });
+
+    // A newer running cache summary reopens the dataset for cache refresh again.
+    await append("cache_refresh", "running");
+    expect(await listProcessingDatasetsAwaitingCacheRefresh(testContext.db)).toContainEqual({
+      operationId: operation.id,
+      datasetKey: "activity",
+      userId,
+    });
+  });
+
+  it("accepts a global null-dataset ingest until a newer dataset ingest supersedes it", async () => {
+    const operation = await createOperation();
+    await recordProcessingOutput(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      outputPath: "relational",
+    });
+    await appendProcessingStageEvent(testContext.db, {
+      operationId: operation.id,
+      stage: "ingest",
+      status: "succeeded",
+      idempotencyKey: `global-ingest-${randomUUID()}`,
+    });
+    await appendProcessingStageEvent(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      stage: "cdc",
+      status: "succeeded",
+      outputPath: "relational",
+      idempotencyKey: `global-cdc-${randomUUID()}`,
+    });
+
+    expect(await listProcessingDatasetsAwaitingAnalytics(testContext.db)).toContainEqual({
+      operationId: operation.id,
+      datasetKey: "activity",
+    });
+
+    await appendProcessingStageEvent(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      stage: "ingest",
+      status: "failed",
+      idempotencyKey: `dataset-ingest-${randomUUID()}`,
+    });
+
+    expect(await listProcessingDatasetsAwaitingAnalytics(testContext.db)).not.toContainEqual({
+      operationId: operation.id,
+      datasetKey: "activity",
+    });
+  });
+
+  it("waits for every output path cdc to succeed before selecting a dataset for analytics", async () => {
+    const operation = await createOperation();
+    await recordProcessingOutput(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      outputPath: "relational",
+    });
+    await recordProcessingOutput(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      outputPath: "metric_stream",
+    });
+    await appendProcessingStageEvent(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      stage: "ingest",
+      status: "succeeded",
+      idempotencyKey: `extra-path-ingest-${randomUUID()}`,
+    });
+    await appendProcessingStageEvent(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      stage: "cdc",
+      status: "succeeded",
+      outputPath: "relational",
+      idempotencyKey: `extra-path-cdc-relational-${randomUUID()}`,
+    });
+
+    expect(await listProcessingDatasetsAwaitingAnalytics(testContext.db)).not.toContainEqual({
+      operationId: operation.id,
+      datasetKey: "activity",
+    });
+
+    await appendProcessingStageEvent(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      stage: "cdc",
+      status: "succeeded",
+      outputPath: "metric_stream",
+      idempotencyKey: `extra-path-cdc-metric-${randomUUID()}`,
+    });
+
+    expect(await listProcessingDatasetsAwaitingAnalytics(testContext.db)).toContainEqual({
+      operationId: operation.id,
+      datasetKey: "activity",
+    });
+  });
+
+  it("ignores per-model analytics and cache statuses when selecting summary candidates", async () => {
+    const operation = await createOperation();
+    await recordProcessingOutput(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      outputPath: "relational",
+    });
+    await appendProcessingStageEvent(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      stage: "ingest",
+      status: "succeeded",
+      idempotencyKey: `per-model-ingest-${randomUUID()}`,
+    });
+    await appendProcessingStageEvent(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      stage: "cdc",
+      status: "succeeded",
+      outputPath: "relational",
+      idempotencyKey: `per-model-cdc-${randomUUID()}`,
+    });
+
+    await appendProcessingStageEvent(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      stage: "analytics",
+      status: "succeeded",
+      modelName: "some-model",
+      idempotencyKey: `per-model-analytics-${randomUUID()}`,
+    });
+    expect(await listProcessingDatasetsAwaitingAnalytics(testContext.db)).toContainEqual({
+      operationId: operation.id,
+      datasetKey: "activity",
+    });
+
+    await appendProcessingStageEvent(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      stage: "analytics",
+      status: "succeeded",
+      idempotencyKey: `summary-analytics-${randomUUID()}`,
+    });
+    expect(await listProcessingDatasetsAwaitingCacheRefresh(testContext.db)).toContainEqual({
+      operationId: operation.id,
+      datasetKey: "activity",
+      userId,
+    });
+
+    await appendProcessingStageEvent(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      stage: "cache_refresh",
+      status: "succeeded",
+      modelName: "some-model",
+      idempotencyKey: `per-model-cache-${randomUUID()}`,
+    });
+    expect(await listProcessingDatasetsAwaitingCacheRefresh(testContext.db)).toContainEqual({
+      operationId: operation.id,
+      datasetKey: "activity",
+      userId,
+    });
+
+    await appendProcessingStageEvent(testContext.db, {
+      operationId: operation.id,
+      datasetKey: "activity",
+      stage: "cache_refresh",
+      status: "succeeded",
+      idempotencyKey: `summary-cache-${randomUUID()}`,
+    });
+    expect(await listProcessingDatasetsAwaitingCacheRefresh(testContext.db)).not.toContainEqual({
+      operationId: operation.id,
+      datasetKey: "activity",
+      userId,
+    });
+  });
+
+  it("materializes dataset state from summaries recorded before output arrives", async () => {
+    const operation = await createOperation();
+    const analytics = await appendSummary(operation.id, "analytics", "succeeded");
+    const cache = await appendSummary(operation.id, "cache_refresh", "succeeded");
+    const summaries = {
+      analyticsSequence: analytics.sequence,
+      analyticsStatus: "succeeded",
+      cacheSequence: cache.sequence,
+      cacheStatus: "succeeded",
+    };
+    await expectDatasetState(operation.id, summaries);
+    await recordOutput(operation.id);
+    await expectDatasetState(operation.id, { ...summaries, hasOutput: true });
+  });
+
+  it("reopens each dataset-state stage independently on newer summaries", async () => {
+    const operation = await createOperation();
+    await recordOutput(operation.id);
+    const a1 = await appendSummary(operation.id, "analytics", "succeeded");
+    await expectDatasetState(operation.id, {
+      hasOutput: true,
+      analyticsSequence: a1.sequence,
+      analyticsStatus: "succeeded",
+    });
+    const a2 = await appendSummary(operation.id, "analytics", "queued");
+    await expectDatasetState(operation.id, {
+      hasOutput: true,
+      analyticsSequence: a2.sequence,
+      analyticsStatus: "queued",
+    });
+    const c1 = await appendSummary(operation.id, "cache_refresh", "succeeded");
+    await expectDatasetState(operation.id, {
+      hasOutput: true,
+      analyticsSequence: a2.sequence,
+      analyticsStatus: "queued",
+      cacheSequence: c1.sequence,
+      cacheStatus: "succeeded",
+    });
+    const a3 = await appendSummary(operation.id, "analytics", "succeeded");
+    await expectDatasetState(operation.id, {
+      hasOutput: true,
+      analyticsSequence: a3.sequence,
+      analyticsStatus: "succeeded",
+      cacheSequence: c1.sequence,
+      cacheStatus: "succeeded",
+    });
+    const c2 = await appendSummary(operation.id, "cache_refresh", "running");
+    await expectDatasetState(operation.id, {
+      hasOutput: true,
+      analyticsSequence: a3.sequence,
+      analyticsStatus: "succeeded",
+      cacheSequence: c2.sequence,
+      cacheStatus: "running",
+    });
+  });
+
+  it("ignores per-model, null-dataset, and non-summary events in dataset state", async () => {
+    const operation = await createOperation();
+    await recordOutput(operation.id);
+    for (const input of [
+      { stage: "analytics", status: "succeeded", datasetKey: "activity", modelName: "some-model" },
+      { stage: "analytics", status: "succeeded" },
+      { stage: "cache_refresh", status: "succeeded", datasetKey: "activity", modelName: "x" },
+      { stage: "ingest", status: "succeeded", datasetKey: "activity" },
+      { stage: "cdc", status: "succeeded", datasetKey: "activity", outputPath: "relational" },
+    ] satisfies Omit<AppendEventInput, "operationId" | "idempotencyKey">[]) {
+      await appendEvent(operation.id, input);
+    }
+    await expectDatasetState(operation.id, { hasOutput: true });
+    expect(await countNullDatasetRows(operation.id)).toBe(0);
+    const analytics = await appendSummary(operation.id, "analytics", "failed");
+    await expectDatasetState(operation.id, {
+      hasOutput: true,
+      analyticsSequence: analytics.sequence,
+      analyticsStatus: "failed",
+    });
+  });
+
+  it("keeps dataset state independent across datasets and output paths", async () => {
+    const operation = await createOperation();
+    await recordOutput(operation.id);
+    await recordOutput(operation.id, "activity", "metric_stream");
+    await recordOutput(operation.id, "hiking");
+    const analytics = await appendSummary(operation.id, "analytics", "succeeded");
+    const cache = await appendSummary(operation.id, "cache_refresh", "skipped");
+    await recordOutput(operation.id, "hiking", "metric_stream");
+    const activityState = {
+      hasOutput: true,
+      analyticsSequence: analytics.sequence,
+      analyticsStatus: "succeeded",
+      cacheSequence: cache.sequence,
+      cacheStatus: "skipped",
+    };
+    await expectDatasetState(operation.id, activityState);
+    await expectDatasetState(operation.id, { hasOutput: true }, "hiking");
+    const hikingAnalytics = await appendSummary(operation.id, "analytics", "queued", "hiking");
+    await expectDatasetState(
+      operation.id,
+      {
+        hasOutput: true,
+        analyticsSequence: hikingAnalytics.sequence,
+        analyticsStatus: "queued",
+      },
+      "hiking",
+    );
+    await expectDatasetState(operation.id, activityState);
+  });
+
+  it("ignores stale-sequence summary events in dataset state", async () => {
+    const operation = await createOperation();
+    await recordOutput(operation.id);
+    const analytics = await appendSummary(operation.id, "analytics", "succeeded");
+    const cache = await appendSummary(operation.id, "cache_refresh", "succeeded");
+    await insertStaleSummary(operation.id, "analytics", "queued", analytics.sequence - 1);
+    await insertStaleSummary(operation.id, "cache_refresh", "running", cache.sequence - 1);
+    await expectDatasetState(operation.id, {
+      hasOutput: true,
+      analyticsSequence: analytics.sequence,
+      analyticsStatus: "succeeded",
+      cacheSequence: cache.sequence,
+      cacheStatus: "succeeded",
+    });
+  });
+
+  it("cascades dataset state rows when the operation is deleted", async () => {
+    const operation = await createOperation();
+    await recordOutput(operation.id);
+    const analytics = await appendSummary(operation.id, "analytics", "succeeded");
+    await expectDatasetState(operation.id, {
+      hasOutput: true,
+      analyticsSequence: analytics.sequence,
+      analyticsStatus: "succeeded",
+    });
+    await testContext.db.execute(
+      sql`DELETE FROM fitness.processing_operation WHERE id = ${operation.id}::uuid`,
+    );
+    expect(await getDatasetState(operation.id)).toBeUndefined();
+  });
+
+  it("rolls back dataset state writes with their transaction", async () => {
+    const operation = await createOperation();
+    await expect(
+      testContext.db.transaction(async (tx) => {
+        await recordOutput(operation.id, "activity", "relational", tx);
+        await appendSummary(operation.id, "analytics", "succeeded", "activity", tx);
+        throw new Error("rollback dataset state");
+      }),
+    ).rejects.toThrow("rollback dataset state");
+    expect(await getDatasetState(operation.id)).toBeUndefined();
   });
 });

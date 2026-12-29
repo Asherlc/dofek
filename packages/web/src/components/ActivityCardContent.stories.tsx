@@ -203,7 +203,7 @@ export const MappedActivity: Story = {
   ],
 };
 
-export const PrimarySourceWithoutTitle: Story = {
+export const GroupTypeWithoutTitle: Story = {
   ...NonMapActivity,
   args: {
     activity: {
@@ -213,7 +213,7 @@ export const PrimarySourceWithoutTitle: Story = {
     },
   },
   play: async ({ canvasElement }) => {
-    await expect(within(canvasElement).getByRole("heading", { name: "Running" })).toBeVisible();
+    await expect(within(canvasElement).getByRole("heading", { name: "Walking" })).toBeVisible();
   },
 };
 

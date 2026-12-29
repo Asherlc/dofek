@@ -1,7 +1,7 @@
 import { UnitConverter } from "@dofek/format/units";
 import type { Meta, StoryObj } from "@storybook/react-native";
 import { StrengthLoggedSetComparison } from "./StrengthLoggedSetComparison";
-import { loggedSetFixture } from "./strength-logged-set-fixture";
+import { legacyLoggedSetFixture, loggedSetFixture } from "./strength-logged-set-fixture";
 
 const meta = {
   title: "Training/StrengthLoggedSetComparison",
@@ -11,6 +11,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 export const Default: Story = {};
+export const LegacyCache: Story = { args: { data: legacyLoggedSetFixture } };
 export const Loading: Story = { args: { data: undefined, loading: true } };
 export const Empty: Story = { args: { data: { ...loggedSetFixture, exercises: [] } } };
 export const QueryError: Story = {
@@ -24,3 +25,4 @@ export const SingleObservation: Story = {
     },
   },
 };
+export const Imperial: Story = { args: { units: new UnitConverter("imperial") } };

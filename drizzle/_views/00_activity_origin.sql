@@ -20,7 +20,11 @@ WITH RECURSIVE labels AS (
     LOWER(TRIM(COALESCE(member -> 'raw' ->> 'sourceBundle', ''))) AS source_bundle,
     LOWER(TRIM(COALESCE(member -> 'raw' ->> 'device_name', ''))) AS raw_device_label,
     LOWER(TRIM(COALESCE(member -> 'raw' ->> 'platform', ''))) AS platform_label,
-    LOWER(TRIM(COALESCE(member -> 'raw' ->> 'deviceType', ''))) AS device_type_label
+    LOWER(TRIM(COALESCE(member -> 'raw' ->> 'deviceType', ''))) AS device_type_label,
+    CASE WHEN JSONB_TYPEOF(member #> '{raw,sourceSessionId}') = 'string'
+      THEN NULLIF(TRIM(member #>> '{raw,sourceSessionId}'), '') END AS source_session_id,
+    CASE WHEN JSONB_TYPEOF(member #> '{raw,metadata,BoardseshSessionId}') = 'string'
+      THEN NULLIF(TRIM(member #>> '{raw,metadata,BoardseshSessionId}'), '') END AS exported_boardsesh_session_id
   FROM JSONB_ARRAY_ELEMENTS(input_members) AS member
   LEFT JOIN LATERAL fitness.activity_copy_identity(
     member ->> 'providerId', member ->> 'externalId', member -> 'raw'
@@ -53,7 +57,11 @@ WITH RECURSIVE labels AS (
       WHEN provider_id = 'strava' AND source_label = 'peloton bike' THEN 'peloton'
       ELSE NULL
     END AS label_provider,
-    CASE WHEN provider_id = 'apple_health' AND source_bundle = 'com.strava.strava' THEN 'strava' END AS bundle_provider,
+    CASE
+      WHEN provider_id = 'apple_health' AND source_bundle = 'com.strava.strava' THEN 'strava'
+      WHEN provider_id = 'apple_health' AND source_bundle = 'com.boardsesh.app'
+        AND exported_boardsesh_session_id IS NOT NULL THEN 'boardsesh'
+    END AS bundle_provider,
     CASE
       WHEN provider_id = 'strava' AND raw_device_label ~ '^garmin edge( |$)' THEN 'garmin'
       WHEN provider_id = 'strava' AND raw_device_label ~ '^wahoo elemnt( |$)' THEN 'wahoo'
@@ -81,12 +89,26 @@ WITH RECURSIVE labels AS (
   INNER JOIN members AS upstream
     ON upstream.provider_id = downstream.upstream_provider AND upstream.member_id <> downstream.member_id
   WHERE NOT downstream.conflicting
+    AND downstream.upstream_provider <> 'boardsesh'
     AND (downstream.copy_provider IS NULL
       OR LOWER(REPLACE(upstream.external_id, '-', '')) = downstream.copy_external_id)
     AND (downstream.provider_id <> 'strava' OR upstream.source_label = ''
       OR upstream.source_label = COALESCE(NULLIF(downstream.source_label, ''), downstream.raw_device_label))
+), boardsesh_sessions AS (
+  SELECT DISTINCT ON (source_session_id) source_session_id, member_id
+  FROM members
+  WHERE provider_id = 'boardsesh' AND source_session_id IS NOT NULL
+  ORDER BY source_session_id, member_id
+), boardsesh_matches AS (
+  SELECT upstream.member_id AS upstream_id, downstream.member_id AS downstream_id,
+    'raw.metadata.BoardseshSessionId' AS evidence_field, upstream.source_session_id AS evidence_value
+  FROM members AS downstream
+  INNER JOIN boardsesh_sessions AS upstream ON upstream.source_session_id = downstream.exported_boardsesh_session_id
+  WHERE downstream.upstream_provider = 'boardsesh' AND NOT downstream.conflicting
 ), edges AS (
   SELECT upstream_id, downstream_id, evidence_field, evidence_value FROM matches WHERE match_count = 1
+  UNION ALL
+  SELECT upstream_id, downstream_id, evidence_field, evidence_value FROM boardsesh_matches
 ), reachability(upstream_id, downstream_id) AS (
   SELECT upstream_id, downstream_id FROM edges
   UNION
@@ -102,8 +124,7 @@ WITH RECURSIVE labels AS (
         WHERE reached.upstream_id = member.member_id AND reached.downstream_id = other.member_id)
   )
 ), initiating_origins AS (
-  -- Kaya, Strong, Hang Ten, Apple Watch, and native Peloton bikes initiate by policy. Prefer a direct export over
-  -- its Apple Health copy, without inventing transfer edges to other providers.
+  -- A matched BoardSesh session supplies one initiator alongside existing recording-app candidates.
   SELECT member_id FROM members
   WHERE provider_id IN ('strong-csv', 'kaya', 'kaya-export')
     OR is_watch_recording
@@ -111,6 +132,8 @@ WITH RECURSIVE labels AS (
     OR (provider_id = 'apple_health' AND source_label IN ('hang ten', 'hang ten training'))
     OR (provider_id = 'apple_health' AND source_label = 'strong'
       AND NOT EXISTS (SELECT 1 FROM members WHERE provider_id = 'strong-csv'))
+  UNION
+  SELECT upstream_id FROM boardsesh_matches
 ), decision AS (
   SELECT CASE
     WHEN (SELECT COUNT(*) FROM initiating_origins) = 1

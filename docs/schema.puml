@@ -212,6 +212,8 @@ entity "activity_group" {
   --
   user_id : uuid <<FK>>
   anchor_activity_id : uuid
+  confirmed_recording_activity_id : uuid
+  manual_merge_canonical_type : canonical_activity_type
   created_at : timestamp
   manual_merge : boolean
 }
@@ -223,6 +225,14 @@ entity "activity_group_alias" {
   user_id : uuid <<FK>>
   reason : text
   created_at : timestamp
+}
+
+entity "activity_imu_reconciliation_outbox" {
+  * activity_id : uuid <<PK>>
+  --
+  revision : uuid
+  replay_cursor : jsonb
+  last_attempted_at : timestamp
 }
 
 entity "activity_interval" {
@@ -251,6 +261,20 @@ entity "activity_interval" {
   target_power_max_watts : real
   raw : jsonb
   created_at : timestamp
+}
+
+entity "activity_motion_delivery" {
+  * user_id : uuid <<PK>>
+  * activity_id : uuid <<PK>>
+  * provider_id : text <<PK>>
+  * device_id : text <<PK>>
+  --
+  sample_id : uuid
+  recorded_at : timestamp
+  operation_revision : bigint
+  generation : bigint
+  device_type : text
+  device_name : text
 }
 
 entity "daily_metric_type" {
@@ -1237,6 +1261,17 @@ entity "processing_alert_dismissal" {
   dismissed_at : timestamp
 }
 
+entity "processing_dataset_state" {
+  * operation_id : uuid <<PK>>
+  * dataset_key : text <<PK>>
+  --
+  has_output : boolean
+  analytics_sequence : bigint
+  analytics_status : text
+  cache_sequence : bigint
+  cache_status : text
+}
+
 entity "processing_flow_marker" {
   * id : uuid <<PK>>
   --
@@ -1380,9 +1415,12 @@ activity ||--o{ activity_device_observation
 user_profile ||--o{ activity_group
 user_profile ||--o{ activity_group_alias
 activity_group ||--o{ activity_group_alias
+activity ||--o| activity_imu_reconciliation_outbox
 activity ||--o{ activity_interval
 provider ||--o{ activity_interval
 activity ||--o{ activity_interval
+user_profile ||--o{ activity_motion_delivery
+activity ||--o{ activity_motion_delivery
 daily_metrics ||--o{ daily_metric_value
 daily_metric_type ||--o{ daily_metric_value
 provider ||--o{ daily_metrics
@@ -1480,6 +1518,7 @@ external_client ||--o{ external_link
 user_profile ||--o{ external_link
 user_profile ||--o{ processing_alert_dismissal
 processing_operation ||--o{ processing_alert_dismissal
+processing_operation ||--o{ processing_dataset_state
 processing_operation ||--o{ processing_flow_marker
 processing_operation ||--o{ processing_metric_stream_batch
 user_profile ||--o{ processing_operation

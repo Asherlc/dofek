@@ -91,7 +91,7 @@ describe("canonical activity lifecycle fencing", () => {
     return new ActivityRepository(testContext.db, USER_ID, "UTC", FULL_ACCESS, sensorStore);
   }
 
-  const range = { startDate: "2026-04-01", endDate: "2026-04-05", limit: 10 };
+  const range = { startDate: "2026-04-01", endDate: "2026-04-05" };
 
   function seedCanonicalRow(input: {
     groupId: string;
@@ -219,13 +219,8 @@ describe("canonical activity lifecycle fencing", () => {
       );
       expect(liveRow?.members).toEqual([primaryId]);
 
-      await expect(repository().search({ ...range, query: "Stale" })).resolves.toMatchObject({
-        totalCount: 0,
-        items: [],
-      });
-      await expect(
-        repository().search({ ...range, provider: secondaryProvider }),
-      ).resolves.toMatchObject({ totalCount: 0, items: [] });
+      const unrefreshed = await repository().listRange(range.startDate, range.endDate);
+      expect(unrefreshed.some((item) => item.id === groupId)).toBe(false);
 
       // Refresh keeps both member IDs for provenance, hashes only the live member,
       // and records the absent source explicitly for the provider-absent case.
@@ -241,16 +236,10 @@ describe("canonical activity lifecycle fencing", () => {
         refreshVersion: 2,
         current: true,
       });
-      await expect(
-        repository().search({ ...range, provider: primaryProvider }),
-      ).resolves.toMatchObject({
-        totalCount: 1,
-        items: [
-          expect.objectContaining({
-            id: groupId,
-            name: "Current Primary Run",
-          }),
-        ],
+      const refreshed = await repository().listRange(range.startDate, range.endDate);
+      expect(refreshed.find((item) => item.id === groupId)).toMatchObject({
+        id: groupId,
+        name: "Current Primary Run",
       });
 
       const [canonicalRow] = await getClickHouseTestClient(testContext)
@@ -384,7 +373,7 @@ describe("canonical activity lifecycle fencing", () => {
         1, 0, now64(9), now64(9))`,
     );
 
-    const beforeRemoval = (await repository().search(range)).items.find(
+    const beforeRemoval = (await repository().listRange(range.startDate, range.endDate)).find(
       (item) => item.id === REVIEW_GROUP_ID,
     );
     expect(beforeRemoval).toMatchObject({ id: REVIEW_GROUP_ID, avg_hr: 188 });
@@ -406,8 +395,9 @@ describe("canonical activity lifecycle fencing", () => {
       current: true,
     });
 
-    const [item] = (await repository().search({ ...range, provider: REVIEW_PRIMARY_PROVIDER }))
-      .items;
+    const item = (await repository().listRange(range.startDate, range.endDate)).find(
+      (candidate) => candidate.id === REVIEW_GROUP_ID,
+    );
     expect(item).toMatchObject({
       id: REVIEW_GROUP_ID,
       name: "Current Primary Run",
@@ -456,8 +446,9 @@ describe("canonical activity lifecycle fencing", () => {
         2, 0, now64(9), now64(9))`,
     );
 
-    const [refreshed] = (await repository().search({ ...range, provider: REVIEW_PRIMARY_PROVIDER }))
-      .items;
+    const refreshed = (await repository().listRange(range.startDate, range.endDate)).find(
+      (item) => item.id === REVIEW_GROUP_ID,
+    );
     expect(refreshed).toMatchObject({
       id: REVIEW_GROUP_ID,
       name: "Current Primary Run",

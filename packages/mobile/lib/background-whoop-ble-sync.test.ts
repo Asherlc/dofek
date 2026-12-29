@@ -1,6 +1,9 @@
 import { Alert, AppState } from "react-native";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { retryConnection as nativeRetryConnection } from "../modules/whoop-ble";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  configureUpload as nativeConfigureUpload,
+  retryConnection as nativeRetryConnection,
+} from "../modules/whoop-ble";
 import {
   initBackgroundWhoopBleSync,
   retryWhoopBleConnection,
@@ -10,6 +13,11 @@ import {
 import * as telemetry from "./telemetry";
 import type { WhoopBleSyncDeps } from "./whoop-ble-sync-types";
 import { makeWhoopCaptureStats } from "./whoop-ble-test-helpers";
+import {
+  configureWhoopUploads,
+  disableWhoopUploads,
+  purgeWhoopAccountState,
+} from "./whoop-upload-session";
 
 let stateChanged: (state: string) => void;
 vi.mock("react-native", () => ({
@@ -33,7 +41,7 @@ function deps() {
     addCaptureErrorListener: vi
       .fn<WhoopBleSyncDeps["addCaptureErrorListener"]>()
       .mockReturnValue({ remove: vi.fn() }),
-    configureUpload: vi.fn().mockResolvedValue(undefined),
+    configureUpload: vi.fn().mockResolvedValue("configured"),
     flushUploads: vi.fn().mockResolvedValue(undefined),
     getDataPathStats: vi.fn().mockImplementation(async () => makeWhoopCaptureStats()),
     findWhoop: vi.fn().mockResolvedValue({ id: "strap", name: "WHOOP" }),
@@ -41,7 +49,9 @@ function deps() {
     startImuStreaming: vi.fn().mockResolvedValue(true),
     stopImuStreaming: vi.fn().mockResolvedValue(true),
     disconnect: vi.fn(),
-    addConnectionStateListener: vi.fn().mockReturnValue({ remove: vi.fn() }),
+    addConnectionStateListener: vi
+      .fn<WhoopBleSyncDeps["addConnectionStateListener"]>()
+      .mockReturnValue({ remove: vi.fn() }),
     retryConnection: vi.fn().mockResolvedValue(true),
   };
 }
@@ -64,7 +74,7 @@ describe("native WHOOP lifecycle", () => {
     async (appState) => {
       AppState.currentState = appState;
       const native = deps();
-      const configured = deferred<void>();
+      const configured = deferred<"configured" | "superseded">();
       native.configureUpload.mockImplementationOnce(() => configured.promise);
       const initializing = initBackgroundWhoopBleSync(context, native);
       try {
@@ -72,7 +82,7 @@ describe("native WHOOP lifecycle", () => {
         expect(native.findWhoop).not.toHaveBeenCalled();
         teardownBackgroundWhoopBleSync();
       } finally {
-        configured.resolve();
+        configured.resolve("configured");
         await initializing;
       }
       expect(native.connect).not.toHaveBeenCalled();
@@ -83,7 +93,7 @@ describe("native WHOOP lifecycle", () => {
     let reject!: (error: Error) => void;
     old.configureUpload.mockImplementationOnce(
       () =>
-        new Promise<void>((_resolve, fail) => {
+        new Promise<"configured" | "superseded">((_resolve, fail) => {
           reject = fail;
         }),
     );
@@ -156,10 +166,20 @@ describe("native WHOOP lifecycle", () => {
     expect(native.connect).toHaveBeenCalledOnce();
     expect(native.startImuStreaming).toHaveBeenCalledOnce();
   });
-  it("flushes queued uploads when no strap is available", async () => {
+  it("flushes queued uploads and reads the native journal after a search finds no strap", async () => {
     const native = deps();
+    const info = vi.spyOn(telemetry.logger, "info");
     native.findWhoop.mockResolvedValue(null);
     await initBackgroundWhoopBleSync(context, native);
+    expect(native.findWhoop).toHaveBeenCalledOnce();
+    const [search] = native.findWhoop.mock.invocationCallOrder;
+    assert.isDefined(search);
+    expect(native.getDataPathStats.mock.invocationCallOrder.at(-1)).toBeGreaterThan(search);
+    expect(info).toHaveBeenCalledWith(
+      "whoop-ble",
+      "capture_snapshot",
+      expect.objectContaining({ trigger: "initial_settled" }),
+    );
     expect(native.flushUploads).toHaveBeenCalled();
   });
   it("treats NO_SERVICE during startup as an unsupported device without Sentry or IMU", async () => {
@@ -192,9 +212,9 @@ describe("native WHOOP lifecycle", () => {
     );
     expect(Alert.alert).not.toHaveBeenCalled();
   });
-  it("still reports unrelated WHOOP connect failures to Sentry", async () => {
+  it.each(["TIMEOUT", "CONNECT_CANCELLED"])("reports %s during active startup", async (code) => {
     const native = deps();
-    const failure = Object.assign(new Error("Connection timed out"), { code: "TIMEOUT" });
+    const failure = Object.assign(new Error("Connection failed"), { code });
     native.connect.mockRejectedValueOnce(failure);
     await initBackgroundWhoopBleSync(context, native);
     expect(telemetry.captureException).toHaveBeenCalledWith(failure, {
@@ -203,6 +223,47 @@ describe("native WHOOP lifecycle", () => {
     });
     expect(native.startImuStreaming).not.toHaveBeenCalled();
   });
+  it.each([
+    { phase: "startup", code: "CONNECT_CANCELLED", reportsFailure: false },
+    { phase: "foreground", code: "CONNECT_CANCELLED", reportsFailure: false },
+    { phase: "startup", code: "DISCONNECTED", reportsFailure: true },
+  ])(
+    "reports $code from retired $phase only when unexpected",
+    async ({ phase, code, reportsFailure }) => {
+      const native = deps();
+      const failure = Object.assign(new Error("Disconnected"), { code });
+      const started = deferred<void>();
+      const settled = deferred<void>();
+      native.connect.mockImplementationOnce(async () => {
+        started.resolve(undefined);
+        await settled.promise;
+        throw failure;
+      });
+      native.disconnect.mockImplementationOnce(() => settled.resolve(undefined));
+      if (phase === "foreground") {
+        native.findWhoop.mockResolvedValueOnce(null);
+        await initBackgroundWhoopBleSync(context, native);
+      }
+      const connecting =
+        phase === "startup" ? initBackgroundWhoopBleSync(context, native) : stateChanged("active");
+      await started.promise;
+
+      const replacement = deps();
+      await initBackgroundWhoopBleSync({ ...context, token: "replacement" }, replacement);
+      await connecting;
+
+      if (reportsFailure) {
+        expect(telemetry.captureException).toHaveBeenCalledWith(failure, {
+          source: "whoop-ble-init-sync",
+          retiredLifetime: true,
+        });
+      } else {
+        expect(telemetry.captureException).not.toHaveBeenCalled();
+      }
+      expect(native.disconnect).toHaveBeenCalledOnce();
+      expect(replacement.startImuStreaming).toHaveBeenCalledOnce();
+    },
+  );
   it("background refresh flushes without requiring a connection", async () => {
     AppState.currentState = "background";
     const native = deps();
@@ -220,12 +281,14 @@ describe("native WHOOP lifecycle", () => {
     expect(nativeRetryConnection).not.toHaveBeenCalled();
     const native = deps();
     native.retryConnection = vi.mocked(nativeRetryConnection).mockResolvedValue(true);
-    const configured = deferred<void>();
+    const configured = deferred<"configured" | "superseded">();
     native.configureUpload.mockImplementationOnce(() => configured.promise);
     const initializing = initBackgroundWhoopBleSync(context, native);
     await retryWhoopBleConnection();
     expect(native.retryConnection).not.toHaveBeenCalled();
-    configured.resolve();
+    await syncWhoopBle();
+    expect(native.flushUploads).not.toHaveBeenCalled();
+    configured.resolve("configured");
     await initializing;
     await retryWhoopBleConnection();
     expect(native.retryConnection).toHaveBeenCalledOnce();
@@ -427,5 +490,85 @@ describe("native WHOOP lifecycle", () => {
     expect(native.disconnect).toHaveBeenCalledOnce();
     expect(native.stopImuStreaming).toHaveBeenCalledOnce();
     expect(native.addConnectionStateListener.mock.results[0]?.value.remove).toHaveBeenCalledOnce();
+  });
+  it("settles two overlapping startups with only the winner configuring and collecting", async () => {
+    const stale = deps();
+    stale.configureUpload.mockImplementation(configureWhoopUploads);
+    const winnerContext = { ...context, userId: "user-2" };
+    const winner = deps();
+    winner.configureUpload.mockImplementation(configureWhoopUploads);
+
+    const staleStart = initBackgroundWhoopBleSync(context, stale);
+    const winnerStart = initBackgroundWhoopBleSync(winnerContext, winner);
+    await expect(Promise.all([staleStart, winnerStart])).resolves.toEqual([undefined, undefined]);
+
+    expect(nativeConfigureUpload).toHaveBeenCalledExactlyOnceWith(winnerContext);
+    expect(stale.flushUploads).not.toHaveBeenCalled();
+    expect(stale.findWhoop).not.toHaveBeenCalled();
+    expect(stale.connect).not.toHaveBeenCalled();
+    expect(stale.addCaptureErrorListener).not.toHaveBeenCalled();
+    expect(stale.addConnectionStateListener).not.toHaveBeenCalled();
+    expect(winner.configureUpload).toHaveBeenCalledExactlyOnceWith(winnerContext);
+    expect(winner.flushUploads).toHaveBeenCalledOnce();
+    expect(winner.connect).toHaveBeenCalledWith("strap");
+    expect(winner.startImuStreaming).toHaveBeenCalledOnce();
+    winner.flushUploads.mockClear();
+    await syncWhoopBle();
+    expect(winner.flushUploads).toHaveBeenCalledOnce();
+  });
+  it.each(["disable", "purge"] as const)(
+    "cancels a still-current init overtaken by %s before listeners or delivery start",
+    async (operation) => {
+      const native = deps();
+      native.configureUpload.mockImplementation(configureWhoopUploads);
+      const initializing = initBackgroundWhoopBleSync(context, native);
+      if (operation === "disable") await disableWhoopUploads();
+      else await purgeWhoopAccountState("2026-12-13T00:00:00.000Z");
+      await expect(initializing).resolves.toBeUndefined();
+
+      expect(nativeConfigureUpload).not.toHaveBeenCalled();
+      expect(native.addCaptureErrorListener).not.toHaveBeenCalled();
+      expect(native.addConnectionStateListener).not.toHaveBeenCalled();
+      expect(vi.mocked(AppState.addEventListener)).not.toHaveBeenCalled();
+      expect(native.flushUploads).not.toHaveBeenCalled();
+      expect(native.findWhoop).not.toHaveBeenCalled();
+      expect(native.connect).not.toHaveBeenCalled();
+
+      await syncWhoopBle();
+      await retryWhoopBleConnection();
+      expect(native.flushUploads).not.toHaveBeenCalled();
+      expect(native.retryConnection).not.toHaveBeenCalled();
+    },
+  );
+  it("quietly retires startup when disabled during pending native configuration", async () => {
+    const native = deps();
+    native.configureUpload.mockImplementation(configureWhoopUploads);
+    const configured = deferred<void>();
+    vi.mocked(nativeConfigureUpload).mockImplementationOnce(() => configured.promise);
+    const initializing = initBackgroundWhoopBleSync(context, native);
+    await vi.waitFor(() => expect(nativeConfigureUpload).toHaveBeenCalledOnce());
+    await disableWhoopUploads();
+    configured.resolve(undefined);
+    await expect(initializing).resolves.toBeUndefined();
+    expect(native.addCaptureErrorListener).not.toHaveBeenCalled();
+    expect(native.addConnectionStateListener).not.toHaveBeenCalled();
+    expect(vi.mocked(AppState.addEventListener)).not.toHaveBeenCalled();
+    expect(native.flushUploads).not.toHaveBeenCalled();
+    expect(native.findWhoop).not.toHaveBeenCalled();
+    expect(native.connect).not.toHaveBeenCalled();
+  });
+  it("records a streaming disconnect without an alert and reconnects on foreground", async () => {
+    const native = deps();
+    await initBackgroundWhoopBleSync(context, native);
+    const callback = native.addConnectionStateListener.mock.calls[0]?.[0];
+    assert.isDefined(callback);
+    callback({ state: "connected" });
+    native.getDataPathStats.mockClear();
+    callback({ state: "disconnected", error: "Peripheral disconnected" });
+    expect(native.getDataPathStats).toHaveBeenCalledOnce();
+    expect(telemetry.captureException).not.toHaveBeenCalled();
+    expect(Alert.alert).not.toHaveBeenCalled();
+    await stateChanged("active");
+    expect(native.connect).toHaveBeenCalledTimes(2);
   });
 });

@@ -2,6 +2,7 @@ import { focusManager, onlineManager, QueryClient, QueryObserver } from "@tansta
 import type { NetworkState } from "expo-network";
 import { AppState, type AppStateStatus, Platform } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { recordHangTelemetryPhase } from "../modules/app-hang-telemetry";
 import { invalidateSyncedHealthData } from "./invalidate-synced-health-data";
 import { registerMobileQueryLifecycle } from "./mobile-query-lifecycle";
 
@@ -229,6 +230,51 @@ describe("registerMobileQueryLifecycle", () => {
     expect(fetch).toHaveBeenCalledOnce();
     networkListener({ isConnected: true });
     expect(onlineManager.isOnline()).toBe(true);
+  });
+
+  it("brackets only actual transitions into active foreground processing", () => {
+    AppState.currentState = "background";
+    cleanup = registerMobileQueryLifecycle();
+
+    appListener("active");
+    appListener("active");
+    appListener("background");
+    appListener("inactive");
+    appListener("active");
+
+    expect(recordHangTelemetryPhase).toHaveBeenCalledTimes(4);
+    expect(recordHangTelemetryPhase).toHaveBeenCalledWith("foreground-focus", "start");
+    expect(recordHangTelemetryPhase).toHaveBeenCalledWith("foreground-focus", "end");
+  });
+
+  it("does not bracket initial active registration or transitions out of active", () => {
+    cleanup = registerMobileQueryLifecycle();
+
+    appListener("background");
+    appListener("inactive");
+
+    expect(recordHangTelemetryPhase).not.toHaveBeenCalled();
+  });
+
+  it("finishes the foreground bracket when synchronous focus processing throws", () => {
+    const events: string[] = [];
+    vi.mocked(recordHangTelemetryPhase).mockImplementation((_phase, boundary) => {
+      events.push(boundary);
+    });
+    AppState.currentState = "background";
+    cleanup = registerMobileQueryLifecycle();
+    const focusSpy = vi.spyOn(focusManager, "setFocused").mockImplementation(() => {
+      events.push("focus");
+      throw new Error("focus listener failed");
+    });
+
+    try {
+      expect(() => appListener("active")).toThrow("focus listener failed");
+      expect(events).toEqual(["start", "focus", "end"]);
+    } finally {
+      focusSpy.mockRestore();
+      vi.mocked(recordHangTelemetryPhase).mockReset();
+    }
   });
 
   it("keeps browser lifecycle defaults on web", () => {

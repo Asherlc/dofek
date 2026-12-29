@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, type SQLWrapper, sql } from "drizzle-orm";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -46,14 +46,22 @@ describe("Token storage (integration)", () => {
     const writer = new Client({ connectionString: ctx.connectionString });
     await writer.connect();
     let ensuring: Promise<PromiseSettledResult<string>[]> | undefined;
+    let capturedTiming: unknown;
     try {
       await writer.query("BEGIN");
       await writer.query("SELECT fitness.lock_and_reject_account_erasure_write($1::uuid)", [
         TEST_USER_ID,
       ]);
+      const capturingDb = {
+        execute: async (query: SQLWrapper) => {
+          const result = await ctx.db.execute(query);
+          capturedTiming = result;
+          return result;
+        },
+      };
       ensuring = Promise.allSettled([
         ensureProvider(
-          ctx.db,
+          capturingDb,
           providerId,
           "Updated Concurrent Sync",
           "https://updated.example.test",
@@ -69,6 +77,16 @@ describe("Token storage (integration)", () => {
       );
       await writer.query("COMMIT");
       expect(await ensuring).toEqual([{ status: "fulfilled", value: providerId }]);
+      const [timing] = z
+        .tuple([
+          z.object({
+            throughFenceMs: z.number().positive(),
+            catalogMs: z.number().nonnegative(),
+            connectionMs: z.number().nonnegative(),
+          }),
+        ])
+        .parse(capturedTiming);
+      expect(timing.throughFenceMs).toBeGreaterThan(0);
       await expect(
         ctx.db
           .select({ name: provider.name, apiBaseUrl: provider.apiBaseUrl })

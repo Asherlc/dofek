@@ -1,7 +1,9 @@
 import "./worker-test/test-helpers.ts";
 import { describe, expect, it, vi } from "vitest";
+import { ACTIVITY_DELETE_ANALYTICS_QUEUE, FIT_FILE_IMPORT_QUEUE } from "./queues.ts";
 import {
   EXPECTED_WORKER_COUNT,
+  getQueueWorkerHandler,
   hoisted,
   invokeProcessor,
   mockClickHouseClient,
@@ -98,6 +100,7 @@ describe("worker startup", () => {
     const Sentry = await import("@sentry/node");
     const { initProductionPostHog } = await import("../lib/posthog.ts");
     expect(Sentry.init).toHaveBeenCalledWith({
+      beforeBreadcrumb: expect.any(Function),
       beforeSend: expect.any(Function),
       beforeSendSpan: expect.any(Function),
       beforeSendTransaction: expect.any(Function),
@@ -109,10 +112,14 @@ describe("worker startup", () => {
     expect(initProductionPostHog).toHaveBeenCalledWith("dofek-worker");
   });
 
-  it("registers standard handlers plus FIT progress observers", () => {
-    expect(mockOn).toHaveBeenCalledTimes(4 * EXPECTED_WORKER_COUNT + 3);
+  it("registers standard handlers plus FIT progress and analytics observers", () => {
+    expect(mockOn).toHaveBeenCalledTimes(4 * EXPECTED_WORKER_COUNT + 4);
     const events = mockOn.mock.calls.map((call) => String(call[0]));
-    expect(events.filter((e: string) => e === "completed")).toHaveLength(1);
+    expect(events.filter((e: string) => e === "completed")).toHaveLength(2);
+    expect(getQueueWorkerHandler(FIT_FILE_IMPORT_QUEUE, "completed")).toBeTypeOf("function");
+    expect(getQueueWorkerHandler(ACTIVITY_DELETE_ANALYTICS_QUEUE, "completed")).toBeTypeOf(
+      "function",
+    );
     expect(events.filter((e: string) => e === "failed")).toHaveLength(EXPECTED_WORKER_COUNT + 2);
     expect(events.filter((e: string) => e === "stalled")).toHaveLength(EXPECTED_WORKER_COUNT);
     expect(events.filter((e: string) => e === "lockRenewalFailed")).toHaveLength(
@@ -304,6 +311,41 @@ it("wires historical media dispatch into the image outbox startup callback", asy
   expect(dispatchActivityImageBackfills).toHaveBeenCalledExactlyOnceWith(
     mockDatabase,
     vi.mocked(getActivityImageQueue).mock.results.at(-1)?.value,
+  );
+});
+
+it("wires IMU reconciliation with an analytics refresh callback", async () => {
+  hoisted.scheduledSyncState.error = null;
+  mockReconcileGarminProgress.mockResolvedValue(undefined);
+  vi.resetModules();
+  await import("./worker.ts");
+  const { startActivityImuReconciliationDispatcher } = await import(
+    "./activity-imu-reconciliation.ts"
+  );
+  const { ANALYTICS_REFRESH_QUEUE, getAnalyticsRefreshQueue } = await import("./queues.ts");
+  const call = vi.mocked(startActivityImuReconciliationDispatcher).mock.calls.at(-1);
+  if (!call) throw Error("IMU reconciliation dispatcher was not started");
+  expect(call[0]).toEqual({
+    database: mockDatabase,
+    clickhouse: mockClickHouseClient,
+    requestAnalyticsRefresh: expect.any(Function),
+  });
+
+  vi.mocked(getAnalyticsRefreshQueue).mockClear();
+  await call[0].requestAnalyticsRefresh();
+  const queue = vi.mocked(getAnalyticsRefreshQueue).mock.results.at(-1)?.value;
+  if (!queue || typeof queue !== "object" || !("add" in queue)) {
+    throw Error("Analytics refresh queue was not requested");
+  }
+  expect(vi.mocked(getAnalyticsRefreshQueue)).toHaveBeenCalledOnce();
+  expect(queue.add).toHaveBeenCalledExactlyOnceWith(
+    ANALYTICS_REFRESH_QUEUE,
+    { type: "analytics-refresh" },
+    {
+      deduplication: { id: ANALYTICS_REFRESH_QUEUE },
+      removeOnComplete: { age: 604_800, count: 1_000 },
+      removeOnFail: { age: 604_800, count: 1_000 },
+    },
   );
 });
 vi.mock("./process-activity-image-backfill-job.ts", async (original) => ({

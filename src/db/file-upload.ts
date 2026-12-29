@@ -260,6 +260,23 @@ export async function findFileUploadForUser(
   return rows[0] ? mapFileUpload(rows[0]) : null;
 }
 
+export async function findActivityFitUploadForUser(
+  database: Database,
+  userId: string,
+  digest: string,
+): Promise<FileUpload | null> {
+  const rows = await executeWithSchema(
+    database,
+    fileUploadRowSchema,
+    sql`SELECT ${selectFileUploadColumns}
+    FROM fitness.file_upload WHERE user_id = ${userId}::uuid AND expected_sha256 = ${digest}
+      AND import_type = 'fit-file' AND original_filename = 'activity.fit'
+      AND state IN ('queued', 'processing', 'completed', 'failed')
+    ORDER BY created_at DESC LIMIT 1`,
+  );
+  return rows[0] ? mapFileUpload(rows[0]) : null;
+}
+
 function assertMatchingInitiation(existing: FileUpload, input: CreateFileUploadInput): void {
   const matches =
     existing.importType === input.importType &&
@@ -382,6 +399,7 @@ export async function markFileUploadObjectUploaded(
   database: Database,
   uploadId: string,
   userId: string,
+  uploadMethod: "multipart" | "single" = "multipart",
 ): Promise<FileUpload> {
   const rows = await executeWithSchema(
     database,
@@ -389,7 +407,7 @@ export async function markFileUploadObjectUploaded(
     sql`UPDATE fitness.file_upload
         SET state = 'uploaded', version = version + 1, updated_at = now()
         WHERE id = ${uploadId}::uuid AND user_id = ${userId}::uuid
-          AND state = 'uploading'
+          AND state = ${uploadMethod === "single" ? "initiated" : "uploading"}
           AND expires_at > now()
         RETURNING ${selectFileUploadColumns}`,
   );

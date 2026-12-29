@@ -2,6 +2,31 @@ import { describe, expect, it, vi } from "vitest";
 import { TrainingLoadRepository } from "./training-load-repository.ts";
 
 describe("TrainingLoadRepository", () => {
+  it("keeps excluded dates out of both rolling windows", async () => {
+    const query = vi.fn().mockResolvedValue([]);
+    const repository = new TrainingLoadRepository(
+      { query },
+      "00000000-0000-4000-8000-000000000001",
+      {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2026-08-06",
+        endDateExclusive: "2026-08-13",
+      },
+    );
+    await repository.listRange("2026-08-01", "2026-09-01");
+    const sql = query.mock.calls[0]?.[1];
+    expect(sql).toContain("strain.date >= toDate({accessStartDate:String})");
+    expect(sql).toContain("strain.date < toDate({accessEndDateExclusive:String})");
+    expect(sql).toContain("ROWS BETWEEN 6 PRECEDING");
+    expect(sql).toContain("ROWS BETWEEN 27 PRECEDING");
+    expect(query.mock.calls[0]?.[2]).toMatchObject({
+      accessStartDate: "2026-08-06",
+      accessEndDateExclusive: "2026-08-13",
+    });
+  });
+
   it("returns daily load with 7-day and 28-day window coverage", async () => {
     const query = vi.fn().mockResolvedValue([
       {

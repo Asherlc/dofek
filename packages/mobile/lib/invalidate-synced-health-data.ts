@@ -3,6 +3,7 @@ import type { QueryClient } from "@tanstack/react-query";
 const HEALTH_SYNC_INITIAL_FETCH_PATHS = new Set([
   "activity.byId",
   "cycling.decoupling",
+  "recovery.workloadRatio",
   "climbing.volumeIncrease",
   "climbing.attemptIncrease",
   "climbing.bestOnsight",

@@ -1,9 +1,12 @@
+import { randomUUID } from "node:crypto";
 import { trace } from "@opentelemetry/api";
 import type { z } from "zod";
+import type { AccessWindow } from "../billing/entitlement.ts";
 import type { ActivityMetricSourceSelection } from "../contracts/activity-metric-sources.ts";
 import { ConcurrencyLimiter, type LimitedOperation } from "../lib/concurrency-limiter.ts";
 import type { RangeDays } from "../lib/date-window.ts";
 import { logger } from "../logger.ts";
+import { activeProcedure } from "../trpc-timing.ts";
 import type {
   ActivitySensorQueryOptions,
   ActivitySensorStore,
@@ -32,7 +35,15 @@ class ClickHouseQueueLimiter {
     this.#limiter = new ConcurrencyLimiter(concurrency);
   }
 
-  async run<T>(operation: LimitedOperation<T>): Promise<T> {
+  async run<T>(
+    operation: LimitedOperation<T>,
+    readStage?: ActivitySensorQueryOptions["readStage"],
+    queryId?: string,
+  ): Promise<T> {
+    const state = activeProcedure.getStore();
+    state?.timing?.readStarted();
+    const procedure = state?.path;
+    const offsetMs = state ? Date.now() - state.startedAt : 0;
     const activeBeforeAcquire = this.#limiter.active;
     const queuedBeforeAcquire = this.#limiter.queueDepth;
     const waitStartedAt = performance.now();
@@ -41,7 +52,7 @@ class ClickHouseQueueLimiter {
       span.setAttribute("clickhouse.queue.concurrency", this.#concurrency);
       span.setAttribute("clickhouse.queue.active", activeBeforeAcquire);
       span.setAttribute("clickhouse.queue.depth", queuedBeforeAcquire);
-      return this.#limiter.run(() => {
+      return this.#limiter.run(async () => {
         const waitMs = performance.now() - waitStartedAt;
         span.setAttribute("clickhouse.queue.wait_ms", waitMs);
         logger.info("clickhouse.queue_wait", {
@@ -50,9 +61,24 @@ class ClickHouseQueueLimiter {
           depth: queuedBeforeAcquire,
           queue: this.#name,
           waitMs,
+          ...(procedure ? { procedure } : {}),
+          ...(readStage === "totals" || readStage === "types" ? { stage: readStage } : {}),
         });
         span.end();
-        return operation();
+        if (!state?.timing) {
+          return operation();
+        }
+        const postAdmissionStartedAt = performance.now();
+        try {
+          return await operation();
+        } finally {
+          state.timing.recordRead(state, {
+            offsetMs,
+            waitMs,
+            postAdmissionMs: performance.now() - postAdmissionStartedAt,
+            ...(queryId ? { queryId } : {}),
+          });
+        }
       });
     });
   }
@@ -89,9 +115,26 @@ export class LimitedActivitySensorStore implements ActivitySensorStore {
       }
     }
 
+    const { queryId: _callerQueryId, ...delegateOptions } = options;
+    const state = activeProcedure.getStore();
+    const queryId =
+      state?.timing &&
+      (state.path === "recovery.sleepAnalytics" ||
+        state.path === "recovery.sleepConsistency" ||
+        state.path === "sleep.stagesByDate" ||
+        state.path === "mobileDashboard.dashboardV2" ||
+        state.path === "sleep.lateWorkouts")
+        ? randomUUID()
+        : undefined;
+    const queryOptions = queryId ? { ...delegateOptions, queryId } : delegateOptions;
+
     const limiter =
       options.priority === "dashboard" ? this.#dashboardLimiter : this.#regularLimiter;
-    const promise = limiter.run(() => this.#delegate.query(schema, query, params, options));
+    const promise = limiter.run(
+      () => this.#delegate.query(schema, query, params, queryOptions),
+      options.readStage,
+      queryId,
+    );
     if (!options.abortSignal) {
       this.#inFlightQueries.set(key, promise);
     }
@@ -140,14 +183,21 @@ export class LimitedActivitySensorStore implements ActivitySensorStore {
     );
   }
 
-  getHeartRateCurveRows(days: RangeDays, userId: string, timezone: string) {
+  getHeartRateCurveRows(
+    days: RangeDays,
+    userId: string,
+    timezone: string,
+    accessWindow?: AccessWindow,
+  ) {
     return this.#regularLimiter.run(() =>
-      this.#delegate.getHeartRateCurveRows(days, userId, timezone),
+      this.#delegate.getHeartRateCurveRows(days, userId, timezone, accessWindow),
     );
   }
 
-  getPaceCurveRows(days: RangeDays, userId: string, timezone: string) {
-    return this.#regularLimiter.run(() => this.#delegate.getPaceCurveRows(days, userId, timezone));
+  getPaceCurveRows(days: RangeDays, userId: string, timezone: string, accessWindow?: AccessWindow) {
+    return this.#regularLimiter.run(() =>
+      this.#delegate.getPaceCurveRows(days, userId, timezone, accessWindow),
+    );
   }
 
   getStream(

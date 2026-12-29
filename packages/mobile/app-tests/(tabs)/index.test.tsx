@@ -16,6 +16,7 @@ import {
 
 const mockRouterPush = vi.fn();
 let capturedFocusEffect: (() => void) | undefined;
+let mockScreenFocused = true;
 const mockDashboardRefetch = vi.fn(() => Promise.resolve());
 const mockFindingsRefetch = vi.fn(() => Promise.resolve());
 const mockDashboardUseQuery = vi.fn();
@@ -29,6 +30,9 @@ const mockUseRefresh = vi.fn((_options: unknown) => ({
 let mockDashboardLoading = false;
 let mockDashboardFetching = false;
 let mockDashboardPaused = false;
+let mockDashboardStatus: "pending" | "success" | "error" = "success";
+let mockDashboardFetchStatus: "fetching" | "paused" | "idle" = "idle";
+let mockDashboardPlaceholder = false;
 let mockUnitSystem: UnitSystem = "metric";
 let mockDashboardData: unknown;
 let mockDashboardError: Error | null = null;
@@ -54,6 +58,11 @@ const mockFindingsQuery = vi.fn(
     refetch: mockFindingsRefetch,
   }),
 );
+const mockCaptureDisplayWait = vi.hoisted(() => vi.fn());
+
+vi.mock("../../lib/telemetry", () => ({
+  captureDisplayWait: mockCaptureDisplayWait,
+}));
 
 vi.mock("../../lib/useTodayQueryDate", () => ({
   useTodayQueryDate: () => mockTodayQueryDate.current || formatDateYmd(),
@@ -61,6 +70,7 @@ vi.mock("../../lib/useTodayQueryDate", () => ({
 
 vi.mock("expo-router", () => ({
   useRouter: () => ({ push: mockRouterPush }),
+  useIsFocused: () => mockScreenFocused,
   useFocusEffect: (callback: () => void) => {
     capturedFocusEffect = callback;
   },
@@ -92,6 +102,9 @@ vi.mock("../../lib/trpc", async () => {
               data: mockDashboardData,
               isLoading: mockDashboardLoading,
               isFetching: mockDashboardFetching,
+              status: mockDashboardStatus,
+              fetchStatus: mockDashboardFetchStatus,
+              isPlaceholderData: mockDashboardPlaceholder,
               isError: !!mockDashboardError,
               error: mockDashboardError,
               refetch: mockDashboardRefetch,
@@ -107,6 +120,9 @@ vi.mock("../../lib/trpc", async () => {
                   data: mockDashboardData,
                   isLoading: mockDashboardLoading,
                   isFetching: mockDashboardFetching,
+                  status: mockDashboardStatus,
+                  fetchStatus: mockDashboardFetchStatus,
+                  isPlaceholderData: mockDashboardPlaceholder,
                   isPaused: mockDashboardPaused,
                   isError: !!mockDashboardError,
                   error: mockDashboardError,
@@ -209,6 +225,7 @@ function render(ui: ReactElement, queryClient: QueryClient = new QueryClient()) 
 describe("TodayScreen independent loading states", () => {
   beforeEach(() => {
     mockTodayQueryDate.current = "";
+    mockScreenFocused = true;
     for (const query of [mockTrendsQuery, mockHeartRateQuery, mockInsightsQuery]) {
       query.mockReset();
       query.mockReturnValue({ isLoading: false, error: null, refetch: vi.fn() });
@@ -218,6 +235,9 @@ describe("TodayScreen independent loading states", () => {
     mockDashboardLoading = false;
     mockDashboardFetching = false;
     mockDashboardPaused = false;
+    mockDashboardStatus = "success";
+    mockDashboardFetchStatus = "idle";
+    mockDashboardPlaceholder = false;
     mockUnitSystem = "metric";
     mockDashboardRefetch.mockClear();
     mockFindingsRefetch.mockClear();
@@ -290,12 +310,12 @@ describe("TodayScreen independent loading states", () => {
     });
   });
 
-  it("requests findings without chart-range input", async () => {
+  it("requests findings with explicit empty input", async () => {
     mockTodayQueryDate.current = "2026-03-21";
     const { default: OverviewScreen } = await import("../../app/(tabs)/index");
     render(<OverviewScreen />);
     expect(mockFindingsQuery).toHaveBeenCalledWith(
-      undefined,
+      {},
       expect.objectContaining({ meta: { persist: false }, staleTime: 0 }),
     );
   });
@@ -391,6 +411,19 @@ describe("TodayScreen independent loading states", () => {
       pathname: "/body",
       params: { section: "heart-rate" },
     });
+  });
+
+  it("shows the heart-rate chart while Overview trends are pending", async () => {
+    mockTrendsQuery.mockReturnValue({ data: undefined, isLoading: true });
+    mockHeartRateQuery.mockReturnValue(overviewEvidenceFixture.heartRate);
+    mockInsightsQuery.mockReturnValue(overviewEvidenceFixture.insights);
+    const { default: OverviewScreen } = await import("../../app/(tabs)/index");
+    render(<OverviewScreen />);
+
+    const chartView = screen.getByText("7-day average").nextElementSibling;
+    if (!chartView) throw new Error("Overview heart-rate chart container is missing");
+    fireEvent(chartView, new CustomEvent("layout", { detail: { width: 140, height: 51 } }));
+    expect(chartView.querySelector("polyline")).not.toBeNull();
   });
 
   it.each([
@@ -878,7 +911,7 @@ describe("TodayScreen independent loading states", () => {
     render(<TodayScreen />);
 
     expect(mockFindingsQuery).toHaveBeenCalledWith(
-      undefined,
+      {},
       expect.objectContaining({ refetchOnMount: "always", refetchOnWindowFocus: "always" }),
     );
   });
@@ -956,6 +989,17 @@ describe("TodayScreen independent loading states", () => {
     }
   });
 
+  it("pauses insights.findings and dailyMetrics.hrvBaseline when screen is hidden and resumes when refocused", async () => {
+    const { OverviewScreen, rerender } = await renderOverview();
+    for (const focused of [false, true]) {
+      mockScreenFocused = focused;
+      rerender(<OverviewScreen />);
+      for (const observer of [mockFindingsQuery, mockHeartRateQuery]) {
+        expect(observer.mock.calls.at(-1)?.[1]).toMatchObject({ enabled: focused });
+      }
+    }
+  });
+
   it("shows findings from the feed rather than a single anomaly banner", async () => {
     mockDashboardData = { ...mockDashboardData, anomalies: null };
     mockFindingsQuery.mockReturnValue({
@@ -1000,5 +1044,116 @@ describe("TodayScreen independent loading states", () => {
     render(<TodayScreen />);
 
     expect(screen.getByText("Dashboard failed")).toBeTruthy();
+  });
+
+  it("captures display wait when dashboard loads slowly while visible", async () => {
+    mockCaptureDisplayWait.mockClear();
+    let now = 0;
+    vi.stubGlobal("performance", { now: () => now });
+
+    const dashboardData = mockDashboardData;
+    mockDashboardLoading = true;
+    mockDashboardFetching = true;
+    mockDashboardStatus = "pending";
+    mockDashboardFetchStatus = "fetching";
+    mockDashboardData = undefined;
+
+    const rendered = await renderOverview();
+
+    now = 1500;
+    mockDashboardLoading = false;
+    mockDashboardFetching = false;
+    mockDashboardStatus = "success";
+    mockDashboardFetchStatus = "idle";
+    mockDashboardData = dashboardData;
+
+    rendered.rerender(<rendered.OverviewScreen />);
+
+    expect(mockCaptureDisplayWait).toHaveBeenCalledTimes(1);
+    expect(mockCaptureDisplayWait).toHaveBeenCalledWith({
+      surface: "overview",
+      state: "waiting",
+      outcome: "ready",
+      duration: "1-2s",
+    });
+    rendered.unmount();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ["overview-trends", mockTrendsQuery, overviewEvidenceFixture.trends.data],
+    ["overview-insights", mockInsightsQuery, []],
+    ["overview-baseline", mockHeartRateQuery, []],
+  ] as const)("captures display wait for %s", async (surface, query, resolvedData) => {
+    mockCaptureDisplayWait.mockClear();
+    let now = 0;
+    vi.stubGlobal("performance", { now: () => now });
+    query.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      isFetching: true,
+      isFetched: false,
+      status: "pending",
+      fetchStatus: "fetching",
+      isPlaceholderData: false,
+      error: null,
+      refetch: vi.fn(),
+    });
+    const rendered = await renderOverview();
+    now = 1500;
+    query.mockReturnValue({
+      data: resolvedData,
+      isLoading: false,
+      isFetching: false,
+      isFetched: true,
+      status: "success",
+      fetchStatus: "idle",
+      isPlaceholderData: false,
+      error: null,
+      refetch: vi.fn(),
+    });
+    rendered.rerender(<rendered.OverviewScreen />);
+    expect(mockCaptureDisplayWait).toHaveBeenCalledWith({
+      surface,
+      state: "waiting",
+      outcome: "ready",
+      duration: "1-2s",
+    });
+    rendered.unmount();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    {
+      label: "cached null trends",
+      trends: { data: null, isLoading: false, status: "success" as const },
+    },
+    {
+      label: "mobile trends fallback while the query is pending",
+      trends: { data: undefined, isLoading: true, status: "pending" as const },
+      fallback: overviewEvidenceFixture.trends.data,
+    },
+  ])("suppresses cached refresh waits: $label", async ({ trends, fallback }) => {
+    mockCaptureDisplayWait.mockClear();
+    let now = 0;
+    vi.stubGlobal("performance", { now: () => now });
+    const refreshing = {
+      isLoading: false,
+      isFetching: true,
+      isFetched: true,
+      status: "success" as const,
+      fetchStatus: "fetching",
+      isPlaceholderData: false,
+      error: null,
+    };
+    mockTrendsGetData.mockReturnValue(fallback);
+    mockTrendsQuery.mockReturnValue({ ...refreshing, ...trends });
+    mockInsightsQuery.mockReturnValue({ ...refreshing, data: [] });
+    mockHeartRateQuery.mockReturnValue({ ...refreshing, data: [] });
+    const rendered = await renderOverview();
+    now = 1500;
+    rendered.unmount();
+    expect(mockCaptureDisplayWait).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 });

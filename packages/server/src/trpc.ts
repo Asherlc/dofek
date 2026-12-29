@@ -1,4 +1,5 @@
 // cspell:ignore overcommittracker
+import { randomUUID } from "node:crypto";
 import { SpanStatusCode, trace } from "@opentelemetry/api";
 import { initTRPC, TRPCError } from "@trpc/server";
 import { middlewareMarker } from "@trpc/server/unstable-core-do-not-import";
@@ -8,7 +9,9 @@ import { captureException } from "dofek/lib/error-reporting";
 import { ZodError, type ZodType } from "zod";
 import type { AccountErasureRestoreLedger } from "../../../src/account-erasure/restore-ledger.ts";
 import type { MetricStreamEventPublisher } from "../../../src/metric-stream/publisher.ts";
+import type { SessionSource } from "./auth/cookies.ts";
 import { InvalidCredentialsError } from "./auth/password-credential.ts";
+import type { SessionRejectionReason } from "./auth/session.ts";
 import type { AccessWindow } from "./billing/entitlement.ts";
 import {
   cacheHitsTotal,
@@ -19,7 +22,16 @@ import {
   trpcSlowQueriesTotal,
 } from "./lib/metrics.ts";
 import { logger } from "./logger.ts";
-import type { ActivitySensorStore } from "./repositories/activity-repository.ts";
+import type {
+  ActivitySensorStore,
+  ActivitySensorWindowRequests,
+} from "./repositories/activity-repository.ts";
+import {
+  activeProcedure,
+  type ProcedureTiming,
+  type SyncStatusTiming,
+  type TrpcTiming,
+} from "./trpc-timing.ts";
 
 export interface Context {
   accountErasureRestoreLedger: AccountErasureRestoreLedger;
@@ -33,12 +45,24 @@ export interface Context {
   appVersion?: string;
   /** Client asset/update identifier, if provided (e.g. Expo updateId). */
   assetsVersion?: string;
+  /** Validated native upload request correlation identifier. */
+  uploadAttemptId?: string;
   /** Time this login session was created; destructive account changes require it to be recent. */
   authenticatedAt?: Date;
   /** Billing-derived read access window for authenticated users. */
   accessWindow?: AccessWindow;
   /** Internal cache warmer mode: recompute and overwrite without reading the current value. */
   cacheMode?: "refresh";
+  /** Server-internal reason a credential was rejected; never sent to clients. */
+  healthKitAuthRejectionReason?: SessionRejectionReason;
+  /** Server-internal source of the presented credential; never sent to clients. */
+  healthKitAuthSessionSource?: SessionSource;
+  /** Request-local timing collector for the slow-request summary log. */
+  trpcTiming?: TrpcTiming;
+  /** Per-call syncStatus timing data (only for sync.syncStatus when trpcTiming exists). */
+  syncStatusTiming?: SyncStatusTiming;
+  /** In-flight sensor-window lookups shared by identical reads in this request. */
+  sensorWindowRequests?: ActivitySensorWindowRequests;
 }
 
 /** Context after auth middleware — userId is guaranteed non-null. */
@@ -60,8 +84,48 @@ function shouldSanitizeInternalError(error: TRPCError): boolean {
   return error.message === error.code || error.message === error.cause?.message;
 }
 
+const HEALTHKIT_AUTH_REJECTION_PROCEDURES = new Set([
+  "healthKitSync.recordSync",
+  "healthKitSync.deleteQuantitySamples",
+  "healthKitSync.pushRunningStepSamples",
+  "healthKitSync.pushQuantitySamples",
+  "healthKitSync.pushWorkouts",
+  "healthKitSync.pushWorkoutRoutes",
+  "healthKitSync.pushSleepSamples",
+]);
+
+const HEALTHKIT_AUTH_REJECTION_REASON_BY_SESSION_REJECTION: Record<
+  SessionRejectionReason,
+  "expired" | "missing_credential" | "unknown_or_revoked"
+> = {
+  expired: "expired",
+  missing: "missing_credential",
+  unrecognized_or_revoked: "unknown_or_revoked",
+};
+
 const trpc = initTRPC.context<Context>().create({
-  errorFormatter({ error, shape }) {
+  errorFormatter({ error, shape, path, ctx }) {
+    const rejectionReason = ctx?.healthKitAuthRejectionReason;
+    const sessionSource = ctx?.healthKitAuthSessionSource;
+    if (
+      error.code === "UNAUTHORIZED" &&
+      path !== undefined &&
+      HEALTHKIT_AUTH_REJECTION_PROCEDURES.has(path) &&
+      ctx?.userId === null &&
+      rejectionReason &&
+      sessionSource
+    ) {
+      const healthKitRejectionId = randomUUID();
+      logger.info("healthkit_auth_rejected", {
+        event: "healthkit_auth_rejected",
+        healthKitRejectionId,
+        procedure: path,
+        healthKitAuthRejectionReason:
+          HEALTHKIT_AUTH_REJECTION_REASON_BY_SESSION_REJECTION[rejectionReason],
+        healthKitAuthSessionSource: sessionSource,
+      });
+      return { ...shape, data: { ...shape.data, healthKitRejectionId } };
+    }
     if (error.code === "BAD_REQUEST" && error.cause instanceof InvalidCredentialsError) {
       return { ...shape, data: { ...shape.data, handledFailure: "invalid_credentials" as const } };
     }
@@ -186,7 +250,7 @@ const sanitizeInfrastructureErrors = trpc.middleware(async ({ path, next }) => {
   }
 });
 
-const traceProcedure = trpc.middleware(async ({ path, type, next }) =>
+const traceProcedure = trpc.middleware(async ({ ctx, path, type, next }) =>
   tracer.startActiveSpan(
     "trpc.procedure",
     {
@@ -197,8 +261,23 @@ const traceProcedure = trpc.middleware(async ({ path, type, next }) =>
       },
     },
     async (span) => {
+      const startedAt = Date.now();
+      let ok = false;
+      const syncStatusTiming: SyncStatusTiming | undefined =
+        path === "sync.syncStatus" && ctx.trpcTiming ? {} : undefined;
+      const state: ProcedureTiming = {
+        path,
+        startedAt,
+        isQuery: type === "query",
+        timing: ctx.trpcTiming,
+        syncStatus: syncStatusTiming,
+      };
+      ctx.trpcTiming?.procedureStarted(state);
       try {
-        const result = await next();
+        const result = await activeProcedure.run(state, () =>
+          syncStatusTiming ? next({ ctx: { syncStatusTiming } }) : next(),
+        );
+        ok = result.ok;
         if (result.ok) {
           span.setStatus({ code: SpanStatusCode.OK });
         } else {
@@ -214,6 +293,7 @@ const traceProcedure = trpc.middleware(async ({ path, type, next }) =>
         }
         throw error;
       } finally {
+        ctx.trpcTiming?.recordProcedure(state, ok);
         span.end();
       }
     },
@@ -336,9 +416,10 @@ function cached(policy: CachePolicy) {
     const access = ctx.accessWindow;
     const accessScope =
       access?.kind === "limited" ? `${access.startDate}-to-${access.endDateExclusive}` : "full";
-    const keyVersion = policy.scopeByAccessWindow
-      ? `${policy.keyVersion ?? "v1"}-${accessScope}`
-      : policy.keyVersion;
+    const keyVersion =
+      access?.kind === "limited" || policy.scopeByAccessWindow
+        ? `${policy.keyVersion ?? "v1"}-${accessScope}`
+        : policy.keyVersion;
     const key = requestCacheKey(ctx.userId, path, rawInput, ctx.timezone, keyVersion);
 
     // Cache lookup
@@ -354,10 +435,20 @@ function cached(policy: CachePolicy) {
         hit = undefined;
       }
     }
+    const cacheLookupMs = performance.now() - cacheLookupStart;
     trpcCacheLookupDuration.observe(
       { procedure: path, hit: hit !== undefined ? "true" : "false" },
-      (performance.now() - cacheLookupStart) / 1000,
+      cacheLookupMs / 1000,
     );
+    if (path === "sync.providers") {
+      const procedure = activeProcedure.getStore();
+      if (procedure?.path === path) {
+        procedure.providerCache = {
+          hit: hit !== undefined,
+          lookupMs: Math.round(cacheLookupMs),
+        };
+      }
+    }
 
     if (hit !== undefined) {
       cacheHitsTotal.inc({ procedure: path });

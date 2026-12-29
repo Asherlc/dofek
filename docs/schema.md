@@ -301,8 +301,11 @@ decisions to the latest raw row resolved by stable identity.
 `fitness.v_food_entry_effective_nutrient` takes the union of raw and decided
 canonical nutrient IDs: a numeric `set` replaces the effective amount, `set
 NULL` represents an explicit unknown value, and `clear` follows the current raw
-amount. Both views retain the source entry and provider attribution. They are
-defined in [migration 0113](../drizzle/0113_effective_food_records.sql), using
+amount. Both views retain the source entry and provider attribution. Effective
+fields are defined in
+[migration 0124](../drizzle/0124_meal_aggregate_nutrition_sources.sql) and
+effective nutrients are defined in
+[migration 0210](../drizzle/0210_nutrition_nutrient_identity.sql), using
 PostgreSQL views so the overlay does not duplicate the raw source of truth
 ([PostgreSQL `CREATE VIEW`](https://www.postgresql.org/docs/current/sql-createview.html)).
 
@@ -338,7 +341,7 @@ windows afterward; sample counts per activity do not choose the winning source.
 
 These are the application storage and analytics invariants. Follow them when changing schemas, providers, ingestion, queries, or read models; source paths in inline code are repository-relative.
 
-- **Provider-agnostic**: The schema and sync framework must not be coupled to any specific provider. Providers implement a plugin interface.
+- **Provider-agnostic**: The schema and sync framework must not be coupled to any specific provider. Providers implement a plugin interface. Application code, analytics, and UI must consume data through shared, normalized contracts; interpret provider-specific fields, units, and labels at the provider or import boundary, expose new information through the shared contract, and preserve provider identity and raw payloads for provenance. Provider adapter tests may exercise raw inputs.
 - **Food DB must stay provider-agnostic**: `fitness.food_entry` and `fitness.food_entry_nutrient` must store food/nutrition facts and generic provider references only. Never add Slack-specific (or any source-implementation-specific) fields to these core food tables.
 - **One canonical nutrient storage path**: Store nutrient rows in `fitness.food_entry_nutrient` with definitions in `fitness.nutrient`; never add wide/per-nutrient or duplicate daily tables. Serve totals through `fitness.v_nutrition_daily` or `fitness.v_nutrition_canonical_nutrient` for query-time source resolution. `fitness.v_nutrition_provider_daily` is raw provenance only. These are projections, not stored sources of truth; see [schema](../src/db/schema/nutrition.ts) and [PostgreSQL views](https://www.postgresql.org/docs/current/sql-createview.html).
 - **Isolated & modular providers**: Keep each provider self-contained under `src/providers/`, implementing `Provider` from `types.ts`. Keep its types, parsing, API client, and sync logic within its own file; providers must not depend on other providers.

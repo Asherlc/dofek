@@ -107,6 +107,21 @@ describe("AnomalyDetectionRepository metric selection on Postgres", () => {
     return new AnomalyDetectionRepository(context.db, userId, timezone, sensorStore);
   }
 
+  it("does not use a free account's earlier observations as a baseline", async () => {
+    const limited = new AnomalyDetectionRepository(context.db, userId, timezone, sensorStore, {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: dateDaysBefore(6),
+      endDateExclusive: dateDaysBefore(-1),
+    });
+    expect(await limited.check(endDate, { metrics: ["hrv"] })).toEqual({
+      anomalies: [],
+      checkedMetrics: [],
+    });
+    expect(await limited.getHistory(90, endDate)).toEqual([]);
+  });
+
   it("does not expose a recovered HRV anomaly to a sleep-only selection", async () => {
     const result = await repository().check(endDate, { metrics: ["sleep_duration"] });
 

@@ -21,9 +21,11 @@ legacy backlog -> metric-stream-v1         -> legacy sink + legacy archive
                                              `-> Cloudflare R2 archive
 ```
 
-R2 is the long-term archive for metric-stream events, and ClickHouse is the
-analytics serving copy. A checked-in R2-to-ClickHouse replay command does not
-yet exist, so the archive is not currently an operator-ready recovery path.
+A checked-in general R2-to-ClickHouse replay command does not yet exist, so
+the archive is not an operator-ready general recovery path. The activity-only
+IMU replay in
+[Replay archived IMU for an activity](#replay-archived-imu-for-an-activity) is
+the bounded exception.
 Metric-stream samples are no longer written back into `fitness.metric_stream` from
 Redpanda. Historical Postgres rows were archived to R2 before the Postgres table
 was retired. Postgres remains canonical for users, providers, activities,
@@ -132,6 +134,85 @@ The ClickHouse sink applies delete events by inserting newer matching
 `ingest.metric_stream` rows with `is_deleted = 1` before inserting replacement
 row events.
 
+### Replay archived IMU for an activity
+
+The live ClickHouse sink retains combined IMU vectors when their recording
+timestamps fall inside a completed activity owned by the recording account.
+The R2 archive retains the continuous stream, including recordings uploaded
+before the matching activity existed.
+
+When a completed activity is imported or its recording bounds change, the
+background worker checks for archived samples that overlap the activity and
+are missing from ClickHouse. The worker uses the receipt's Kafka timestamp,
+topic, partition, and offset to find the relevant archive object. It rechecks
+the activity and receipt before publishing through the existing deletion and
+ownership checks. The work remains pending while the archive catches up. After
+publication, the normal motion projection makes the samples playable in
+**Sensor rotation**. Immediate enqueue is only an acceleration.
+[`enqueueAnalyticsRefresh`](../src/analytics-refresh-queue.ts) triggers an
+early refresh, and the periodic analytics refresh in
+[`runAnalyticsWorker`](../scripts/run-analytics-worker.ts) projects the
+already-published vectors even if that enqueue fails. See the
+[archive key mapping](../deploy/redpanda/metric-stream-r2-archive.connect.yml)
+and the [reconciliation worker](../src/jobs/activity-imu-reconciliation.ts).
+
+The migration queues future inserts and relevant changes for automatic
+replay. Existing completed activities can use the historical replay below,
+even when their receipts carry a locator. Receipts captured before transport
+coordinates were stored always need that path. When automatic replay stalls,
+check pending rows in `fitness.activity_imu_reconciliation_outbox` and the
+worker's `activity-imu-reconciliation` logs.
+
+Each reconciliation pass is bounded. The worker stores a replay cursor on the
+pending outbox row and resumes the archive scan after the last scanned object
+on the next pass. Listing also retains the continuation token when a pass
+stops on an empty truncated page. Successive passes finish the current sweep
+before earlier unresolved receipts are retried. Unreadable objects do not
+block later objects in the same sweep. The trigger clears the cursor and queues
+a new revision when a change to tracked fields leaves the activity eligible for
+reconciliation. [Activity reconciliation trigger](../drizzle/0202_activity_imu_reconciliation_outbox.sql)
+
+For a historical replay, confirm the account ID and canonical activity group ID
+in the application database. Identify the specific gzip JSONL objects for the
+upload interval. Live archive paths use broker timestamps, so their date can
+differ from the activity date. Use the existing database, ClickHouse and R2
+connection configuration and submit one object per command:
+
+```sh
+pnpm tsx scripts/with-env.ts -- tsx scripts/replay-activity-imu-archive.ts \
+  --user-id "$USER_ID" --activity-group-id "$ACTIVITY_GROUP_ID" \
+  --archive-object "$ARCHIVE_OBJECT_KEY"
+```
+
+The import accepts up to 32 MiB of expanded JSONL per object. It preserves event
+IDs and revisions, checks activity ownership and time bounds, and writes through
+the live sink's publication, erasure and deletion fences. Verify the serving
+sinks have caught up before replaying archived objects. The command checks live
+receipts for applicable deletes in the selected object and stops when a receipt
+is missing. A retry preserves current rows and rechecks deletion for previously
+inserted revisions. Samples become visible after the next motion projection run.
+Confirm playback under **Sensor rotation** on the activity.
+
+The command accepts version 2 rows. Version 1 rows lack the write revision
+needed to compare them with later deletion records. Reconcile legacy deletions
+before restoring those objects.
+
+#### Abandoned IMU publication owner recovery
+
+Recover an abandoned publication owner through the verified operator procedure.
+Quiesce all publishers and confirm the old executor and its PostgreSQL session
+have stopped, all erasure requests have finished, and ClickHouse has no
+outstanding requests, mutations, distributed inserts, or asynchronous inserts.
+Use the operator-authorized advisory-locked update for the exact owner of
+`metric-stream-source` with intent `activity-imu-reconciliation`. Mark the row
+terminal and quiescent, set its backend PID to NULL, and preserve the pending
+work and timestamp reservation. [Erasure safety decisions](plans/2026-11-09-erasure-safety-decisions.md#recovery-cutover-and-key-changes) ·
+[Owner recovery notes](evidence/kafka-retention-20261112/owner-recovery-notes.md)
+
+Restart the worker and verify it retries the queued work and retires the intent.
+If deletion emptied the outbox, verify the same evidence while publishers are
+quiesced and retire the exact IMU intent in the recovery transaction.
+
 ## Prepared Pulsar key recognition
 
 The archive eraser also recognizes the explicit native key layout:
@@ -236,24 +317,65 @@ docker service ps dofek_metric-stream-history-clickhouse-sink --no-trunc
 docker service ps dofek_metric-stream-history-r2-archive --no-trunc
 ```
 
-Check Redpanda consumer lag for each durable consumer group:
+Check broker consumer lag for all groups. For metric-stream, this covers the
+legacy, live and history sink and archive consumer groups. The three PeerDB
+flows `dofek_fitness_raw_analytics`, `dofek_provider_inventory_raw_analytics`
+and `dofek_sensor_priority_raw_analytics` listed in
+[the mirror contracts](../src/db/peerdb/mirror-contracts.ts) are PostgreSQL to
+ClickHouse mirrors rather than Kafka consumer groups, so they do not appear
+in this output:
 
 ```bash
-docker exec "$(docker ps --filter name=dofek_redpanda -q | head -n1)" \
-  rpk group describe metric-stream-clickhouse-sink metric-stream-r2-archive \
-  metric-stream-live-clickhouse-sink metric-stream-live-r2-archive \
-  metric-stream-history-clickhouse-sink metric-stream-history-r2-archive
+docker exec "$(docker ps -q --filter label=com.docker.swarm.service.name=dofek_kafka)" /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:9092 --describe --all-groups
 ```
 
+Check PeerDB independently of Kafka. For each flow, compare per-flow marker
+parity by matching the latest `fitness.processing_flow_marker` row for that
+flow in PostgreSQL with a non-deleted row in the marker destination assigned
+to that flow in [the mirror contracts](../src/db/peerdb/mirror-contracts.ts).
+
+Exception for `dofek_sensor_priority_raw_analytics`. Do not assume a normal
+sensor marker is fresh. Prove freshness only with the canonical deploy
+canary marker in its assigned destination
+(`processing_flow_marker_sensor_priority`). The canary must match the exact
+operation, dataset, flow, batch, and watermark. It must also have been
+written after the relevant change. Deploy verification writes that canary.
+Do not write a canary marker by hand to create freshness evidence. If no
+newer canary exists, verify the business rows independently.
+
+Also compare the latest business keys and tombstones
+(`_peerdb_is_deleted`) between PostgreSQL and the ClickHouse destination
+for that flow. Scope each comparison to the actual key. Use `id` where the
+mirror carries one. Use `(provider_id, channel)` for
+`sensor_provider_priority`. That mirror has no `id` or `user_id`. A marker
+in another flow destination table does not prove this flow crossed its
+fence.
+
 Alert on both absolute lag and lag growth rate. A large shrinking backlog and a
-smaller growing backlog require different responses. The ClickHouse sink also
-emits `metric_stream.consumer_batch` with `consumer_lag`,
-`sink_duration_ms`, `consumer_lag_growth_per_second`,
-`average_batch_event_cost_ms`, `deletion_event_count`, and
-`deletion_events_per_second`; alerting must cover sink latency and delete rate,
-not only batch commits. KafkaJS exposes the batch high watermark and requires
-manual offset resolution before commit when `eachBatchAutoResolve` is disabled;
-see its [consumer documentation](https://kafka.js.org/docs/consuming#eachbatch).
+smaller growing backlog require different responses. The ClickHouse sink logs
+`metric_stream.consumer_batch` in
+[redpanda-consumer.ts](../src/metric-stream/redpanda-consumer.ts) with `topic`,
+`partition`, `first_offset`, `last_offset`, `high_watermark`, `consumer_lag`,
+`consumer_lag_growth_per_second`, `event_count`, `deletion_event_count`,
+`sink_duration_ms`, `oldest_record_age_ms`, `average_batch_event_cost_ms` and
+`deletion_events_per_second`. `consumer_lag` is the high watermark minus the
+last delivered offset minus one. `oldest_record_age_ms` is the age of the
+oldest broker timestamp in the delivered batch at processing time. Record age
+is not committed lag and is not serving latency. Prove committed progress
+from the broker group offset against the topic head. Prove serving from
+fresh ClickHouse rows. Alerting must still cover sink latency and delete
+rate and not only batch commits. Compare committed broker offsets, record
+age, archive freshness, published model freshness and cache visibility
+separately because no one signal substitutes for another. Analytics
+publication contention appears as
+`analytics_query_owner.advisory_lock_timing` in
+[analytics-query-owner.ts](../src/analytics/analytics-query-owner.ts), which
+logs `advisory_lock_wait_ms` and `advisory_lock_hold_ms` after the
+`metric-stream-source` session is released. A null `advisory_lock_hold_ms`
+means lock acquisition failed. KafkaJS exposes the batch high watermark
+and requires manual offset resolution before commit when
+`eachBatchAutoResolve` is disabled. See its
+[consumer documentation](https://kafka.js.org/docs/consuming#eachbatch).
 
 Check ClickHouse freshness:
 
@@ -273,11 +395,15 @@ docker service logs --since 15m dofek_metric-stream-history-r2-archive
 The freshness checks must cover:
 
 - Redpanda broker reachability.
-- Consumer lag for each legacy/live/history ClickHouse sink and archive group.
+- Consumer lag for each legacy, live and history ClickHouse sink and archive group.
+- PeerDB per-flow marker parity with a fresh canonical deploy canary for
+  the sensor-priority flow, latest business keys and tombstones for each
+  flow, checked independently of Kafka.
 - Newest R2 archive object age for each topic with recent traffic.
 - Newest `ingest.metric_stream.recorded_at` in ClickHouse.
 - Newest dbt analytics rows that depend on metric stream, especially
   `analytics.daily_activity_load` and `analytics.daily_strain`.
+- Cache visibility for the affected datasets after the published model advances.
 
 Do not declare a sink backlog resolved from service health alone. Prove that
 the committed offset reaches the topic head, publish a fresh post-drain message
@@ -371,11 +497,13 @@ ClickHouse and R2 see the same delete/replacement sequence.
 Replay must always be bounded by time or explicit R2 prefix. Do not run an
 unbounded archive replay.
 
-R2 replay automation is not shipped yet. Until `scripts/replay-metric-stream-from-r2.ts`
-exists, do not claim R2 replay as an available incident mitigation path and do
-not substitute the retired Postgres catch-up script. If the required Redpanda
-offsets have expired, implement and validate the bounded replay command before
-attempting recovery.
+General R2 replay automation is not shipped yet. Until
+`scripts/replay-metric-stream-from-r2.ts` exists, do not claim general R2 replay
+as an incident mitigation path or substitute the retired Postgres catch-up
+script. The [activity-only IMU replay](#replay-archived-imu-for-an-activity) is
+the bounded exception for IMU recovery. If the required Redpanda offsets have
+expired, implement and validate the bounded general replay command before
+attempting general recovery.
 
 After a recent repair, local validation can run the repository analytics build:
 
@@ -402,9 +530,10 @@ Production writers are already Redpanda-first. Keep these invariants true:
 4. Recent Redpanda-sourced ClickHouse rows match the corresponding R2 archive
    rows over a bounded recent window when validating replay behavior.
 
-Bounded R2 replay automation remains an explicit recovery gap. Do not describe
-the archive as ready for operator replay until a checked-in replay command validates
-row counts and checksums against a temporary ClickHouse table.
+Bounded general R2 replay automation remains an explicit recovery gap. Do not
+describe the archive as ready for general operator replay until a checked-in
+general replay command validates row counts and checksums against a temporary
+ClickHouse table.
 
 All provider and mobile metric-stream writers should use `writeMetricStreamRows()`
 or the scoped replacement helpers.
@@ -425,8 +554,10 @@ If strain, activity load, or other metric-stream analytics go stale:
 3. If Redpanda and R2 are fresh but ClickHouse is stale, inspect the sink's
    consumer lag and first fatal log line. If the required offsets remain in
    Redpanda, fix the sink failure and let the same consumer group catch up.
-   If the offsets have expired, stop: bounded R2 replay automation is not
-   shipped, so an approved implementation is required before recovery.
+   If the offsets have expired, stop. Bounded general R2 replay automation is
+   not shipped, so recovery needs an approved implementation first. The
+   [activity-only IMU replay](#replay-archived-imu-for-an-activity) remains
+   limited to its bounded scope.
 4. If R2 is stale, treat it as a durability failure. Fix the archive service
    before relying on archive recovery or allowing the needed Redpanda offsets
    to expire.

@@ -247,6 +247,41 @@ describe("bluetooth-device-catalog", () => {
     expect(listener.mock.lastCall?.[0].devices[0]).not.toHaveProperty("unsupportedDevice");
   });
 
+  it("publishes the full-resolution motion history preference, status, and error from WHOOP", async () => {
+    const summary = {
+      id: "whoop-123",
+      name: "WHOOP MG",
+      connectionState: "ready",
+      imuBufferedSamples: 0,
+      realtimeBufferedSamples: 0,
+      battery: { percentage: null, isCharging: null },
+      fullHistoryRecordingEnabled: true,
+      fullHistoryRecordingStatus: "failed" as const,
+      fullHistoryRecordingError: "Strap did not confirm motion history recording",
+    } satisfies WhoopDeviceSummary;
+    mockWhoop.getDeviceSummary.mockResolvedValue(summary);
+
+    const { getBluetoothDevices } = await import("./bluetooth-device-catalog.ts");
+
+    await expect(getBluetoothDevices()).resolves.toEqual([
+      expect.objectContaining({
+        id: "whoop",
+        fullHistoryRecordingEnabled: true,
+        fullHistoryRecordingStatus: "failed",
+        fullHistoryRecordingError: "Strap did not confirm motion history recording",
+      }),
+    ]);
+
+    const { fullHistoryRecordingEnabled: _enabled, ...legacySummary } = summary;
+    const { fullHistoryRecordingStatus: _status, ...withoutStatus } = legacySummary;
+    const { fullHistoryRecordingError: _error, ...olderSummary } = withoutStatus;
+    mockWhoop.getDeviceSummary.mockResolvedValue(olderSummary);
+    const [device] = await getBluetoothDevices();
+    expect(device).not.toHaveProperty("fullHistoryRecordingEnabled");
+    expect(device).not.toHaveProperty("fullHistoryRecordingStatus");
+    expect(device).not.toHaveProperty("fullHistoryRecordingError");
+  });
+
   it("publishes battery-only updates from the WHOOP native device-state listener", async () => {
     const { subscribeBluetoothDevices } = await import("./bluetooth-device-catalog.ts");
     const listener = vi.fn();

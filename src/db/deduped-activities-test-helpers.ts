@@ -6,6 +6,7 @@ import type { createClient } from "@clickhouse/client";
 import { expect } from "vitest";
 import { z } from "zod";
 import { runDbtBatch } from "./activity-payload-dbt-microbatch-test-helpers.ts";
+import { createActivityGroupTypeSql } from "./activity-payload-dbt-source-test-helpers.ts";
 import { readDbtStatementTarget } from "./activity-refresh-scope-dbt-test-helpers.ts";
 import { buildPostgresFitnessProviderFieldPriorityRawTableStatement } from "./clickhouse-raw-tables.ts";
 import { readModelSql, renderDbtModelSql } from "./read-model-sql-test-helpers.ts";
@@ -18,8 +19,6 @@ export const testUserId = "00000000-0000-0000-0000-000000000303";
 export const priorOnlyGroupId = "00000000-0000-0000-0000-000000000404";
 
 export const dedupedActivitiesWorkReuseSampleCount = 8192;
-export const dedupedActivitiesWorkReuseReadRowsLimit =
-  dedupedActivitiesWorkReuseSampleCount * 1.5 + 1024;
 
 export function requireClickHouseUrl(): string {
   const url = process.env.CLICKHOUSE_URL?.trim();
@@ -56,6 +55,14 @@ export function renderDedupedActivitiesSelectSql(
   scopedIds?: string[],
   isIncremental = true,
 ): string {
+  const countsSql = renderDbtModelSql(readModelSql("activity_member_sensor_counts.sql"), {
+    isIncremental: false,
+    activityRefreshScoped: scopedIds !== undefined,
+    activityRefreshIds: scopedIds,
+  })
+    .replaceAll('{{ var("activity_refresh_user_id") }}', testUserId)
+    .replace(/{{ ref\('activity_source_records'\) }}/g, `${targetSchema}.activity_source_records`)
+    .replace(/{{ ref\('deduped_sensor'\) }}/g, `${targetSchema}.deduped_sensor`);
   return renderDbtModelSql(readModelSql("deduped_activities.sql"), {
     isIncremental,
     activityRefreshScoped: scopedIds !== undefined,
@@ -64,11 +71,16 @@ export function renderDedupedActivitiesSelectSql(
     .replaceAll('{{ var("activity_refresh_user_id") }}', testUserId)
     .replace(/{{ ref\('activity_source_records'\) }}/g, `${targetSchema}.activity_source_records`)
     .replace(/{{ ref\('deduped_sensor'\) }}/g, `${targetSchema}.deduped_sensor`)
+    .replace(/{{ ref\('activity_member_sensor_counts'\) }} FINAL/g, () => `(${countsSql})`)
     .replace(
       /{{ ref\('activity_duplicate_groups'\) }}/g,
       `${targetSchema}.activity_duplicate_groups`,
     )
     .replace(/{{ this }}/g, `${targetSchema}.deduped_activities`)
+    .replace(
+      /{{ source\('activity_catalog', 'activity_group_type'\) }}/g,
+      `${targetSchema}.activity_group_type`,
+    )
     .replace(/{{ source\('postgres_fitness', 'activity'\) }}/g, `${targetSchema}.source_activity`)
     .replace(
       /{{ source\('postgres_fitness', 'provider_field_priority'\) }}/g,
@@ -100,17 +112,21 @@ export async function seedSpecificActivityTypeFixture(
   targetSchema: string,
   linkedProviderType = "commuting",
   pelotonActivityType = "cardio",
+  groupActivityType = "cycling",
 ): Promise<void> {
-  await seedTablesAndMembership(client, targetSchema, [
-    `DROP DATABASE IF EXISTS ${targetSchema} SYNC`,
-    `CREATE DATABASE ${targetSchema}`,
-    createActivitySourceRecordsTableSql(targetSchema),
-    createActivityDuplicateGroupsTableSql(targetSchema),
-    createSourceActivityTableSql(targetSchema),
-    createMetricStreamTableSql(targetSchema),
-    createDedupedActivitiesTableSql(targetSchema),
-    insertActivitySourceRecordSql(targetSchema, pelotonActivityType),
-    `INSERT INTO ${targetSchema}.activity_source_records VALUES (
+  await seedTablesAndMembership(
+    client,
+    targetSchema,
+    [
+      `DROP DATABASE IF EXISTS ${targetSchema} SYNC`,
+      `CREATE DATABASE ${targetSchema}`,
+      createActivitySourceRecordsTableSql(targetSchema),
+      createActivityDuplicateGroupsTableSql(targetSchema),
+      createSourceActivityTableSql(targetSchema),
+      createMetricStreamTableSql(targetSchema),
+      createDedupedActivitiesTableSql(targetSchema),
+      insertActivitySourceRecordSql(targetSchema, pelotonActivityType),
+      `INSERT INTO ${targetSchema}.activity_source_records VALUES (
   '${linkedActivityId}',
   'whoop',
   '${testUserId}',
@@ -134,16 +150,18 @@ export async function seedSpecificActivityTypeFixture(
   0,
   toDateTime64('2026-07-05 17:02:00', 9, 'UTC')
 )`,
-    insertActivityDuplicateGroupSql(targetSchema),
-    `INSERT INTO ${targetSchema}.activity_duplicate_groups VALUES (
+      insertActivityDuplicateGroupSql(targetSchema),
+      `INSERT INTO ${targetSchema}.activity_duplicate_groups VALUES (
   '${linkedActivityId}',
   '${groupId}',
   1,
   0,
   toDateTime64('2026-07-05 17:02:00', 9, 'UTC')
 )`,
-    `INSERT INTO ${targetSchema}.metric_stream VALUES ('${testUserId}', '${linkedActivityId}', 0)`,
-  ]);
+      `INSERT INTO ${targetSchema}.metric_stream VALUES ('${testUserId}', '${linkedActivityId}', 0)`,
+    ],
+    groupActivityType,
+  );
 }
 
 export async function seedSensorBearingRepresentativeFixture(
@@ -164,6 +182,26 @@ export async function seedDedupedActivitiesWorkReuseFixture(
       (user_id, provider_id, recorded_at, channel)
       VALUES ('${testUserId}', 'peloton', toDateTime64('2026-07-05 16:05:00', 6, 'UTC'), 'heart_rate')`,
   });
+  // Seed the real counts model (global, unscoped) before the dense mutation so the
+  // append run exercises the incremental dirty-signature path, not a fresh build.
+  const seedArtifactDirectory = join(
+    tmpdir(),
+    `deduped-activities-work-seed-${randomBytes(6).toString("hex")}`,
+  );
+  try {
+    await runDbtBatch(
+      targetSchema,
+      seedArtifactDirectory,
+      ["activity_member_sensor_counts"],
+      "2026-07-05",
+      "2026-07-06",
+      undefined,
+      undefined,
+      testUserId,
+    );
+  } finally {
+    await rm(seedArtifactDirectory, { recursive: true, force: true });
+  }
   await client.command({
     query: `INSERT INTO ${targetSchema}.deduped_activities
       ${renderDedupedActivitiesSelectSql(targetSchema)}`,
@@ -203,10 +241,10 @@ export async function runDedupedActivitiesWorkReuseDbtAppend(
 }> {
   await client.command({
     query: `INSERT INTO ${targetSchema}.deduped_sensor
-      (user_id, provider_id, recorded_at, channel)
+      (user_id, provider_id, recorded_at, channel, refresh_version)
       SELECT '${testUserId}', 'whoop',
         toDateTime64('2026-07-05 16:00:00', 6, 'UTC') + toIntervalMicrosecond(number * 439000),
-        'heart_rate'
+        'heart_rate', 2
       FROM numbers(${dedupedActivitiesWorkReuseSampleCount})`,
   });
   const sampleResult = await client.query({
@@ -245,7 +283,7 @@ export async function runDedupedActivitiesWorkReuseDbtAppend(
     await runDbtBatch(
       targetSchema,
       artifactDirectory,
-      ["deduped_activities"],
+      ["activity_member_sensor_counts", "deduped_activities"],
       "2026-07-05",
       "2026-07-06",
       scoped ? [groupId, priorOnlyGroupId] : undefined,
@@ -310,15 +348,18 @@ export async function seedNamedTimezoneContextFixture(
   client: ClickHouseClient,
   targetSchema: string,
 ): Promise<void> {
-  await seedTablesAndMembership(client, targetSchema, [
-    `DROP DATABASE IF EXISTS ${targetSchema} SYNC`,
-    `CREATE DATABASE ${targetSchema}`,
-    createActivitySourceRecordsTableSql(targetSchema),
-    createActivityDuplicateGroupsTableSql(targetSchema),
-    createSourceActivityTableSql(targetSchema),
-    createMetricStreamTableSql(targetSchema),
-    createDedupedActivitiesTableSql(targetSchema),
-    `INSERT INTO ${targetSchema}.activity_source_records VALUES (
+  await seedTablesAndMembership(
+    client,
+    targetSchema,
+    [
+      `DROP DATABASE IF EXISTS ${targetSchema} SYNC`,
+      `CREATE DATABASE ${targetSchema}`,
+      createActivitySourceRecordsTableSql(targetSchema),
+      createActivityDuplicateGroupsTableSql(targetSchema),
+      createSourceActivityTableSql(targetSchema),
+      createMetricStreamTableSql(targetSchema),
+      createDedupedActivitiesTableSql(targetSchema),
+      `INSERT INTO ${targetSchema}.activity_source_records VALUES (
   '${activityId}',
   'peloton',
   '${testUserId}',
@@ -342,7 +383,7 @@ export async function seedNamedTimezoneContextFixture(
   0,
   toDateTime64('2026-09-01 16:01:00', 9, 'UTC')
 )`,
-    `INSERT INTO ${targetSchema}.activity_source_records VALUES (
+      `INSERT INTO ${targetSchema}.activity_source_records VALUES (
   '${linkedActivityId}',
   'strong-csv',
   '${testUserId}',
@@ -366,25 +407,43 @@ export async function seedNamedTimezoneContextFixture(
   0,
   toDateTime64('2026-09-01 16:01:00', 9, 'UTC')
 )`,
-    insertActivityDuplicateGroupSql(targetSchema),
-    `INSERT INTO ${targetSchema}.activity_duplicate_groups VALUES (
+      insertActivityDuplicateGroupSql(targetSchema),
+      `INSERT INTO ${targetSchema}.activity_duplicate_groups VALUES (
   '${linkedActivityId}',
   '${groupId}',
   1,
   0,
   toDateTime64('2026-09-01 16:01:00', 9, 'UTC')
 )`,
-  ]);
+    ],
+    "strength",
+  );
 }
 
 async function seedTablesAndMembership(
   client: ClickHouseClient,
   database: string,
   statements: string[],
+  groupActivityType = "cycling",
 ): Promise<void> {
   for (const statement of statements) {
     await client.command({ query: statement });
   }
+  await client.command({ query: createActivityGroupTypeSql(database) });
+  await client.insert({
+    table: `${database}.activity_group_type`,
+    format: "JSONEachRow",
+    values: [
+      {
+        id: groupId,
+        user_id: testUserId,
+        canonical_type: groupActivityType,
+        modality: null,
+        confirmed_recording_activity_id: null,
+        manual_merge_canonical_type: null,
+      },
+    ],
+  });
   await client.command({
     query: buildPostgresFitnessProviderFieldPriorityRawTableStatement().replaceAll(
       "postgres_fitness.",
@@ -399,7 +458,7 @@ async function seedTablesAndMembership(
   });
   await client.command({
     query: `CREATE TABLE ${database}.deduped_sensor (
-    user_id UUID, provider_id String, recorded_at DateTime64(6, 'UTC'), channel String,
+    user_id UUID, provider_id String, recorded_at DateTime64(6, 'UTC'), recorded_date Date DEFAULT toDate(recorded_at), channel String,
     source_activity_id Nullable(UUID) DEFAULT if(provider_id = 'peloton', toUUID('${activityId}'), toUUID('${linkedActivityId}')),
     is_deleted UInt8 DEFAULT 0, refresh_version UInt64 DEFAULT 1
   ) ENGINE = ReplacingMergeTree(refresh_version) ORDER BY (user_id, channel, recorded_at)`,
@@ -473,7 +532,8 @@ function createDedupedActivitiesTableSql(targetSchema: string): string {
   refresh_version UInt64,
   is_deleted UInt8,
   refreshed_at DateTime64(9, 'UTC'),
-  primary_canonical_type Nullable(String)
+  primary_canonical_type Nullable(String),
+  sensor_replay_at Nullable(DateTime64(9, 'UTC')) DEFAULT NULL
 )
 ENGINE = ReplacingMergeTree(refresh_version)
 ORDER BY (user_id, activity_id)`;

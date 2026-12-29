@@ -3,7 +3,11 @@ type HandledFailure =
   | "cancelled"
   | "invalid_credentials"
   | "connection_lost"
+  | "network_timeout"
+  | "network_failure"
   | "bluetooth_timeout"
+  | "bluetooth_link_timeout"
+  | "bluetooth_disconnected"
   | "http_5xx";
 
 /** Typed HTTP response failure carrying a status from an actual Response. */
@@ -29,6 +33,53 @@ export function isHttpServerErrorJsonParseFailure(error: unknown, status: number
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** tRPC populates shape when the server returned a structured error response. */
+export function isStructuredTrpcError(error: Error): boolean {
+  return error.name === "TRPCClientError" && "shape" in error && isRecord(error.shape);
+}
+
+const EXPO_FETCH_PREFIX = /^fetch failed:[ \t]*(?:UnexpectedException:[ \t]*)?/i;
+const EXPO_FETCH_LOCATION = /^ \(at [^)\r\n]+\)$/i;
+
+/** Interpret an Expo fetch message, including its optional native source location. */
+export function classifyExpoFetchFailure(errorMessage: string): HandledFailure | null {
+  const prefix = EXPO_FETCH_PREFIX.exec(errorMessage);
+  if (prefix === null) return null;
+
+  const detail = errorMessage.slice(prefix[0].length);
+  const locationStart = detail.indexOf(" (");
+  if (locationStart !== -1 && !EXPO_FETCH_LOCATION.test(detail.slice(locationStart))) return null;
+
+  const message = locationStart === -1 ? detail : detail.slice(0, locationStart);
+  switch (message.toLowerCase()) {
+    case "canceled":
+    case "cancelled":
+      return "cancelled";
+    case "the internet connection appears to be offline.":
+      return "offline";
+    case "the network connection was lost.":
+      return "connection_lost";
+    case "the request timed out.":
+      return "network_timeout";
+    case "could not connect to the server.":
+    case "a server with the specified hostname could not be found.":
+      return "network_failure";
+    default:
+      return null;
+  }
+}
+
+function classifyFetchTransportFailure(error: Error): HandledFailure | null {
+  if (error.name === "AbortError" || error.message.toLowerCase() === "the operation was aborted.") {
+    return "cancelled";
+  }
+  if (error instanceof TypeError) {
+    if (error.message === "Network request failed") return "network_failure";
+    if (error.message === "Network request timed out") return "network_timeout";
+  }
+  return classifyExpoFetchFailure(error.message);
 }
 
 /** Matches the installed tRPC client `isTRPCErrorResponse` / TRPCClientError envelope. */
@@ -92,34 +143,28 @@ export function classifyHandledFailure(error: unknown, source?: string): Handled
       kind ??= "invalid_credentials";
     }
     if (current instanceof Error) {
-      if (current instanceof HttpResponseError && isHttpServerErrorStatus(current.status)) {
-        kind ??= "http_5xx";
+      if (isStructuredTrpcError(current)) {
+        // A structured server response may contain the same text as a local fetch error.
+        return current.cause === undefined ? kind : null;
       }
-      if (
-        source === "auth-state-restore" &&
-        current.message === "fetch failed: The network connection was lost."
-      ) {
-        kind ??= "connection_lost";
+      const automaticWhoopConnect =
+        source === "whoop-ble-init-sync" || source === "whoop-ble-foreground-sync";
+      if ("code" in current) {
+        if (
+          current.code === "DISCONNECTED" &&
+          (automaticWhoopConnect || source === "whoop-ble-manual-connect")
+        ) {
+          kind ??= "bluetooth_disconnected";
+        }
+        if (automaticWhoopConnect) {
+          if (current.code === "TIMEOUT") kind ??= "bluetooth_timeout";
+          if (current.code === "WHOOP_BLE_CONNECTION_TIMEOUT") kind ??= "bluetooth_link_timeout";
+        }
       }
-      if (
-        (source === "whoop-ble-init-sync" || source === "whoop-ble-foreground-sync") &&
-        "code" in current &&
-        current.code === "TIMEOUT"
-      ) {
-        kind ??= "bluetooth_timeout";
-      }
-      if (
-        current.name === "AbortError" ||
-        /^(?:fetch failed:\s*cancel(?:led|ed)|The operation was aborted\.)$/i.test(current.message)
-      ) {
-        kind ??= "cancelled";
-      }
-      if (
-        /^fetch failed:\s*(?:UnexpectedException:\s*)?The Internet connection appears to be offline\.(?: \(at [^)]+\))?$/i.test(
-          current.message,
-        )
-      ) {
-        kind ??= "offline";
+      if (current instanceof HttpResponseError) {
+        if (isHttpServerErrorStatus(current.status)) kind ??= "http_5xx";
+      } else {
+        kind ??= classifyFetchTransportFailure(current);
       }
       if (current.cause === undefined) return kind;
       current = current.cause;
