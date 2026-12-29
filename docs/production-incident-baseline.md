@@ -46055,8 +46055,10 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
 - **Uncertainty and follow-up.** The cause remains unresolved. The timing
   records do not identify whether the remaining query time is driver
   preparation, connection scheduling, transport, or continuation work. After
-  release, compare adjacent request offsets and `queryMs - responseOffsetMs`
-  on the next matching slow request. The exact serving build for the observed
+  release, compare only offsets that are present on the next matching slow
+  request. Compute `queryMs - responseOffsetMs` only when both values are
+  present. An omitted offset is unobserved; it is not zero and does not prove
+  that a phase failed. The exact serving build for the observed
   windows is unknown; release workflow `d548f166d` succeeded before them. No
   Sentry mapping or cross-record identity link is available.
 
