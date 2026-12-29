@@ -24,7 +24,10 @@ const workflow = z
   .object({
     jobs: z.object({
       check: z.object({ steps: z.array(step) }),
-      archive: z.object({ steps: z.array(step) }),
+      archive: z.object({
+        env: z.object({ DERIVED_DATA_PATH: z.string() }),
+        steps: z.array(step),
+      }),
     }),
   })
   .parse(parse(readFileSync(".github/workflows/build-ios-release.yml", "utf8")));
@@ -172,6 +175,10 @@ describe("signed archive invocation", () => {
     )?.run;
     expect(script).toBeDefined();
     const invocation = (script ?? "").replace("/usr/libexec/PlistBuddy", "PlistBuddy");
+    const derivedDataPath = workflow.jobs.archive.env.DERIVED_DATA_PATH.replace(
+      "${{ github.workspace }}",
+      "/synthetic/workspace with spaces",
+    );
     const bashScript = `
 PlistBuddy() { printf 'TEAM123\\n'; }
 ccache() { :; }
@@ -187,7 +194,7 @@ ${invocation}
           PATH: process.env.PATH,
           HOME: "/synthetic/home",
           RUNNER_TEMP: "/synthetic/runner temp",
-          DERIVED_DATA_PATH: "/synthetic/workspace with spaces/DerivedData",
+          DERIVED_DATA_PATH: derivedDataPath,
           APP_STORE_CONNECT_KEY_ID: "synthetic-key-id",
           APP_STORE_CONNECT_ISSUER_ID: "synthetic-issuer-id",
           MARKETING_VERSION: "1.2.3",
@@ -200,7 +207,9 @@ ${invocation}
     expect(result.status).toBe(23);
     expect(output).toContain("-hideShellScriptEnvironment\n");
     expect(output).toContain("-showBuildTimingSummary\n");
-    expect(output).toContain("-derivedDataPath\n/synthetic/workspace with spaces/DerivedData\n");
+    expect(output).toContain(
+      "-derivedDataPath\n/synthetic/workspace with spaces/DerivedData\n",
+    );
     expect(output).not.toContain("must-not-appear");
   });
 });

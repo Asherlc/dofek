@@ -25,7 +25,9 @@
   summary. It still starts with fresh build products and does not restore or
   save DerivedData. On Xcode 27.3, local `xcodebuild -help` documents
   `-derivedDataPath` for the Derived Data location and `-showBuildTimingSummary`
-  for build timing output. The cache-path mismatch is established. The
+  for build timing output. The local compiler experiment is recorded in
+  [PR #3946](https://github.com/Asherlc/dofek/pull/3946). The cache-path
+  mismatch is established. The
   provisioning/build-description delay remains unexplained, and no total-time
   improvement is claimed.
 - **Follow-up.** Compare automatic main timing summaries, ccache counts, signing
