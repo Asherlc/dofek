@@ -68,6 +68,28 @@ round trip, not PostgreSQL execution time. Intervals may overlap; no speedup is
 proven. After rollout, compare pool checkout and held durations with resolver
 and event-loop timing. Do not infer user impact from adjacent anonymous events.
 
+## 2026-12-29 (UTC) — Overview HRV baseline query work exceeded its date scope
+
+- **Symptoms and evidence.** At 19:04:32.776 UTC, the server logged a 964 ms
+  request with 908 ms in the baseline procedure and 106 ms in ClickHouse.
+  Anonymous phone logs in the same window showed a 1–2 second Overview wait.
+  There is no identity link or exact production SQL attribution. In the
+  synthetic PostgreSQL fixture of 31 accounts × 730 days, requesting 90 days
+  plus 60 warmup days, five calls each returned 90 dates. Repository medians
+  improved from 782.44 ms to 3.31 ms. Checkout was 0 ms both times. Row
+  processing was 0.37 ms before and 0.33 ms after. EXPLAIN ANALYZE execution
+  improved from 773.32 ms to 1.18 ms. Daily-metrics scan outputs fell from
+  23,510 to 300 rows, and the ranked CTE went from 730 scans to none.
+- **Change.** Bound the baseline's candidate dates to its warmup and requested
+  end date, then select non-null HRV from the user's raw daily metrics with the
+  existing provider and longest device-pattern priority ordering. Add numeric
+  baseline row-processing timing to the existing safe procedure summary.
+- **Validation and follow-up.** The focused unit tests (76) and integration
+  tests (34) passed. After release, verify production timing with
+  `postgresReads.checkoutMs`, `postgresReads.heldMs`, and
+  `baselineRowProcessingMs`. Held time includes driver, network, and database
+  time. Production query attribution remains unknown.
+
 ## 2026-12-28 (UTC) — Shared mutation preparation exceeded its job limit
 
 - **Evidence and impact.** [CI run 52393433614](https://github.com/Asherlc/dofek/actions/runs/52393433614) requested all branches and tags at 21:55:38 UTC. Shared Mutation Prep was canceled at 22:00:37 UTC after its five-minute limit. The downstream shared check failed because prep did not succeed. Cause of the delay is unknown. Full selected history contained 93,010 packed objects compared with 7,477 at depth two. A diverged history had 23 commits on the selected side and one on the base side, with the same 39 changed files and one shard.

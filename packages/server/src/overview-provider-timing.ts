@@ -32,6 +32,7 @@ const POSTGRES_TIMED_PROCEDURES = new Set([
   "providerDetail.logs",
   "processing.status",
   "processing.alerts",
+  "dailyMetrics.hrvBaseline",
 ]);
 
 export function hasPostgresResolverTiming(path: string): boolean {
@@ -40,6 +41,7 @@ export function hasPostgresResolverTiming(path: string): boolean {
 
 export interface PostgresResolverTiming {
   postgresReads?: PostgresPoolRead[];
+  baselineRowProcessingMs?: number;
   eventLoop?: { durationMs: number; activeMs: number; maxTickLatenessMs: number };
 }
 
@@ -53,6 +55,9 @@ export function postgresResolverTimingFields(state: ProviderTimingState & Postgr
       idleCount: read.idleCount,
       waitingCount: read.waitingCount,
     })),
+    ...(state.path === "dailyMetrics.hrvBaseline"
+      ? { baselineRowProcessingMs: state.baselineRowProcessingMs }
+      : {}),
     eventLoop: state.eventLoop
       ? {
           durationMs: state.eventLoop.durationMs,
