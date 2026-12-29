@@ -24,7 +24,10 @@ const workflow = z
   .object({
     jobs: z.object({
       check: z.object({ steps: z.array(step) }),
-      archive: z.object({ steps: z.array(step) }),
+      archive: z.object({
+        env: z.object({ DERIVED_DATA_PATH: z.string() }),
+        steps: z.array(step),
+      }),
     }),
   })
   .parse(parse(readFileSync(".github/workflows/build-ios-release.yml", "utf8")));
@@ -163,4 +166,50 @@ it("generates retry-stable archive versions from the exact commit and its first-
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+describe("signed archive invocation", () => {
+  it("uses the workspace DerivedData path and reports timing without exposing the environment", () => {
+    const script = workflow.jobs.archive.steps.find(
+      (entry) => entry.name === "Archive (Release, signed)",
+    )?.run;
+    expect(script).toBeDefined();
+    const invocation = (script ?? "").replace("/usr/libexec/PlistBuddy", "PlistBuddy");
+    const derivedDataPath = workflow.jobs.archive.env.DERIVED_DATA_PATH.replace(
+      "${{ github.workspace }}",
+      "/synthetic/workspace with spaces",
+    );
+    const bashScript = `
+PlistBuddy() { printf 'TEAM123\\n'; }
+ccache() { :; }
+xcodebuild() { printf '%s\\n' "$@"; return 23; }
+${invocation}
+`;
+    const result = spawnSync(
+      "bash",
+      ["-e", "-o", "pipefail", "-c", bashScript],
+      {
+        encoding: "utf8",
+        env: {
+          PATH: process.env.PATH,
+          HOME: "/synthetic/home",
+          RUNNER_TEMP: "/synthetic/runner temp",
+          DERIVED_DATA_PATH: derivedDataPath,
+          APP_STORE_CONNECT_KEY_ID: "synthetic-key-id",
+          APP_STORE_CONNECT_ISSUER_ID: "synthetic-issuer-id",
+          MARKETING_VERSION: "1.2.3",
+          BUILD_NUMBER: "123",
+          UNRELATED_MARKER: "must-not-appear",
+        },
+      },
+    );
+    const output = result.stdout + result.stderr;
+    expect(result.status).toBe(23);
+    expect(output).toContain("-hideShellScriptEnvironment\n");
+    expect(output).toContain("-showBuildTimingSummary\n");
+    expect(output).toContain(
+      "-derivedDataPath\n/synthetic/workspace with spaces/DerivedData\n",
+    );
+    expect(output).not.toContain("must-not-appear");
+  });
 });

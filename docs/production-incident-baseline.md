@@ -1,5 +1,38 @@
 # Production Incident Baseline
 
+## 2026-12-29 (UTC) — Signed iOS archive exceeded its 30-minute limit
+
+- **Evidence and impact.** In main CI [run 52577059051, Archive (Release, signed), job
+  162684292272](https://github.com/Asherlc/dofek/actions/runs/52577059051/job/162684292272),
+  `xcodebuild archive` failed with the first fatal annotation:
+  `The job has exceeded the maximum execution time of 30m0s`. No signed artifact
+  was produced. [Run 52583251782](https://github.com/Asherlc/dofek/actions/runs/52583251782)
+  shows Publish Matching iOS skipped for [#3945](https://github.com/Asherlc/dofek/pull/3945).
+  Setup took 375 seconds, versus 325 seconds in [successful run 52477153275,
+  job 162342856656](https://github.com/Asherlc/dofek/actions/runs/52477153275/job/162342856656).
+  GatherProvisioningInputs through CreateBuildDescription took 325 seconds,
+  versus 75 seconds previously. Its internal cause is unknown. Both signed runs
+  had zero ccache hits and 1,074 and 1,076 misses. Concurrent [unsigned job
+  162684883091](https://github.com/Asherlc/dofek/actions/runs/52577059051/job/162684883091)
+  had 537 hits across archive and simulator work.
+- **Cause and fix.** The jobs shared a ccache key but used different DerivedData
+  compiler paths. With the workspace layout primed locally, changing to the
+  default layout missed. Returning to the workspace layout hit and produced
+  identical output. A sanitized comparison found 70 of 70 RNScreens C-family
+  commands matched between signed and unsigned archives after normalizing only
+  DerivedData roots, including SDK and module caches. The signed archive now
+  uses the unsigned job's workspace `DERIVED_DATA_PATH` and requests the timing
+  summary. It still starts with fresh build products and does not restore or
+  save DerivedData. On Xcode 27.3, local `xcodebuild -help` documents
+  `-derivedDataPath` for the Derived Data location and `-showBuildTimingSummary`
+  for build timing output. The local compiler experiment is recorded in
+  [PR #3946](https://github.com/Asherlc/dofek/pull/3946). The cache-path
+  mismatch is established. The
+  provisioning/build-description delay remains unexplained, and no total-time
+  improvement is claimed.
+- **Follow-up.** Compare automatic main timing summaries, ccache counts, signing
+  duration, archive completion, and publishing separately.
+
 ## 2026-12-27 (UTC) — Connected provider and processing resolver waits unexplained
 
 **Symptoms and impact:** Sampled `dofek-web` `trpc.slow_request` records showed
