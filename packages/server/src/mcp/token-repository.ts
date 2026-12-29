@@ -7,6 +7,7 @@ import { executeWithSchema, timestampStringSchema } from "../lib/typed-sql.ts";
 export const mcpScopeSchema = z.enum([
   "health:read",
   "activity:read",
+  "activity:write",
   "nutrition:read",
   "nutrition:write",
   "providers:read",
@@ -15,7 +16,7 @@ export const mcpScopeSchema = z.enum([
 
 export type McpScope = z.infer<typeof mcpScopeSchema>;
 
-export const personalTokenScopeSchema = z.enum([...mcpScopeSchema.options, "activity:write"]);
+export const personalTokenScopeSchema = mcpScopeSchema;
 export type PersonalTokenScope = z.infer<typeof personalTokenScopeSchema>;
 
 export interface CreateMcpTokenInput {

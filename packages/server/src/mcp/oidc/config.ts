@@ -2,7 +2,7 @@ import type { Database } from "dofek/db";
 import { errors, Provider } from "oidc-provider";
 import { z } from "zod";
 import { logger } from "../../logger.ts";
-import { getMcpIssuerUrl, getMcpResourceUrl } from "../oauth-config.ts";
+import { getActivityResourceUrl, getMcpIssuerUrl, getMcpResourceUrl } from "../oauth-config.ts";
 import { MCP_OAUTH_OFFLINE_ACCESS_SCOPE, MCP_OAUTH_SCOPES } from "../oauth-provider.ts";
 import { findAccount } from "./account.ts";
 import { createMcpOidcAdapter } from "./adapter.ts";
@@ -181,7 +181,8 @@ export function createOidcProvider(
   options: OidcProviderOptions,
 ): OidcProviderHandle {
   const issuer = getMcpIssuerUrl().href;
-  const resourceUrl = getMcpResourceUrl().href;
+  const mcpResourceUrl = getMcpResourceUrl().href;
+  const activityResourceUrl = getActivityResourceUrl().href;
 
   const provider = new Provider(issuer, {
     scopes: [...MCP_OAUTH_SCOPES, MCP_OAUTH_OFFLINE_ACCESS_SCOPE],
@@ -205,7 +206,7 @@ export function createOidcProvider(
       resourceIndicators: {
         enabled: true,
         async defaultResource(): Promise<string> {
-          return resourceUrl;
+          return mcpResourceUrl;
         },
         async getResourceServerInfo(
           _ctx: unknown,
@@ -216,15 +217,23 @@ export function createOidcProvider(
           accessTokenFormat: string;
           accessTokenTTL: number;
         }> {
-          if (resourceIndicator !== resourceUrl) {
-            throw new errors.InvalidTarget();
+          if (resourceIndicator === activityResourceUrl) {
+            return {
+              audience: activityResourceUrl,
+              scope: "activity:write",
+              accessTokenFormat: "opaque",
+              accessTokenTTL: 60 * 60,
+            };
           }
-          return {
-            audience: resourceUrl,
-            scope: MCP_OAUTH_SCOPES.join(" "),
-            accessTokenFormat: "opaque",
-            accessTokenTTL: 60 * 60,
-          };
+          if (resourceIndicator === mcpResourceUrl) {
+            return {
+              audience: mcpResourceUrl,
+              scope: MCP_OAUTH_SCOPES.join(" "),
+              accessTokenFormat: "opaque",
+              accessTokenTTL: 60 * 60,
+            };
+          }
+          throw new errors.InvalidTarget();
         },
       },
       revocation: { enabled: true },

@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import type { Database } from "dofek/db";
 import { captureException } from "dofek/lib/error-reporting";
+import { sql } from "drizzle-orm";
 import type { Provider } from "oidc-provider";
 import { z } from "zod";
+import { executeWithSchema } from "../lib/typed-sql.ts";
 import {
   type McpScope,
   markMcpConnectedAppUsed,
@@ -11,6 +13,8 @@ import {
 } from "./token-repository.ts";
 
 export const PERSONAL_TOKEN_PREFIX = "dofek_mcp_";
+
+const activeClientRowSchema = z.object({ active: z.boolean() });
 
 export type VerifiedMcpPrincipal =
   | {
@@ -91,4 +95,32 @@ export async function verifyMcpAccessToken(
     scopes: scopes.data,
     expiresAt: expiresAt.toISOString(),
   };
+}
+
+/**
+ * Verify an OAuth 2.0 access token issued for the Dofek activity API.
+ *
+ * Like {@link verifyMcpAccessToken}, but requires the token's `aud` to match the
+ * activity resource indicator and its scope to include `activity:write`. The
+ * registration must remain active; a revoked client denies the token.
+ */
+export async function verifyActivityAccessToken(
+  token: string,
+  options: VerifyMcpAccessTokenOptions,
+): Promise<VerifiedMcpPrincipal | null> {
+  const principal = await verifyMcpAccessToken(token, options);
+  if (!principal) return null;
+  if (principal.kind !== "oauth" || !principal.scopes.includes("activity:write")) return null;
+
+  const activeRows = await executeWithSchema(
+    options.db,
+    activeClientRowSchema,
+    sql`SELECT EXISTS (
+          SELECT 1 FROM fitness.external_client
+          WHERE client_id = ${principal.clientId} AND revoked_at IS NULL
+        ) AS active`,
+  );
+  if (!activeRows[0]?.active) return null;
+
+  return principal;
 }

@@ -6,6 +6,7 @@ import {
   type DeveloperClientSummary,
   type DeveloperClientUpdate,
   DeveloperClientUpdateSchema,
+  developerClientScopeSchema,
 } from "@dofek/auth/developer-clients";
 import type { Database, TransactionDatabase } from "dofek/db";
 import { and, eq, isNull, sql } from "drizzle-orm";
@@ -26,14 +27,13 @@ export interface DeveloperClientSupportSummary extends DeveloperClientSummary {
   ownerEmail: string | null;
 }
 
-const scopesSchema = z.array(z.literal("nutrition:write")).length(1);
 const statusSchema = z.enum(["active", "revoked"]);
 const secretHashSchema = z.string().regex(/^[a-f0-9]{64}$/);
 const clientIdRowSchema = z.object({ client_id: z.string().min(1) });
 const clientSummaryRowSchema = z.object({
   client_id: z.string().min(1),
   name: z.string().min(1),
-  scopes: scopesSchema,
+  scopes: z.array(developerClientScopeSchema).min(1).max(2),
   status: statusSchema,
   created_at: timestampStringSchema,
   last_rotated_at: timestampStringSchema,

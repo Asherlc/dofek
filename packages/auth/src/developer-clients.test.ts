@@ -104,7 +104,8 @@ describe("developer client schemas", () => {
     { scopes: ["nutrition:write", "nutrition:write"] },
     { scopes: ["profile:read"] },
     { scopes: ["nutrition:write", "profile:read"] },
-  ])("rejects a scope set other than nutrition:write: $scopes", ({ scopes }) => {
+    { scopes: ["activity:write", "activity:write"] },
+  ])("rejects an invalid scope set: $scopes", ({ scopes }) => {
     expect(
       DeveloperClientInputSchema.safeParse({
         name: "Meal importer",
@@ -112,6 +113,20 @@ describe("developer client schemas", () => {
         scopes,
       }).success,
     ).toBe(false);
+  });
+
+  it.each([
+    { scopes: ["nutrition:write"] },
+    { scopes: ["activity:write"] },
+    { scopes: ["nutrition:write", "activity:write"] },
+  ])("accepts allowed scope sets: $scopes", ({ scopes }) => {
+    expect(
+      DeveloperClientInputSchema.safeParse({
+        name: "Meal importer",
+        redirectUris: ["https://client.example/callback"],
+        scopes,
+      }).success,
+    ).toBe(true);
   });
 
   it("keeps raw secrets out of list and detail responses", () => {

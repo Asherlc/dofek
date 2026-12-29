@@ -1,5 +1,10 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
-import { canonicalizeDeveloperRedirectUri } from "@dofek/auth/developer-clients";
+import {
+  canonicalizeDeveloperRedirectUri,
+  DEVELOPER_CLIENT_SCOPES,
+  type DeveloperClientScope,
+  developerClientScopeSchema,
+} from "@dofek/auth/developer-clients";
 import type { Database, TransactionDatabase } from "dofek/db";
 import {
   AccountErasureIdentityFencedError,
@@ -25,7 +30,6 @@ import { createOpaqueSecret, hashSecret, verifyPkce } from "./external-write-api
 const ACCESS_TOKEN_TTL_SECONDS = 15 * 60;
 const LINK_TTL_MS = 10 * 60 * 1000;
 const CODE_TTL_MS = 60 * 1000;
-const scopes = ["nutrition:write"] as const;
 
 const externalSubjectSchema = z.object({
   namespace: z.string().trim().min(1).max(100),
@@ -34,7 +38,7 @@ const externalSubjectSchema = z.object({
 const linkStartSchema = z.object({
   redirectUri: z.url(),
   codeChallenge: z.string().min(43).max(128),
-  requestedScopes: z.array(z.enum(scopes)).min(1).max(scopes.length),
+  requestedScopes: z.array(developerClientScopeSchema).min(1).max(DEVELOPER_CLIENT_SCOPES.length),
   state: z.string().max(500).optional(),
 });
 const linkExchangeSchema = z.object({
@@ -75,13 +79,13 @@ const nutritionSchema = z.object({
 const clientSchema = z.object({
   client_id: z.string(),
   secret_hash: z.string(),
-  scopes: z.array(z.string()),
+  scopes: z.array(developerClientScopeSchema),
   revoked_at: timestampStringSchema.nullable(),
 });
 const grantSchema = z.object({
   grant_id: z.string(),
   user_id: z.string(),
-  scopes: z.array(z.string()),
+  scopes: z.array(developerClientScopeSchema),
   namespace: z.string(),
   subject: z.string(),
   expires_at: timestampStringSchema,
@@ -92,7 +96,7 @@ const reissueGrantSchema = z.object({
   user_id: z.string(),
   opaque_subject: z.string(),
   access_token_hash: z.string(),
-  scopes: z.array(z.string()),
+  scopes: z.array(developerClientScopeSchema),
   namespace: z.string(),
   subject: z.string(),
 });
@@ -101,7 +105,7 @@ const linkSchema = z.object({
   client_id: z.string(),
   redirect_uri: z.string(),
   code_challenge: z.string(),
-  requested_scopes: z.array(z.string()),
+  requested_scopes: z.array(developerClientScopeSchema),
   state: z.string().nullable(),
   expires_at: timestampStringSchema,
   user_id: z.string().nullable(),
@@ -223,7 +227,7 @@ async function authenticateClient(db: Pick<Database, "execute">, req: express.Re
 async function authenticateGrant(
   db: Pick<Database, "execute">,
   req: express.Request,
-  requiredScope: string,
+  requiredScope: DeveloperClientScope,
 ) {
   const token = accessToken(req);
   if (!token) return null;

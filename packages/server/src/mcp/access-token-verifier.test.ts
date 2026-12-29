@@ -112,7 +112,6 @@ describe("verifyMcpAccessToken", () => {
   it.each([
     { aud: "https://other.example.test/api/mcp" },
     { scope: "health:read unknown:scope" },
-    { scope: "activity:write" },
     { accountId: undefined },
     { clientId: undefined },
     { jti: undefined },
