@@ -162,6 +162,8 @@ describe("Overview provider timing", () => {
       eventLoop: { durationMs: 40, activeMs: 2, maxTickLatenessMs: 1 },
     });
     expect(postgresResolverTimingFields({ ...state, path: "sync.activeSyncs" })).toBeUndefined();
+    expect(postgresResolverTimingFields({ ...state, path: "dailyMetrics.trends" })).toBeUndefined();
+    expect(postgresResolverTimingFields({ ...state, path: "insights.findings" })).toBeUndefined();
     for (const path of [
       "sync.providers",
       "sync.logs",

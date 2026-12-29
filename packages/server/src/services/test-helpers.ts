@@ -13,6 +13,12 @@ import type {
 import type { BodyDecisionContext } from "./body-decision-context.ts";
 import type { loadMobileRecoveryTab } from "./mobile-recovery-tab.ts";
 
+export function delayed<Value>(value: Value, milliseconds: number): Promise<Value> {
+  return new Promise<Value>((resolve) => {
+    setTimeout(() => resolve(value), milliseconds);
+  });
+}
+
 export function baseTrends(endDate: string) {
   return {
     avg_hrv: 60,

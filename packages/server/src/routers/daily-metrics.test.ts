@@ -1,13 +1,14 @@
-import {
-  activePostgresReadTiming,
-  type PostgresPoolRead,
-  startPostgresCheckout,
-} from "dofek/db/pool-read-timing";
+import { type PostgresPoolRead, startPostgresCheckout } from "dofek/db/pool-read-timing";
 import { describe, expect, it, vi } from "vitest";
 import { logger } from "../logger.ts";
 import { activityChartReadTiming } from "../repositories/activity-chart-read-timing.ts";
 import { activeProcedure, type ProcedureTiming, TrpcTiming } from "../trpc-timing.ts";
-import { collectSqlText, createTestCallerFactory, makeMockSensorStore } from "./test-helpers.ts";
+import {
+  collectSqlText,
+  createTestCallerFactory,
+  makeMockSensorStore,
+  makeTrendsRow,
+} from "./test-helpers.ts";
 
 type ProcessingStatusQuery = { datasets?: readonly ["recovery"] };
 type ProcessingStatus = "ready" | "active" | "failed";
@@ -96,37 +97,6 @@ function makeCaller(rows: Record<string, unknown>[] = []) {
     userId: "user-1",
     timezone: "UTC",
   });
-}
-
-function makeTrendsRow(overrides: Record<string, unknown> = {}) {
-  return {
-    avg_hrv: 60,
-    avg_resting_hr: 54,
-    avg_spo2: 98,
-    avg_steps: 8000,
-    avg_active_energy: 500,
-    avg_skin_temp: 36.5,
-    stddev_hrv: 10.5,
-    stddev_resting_hr: 2.5,
-    stddev_spo2: 0.5,
-    stddev_steps: 1200,
-    stddev_skin_temp: 0.3,
-    latest_hrv: 62,
-    latest_resting_hr: 53,
-    latest_spo2: 98,
-    latest_steps: 9000,
-    latest_active_energy: 550,
-    latest_skin_temp: 36.6,
-    sample_count_hrv: 4,
-    sample_count_resting_hr: 3,
-    sample_count_spo2: 4,
-    sample_count_steps: 4,
-    sample_count_skin_temp: 4,
-    latest_date: "2024-01-16",
-    latest_steps_date: "2024-01-16",
-    latest_active_energy_date: "2024-01-16",
-    ...overrides,
-  };
 }
 
 describe("dailyMetricsRouter", () => {
@@ -324,8 +294,6 @@ describe("dailyMetricsRouter", () => {
       const execute = vi.fn(async () => {
         const finishCheckout = startPostgresCheckout({ idleCount: 2, waitingCount: 1 });
         finishCheckout?.();
-        const read = activePostgresReadTiming.getStore()?.postgresReads[0];
-        if (read) Object.assign(read, { privateMarker: "omit" });
         return [makeTrendsRow()];
       });
       const sensorStore = makeMockSensorStore([]);
@@ -410,6 +378,7 @@ describe("dailyMetricsRouter", () => {
           dailyMetricsTrends: {
             ...expectedDailyMetricsTrends,
             privateMarker: "omit",
+            trendsPostgresRead: { ...postgresRead, privateMarker: "omit" },
           },
         };
         timing.recordProcedure(markedProcedureState, true);
@@ -429,19 +398,7 @@ describe("dailyMetricsRouter", () => {
           procedures.map(
             (procedure: { dailyMetricsTrends?: unknown }) => procedure.dailyMetricsTrends,
           ),
-        ).toEqual([
-          {
-            ...expectedDailyMetricsTrends,
-            trendsPostgresRead: {
-              dispatchOffsetMs: postgresRead.dispatchOffsetMs,
-              checkoutMs: postgresRead.checkoutMs,
-              idleCount: postgresRead.idleCount,
-              waitingCount: postgresRead.waitingCount,
-            },
-            sleepDurationRead: phases,
-          },
-          undefined,
-        ]);
+        ).toEqual([{ ...expectedDailyMetricsTrends, sleepDurationRead: phases }, undefined]);
       } finally {
         gate.resolve();
         dateNow.mockRestore();

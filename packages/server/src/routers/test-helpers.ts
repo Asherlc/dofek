@@ -171,6 +171,37 @@ export function metricRow(
   };
 }
 
+export function makeTrendsRow(overrides: Record<string, unknown> = {}) {
+  return {
+    avg_hrv: 60,
+    avg_resting_hr: 54,
+    avg_spo2: 98,
+    avg_steps: 8000,
+    avg_active_energy: 500,
+    avg_skin_temp: 36.5,
+    stddev_hrv: 10.5,
+    stddev_resting_hr: 2.5,
+    stddev_spo2: 0.5,
+    stddev_steps: 1200,
+    stddev_skin_temp: 0.3,
+    latest_hrv: 62,
+    latest_resting_hr: 53,
+    latest_spo2: 98,
+    latest_steps: 9000,
+    latest_active_energy: 550,
+    latest_skin_temp: 36.6,
+    sample_count_hrv: 4,
+    sample_count_resting_hr: 3,
+    sample_count_spo2: 4,
+    sample_count_steps: 4,
+    sample_count_skin_temp: 4,
+    latest_date: "2024-01-16",
+    latest_steps_date: "2024-01-16",
+    latest_active_energy_date: "2024-01-16",
+    ...overrides,
+  };
+}
+
 export function sleepBaselineRow(
   date: string,
   durationMinutes: number,
