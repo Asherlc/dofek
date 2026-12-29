@@ -120,10 +120,9 @@ vi.mock("../repositories/strength-progression-repository.ts", () => ({
 
 vi.mock("./body-status.ts", () => ({ lookupGoalWeightKg: mocks.lookupGoalWeightKg }));
 
-import { baselineRelativeMetricSchema } from "../contracts/baseline-relative-metrics.ts";
 import { logger } from "../logger.ts";
 import { loadInsightsFindings } from "./insights-findings.ts";
-import { baseTrends } from "./test-helpers.ts";
+import { anomaly, baselineMetric, baselineRow, baseTrends } from "./test-helpers.ts";
 
 const now = new Date("2026-11-29T08:00:00.000Z");
 const endDate = "2026-11-29";
@@ -173,47 +172,6 @@ function baseInput(overrides: Record<string, unknown> = {}) {
     accessWindow: fullAccess,
     now,
     ...overrides,
-  };
-}
-
-function baselineMetric(metric: string, value: number, mean: number, standardDeviation: number) {
-  return baselineRelativeMetricSchema.parse({
-    metric,
-    label: metric,
-    value,
-    baseline: {
-      windowDays: 30 as const,
-      mean,
-      standardDeviation,
-      zScore: (value - mean) / standardDeviation,
-      sampleCount: 25,
-      coverage: 0.9,
-    },
-    comparison: {
-      recentDays: 7 as const,
-      baselineDays: 28 as const,
-      recentMean: value,
-      baselineMean: mean,
-      delta: value - mean,
-      direction: value < mean ? "decreasing" : "increasing",
-    },
-  });
-}
-
-function baselineRow(date: string, metrics: ReturnType<typeof baselineMetric>[]) {
-  return { date, metrics };
-}
-
-function anomaly(metric: string) {
-  return {
-    date: endDate,
-    metric,
-    value: 75,
-    baselineMean: 60,
-    baselineStddev: 5,
-    zScore: 3,
-    rawZScore: 3.004,
-    severity: "warning" as const,
   };
 }
 
@@ -274,7 +232,7 @@ describe("loadInsightsFindings", () => {
   it("normalizes the resting-heart-rate anomaly metric and id", async () => {
     mocks.getTrends.mockResolvedValue({ ...baseTrends(endDate), latest_steps: 8000 });
     mocks.checkAnomalies.mockResolvedValue({
-      anomalies: [anomaly("Resting Heart Rate")],
+      anomalies: [anomaly("Resting Heart Rate", endDate)],
       checkedMetrics: ["resting_hr"],
     });
 
@@ -337,7 +295,7 @@ describe("loadInsightsFindings", () => {
 
   it("does not load recovery sources for a sleep-only anomaly read", async () => {
     mocks.checkAnomalies.mockResolvedValue({
-      anomalies: [anomaly("Sleep Duration")],
+      anomalies: [anomaly("Sleep Duration", endDate)],
       checkedMetrics: ["sleep_duration"],
     });
 
@@ -377,7 +335,7 @@ describe("loadInsightsFindings", () => {
       },
     ]);
     mocks.checkAnomalies.mockResolvedValue({
-      anomalies: [anomaly("Sleep Duration")],
+      anomalies: [anomaly("Sleep Duration", endDate)],
       checkedMetrics: ["sleep_duration"],
     });
 

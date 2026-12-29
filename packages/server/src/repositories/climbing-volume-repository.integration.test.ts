@@ -242,6 +242,7 @@ describe("ClimbingVolumeRepository", () => {
         sql`EXPLAIN (ANALYZE, TIMING OFF) ${query}`,
       );
       const lines = plan.map((row) => row["QUERY PLAN"].trim());
+      // This CTE ranked is inside activity_groups_in_window in drizzle/_views/01_v_activity.sql, not ranked_observations.
       const rankedLines = lines.flatMap((line, index) =>
         line === "CTE ranked" ? [lines[index + 1]] : [],
       );
