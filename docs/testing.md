@@ -185,10 +185,10 @@ behavior and must not be dropped with the database-free commands.
   The server lane retains the full original `unit` suite, including shared and
   tooling tests, rather than replacing it with a changed-file subset.
 - **Integration tests**: the `integration` Vitest project requires real
-  PostgreSQL/ClickHouse/Redis fixtures and runs as five duration-balanced shards.
+  PostgreSQL/ClickHouse/Redis fixtures and runs as six duration-balanced shards.
   PeerDB and Pulsar/BookKeeper suites are separate projects and jobs. All remain
   server/web owned.
-- **Coverage**: the server `coverage` job merges `coverage-unit` with all five
+- **Coverage**: the server `coverage` job merges `coverage-unit` with all six
   `coverage-integration-*` artifacts and enforces lines 93.5%, branches 89%,
   functions 94.5%, statements 93.5%, plus 80% diff coverage on changed lines.
   The shared check separately applies those same global floors and the same 80%
@@ -502,7 +502,7 @@ On startup or test failure, the runner prints container status and service logs
 before teardown, preserving evidence from failed initialization services; see
 [Compose logs](https://docs.docker.com/reference/cli/docker/compose/logs/).
 
-The Vitest projects remain separate in CI: unit, mobile, five database integration
+The Vitest projects remain separate in CI: unit, mobile, six database integration
 shards, and the PeerDB CDC integration tier are invoked explicitly. Stryker uses the Docker-free mutation config and
 must not collect `*.integration.test.ts` files. CI mutation discovery therefore
 only sends changed TypeScript files with a colocated `.test.ts` or `.test.tsx`
@@ -548,7 +548,7 @@ and the [reproduced allocation incident](production-incident-baseline.md#2026-10
 
 ### Duration-balanced integration shards
 
-The five integration jobs use one committed measured baseline,
+The six integration jobs use one committed measured baseline,
 [`scripts/integration-test-timings.json`](../scripts/integration-test-timings.json).
 The [sequencer](../scripts/integration-test-sequencer.ts) allocates discovered
 files by descending duration to the least-loaded shard, with stable path and
@@ -602,11 +602,11 @@ be incomplete on timeout. CPU versus elapsed time does not precisely measure
 waiting, so subtraction cannot identify wait time.
 
 After a complete successful CI run, download `integration-timings-1` through
-`integration-timings-5` from the same run attempt into five separate directories.
+`integration-timings-6` from the same run attempt into six separate directories.
 Refresh and review the committed baseline with:
 
 ```bash
-pnpm tsx scripts/update-integration-test-timings.ts merge scripts/integration-test-timings.json <shard1-directory> <shard2-directory> <shard3-directory> <shard4-directory> <shard5-directory>
+pnpm tsx scripts/update-integration-test-timings.ts merge scripts/integration-test-timings.json <shard1-directory> <shard2-directory> <shard3-directory> <shard4-directory> <shard5-directory> <shard6-directory>
 ```
 
 The command requires coherent revision, run, attempt, runtime, baseline and
@@ -616,11 +616,11 @@ publishes `integration-timings-complete` after its coverage gates; committing a
 baseline update remains an explicit reviewed change. Refresh when suite costs
 change materially or allocation diagnostics show skew or new-file estimates.
 See the [refresh implementation](../scripts/update-integration-test-timings.ts)
-and [CI wiring](../.github/workflows/test.yml).
+and [CI wiring](../.github/workflows/check-server.yml).
 
 For Vitest 4.1.11, `list --filesOnly --shard` bypasses the sequencer and reports
 the full inventory; it does not prove shard membership. Verify allocation through
-actual runtime assignment manifests and their five-way union. A lightweight
+actual runtime assignment manifests and their six-way union. A lightweight
 operator probe may use public `createVitest`, discovered specifications and the
 configured sequencer without collecting database suites; see Vitest's
 [files-only listing path](https://github.com/vitest-dev/vitest/blob/v4.1.11/packages/vitest/src/node/cli/cli-api.ts)
