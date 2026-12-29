@@ -89,7 +89,7 @@ function resolveCookiesKeys(): string[] {
  * 9728 Protected Resource Metadata endpoint, which points at the oidc-provider
  * issuer. Client metadata documents are hosted by the remote clients.
  */
-export function createMcpOAuthRouter(
+export function createOidcRouter(
   db: Pick<Database, "execute">,
   rateLimit?: McpAuthRateLimitOptions,
   cookiesKeys: string[] = resolveCookiesKeys(),

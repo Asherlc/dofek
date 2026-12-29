@@ -108,7 +108,7 @@ const SETTINGS_CATEGORIES: readonly {
     id: "advanced",
     label: "Advanced",
     searchText:
-      "advanced dashboard layout developer integrations OAuth callback API MCP Claude ChatGPT Cursor VS Code Codex Gemini Windsurf",
+      "advanced connected apps upload activities dashboard layout developer integrations OAuth callback API MCP Claude ChatGPT Cursor VS Code Codex Gemini Windsurf",
   },
 ];
 const reportedUnitReadErrors = new WeakSet<object>();

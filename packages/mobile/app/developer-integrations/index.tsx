@@ -51,9 +51,19 @@ export function DeveloperIntegrationsScreenContent({
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>How authorization works</Text>
           <Text style={styles.body}>
-            Your integration sends users through Dofek sign-in and consent. Keep the Proof Key for
-            Code Exchange (PKCE) verifier in your integration and send the bearer client credential
-            only in the Authorization header.
+            For activity uploads, use the client ID with OAuth and PKCE.
+          </Text>
+          <TouchableOpacity
+            accessibilityRole="link"
+            onPress={() =>
+              void openExternalUrl("https://dofek.fit/activity-api.html", "developer-integrations")
+            }
+          >
+            <Text style={styles.link}>Activity API guide</Text>
+          </TouchableOpacity>
+          <Text style={styles.body}>
+            For nutrition, keep the Proof Key for Code Exchange (PKCE) verifier in your integration
+            and send the bearer client credential only in the Authorization header.
           </Text>
           <TouchableOpacity
             accessibilityLabel="External API contract"
@@ -113,9 +123,11 @@ codeChallenge: <S256-challenge>`}</Text>
                     </View>
                     <Text style={styles.meta}>Scope: {client.scopes.join(", ")}</Text>
                     <Text style={styles.meta}>Created {formatDateTime(client.createdAt)}</Text>
-                    <Text style={styles.meta}>
-                      Last rotated {formatDateTime(client.lastRotatedAt)}
-                    </Text>
+                    {client.scopes.includes("nutrition:write") && (
+                      <Text style={styles.meta}>
+                        Last rotated {formatDateTime(client.lastRotatedAt)}
+                      </Text>
+                    )}
                   </TouchableOpacity>
                 ))
               )}

@@ -7,7 +7,7 @@ import { DeveloperClientForm } from "./DeveloperClientForm.tsx";
 describe("DeveloperClientForm", () => {
   afterEach(cleanup);
 
-  it("starts with one required redirect and the fixed least-privilege scope", () => {
+  it("starts with one required redirect and the nutrition scope selected", () => {
     render(<DeveloperClientForm onSubmit={vi.fn()} />);
 
     expect(screen.getByRole("textbox", { name: "Integration name" })).toBeTruthy();
@@ -16,9 +16,25 @@ describe("DeveloperClientForm", () => {
       "disabled",
       true,
     );
-    const scope = screen.getByRole("checkbox", { name: "nutrition:write" });
+    const scope = screen.getByRole("radio", { name: "Log nutrition" });
     expect(scope).toHaveProperty("checked", true);
-    expect(scope).toHaveProperty("disabled", true);
+  });
+  it("registers an activity uploader without nutrition permissions", () => {
+    const onSubmit = vi.fn();
+    render(<DeveloperClientForm onSubmit={onSubmit} />);
+    fireEvent.change(screen.getByRole("textbox", { name: "Integration name" }), {
+      target: { value: "Run logger" },
+    });
+    fireEvent.change(screen.getByRole("textbox", { name: "Redirect URI 1" }), {
+      target: { value: "https://example.org/done" },
+    });
+    fireEvent.click(screen.getByRole("radio", { name: "Upload activities" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create integration" }));
+    expect(onSubmit).toHaveBeenCalledWith({
+      name: "Run logger",
+      redirectUris: ["https://example.org/done"],
+      scopes: ["activity:write"],
+    });
   });
 
   it("adds and removes redirect inputs while preserving at least one", () => {

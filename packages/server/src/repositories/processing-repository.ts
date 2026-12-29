@@ -1,5 +1,5 @@
 import type { ProcessingAlert } from "@dofek/providers/processing-alerts";
-import { providerLabel } from "@dofek/providers/providers";
+import { providerCatalogEntry } from "@dofek/providers/provider-catalog";
 import { TRPCError } from "@trpc/server";
 import type { Database } from "dofek/db";
 import {
@@ -43,6 +43,7 @@ export interface ProcessingStatusDataset {
 }
 
 export interface ProcessingStatusOperation {
+  providerName?: string | null;
   id: string;
   providerId: string | null;
   kind: ProcessingOperationWithEvents["kind"];
@@ -153,7 +154,11 @@ function buildProcessingAlert(
     operation.timeline,
     datasets.map((dataset) => dataset.key),
   );
-  const sourceLabel = operation.providerId ? providerLabel(operation.providerId) : null;
+  const sourceLabel = operation.providerId
+    ? (providerCatalogEntry(operation.providerId)?.label ??
+      operation.providerName ??
+      operation.providerId)
+    : null;
   const subject =
     datasets.length === 1
       ? datasetSubject(primaryDataset.key, primaryDataset.label)
@@ -419,6 +424,7 @@ export class ProcessingRepository {
         return {
           id: operation.id,
           providerId: operation.providerId,
+          providerName: operation.providerName,
           kind: operation.kind,
           createdAt: operation.createdAt.toISOString(),
           status: aggregateStatus(

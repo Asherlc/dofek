@@ -602,6 +602,20 @@ describe("createApp", () => {
     }
   });
 
+  it("serves the shared issuer discovery document at the root", async () => {
+    const { createDatabaseFromEnv } = await import("dofek/db");
+    const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
+    const res = await request(app, "GET", "/.well-known/oauth-authorization-server", {
+      host: "app.example.test",
+      "x-forwarded-proto": "https",
+    });
+    expect(res.status).toBe(200);
+    expect(JSON.parse(res.body)).toMatchObject({
+      authorization_endpoint: "https://app.example.test/authorize",
+      token_endpoint: "https://app.example.test/token",
+    });
+  });
+
   it("passes the configured MCP auth rate limit to the resource router", async () => {
     const { createDatabaseFromEnv } = await import("dofek/db");
     const { createMcpRouter } = await import("./mcp/route.ts");

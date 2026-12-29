@@ -40,6 +40,7 @@ function row(overrides: Record<string, unknown> = {}) {
     id: uploadId,
     user_id: userId,
     import_type: "garmin-dump",
+    source_provider_id: null,
     object_key: `imports/${userId}/${uploadId}/source`,
     original_filename: "garmin.zip",
     content_type: "application/zip",
@@ -116,7 +117,7 @@ describe("file upload repository", () => {
       expectedSha256: digest,
     });
     const query = dialect.sqlToQuery(mocks.executeWithSchema.mock.calls[0]?.[2]);
-    expect(query.params).toEqual([userId, digest]);
+    expect(query.params).toEqual([userId, digest, null]);
     expect(query.sql).toContain("WHERE user_id = $1::uuid AND expected_sha256 = $2");
     expect(query.sql).toContain(
       "AND import_type = 'fit-file' AND original_filename = 'activity.fit'",
@@ -128,6 +129,7 @@ describe("file upload repository", () => {
     expect(dialect.sqlToQuery(mocks.executeWithSchema.mock.calls[1]?.[2]).params).toEqual([
       userId,
       "c".repeat(64),
+      null,
     ]);
   });
 
@@ -166,6 +168,7 @@ describe("file upload repository", () => {
       id: uploadId,
       userId,
       importType: "garmin-dump",
+      sourceProviderId: null,
       objectKey: persisted.object_key,
       originalFilename: "garmin.zip",
       contentType: "application/zip",
@@ -203,6 +206,35 @@ describe("file upload repository", () => {
     expect(mocks.executeWithSchema).toHaveBeenCalledOnce();
   });
 
+  it("persists optional import settings and accepts retries from the original app", async () => {
+    const metadata = {
+      ...input(),
+      importType: "fit-file" as const,
+      sourceProviderId: "app-ext_run",
+      timezone: "America/Denver",
+      weightUnit: "kg" as const,
+    };
+    const saved = row({
+      import_type: metadata.importType,
+      source_provider_id: metadata.sourceProviderId,
+      weight_unit: metadata.weightUnit,
+      timezone: metadata.timezone,
+    });
+    mocks.executeWithSchema
+      .mockResolvedValueOnce([saved])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([saved]);
+    await expect(createFileUpload(database, metadata)).resolves.toMatchObject({
+      sourceProviderId: metadata.sourceProviderId,
+    });
+    const query = dialect.sqlToQuery(mocks.executeWithSchema.mock.calls[0]?.[2]);
+    expect(query.params.slice(-3)).toEqual(["kg", "America/Denver", "app-ext_run"]);
+    await expect(createFileUpload(database, metadata)).resolves.toMatchObject({
+      id: uploadId,
+      sourceProviderId: metadata.sourceProviderId,
+    });
+  });
+
   it("returns an idempotent initiation with identical metadata", async () => {
     mocks.executeWithSchema.mockResolvedValueOnce([]).mockResolvedValueOnce([row()]);
     await expect(createFileUpload(database, input())).resolves.toMatchObject({ id: uploadId });
@@ -223,6 +255,7 @@ describe("file upload repository", () => {
   it.each([
     ["importType", "fit-file"],
     ["objectKey", "different"],
+    ["sourceProviderId", "app-ext_run"],
     ["originalFilename", "different.zip"],
     ["contentType", "text/plain"],
     ["expectedSizeBytes", 101],

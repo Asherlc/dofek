@@ -173,10 +173,12 @@ export function DeveloperClientDetailPage() {
             <dt className="text-muted">Created</dt>
             <dd className="text-foreground">{formatDateTime(detail.createdAt)}</dd>
           </div>
-          <div>
-            <dt className="text-muted">Last rotated</dt>
-            <dd className="text-foreground">{formatDateTime(detail.lastRotatedAt)}</dd>
-          </div>
+          {detail.scopes.includes("nutrition:write") && (
+            <div>
+              <dt className="text-muted">Last rotated</dt>
+              <dd className="text-foreground">{formatDateTime(detail.lastRotatedAt)}</dd>
+            </div>
+          )}
         </dl>
         <div className="mt-4 space-y-2">
           <h2 className="text-sm font-medium text-foreground">Registered redirect URIs</h2>
@@ -198,7 +200,11 @@ export function DeveloperClientDetailPage() {
           key={JSON.stringify([detail.name, detail.redirectUris])}
           disabled={isRevoked}
           error={message(updateClient.error)}
-          initialValue={{ name: detail.name, redirectUris: detail.redirectUris }}
+          initialValue={{
+            scope: detail.scopes[0],
+            name: detail.name,
+            redirectUris: detail.redirectUris,
+          }}
           isSubmitting={updateClient.isPending}
           onSubmit={(input) => updateClient.mutate(input)}
           submitLabel="Save integration"
@@ -207,14 +213,16 @@ export function DeveloperClientDetailPage() {
 
       <PageSection title="Credential and access">
         <div className="flex flex-wrap gap-3">
-          <button
-            type="button"
-            disabled={isRevoked || rotateClient.isPending}
-            onClick={() => setConfirmation("rotate")}
-            className="rounded border border-border px-3 py-2 text-sm text-foreground disabled:opacity-40"
-          >
-            Rotate client secret
-          </button>
+          {detail.scopes.includes("nutrition:write") && (
+            <button
+              type="button"
+              disabled={isRevoked || rotateClient.isPending}
+              onClick={() => setConfirmation("rotate")}
+              className="rounded border border-border px-3 py-2 text-sm text-foreground disabled:opacity-40"
+            >
+              Rotate client secret
+            </button>
+          )}
           <button
             type="button"
             disabled={isRevoked || revokeClient.isPending}

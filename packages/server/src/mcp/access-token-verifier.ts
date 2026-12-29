@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import type { Database } from "dofek/db";
 import { captureException } from "dofek/lib/error-reporting";
+import { sql } from "drizzle-orm";
 import type { Provider } from "oidc-provider";
 import { z } from "zod";
+import { executeWithSchema } from "../lib/typed-sql.ts";
 import {
   type McpScope,
   markMcpConnectedAppUsed,
@@ -67,16 +69,8 @@ export async function verifyMcpAccessToken(
     };
   }
 
-  let artifact: unknown;
-  try {
-    artifact = await options.provider.AccessToken.find(token);
-  } catch (error) {
-    captureException(error, { tags: { source: "mcp-access-token-verification" } });
-    throw error;
-  }
-  const parsed = oauthTokenSchema.safeParse(artifact);
-  if (!parsed.success || parsed.data.aud !== options.resourceUrl) return null;
-  const accessToken = parsed.data;
+  const accessToken = await findAccessClaims(token, options);
+  if (!accessToken) return null;
   const scopes = mcpScopeSchema.array().safeParse(accessToken.scope.split(" ").filter(Boolean));
   if (!scopes.success) return null;
   const expiresAt = new Date(accessToken.exp * 1000);
@@ -91,4 +85,43 @@ export async function verifyMcpAccessToken(
     scopes: scopes.data,
     expiresAt: expiresAt.toISOString(),
   };
+}
+
+async function findAccessClaims(token: string, options: VerifyMcpAccessTokenOptions) {
+  let artifact: unknown;
+  try {
+    artifact = await options.provider.AccessToken.find(token);
+  } catch (error) {
+    captureException(error, { tags: { source: "mcp-access-token-verification" } });
+    throw error;
+  }
+  const parsed = oauthTokenSchema.safeParse(artifact);
+  if (!parsed.success || parsed.data.aud !== options.resourceUrl) return null;
+  return parsed.data;
+}
+
+export async function verifyActivityAccessToken(
+  token: string,
+  options: VerifyMcpAccessTokenOptions,
+) {
+  if (isPersonalAccessToken(token)) return null;
+  const access = await findAccessClaims(token, options);
+  if (access?.scope !== "activity:write") return null;
+  const tokenHash = createHash("sha256").update(access.jti).digest("hex");
+  const [app] = await executeWithSchema(
+    options.db,
+    z.object({ name: z.string() }),
+    sql`UPDATE fitness.mcp_oidc_adapter AS grant_row
+        SET last_used_at=now()
+        FROM fitness.mcp_oidc_adapter AS token, fitness.external_client AS client
+        WHERE token.model='AccessToken' AND token.id=${tokenHash} AND token.expires_at>now()
+        AND grant_row.model='Grant' AND grant_row.id=token.grant_id
+        AND grant_row.user_id=${access.accountId}::uuid AND grant_row.expires_at>now()
+        AND grant_row.payload->>'clientId'=client.client_id
+        AND grant_row.payload->'resources'->>${options.resourceUrl}::text='activity:write'
+        AND client.client_id=${access.clientId} AND client.revoked_at IS NULL
+        AND client.scopes=ARRAY['activity:write']::text[]
+        RETURNING client.name`,
+  );
+  return app ? { userId: access.accountId, clientId: access.clientId, appName: app.name } : null;
 }

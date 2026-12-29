@@ -152,6 +152,35 @@ describe("McpOidcAdapter upsert", () => {
 });
 
 describe("McpOidcAdapter find", () => {
+  it("maps active app registrations to public clients with all registered callbacks", async () => {
+    const callbacks = ["https://run.test/web", "https://run.test/mobile"];
+    mockExecute.mockResolvedValueOnce([
+      { client_id: "ext_run", name: "Run", redirect_uris: callbacks },
+    ]);
+    const client = new McpOidcAdapter(mockDb(), "Client");
+    await expect(client.find("ext_run")).resolves.toEqual({
+      client_id: "ext_run",
+      client_name: "Run",
+      redirect_uris: callbacks,
+      scope: "activity:write offline_access",
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "none",
+    });
+    expect(executedParams()).toEqual(["ext_run"]);
+    await expect(client.find("ext_revoked")).resolves.toBeUndefined();
+  });
+
+  it("keeps non-registration lookups on the artifact store", async () => {
+    mockExecute.mockResolvedValue([{ payload: { foo: "bar" }, expires_at: null }]);
+    await expect(new McpOidcAdapter(mockDb(), "AccessToken").find("ext_code")).resolves.toEqual({
+      foo: "bar",
+    });
+    await expect(new McpOidcAdapter(mockDb(), "Client").find("another")).resolves.toEqual({
+      foo: "bar",
+    });
+  });
+
   it("returns the payload for a stored unexpired artifact", async () => {
     mockExecute.mockResolvedValue([{ payload: { foo: "bar" }, expires_at: null }]);
     const adapter = new McpOidcAdapter(mockDb(), "AccessToken");

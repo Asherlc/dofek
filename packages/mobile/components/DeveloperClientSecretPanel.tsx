@@ -20,11 +20,16 @@ export function DeveloperClientSecretPanelContent({
   onDismiss,
   secret,
 }: DeveloperClientSecretPanelContentProps) {
+  const activityApp = secret.client.scopes.includes("activity:write");
   return (
     <View accessibilityLabel="One-time developer credential" style={styles.panel}>
-      <Text style={styles.title}>Save your developer credential</Text>
+      <Text style={styles.title}>
+        {activityApp ? "Activity uploads enabled" : "Save your developer credential"}
+      </Text>
       <Text style={styles.description}>
-        This secret is shown only once and cannot be recovered. Store it securely before closing.
+        {activityApp
+          ? "Use this client ID with OAuth and Proof Key for Code Exchange (PKCE). You can find it again in Developer integrations."
+          : "This secret is shown only once and cannot be recovered. Store it securely before closing."}
       </Text>
 
       <Text style={styles.label}>Client ID</Text>
@@ -42,33 +47,36 @@ export function DeveloperClientSecretPanelContent({
         </TouchableOpacity>
       </View>
 
-      <Text style={styles.label}>Client secret</Text>
-      <View style={styles.valueRow}>
-        <Text selectable style={styles.value}>
-          {secret.clientSecret}
-        </Text>
-        <TouchableOpacity
-          accessibilityLabel="Copy client secret"
-          accessibilityRole="button"
-          onPress={onCopyClientSecret}
-          style={styles.copyButton}
-        >
-          <Text style={styles.copyButtonText}>Copy</Text>
-        </TouchableOpacity>
-      </View>
-
+      {!activityApp && (
+        <>
+          <Text style={styles.label}>Client secret</Text>
+          <View style={styles.valueRow}>
+            <Text selectable style={styles.value}>
+              {secret.clientSecret}
+            </Text>
+            <TouchableOpacity
+              accessibilityLabel="Copy client secret"
+              accessibilityRole="button"
+              onPress={onCopyClientSecret}
+              style={styles.copyButton}
+            >
+              <Text style={styles.copyButtonText}>Copy</Text>
+            </TouchableOpacity>
+          </View>
+        </>
+      )}
       {copyError ? (
         <Text accessibilityRole="alert" style={styles.error}>
           {copyError}
         </Text>
       ) : null}
       <TouchableOpacity
-        accessibilityLabel="I saved the secret"
+        accessibilityLabel={activityApp ? "Done" : "I saved the secret"}
         accessibilityRole="button"
         onPress={onDismiss}
         style={styles.primaryButton}
       >
-        <Text style={styles.primaryButtonText}>I saved the secret</Text>
+        <Text style={styles.primaryButtonText}>{activityApp ? "Done" : "I saved the secret"}</Text>
       </TouchableOpacity>
     </View>
   );

@@ -1,7 +1,7 @@
 import { HttpResponseError } from "@dofek/telemetry/handled-failure";
 import { z } from "zod";
 
-export const DEVELOPER_CLIENT_SCOPES = ["nutrition:write"] as const;
+export const DEVELOPER_CLIENT_SCOPES = ["nutrition:write", "activity:write"] as const;
 
 export type DeveloperClientScope = (typeof DEVELOPER_CLIENT_SCOPES)[number];
 export type DeveloperClientStatus = "active" | "revoked";
@@ -68,7 +68,8 @@ const redirectUriSetSchema = z
   });
 
 const nameSchema = z.string().trim().min(1, "Enter an integration name.");
-const scopesSchema = z.tuple([z.literal("nutrition:write")]);
+export const developerClientScopeSchema = z.enum(DEVELOPER_CLIENT_SCOPES);
+const scopesSchema = z.tuple([developerClientScopeSchema]);
 const timestampSchema = z.iso.datetime({ offset: true });
 
 export const DeveloperClientInputSchema = z
@@ -93,7 +94,7 @@ export const DeveloperClientSummarySchema: z.ZodType<DeveloperClientSummary> = z
   .object({
     clientId: z.string().min(1),
     name: z.string().min(1),
-    scopes: z.array(z.literal("nutrition:write")).length(1),
+    scopes: scopesSchema,
     status: z.enum(["active", "revoked"]),
     createdAt: timestampSchema,
     lastRotatedAt: timestampSchema,

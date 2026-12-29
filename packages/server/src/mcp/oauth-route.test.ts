@@ -5,7 +5,7 @@ import express from "express";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { MCP_OAUTH_SCOPES } from "./oauth-provider.ts";
-import { createMcpOAuthRouter } from "./oauth-route.ts";
+import { createOidcRouter } from "./oauth-route.ts";
 import { markOidcTimingOutcome } from "./oidc/timing.ts";
 
 type MockOidcHandler = (req: express.Request, res: express.Response) => void | Promise<void>;
@@ -74,7 +74,7 @@ function getPort(server: Server): number {
 
 function mount(rateLimit: false | Record<string, unknown> = false): Promise<MountedApp> {
   const app = express();
-  app.use(createMcpOAuthRouter(mockDb(), rateLimit, ["test-key"]).router);
+  app.use(createOidcRouter(mockDb(), rateLimit, ["test-key"]).router);
   return new Promise((resolve, reject) => {
     const server = app.listen(0, () => {
       resolve({
@@ -87,7 +87,7 @@ function mount(rateLimit: false | Record<string, unknown> = false): Promise<Moun
   });
 }
 
-describe("createMcpOAuthRouter", () => {
+describe("createOidcRouter", () => {
   let app: MountedApp;
 
   beforeEach(() => {
@@ -113,7 +113,7 @@ describe("createMcpOAuthRouter", () => {
       process.env.NODE_ENV = "test";
       delete process.env.MCP_OIDC_COOKIE_KEY;
       try {
-        createMcpOAuthRouter(mockDb());
+        createOidcRouter(mockDb());
 
         expect(oidcMocks.create).toHaveBeenCalledWith(expect.anything(), {
           cookiesKeys: ["https://app.example.test/"],
@@ -131,7 +131,7 @@ describe("createMcpOAuthRouter", () => {
       process.env.NODE_ENV = "test";
       process.env.MCP_OIDC_COOKIE_KEY = "  durable-test-key  ";
       try {
-        createMcpOAuthRouter(mockDb());
+        createOidcRouter(mockDb());
 
         expect(oidcMocks.create).toHaveBeenCalledWith(expect.anything(), {
           cookiesKeys: ["durable-test-key"],
@@ -149,7 +149,7 @@ describe("createMcpOAuthRouter", () => {
       process.env.NODE_ENV = "production";
       delete process.env.MCP_OIDC_COOKIE_KEY;
       try {
-        expect(() => createMcpOAuthRouter(mockDb())).toThrow(
+        expect(() => createOidcRouter(mockDb())).toThrow(
           "MCP_OIDC_COOKIE_KEY environment variable is required in production",
         );
       } finally {

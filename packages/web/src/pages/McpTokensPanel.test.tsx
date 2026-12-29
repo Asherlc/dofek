@@ -602,6 +602,15 @@ describe("McpTokensPanel", () => {
     connectedAppsQuery.data = {
       items: [
         {
+          name: "Run logger",
+          scopes: ["activity:write"],
+          connectedAt: "2026-05-20T12:00:00Z",
+          lastUsedAt: null,
+          oauthClientId: "ext_app",
+          oauthResource: "https://dofek.example/api/v1",
+          isActive: true,
+        },
+        {
           name: "Claude OAuth",
           scopes: ["health:read"],
           connectedAt: "2026-05-20T12:00:00Z",
@@ -620,6 +629,9 @@ describe("McpTokensPanel", () => {
     expect(screen.getByRole("heading", { name: "Personal tokens" })).toBeTruthy();
     expect(screen.queryByText(/Access expires/)).toBeNull();
     expect(screen.getByRole("button", { name: "Disconnect Claude OAuth" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Disconnect Run logger" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Edit scopes for Run logger" })).toBeNull();
+    expect(screen.getByText("Upload activities")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Edit scopes for Claude OAuth" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Rotate Claude OAuth" })).toBeNull();
     expect(screen.getByRole("button", { name: "Edit scopes for Personal Codex" })).toBeTruthy();

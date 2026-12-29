@@ -1651,6 +1651,7 @@ table fitness.file_upload {
   id uuid [pk, not null]
   user_id uuid [not null]
   import_type text [not null]
+  source_provider_id text
   object_key text [not null]
   original_filename text [not null]
   content_type text [not null]
@@ -2399,6 +2400,8 @@ ref dexa_scan_user_id_user_profile_id_fk: fitness.dexa_scan.user_id > fitness.us
 ref dexa_scan_region_scan_id_dexa_scan_id_fk: fitness.dexa_scan_region.scan_id > fitness.dexa_scan.id [delete: cascade, update: no action]
 
 ref file_upload_user_id_user_profile_id_fk: fitness.file_upload.user_id > fitness.user_profile.id [delete: cascade, update: no action]
+
+ref file_upload_source_provider_id_provider_id_fk: fitness.file_upload.source_provider_id > fitness.provider.id [delete: no action, update: no action]
 
 ref file_upload_outbox_upload_id_file_upload_id_fk: fitness.file_upload_outbox.upload_id > fitness.file_upload.id [delete: cascade, update: no action]
 

@@ -1,6 +1,8 @@
 import {
+  DEVELOPER_CLIENT_SCOPES,
   type DeveloperClientInput,
   DeveloperClientInputSchema,
+  type DeveloperClientScope,
 } from "@dofek/auth/developer-clients";
 import { userFacingErrorMessage } from "@dofek/format/user-facing-error";
 import { type FormEvent, useRef, useState } from "react";
@@ -9,7 +11,7 @@ import type { z } from "zod";
 interface DeveloperClientFormProps {
   disabled?: boolean;
   error?: string | null;
-  initialValue?: { name: string; redirectUris: string[] };
+  initialValue?: { scope?: DeveloperClientScope; name: string; redirectUris: string[] };
   isSubmitting?: boolean;
   onSubmit: (input: DeveloperClientInput) => Promise<void> | void;
   submitLabel?: string;
@@ -23,6 +25,9 @@ export function DeveloperClientForm({
   onSubmit,
   submitLabel = "Create integration",
 }: DeveloperClientFormProps) {
+  const [scope, setScope] = useState<DeveloperClientScope>(
+    initialValue?.scope ?? "nutrition:write",
+  );
   const [name, setName] = useState(initialValue?.name ?? "");
   const nextRedirectId = useRef(initialValue?.redirectUris.length ?? 1);
   const [redirects, setRedirects] = useState(() =>
@@ -35,7 +40,7 @@ export function DeveloperClientForm({
     const parsed = DeveloperClientInputSchema.safeParse({
       name,
       redirectUris: redirects.map((redirect) => redirect.value),
-      scopes: ["nutrition:write"],
+      scopes: [scope],
     });
     if (!parsed.success) {
       setValidationIssues(parsed.error.issues);
@@ -119,13 +124,24 @@ export function DeveloperClientForm({
         </button>
       </fieldset>
 
-      <fieldset>
-        <legend className="text-sm font-medium text-foreground">Scope</legend>
-        <label className="mt-2 flex items-center gap-2 text-sm text-muted">
-          <input type="checkbox" checked disabled aria-label="nutrition:write" readOnly />
-          <span className="font-mono">nutrition:write</span>
-        </label>
-      </fieldset>
+      {!initialValue && (
+        <fieldset className="space-y-2">
+          <legend className="text-sm font-medium text-foreground">Permission</legend>
+          {DEVELOPER_CLIENT_SCOPES.map((option) => (
+            <label key={option} className="flex items-center gap-2 text-sm text-foreground">
+              <input
+                type="radio"
+                name="scope"
+                value={option}
+                disabled={disabled}
+                checked={scope === option}
+                onChange={() => setScope(option)}
+              />
+              {option === "activity:write" ? "Upload activities" : "Log nutrition"}
+            </label>
+          ))}
+        </fieldset>
+      )}
 
       {validationIssues.length > 0 ? (
         <div role="alert" className="space-y-1 text-sm text-red-400">

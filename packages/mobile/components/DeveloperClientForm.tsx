@@ -1,6 +1,8 @@
 import {
+  DEVELOPER_CLIENT_SCOPES,
   type DeveloperClientInput,
   DeveloperClientInputSchema,
+  type DeveloperClientScope,
 } from "@dofek/auth/developer-clients";
 import { userFacingErrorMessage } from "@dofek/format/user-facing-error";
 import { useRef, useState } from "react";
@@ -11,7 +13,7 @@ import { colors, fontSize, fontWeight, radius, spacing } from "../theme";
 interface DeveloperClientFormProps {
   disabled?: boolean;
   error?: string | null;
-  initialValue?: { name: string; redirectUris: string[] };
+  initialValue?: { scope?: DeveloperClientScope; name: string; redirectUris: string[] };
   isSubmitting?: boolean;
   onSubmit: (input: DeveloperClientInput) => Promise<void> | void;
   submitLabel?: string;
@@ -25,6 +27,9 @@ export function DeveloperClientForm({
   onSubmit,
   submitLabel = "Create integration",
 }: DeveloperClientFormProps) {
+  const [scope, setScope] = useState<DeveloperClientScope>(
+    initialValue?.scope ?? "nutrition:write",
+  );
   const [name, setName] = useState(initialValue?.name ?? "");
   const nextRedirectId = useRef(initialValue?.redirectUris.length ?? 1);
   const [redirects, setRedirects] = useState(() =>
@@ -36,7 +41,7 @@ export function DeveloperClientForm({
     const parsed = DeveloperClientInputSchema.safeParse({
       name,
       redirectUris: redirects.map((redirect) => redirect.value),
-      scopes: ["nutrition:write"],
+      scopes: [scope],
     });
     if (!parsed.success) {
       setValidationIssues(parsed.error.issues);
@@ -119,17 +124,28 @@ export function DeveloperClientForm({
         <Text style={styles.secondaryButtonText}>Add redirect URI</Text>
       </TouchableOpacity>
 
-      <Text style={styles.label}>Scope</Text>
-      <Pressable
-        accessibilityLabel="nutrition:write"
-        accessibilityRole="checkbox"
-        accessibilityState={{ checked: true, disabled: true }}
-        disabled
-        style={styles.scopeRow}
-      >
-        <Text style={styles.checkbox}>✓</Text>
-        <Text style={styles.monospace}>nutrition:write</Text>
-      </Pressable>
+      {!initialValue && (
+        <View accessibilityRole="radiogroup" accessibilityLabel="Permission">
+          <Text style={styles.label}>Permission</Text>
+          {DEVELOPER_CLIENT_SCOPES.map((option) => {
+            const label = option === "activity:write" ? "Upload activities" : "Log nutrition";
+            return (
+              <Pressable
+                key={option}
+                accessibilityRole="radio"
+                accessibilityLabel={label}
+                accessibilityState={{ checked: scope === option, disabled }}
+                disabled={disabled}
+                onPress={() => setScope(option)}
+                style={styles.scopeRow}
+              >
+                <Text style={styles.checkbox}>{scope === option ? "●" : "○"}</Text>
+                <Text style={styles.monospace}>{label}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      )}
 
       {validationIssues.map((issue) => (
         <Text

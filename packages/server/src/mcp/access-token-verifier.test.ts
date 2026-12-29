@@ -16,6 +16,7 @@ vi.mock("./token-repository.ts", async (importOriginal) => ({
 import {
   isPersonalAccessToken,
   PERSONAL_TOKEN_PREFIX,
+  verifyActivityAccessToken,
   verifyMcpAccessToken,
 } from "./access-token-verifier.ts";
 
@@ -129,5 +130,40 @@ describe("verifyMcpAccessToken", () => {
     expect(mocks.captureException).toHaveBeenCalledWith(failure, {
       tags: { source: "mcp-access-token-verification" },
     });
+  });
+});
+
+describe("activity client credentials", () => {
+  const activityOptions = { ...options, resourceUrl: "https://app.example.test/api/v1" };
+  const activityToken = { ...token, scope: "activity:write", aud: activityOptions.resourceUrl };
+  beforeEach(() => vi.resetAllMocks());
+
+  it("requires an active registration and grant for the token", async () => {
+    find.mockResolvedValue(activityToken);
+    options.db.execute.mockResolvedValueOnce([{ name: "Run logger" }]).mockResolvedValueOnce([]);
+    await expect(verifyActivityAccessToken("opaque", activityOptions)).resolves.toEqual({
+      userId: token.accountId,
+      clientId: token.clientId,
+      appName: "Run logger",
+    });
+    await expect(verifyActivityAccessToken("opaque", activityOptions)).resolves.toBeNull();
+  });
+
+  it("rejects personal credentials without looking them up as OAuth tokens", async () => {
+    await expect(
+      verifyActivityAccessToken(`${PERSONAL_TOKEN_PREFIX}secret`, activityOptions),
+    ).resolves.toBeNull();
+    expect(find).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    undefined,
+    token,
+    { ...activityToken, scope: "health:read" },
+    { ...activityToken, scope: "activity:write health:read" },
+  ])("rejects missing, wrong-resource or over-scoped credentials", async (invalid) => {
+    find.mockResolvedValue(invalid);
+    await expect(verifyActivityAccessToken("opaque", activityOptions)).resolves.toBeNull();
+    expect(options.db.execute).not.toHaveBeenCalled();
   });
 });

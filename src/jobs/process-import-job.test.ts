@@ -1195,6 +1195,17 @@ describe("processImportJob", () => {
   });
 
   describe("fit-file import", () => {
+    it("preserves the connected app as the FIT recording source", async () => {
+      const source = { providerId: "app-ext_demo", name: "Run & Ride" };
+      const job = createMockJob({ filePath: tempFilePath, importType: "fit-file", source });
+      await runImportJob(job, mockDb);
+      expect(mockImportFitFile).toHaveBeenCalledWith(
+        mockDb,
+        expect.objectContaining({ providerId: source.providerId, sourceName: source.name }),
+        expect.any(Function),
+        expect.any(Object),
+      );
+    });
     it("preserves original manual FIT bytes after retention fails and cleans them after retry succeeds", async () => {
       const error = new OriginalFitRetentionError("Original FIT retention failed", {
         cause: new Error("R2 unavailable"),

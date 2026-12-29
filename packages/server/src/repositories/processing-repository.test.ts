@@ -733,51 +733,57 @@ describe("ProcessingRepository", () => {
     });
   });
 
-  it("uses import-specific guidance for a failed file import", async () => {
-    mockListScopedProcessingOperations.mockResolvedValue([
-      operation({
-        providerId: "garmin-dump",
-        kind: "file_import",
-        datasetKeys: ["activity"],
-        events: [
-          event(1, {
-            stage: "ingest",
-            status: "failed",
+  it.each([
+    { providerId: "garmin-dump", providerName: null, label: "Garmin Dump" },
+    { providerId: "app-ext_runner", providerName: "Runner", label: "Runner" },
+  ])(
+    "names $providerId in failed file import guidance",
+    async ({ providerId, providerName, label }) => {
+      mockListScopedProcessingOperations.mockResolvedValue([
+        operation({
+          providerId,
+          providerName,
+          kind: "file_import",
+          datasetKeys: ["activity"],
+          events: [
+            event(1, {
+              stage: "ingest",
+              status: "failed",
+              datasetKey: "activity",
+              errorCode: "file_import_failed",
+              errorMessage: "The file could not be imported.",
+            }),
+          ],
+        }),
+      ]);
+      mockDeriveProcessingState.mockReturnValue({
+        overallStatus: "failed",
+        datasets: [
+          {
             datasetKey: "activity",
-            errorCode: "file_import_failed",
-            errorMessage: "The file could not be imported.",
+            currentStage: "ingest",
+            status: "failed",
+            progressPercentage: null,
+            lastAdvancedAt: now,
+          },
+        ],
+      });
+      const repository = new ProcessingRepository(database, userId);
+
+      await expect(repository.alerts()).resolves.toEqual({
+        generatedAt: "2026-07-22T18:00:00.000Z",
+        alerts: [
+          expect.objectContaining({
+            providerLabel: label,
+            title: `${label} file wasn’t imported`,
+            message: `Dofek couldn’t finish importing the ${label} file. Check that you selected the correct file, then import it again.`,
+            action: "retry_import",
+            actionLabel: `Import ${label} again`,
           }),
         ],
-      }),
-    ]);
-    mockDeriveProcessingState.mockReturnValue({
-      overallStatus: "failed",
-      datasets: [
-        {
-          datasetKey: "activity",
-          currentStage: "ingest",
-          status: "failed",
-          progressPercentage: null,
-          lastAdvancedAt: now,
-        },
-      ],
-    });
-    const repository = new ProcessingRepository(database, userId);
-
-    await expect(repository.alerts()).resolves.toEqual({
-      generatedAt: "2026-07-22T18:00:00.000Z",
-      alerts: [
-        expect.objectContaining({
-          providerLabel: "Garmin Dump",
-          title: "Garmin Dump file wasn’t imported",
-          message:
-            "Dofek couldn’t finish importing the Garmin Dump file. Check that you selected the correct file, then import it again.",
-          action: "retry_import",
-          actionLabel: "Import Garmin Dump again",
-        }),
-      ],
-    });
-  });
+      });
+    },
+  );
 
   it("alerts when a failed analytics model is omitted from the displayed timeline", async () => {
     mockListScopedProcessingOperations.mockResolvedValue([

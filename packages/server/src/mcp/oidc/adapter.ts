@@ -107,7 +107,48 @@ export class McpOidcAdapter {
   }
 
   async find(id: string): Promise<AdapterPayload | undefined> {
+    if (this.model === "Client" && id.startsWith("ext_")) {
+      return this.#findExternalClient(id);
+    }
     return this.#findByColumn("id", id);
+  }
+
+  /**
+   * Look up an activity developer-client registration and translate it into
+   * oidc-provider Client metadata. Only active (non-revoked) registrations
+   * resolve; a revoked client behaves like an unknown client.
+   */
+  async #findExternalClient(id: string): Promise<AdapterPayload | undefined> {
+    const rows = await measureOidcPersistence(() =>
+      executeWithSchema(
+        this.#db,
+        z.object({
+          client_id: z.string(),
+          name: z.string(),
+          redirect_uris: z.array(z.string()).min(1),
+        }),
+        sql`SELECT client.client_id, client.name,
+              ARRAY_AGG(redirect.redirect_uri ORDER BY redirect.redirect_uri) AS redirect_uris
+            FROM fitness.external_client AS client
+            JOIN fitness.external_client_redirect_uri AS redirect
+              ON redirect.client_id = client.client_id
+            WHERE client.client_id = ${id}
+              AND client.scopes = ARRAY['activity:write']::text[] AND client.revoked_at IS NULL
+            GROUP BY client.client_id
+            LIMIT 1`,
+      ),
+    );
+    const row = rows[0];
+    if (!row) return undefined;
+    return {
+      client_id: row.client_id,
+      client_name: row.name,
+      scope: "activity:write offline_access",
+      redirect_uris: row.redirect_uris,
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "none",
+    };
   }
 
   async findByUid(uid: string): Promise<AdapterPayload | undefined> {
