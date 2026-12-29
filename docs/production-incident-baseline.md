@@ -425,7 +425,7 @@ and event-loop timing. Do not infer user impact from adjacent anonymous events.
 
 On Dec 27 at 18:09:06–07 UTC, Axiom recorded independent request timings of 1,114 ms for stages, 744 ms for trend, and 548 ms for consistency. Four exact matches showed database and analysis timings of 792/670 ms and 217/143 ms for stages, 729/391 ms for trend, and 535/281 ms for consistency. Admission wait was under 1 ms. Adjacent mobile waits were not linked to these requests.
 
-The episode query had an avoidable extra join between the session list and matched pairs. Grouping from the left join retained sessions without a match. In 48 alternating local synthetic pairs, outputs were equal. Chart median was 127 to 112 ms, with analysis at 67.693 to 55.806 ms over 32 pairs. Sixteen access-limited wake pairs had a median of 99 to 98 ms. These local results do not establish a production improvement or address CPU contention.
+The episode query had an avoidable extra join between the session list and matched pairs. Grouping from the left join retained sessions without a match. In 48 alternating local synthetic pairs, outputs were equal. Chart median was 127 to 112 ms, with analysis at 67.693 to 55.806 ms over 32 pairs. Sixteen access-limited wake pairs had a median of 99 to 98 ms. These local results do not establish a production improvement or address CPU contention. The [aggregate benchmark evidence](performance/sleep-chart-2026-12-28.md) records the measurements.
 
 After release, recheck matched timings and investigate visible waits separately. See the [sleep episode SQL](../src/db/clickhouse-sleep-episodes.ts) and [sleep range integration test](../packages/server/src/repositories/sleep-episode-range.integration.test.ts).
 
