@@ -1,5 +1,6 @@
 import { formatDateYmdInTimeZone } from "@dofek/format/format";
 import type { Database } from "dofek/db";
+import type { PostgresPoolRead } from "dofek/db/pool-read-timing";
 import type { AccessWindow } from "../billing/entitlement.ts";
 import {
   type BodyTrendEvidence,
@@ -37,6 +38,7 @@ import {
 } from "../repositories/resting-heart-rate-query.ts";
 import { loadSleepChangeFindings } from "../repositories/sleep-change-findings.ts";
 import { StrengthProgressionRepository } from "../repositories/strength-progression-repository.ts";
+import { projectPostgresPoolRead } from "../trpc-timing.ts";
 import { lookupGoalWeightKg } from "./body-status.ts";
 import { BODY_TREND_HISTORY_DAYS, evaluateBodyTrend } from "./body-trend-finding.ts";
 import {
@@ -416,6 +418,7 @@ interface HealthStatusTimings {
   healthStatusTrendsMs?: number;
   healthStatusTrendsSourceMs?: number;
   healthStatusTrendsQueryMs?: number;
+  healthStatusTrendsPostgresRead?: PostgresPoolRead;
   healthStatusProcessingMs?: number;
 }
 
@@ -455,9 +458,11 @@ async function loadHealthStatusFindings(
           input.sensorStore,
           input.accessWindow,
         )
-          .getTrends(90, input.endDate, input.restingHeartRateCte, (sourceMs, queryMs) => {
+          .getTrends(90, input.endDate, input.restingHeartRateCte, (sourceMs, queryMs, read) => {
             timings.healthStatusTrendsSourceMs = sourceMs;
             timings.healthStatusTrendsQueryMs = queryMs;
+            const postgresRead = projectPostgresPoolRead(read);
+            if (postgresRead) timings.healthStatusTrendsPostgresRead = postgresRead;
           })
           .then((result) => {
             timings.healthStatusTrendsMs = Math.round(performance.now() - trendsStart);

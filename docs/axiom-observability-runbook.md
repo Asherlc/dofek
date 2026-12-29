@@ -647,6 +647,21 @@ validation. These header and phase semantics match `mobileDashboard.dashboardV2`
 The [daily metrics trends router](../packages/server/src/routers/daily-metrics.ts)
 scopes this correlation to the owning timed optional duration read.
 
+The same `dailyMetrics.trends` timing also reports `trendsSourceMs` for source
+CTE preparation (including a sensor-store read when used) and `trendsQueryMs`
+for the final PostgreSQL repository read, plus an optional
+`trendsPostgresRead` with numeric pool dispatch, checkout, pool counts, and
+held-client durations. `heldMs` includes the driver round trip through client
+release. It is not PostgreSQL execution time. Its `dispatchOffsetMs` is
+relative to the final query stage. The procedure-level dispatch offset has a
+different reference point.
+These fields appear only when the scoped read was recorded.
+`insights.findings.timing` has corresponding
+`healthStatusTrendsSourceMs`, `healthStatusTrendsQueryMs`, and
+`healthStatusTrendsPostgresRead` fields. Compare the intervals to classify
+queueing versus the rest of the read; overlap and round-trip duration do not
+establish SQL execution cost or a speedup.
+
 Use exact ID equality and the event day of completion in the ClickHouse server
 timezone. Keep the lookup diagnostic only and do not inspect or export raw SQL,
 query parameters, or result rows.

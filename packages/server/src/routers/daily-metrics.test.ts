@@ -1,3 +1,8 @@
+import {
+  activePostgresReadTiming,
+  type PostgresPoolRead,
+  startPostgresCheckout,
+} from "dofek/db/pool-read-timing";
 import { describe, expect, it, vi } from "vitest";
 import { logger } from "../logger.ts";
 import { activityChartReadTiming } from "../repositories/activity-chart-read-timing.ts";
@@ -316,7 +321,13 @@ describe("dailyMetricsRouter", () => {
       };
       const gate = Promise.withResolvers<void>();
       const durationStarted = Promise.withResolvers<void>();
-      const execute = vi.fn().mockResolvedValue([makeTrendsRow()]);
+      const execute = vi.fn(async () => {
+        const finishCheckout = startPostgresCheckout({ idleCount: 2, waitingCount: 1 });
+        finishCheckout?.();
+        const read = activePostgresReadTiming.getStore()?.postgresReads[0];
+        if (read) Object.assign(read, { privateMarker: "omit" });
+        return [makeTrendsRow()];
+      });
       const sensorStore = makeMockSensorStore([]);
       const originalProcessingStatus = processingStatusMock.getMockImplementation();
       const originalSleepDurationReading = sleepDurationReadingMock.getMockImplementation();
@@ -378,13 +389,28 @@ describe("dailyMetricsRouter", () => {
             processingStatusMs: 50,
             sleepDurationMs: 50,
             trendsMs: expect.any(Number),
+            trendsSourceMs: expect.any(Number),
+            trendsQueryMs: expect.any(Number),
           }),
         );
         const expectedDailyMetricsTrends = procedureState.dailyMetricsTrends;
+        if (!expectedDailyMetricsTrends) throw new Error("Missing daily metrics trends timing");
+        const postgresRead: PostgresPoolRead | undefined =
+          expectedDailyMetricsTrends.trendsPostgresRead;
+        if (!postgresRead) throw new Error("Missing PostgreSQL checkout timing");
+        expect(postgresRead).toMatchObject({
+          dispatchOffsetMs: expect.any(Number),
+          checkoutMs: expect.any(Number),
+          idleCount: 2,
+          waitingCount: 1,
+        });
         const timing = new TrpcTiming();
         const markedProcedureState = {
           ...procedureState,
-          dailyMetricsTrends: { ...expectedDailyMetricsTrends, privateMarker: "omit" },
+          dailyMetricsTrends: {
+            ...expectedDailyMetricsTrends,
+            privateMarker: "omit",
+          },
         };
         timing.recordProcedure(markedProcedureState, true);
         timing.recordProcedure(
@@ -403,7 +429,19 @@ describe("dailyMetricsRouter", () => {
           procedures.map(
             (procedure: { dailyMetricsTrends?: unknown }) => procedure.dailyMetricsTrends,
           ),
-        ).toEqual([{ ...expectedDailyMetricsTrends, sleepDurationRead: phases }, undefined]);
+        ).toEqual([
+          {
+            ...expectedDailyMetricsTrends,
+            trendsPostgresRead: {
+              dispatchOffsetMs: postgresRead.dispatchOffsetMs,
+              checkoutMs: postgresRead.checkoutMs,
+              idleCount: postgresRead.idleCount,
+              waitingCount: postgresRead.waitingCount,
+            },
+            sleepDurationRead: phases,
+          },
+          undefined,
+        ]);
       } finally {
         gate.resolve();
         dateNow.mockRestore();

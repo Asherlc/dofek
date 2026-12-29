@@ -297,7 +297,7 @@ describe("DailyMetricsRepository", () => {
       try {
         await repo.getTrends(30, "2025-03-15", restingHeartRateValuesCte([]), onTiming);
 
-        expect(onTiming).toHaveBeenCalledWith(1, 3);
+        expect(onTiming).toHaveBeenCalledWith(1, 3, undefined);
       } finally {
         performanceNow.mockRestore();
       }

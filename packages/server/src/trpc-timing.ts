@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ServerResponse } from "node:http";
+import type { PostgresPoolRead } from "dofek/db/pool-read-timing";
 import { z } from "zod";
 import type { OperationStatus } from "./lib/operation-progress.ts";
 import { logger } from "./logger.ts";
@@ -34,6 +35,20 @@ function projectSensorQueryTiming(
         clickHouseElapsedMs: timing.clickHouseElapsedMs,
         bodyAndJsonMs: timing.bodyAndJsonMs,
         mapRowsMs: timing.mapRowsMs,
+      }
+    : undefined;
+}
+
+export function projectPostgresPoolRead(
+  read: PostgresPoolRead | undefined,
+): PostgresPoolRead | undefined {
+  return read
+    ? {
+        dispatchOffsetMs: read.dispatchOffsetMs,
+        checkoutMs: read.checkoutMs,
+        idleCount: read.idleCount,
+        waitingCount: read.waitingCount,
+        heldMs: read.heldMs,
       }
     : undefined;
 }
@@ -123,6 +138,9 @@ interface DailyMetricsTrendsTiming {
   processingStatusMs?: number;
   sleepDurationMs?: number;
   trendsMs?: number;
+  trendsSourceMs?: number;
+  trendsQueryMs?: number;
+  trendsPostgresRead?: PostgresPoolRead;
   sleepDurationRead?: SensorQueryTiming;
 }
 
@@ -377,6 +395,11 @@ export class TrpcTiming {
                 processingStatusMs: state.dailyMetricsTrends.processingStatusMs,
                 sleepDurationMs: state.dailyMetricsTrends.sleepDurationMs,
                 trendsMs: state.dailyMetricsTrends.trendsMs,
+                trendsSourceMs: state.dailyMetricsTrends.trendsSourceMs,
+                trendsQueryMs: state.dailyMetricsTrends.trendsQueryMs,
+                trendsPostgresRead: projectPostgresPoolRead(
+                  state.dailyMetricsTrends.trendsPostgresRead,
+                ),
                 sleepDurationRead: projectSensorQueryTiming(
                   state.dailyMetricsTrends.sleepDurationRead,
                 ),

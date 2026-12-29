@@ -876,7 +876,15 @@ describe("loadInsightsFindings", () => {
           async (_days, _date, restingHeartRateInput, onTiming) => {
             await Promise.all([restingHeartRateInput, delayed(undefined, trendsMs)]);
             await delayed(undefined, 13);
-            onTiming?.(trendsMs, 13);
+            const postgresRead = {
+              dispatchOffsetMs: 3,
+              checkoutMs: 4,
+              heldMs: 9,
+              idleCount: 2,
+              waitingCount: 1,
+              privateMarker: "omit",
+            };
+            onTiming?.(trendsMs, 13, postgresRead);
             return { ...baseTrends(endDate), latest_steps: 8000 };
           },
         );
@@ -905,6 +913,13 @@ describe("loadInsightsFindings", () => {
               healthStatusTrendsMs: Math.max(sharedMs, trendsMs) + 13,
               healthStatusTrendsSourceMs: trendsMs,
               healthStatusTrendsQueryMs: 13,
+              healthStatusTrendsPostgresRead: {
+                dispatchOffsetMs: 3,
+                checkoutMs: 4,
+                heldMs: 9,
+                idleCount: 2,
+                waitingCount: 1,
+              },
               healthStatusProcessingMs: 7,
               bodyMs: 0,
               strengthMs: 150,
