@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { Encoder, Profile, Utils } from "@garmin/fitsdk";
 import { sql } from "drizzle-orm";
 import express from "express";
 import { HttpResponse, http } from "msw";
@@ -13,31 +12,9 @@ import { createIntegrationMswFixture } from "../../../../src/test/early-msw-life
 import { createSession } from "../auth/session.ts";
 import { createMcpToken, revokeMcpToken, updateMcpTokenScopes } from "../mcp/token-repository.ts";
 import { createActivityFitRouter } from "./activity-fit.ts";
+import { syntheticFit } from "./activity-fit-test-helpers.ts";
+import { queueActivityFit } from "./queue-activity-fit.ts";
 import { postRawInProcess } from "./test-helpers.ts";
-
-function syntheticFit(
-  type: "activity" | "weight" = "activity",
-  heartRate = 110,
-  includeSampleTimestamp = true,
-): Buffer {
-  const timestamp = Utils.convertDateToDateTime(new Date("2026-07-01T12:00:00Z"));
-  const sampleTimestamp = includeSampleTimestamp ? { timestamp } : {};
-  const encoder = new Encoder();
-  encoder.writeMesg({ mesgNum: Profile.MesgNum.FILE_ID, type, timeCreated: timestamp });
-  if (type === "activity") {
-    encoder.writeMesg({ mesgNum: Profile.MesgNum.RECORD, ...sampleTimestamp, heartRate });
-    encoder.writeMesg({
-      mesgNum: Profile.MesgNum.SESSION,
-      startTime: timestamp,
-      timestamp: timestamp + 60,
-      totalElapsedTime: 60,
-      sport: "cycling",
-    });
-  } else {
-    encoder.writeMesg({ mesgNum: Profile.MesgNum.WEIGHT_SCALE, ...sampleTimestamp, weight: 72 });
-  }
-  return Buffer.from(encoder.close());
-}
 
 describe("FIT activity upload", () => {
   let context: TestContext;
@@ -200,5 +177,21 @@ describe("FIT activity upload", () => {
     await revokeMcpToken(context.db, owner, uploadOnly.metadata.id);
     expect((await post(fit, uploadOnly.token)).status).toBe(401);
     expect(writes).toHaveLength(before + 1);
+  });
+  it("isolates identical files by connected app and preserves their source", async () => {
+    const userId = owners[0];
+    if (!userId) throw new Error("Missing test owner");
+    const body = syntheticFit("activity", 135);
+    const appSource = { providerId: "app-ext_1", name: "Ride tracker" };
+    const first = await queueActivityFit(context.db, userId, body, appSource);
+    expect(first).toMatchObject({ state: "queued" });
+    expect(await queueActivityFit(context.db, userId, body, appSource)).toEqual(first);
+    expect(
+      await queueActivityFit(context.db, userId, body, { ...appSource, providerId: "app-ext_2" }),
+    ).not.toEqual(first);
+    if (typeof first === "string") throw new Error(first);
+    expect(await findFileUploadForUser(context.db, first.uploadId, userId)).toMatchObject({
+      sourceProviderId: appSource.providerId,
+    });
   });
 });

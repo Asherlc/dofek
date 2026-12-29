@@ -40,6 +40,7 @@ function row(overrides: Record<string, unknown> = {}) {
     id: uploadId,
     user_id: userId,
     import_type: "garmin-dump",
+    source_provider_id: null,
     object_key: `imports/${userId}/${uploadId}/source`,
     original_filename: "garmin.zip",
     content_type: "application/zip",
@@ -116,7 +117,7 @@ describe("file upload repository", () => {
       expectedSha256: digest,
     });
     const query = dialect.sqlToQuery(mocks.executeWithSchema.mock.calls[0]?.[2]);
-    expect(query.params).toEqual([userId, digest]);
+    expect(query.params).toEqual([userId, digest, null]);
     expect(query.sql).toContain("WHERE user_id = $1::uuid AND expected_sha256 = $2");
     expect(query.sql).toContain(
       "AND import_type = 'fit-file' AND original_filename = 'activity.fit'",
@@ -128,6 +129,7 @@ describe("file upload repository", () => {
     expect(dialect.sqlToQuery(mocks.executeWithSchema.mock.calls[1]?.[2]).params).toEqual([
       userId,
       "c".repeat(64),
+      null,
     ]);
   });
 
@@ -166,6 +168,7 @@ describe("file upload repository", () => {
       id: uploadId,
       userId,
       importType: "garmin-dump",
+      sourceProviderId: null,
       objectKey: persisted.object_key,
       originalFilename: "garmin.zip",
       contentType: "application/zip",

@@ -11,6 +11,7 @@ import {
   markFileUploadObjectUploaded,
   queueCompletedFileUpload,
 } from "dofek/db/file-upload";
+import { ensureProvider } from "dofek/db/tokens";
 import { createImportUploadStorageFromEnv } from "dofek/file-upload-storage";
 import { InvalidFitInputError, streamFitFile } from "../../../../src/fit/stream-decoder.ts";
 
@@ -46,8 +47,14 @@ async function preflightActivityFit(
   transaction: TransactionDatabase,
   userId: string,
   digest: string,
+  sourceProviderId?: string,
 ) {
-  const existing = await findActivityFitUploadForUser(transaction, userId, digest);
+  const existing = await findActivityFitUploadForUser(
+    transaction,
+    userId,
+    digest,
+    sourceProviderId,
+  );
   if (existing) return { uploadId: existing.id, state: existing.state };
   if (!(await isFileUploadRateAllowed(transaction, userId, "initiate")))
     return "rate-limited" as const;
@@ -58,22 +65,26 @@ export async function queueActivityFit(
   database: Pick<Database, "transaction">,
   userId: string,
   body: Buffer,
+  source?: { providerId: string; name: string },
 ) {
   const digest = createHash("sha256").update(body).digest("hex");
   const preflight = await database.transaction((transaction) =>
-    preflightActivityFit(transaction, userId, digest),
+    preflightActivityFit(transaction, userId, digest, source?.providerId),
   );
   if (preflight !== null) return preflight;
   if (!(await validateActivity(body))) return "invalid" as const;
   return withAccountErasureUserWriteFence(database, userId, async (transaction) => {
-    const recheck = await preflightActivityFit(transaction, userId, digest);
+    const recheck = await preflightActivityFit(transaction, userId, digest, source?.providerId);
     if (recheck !== null) return recheck;
+    if (source)
+      await ensureProvider(transaction, source.providerId, source.name, undefined, userId);
     const uploadId = randomUUID();
     const objectKey = `imports/${userId}/${uploadId}/source`;
     await createFileUpload(transaction, {
       id: uploadId,
       userId,
       importType: "fit-file",
+      sourceProviderId: source?.providerId,
       objectKey,
       originalFilename: "activity.fit",
       contentType: "application/octet-stream",

@@ -48,3 +48,12 @@ export const ClipboardFailureGuidance: Story = {
     />
   ),
 };
+
+export const ActivityClient: Story = {
+  args: {
+    secret: {
+      ...exampleCredential,
+      client: { ...exampleCredential.client, scopes: ["activity:write"] },
+    },
+  },
+};

@@ -143,7 +143,7 @@ export class McpOidcAdapter {
     return {
       client_id: row.client_id,
       client_name: row.name,
-      scope: "activity:write",
+      scope: "activity:write offline_access",
       redirect_uris: row.redirect_uris,
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],

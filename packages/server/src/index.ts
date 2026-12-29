@@ -61,6 +61,7 @@ import { DeveloperClientRepository } from "./repositories/developer-client-repos
 import { LimitedActivitySensorStore } from "./repositories/limited-activity-sensor-store.ts";
 import { appRouter } from "./router.ts";
 import { ensureProvidersRegistered } from "./routers/sync-helpers.ts";
+import { createActivityApiRouter } from "./routes/activity-api.ts";
 import { createActivityExportRouter } from "./routes/activity-export.ts";
 import { createActivityFitRouter } from "./routes/activity-fit.ts";
 import { createAppStoreWebhookRouter } from "./routes/app-store-webhook.ts";
@@ -435,6 +436,7 @@ function setupRoutes(
   app.use("/api/activities", createActivityFitRouter({ db }));
   app.use("/api/activity", createActivityExportRouter({ db, sensorStore }));
   const mcpOAuth = createMcpOAuthRouter(db, options.mcpAuthRateLimit);
+  app.use("/api/v1", createActivityApiRouter({ db, provider: mcpOAuth.provider }));
   app.use(mcpOAuth.router);
   app.use(
     "/api/mcp",

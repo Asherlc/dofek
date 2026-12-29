@@ -1017,6 +1017,10 @@ two rides and reports each ride's local date, modality, elapsed duration,
 decoupling, paired means, and coverage. Sparse or missing signals, insufficient
 repeats, and the candidate limit can leave the result empty.
 
+### Third-party activity uploads
+
+The [activity API](src/routes/activity-api.ts) accepts OAuth tokens for the separate `/api/v1` resource. It shares the [authorization server](src/mcp/oidc/config.ts) with MCP. Active developer registrations with `activity:write` use exact HTTPS callbacks. The [upload queue](src/routes/queue-activity-fit.ts) associates the app provider with each upload so retries and status are scoped to the account and app. The [import worker](../../src/jobs/process-import-job.ts) retains the source name. See the [developer guide](../web/src/public/activity-api.html) and [contract](../web/src/public/activity-api.openapi.yaml).
+
 ### Upload a FIT activity with a personal bearer token
 
 `POST /api/activities/fit` accepts one complete, single-segment FIT activity file as the raw

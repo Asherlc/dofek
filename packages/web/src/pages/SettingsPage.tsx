@@ -283,7 +283,7 @@ export function SettingsPage() {
         {activeCategory === "advanced" ? (
           <PageSection
             title="Model Context Protocol (MCP)"
-            subtitle="Connect remote MCP clients and manage access tokens"
+            subtitle="Manage connected apps, activity uploads and MCP access tokens"
           >
             <McpTokensPanel />
           </PageSection>

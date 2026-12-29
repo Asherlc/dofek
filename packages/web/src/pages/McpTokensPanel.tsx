@@ -146,7 +146,7 @@ export function McpTokensPanel() {
   const beginEditConnectedAppScopes = (app: (typeof oauthTokens)[number]) => {
     setErrorMessage(null);
     setEditingConnectedAppKey(`${app.oauthClientId}:${app.oauthResource}`);
-    const nextScopes = new Set(app.scopes);
+    const nextScopes = new Set(app.scopes.filter((scope) => scope !== "activity:write"));
     if (nextScopes.has("nutrition:write")) nextScopes.add("nutrition:read");
     setEditingConnectedAppScopes(nextScopes);
   };
@@ -322,6 +322,7 @@ export function McpTokensPanel() {
           </div>
           <ul className="space-y-2">
             {oauthTokens.map((app) => {
+              const activityApp = app.scopes.includes("activity:write");
               return (
                 <li
                   key={`${app.oauthClientId}:${app.oauthResource}`}
@@ -340,7 +341,9 @@ export function McpTokensPanel() {
                       Connected {formatTimestamp(app.connectedAt)} · Last used{" "}
                       {formatTimestamp(app.lastUsedAt)}
                     </p>
-                    <p className="mt-1 text-xs text-dim">{app.scopes.join(", ")}</p>
+                    <p className="mt-1 text-xs text-dim">
+                      {activityApp ? "Upload activities" : app.scopes.join(", ")}
+                    </p>
                     {editingConnectedAppKey === `${app.oauthClientId}:${app.oauthResource}` ? (
                       <div className="mt-3 space-y-2">
                         <div className="grid gap-2 sm:grid-cols-2">
@@ -391,15 +394,17 @@ export function McpTokensPanel() {
                   </div>
                   {app.isActive ? (
                     <div className="flex flex-wrap gap-2 self-start sm:self-center">
-                      <button
-                        type="button"
-                        onClick={() => beginEditConnectedAppScopes(app)}
-                        disabled={tokenMutationPending}
-                        aria-label={`Edit scopes for ${app.name}`}
-                        className="rounded border border-border-strong px-3 py-1.5 text-xs text-foreground transition-colors hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        Edit scopes
-                      </button>
+                      {!activityApp && (
+                        <button
+                          type="button"
+                          onClick={() => beginEditConnectedAppScopes(app)}
+                          disabled={tokenMutationPending}
+                          aria-label={`Edit scopes for ${app.name}`}
+                          className="rounded border border-border-strong px-3 py-1.5 text-xs text-foreground transition-colors hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          Edit scopes
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => revokeConnectedApp(app.oauthClientId, app.oauthResource)}

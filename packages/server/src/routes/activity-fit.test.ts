@@ -57,7 +57,7 @@ describe("raw FIT uploads", () => {
         body: { uploadId: "upload", state: "queued" },
       });
       expect(mocks.token).toHaveBeenCalledWith(db, "dofek_mcp_token");
-      expect(mocks.queue).toHaveBeenCalledWith(db, owner, body);
+      expect(mocks.queue).toHaveBeenCalledWith(db, owner, body, undefined);
     },
   );
   it("rejects invalid and absent bearer credentials", async () => {
@@ -217,7 +217,7 @@ it("limits authenticated owners before reading additional request bodies", async
   expect(
     (await post(fit, { ...headers, authorization: "Bearer dofek_mcp_other_owner" })).status,
   ).toBe(202);
-  expect(mocks.queue).toHaveBeenLastCalledWith(db, otherOwner, fit);
+  expect(mocks.queue).toHaveBeenLastCalledWith(db, otherOwner, fit, undefined);
   vi.setSystemTime(startedAt + 59_999);
   expect((await post()).status).toBe(429);
   vi.setSystemTime(startedAt + 60_000);

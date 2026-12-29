@@ -2,17 +2,25 @@ import { createHash } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { sql } from "drizzle-orm";
 import type express from "express";
+import { HttpResponse, http } from "msw";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
+import { createIntegrationMswFixture } from "../../../../src/test/early-msw-lifecycle.ts";
 import { createSession } from "../auth/session.ts";
 import { createApp } from "../index.ts";
 import { executeWithSchema } from "../lib/typed-sql.ts";
 import { logger } from "../logger.ts";
 import { DeveloperClientRepository } from "../repositories/developer-client-repository.ts";
 import { makeMockSensorStore } from "../routers/test-helpers.ts";
+import { syntheticFit } from "../routes/activity-fit-test-helpers.ts";
 import { hashSecret } from "../routes/external-write-api-primitives.ts";
 import { createMcpOidcAdapter } from "./oidc/adapter.ts";
+import {
+  listMcpConnectedApps,
+  revokeMcpConnectedApp,
+  updateMcpConnectedAppScopes,
+} from "./token-repository.ts";
 
 /**
  * oidc-provider authorization server integration tests.
@@ -129,103 +137,200 @@ describe("MCP oidc-provider authorization server", () => {
     });
   });
 
-  it("separates activity registrations from MCP and nutrition clients", async () => {
-    const [owner] = await executeWithSchema(
-      context.db,
-      z.object({ id: z.string() }),
-      sql`INSERT INTO fitness.user_profile (name,email) VALUES ('Developer',gen_random_uuid()::text || '@example.test') RETURNING id`,
-    );
-    if (!owner) throw new Error("Missing owner");
-    const repository = new DeveloperClientRepository(context.db);
-    const register = (scope: "activity:write" | "nutrition:write") =>
-      repository.createOwned(
-        owner.id,
-        { name: "Run & Ride", redirectUris: [redirectUri], scopes: [scope] },
-        hashSecret("client-secret"),
+  it.each(["disconnect", "registration revocation"])(
+    "authorizes activities and blocks writes and renewal after %s",
+    async (scenario) => {
+      const [owner] = await executeWithSchema(
+        context.db,
+        z.object({ id: z.string() }),
+        sql`INSERT INTO fitness.user_profile (name,email) VALUES ('Developer',gen_random_uuid()::text || '@example.test') RETURNING id`,
       );
-    const { clientId } = await register("activity:write");
-    const mealClient = await register("nutrition:write");
-    const adapter = createMcpOidcAdapter(context.db);
-    expect(await adapter("Client").find(mealClient.clientId)).toBeUndefined();
-    const resource = "https://app.example.test/api/v1";
-    const verifier = "activity-api-verifier-with-at-least-43-characters";
-    const authorize = (target: string, scope: string) =>
-      "/authorize?" +
-      new URLSearchParams({
-        client_id: clientId,
-        redirect_uri: redirectUri,
-        response_type: "code",
-        scope,
-        resource: target,
-        state: "app-state",
-        code_challenge: createHash("sha256").update(verifier).digest("base64url"),
-        code_challenge_method: "S256",
-      });
-    const cookies = new Map<string, string>();
-    async function visit(path: string, form?: Record<string, string>) {
-      const url = new URL(path, baseUrl);
-      const response = await fetch(baseUrl + url.pathname + url.search, {
-        method: form ? "POST" : "GET",
-        redirect: "manual",
-        headers: { "x-forwarded-proto": "https", cookie: Array.from(cookies.values()).join("; ") },
-        body: form ? new URLSearchParams(form) : undefined,
-      });
-      for (const value of response.headers.getSetCookie()) {
-        const pair = value.split(";")[0];
-        if (pair) cookies.set(pair.slice(0, pair.indexOf("=")), pair);
+      if (!owner) throw new Error("Missing owner");
+      const repository = new DeveloperClientRepository(context.db);
+      const register = (scope: "activity:write" | "nutrition:write") =>
+        repository.createOwned(
+          owner.id,
+          { name: "Run & Ride", redirectUris: [redirectUri], scopes: [scope] },
+          hashSecret("client-secret"),
+        );
+      const { clientId } = await register("activity:write");
+      const mealClient = await register("nutrition:write");
+      const adapter = createMcpOidcAdapter(context.db);
+      expect(await adapter("Client").find(mealClient.clientId)).toBeUndefined();
+      const resource = "https://app.example.test/api/v1";
+      const verifier = "activity-api-verifier-with-at-least-43-characters";
+      const authorize = (target: string, scope: string) =>
+        "/authorize?" +
+        new URLSearchParams({
+          client_id: clientId,
+          redirect_uri: redirectUri,
+          response_type: "code",
+          scope,
+          resource: target,
+          state: "app-state",
+          code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+          code_challenge_method: "S256",
+        });
+      const cookies = new Map<string, string>();
+      async function visit(path: string, form?: Record<string, string>) {
+        const url = new URL(path, baseUrl);
+        const response = await fetch(baseUrl + url.pathname + url.search, {
+          method: form ? "POST" : "GET",
+          redirect: "manual",
+          headers: {
+            "x-forwarded-proto": "https",
+            cookie: Array.from(cookies.values()).join("; "),
+          },
+          body: form ? new URLSearchParams(form) : undefined,
+        });
+        for (const value of response.headers.getSetCookie()) {
+          const pair = value.split(";")[0];
+          if (pair) cookies.set(pair.slice(0, pair.indexOf("=")), pair);
+        }
+        return response;
       }
-      return response;
-    }
-    function location(response: Response) {
-      return z.string().parse(response.headers.get("location"));
-    }
-    const forbidden = await visit(authorize(resource, "health:read"));
-    expect(location(forbidden)).toContain("error=invalid_scope");
-    const wrong = await visit(authorize("https://app.example.test/api/mcp", "activity:write"));
-    expect(location(wrong)).toContain("error=invalid_target");
-    const first = await visit(authorize(resource, "activity:write"));
-    const login = await visit(location(first));
-    expect(location(login)).toContain("/login?returnTo=");
-    const { sessionId } = await createSession(context.db, owner.id);
-    cookies.set("session", `session=${sessionId}`);
-    const resume = await visit(location(first));
-    const consent = location(await visit(location(resume)));
-    const page = await (await visit(consent)).text();
-    expect(page).toContain("Run &amp; Ride");
-    expect(page).toContain("Upload activities");
-    expect(page).toContain(new URL(redirectUri).origin);
-    const approval = await visit(consent, { approval: "approve" });
-    const callback = new URL(location(await visit(location(approval))));
-    expect(callback.searchParams.get("state")).toBe("app-state");
-    const tokenSchema = z.object({
-      access_token: z.string(),
-      refresh_token: z.string(),
-      scope: z.literal("activity:write"),
-    });
-    const tokens = tokenSchema.parse(
-      await (
-        await visit("/token", {
-          grant_type: "authorization_code",
+      function location(response: Response) {
+        return z.string().parse(response.headers.get("location"));
+      }
+      const forbidden = await visit(authorize(resource, "health:read"));
+      expect(location(forbidden)).toContain("error=invalid_scope");
+      const wrong = await visit(authorize("https://app.example.test/api/mcp", "activity:write"));
+      expect(location(wrong)).toContain("error=invalid_target");
+      const first = await visit(
+        `${authorize(resource, "activity:write offline_access")}&prompt=consent`,
+      );
+      const login = await visit(location(first));
+      expect(location(login)).toContain("/login?returnTo=");
+      const { sessionId } = await createSession(context.db, owner.id);
+      cookies.set("session", `session=${sessionId}`);
+      const resume = await visit(location(first));
+      const consent = location(await visit(location(resume)));
+      const page = await (await visit(consent)).text();
+      expect(page).toContain("Run &amp; Ride");
+      expect(page).toContain("Upload activities");
+      expect(page).toContain("offline");
+      expect(page).toContain(new URL(redirectUri).origin);
+      const approval = await visit(consent, { approval: "approve" });
+      const callback = new URL(location(await visit(location(approval))));
+      expect(callback.searchParams.get("state")).toBe("app-state");
+      const tokenSchema = z.object({
+        access_token: z.string(),
+        refresh_token: z.string(),
+        scope: z.literal("activity:write"),
+      });
+      const tokens = tokenSchema.parse(
+        await (
+          await visit("/token", {
+            grant_type: "authorization_code",
+            client_id: clientId,
+            resource,
+            redirect_uri: redirectUri,
+            code_verifier: verifier,
+            code: z.string().parse(callback.searchParams.get("code")),
+          })
+        ).json(),
+      );
+      const refresh = (token: string) =>
+        visit("/token", {
+          grant_type: "refresh_token",
           client_id: clientId,
           resource,
-          redirect_uri: redirectUri,
-          code_verifier: verifier,
-          code: z.string().parse(callback.searchParams.get("code")),
-        })
-      ).json(),
-    );
-    const refresh = (token: string) =>
-      visit("/token", {
-        grant_type: "refresh_token",
-        client_id: clientId,
-        resource,
-        refresh_token: token,
-      });
-    const rotated = tokenSchema.parse(await (await refresh(tokens.refresh_token)).json());
-    expect(rotated.refresh_token).not.toBe(tokens.refresh_token);
-    await repository.revokeOwned(owner.id, clientId);
-    expect((await refresh(rotated.refresh_token)).status).toBeGreaterThanOrEqual(400);
-  });
+          refresh_token: token,
+        });
+      const sessionIndependent = await adapter("RefreshToken").find(tokens.refresh_token);
+      expect(sessionIndependent).toBeDefined();
+      expect(sessionIndependent?.expiresWithSession).not.toBe(true);
+      const rotated = tokenSchema.parse(await (await refresh(tokens.refresh_token)).json());
+      expect(rotated.refresh_token).not.toBe(tokens.refresh_token);
+      const activity = {
+        external_id: "run-42",
+        name: "Morning run",
+        sport: "running",
+        started_at: "2026-08-14T08:00:00Z",
+        duration_seconds: 1800,
+        distance_meters: 5200,
+      };
+      const post = (token: string, body: object = activity) =>
+        fetch(`${baseUrl}/api/v1/activities`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+      const firstWrite = await post(rotated.access_token);
+      expect(firstWrite.status).toBe(201);
+      const result = z.object({ activityId: z.uuid() }).parse(await firstWrite.json());
+      const duplicate = await post(rotated.access_token);
+      expect(duplicate.status).toBe(200);
+      expect(await duplicate.json()).toEqual(result);
+      expect((await post(rotated.access_token, { ...activity, duration_seconds: 30 })).status).toBe(
+        409,
+      );
+      expect((await post(rotated.access_token, { ...activity, user_id: owner.id })).status).toBe(
+        422,
+      );
+      expect((await post(sessionId)).status).toBe(401);
+      const rows = await executeWithSchema(
+        context.db,
+        z.object({ source_name: z.string(), canonical_type: z.string(), raw: z.unknown() }),
+        sql`SELECT source_name,canonical_type,raw FROM fitness.activity WHERE id=${result.activityId} AND user_id=${owner.id}`,
+      );
+      expect(rows).toEqual([
+        { source_name: "Run & Ride", canonical_type: "running", raw: activity },
+      ]);
+      const storage = createIntegrationMswFixture(
+        http.put(
+          "http://fit-storage.test/imports/*",
+          () => new HttpResponse(null, { status: 200 }),
+        ),
+      );
+      vi.stubEnv("R2_ENDPOINT", "http://fit-storage.test");
+      vi.stubEnv("R2_ACCESS_KEY_ID", "test");
+      vi.stubEnv("R2_SECRET_ACCESS_KEY", "test");
+      vi.stubEnv("IMPORT_R2_BUCKET", "imports");
+      storage.activate({ onUnhandledFrame: "bypass" });
+      try {
+        const headers = {
+          authorization: `Bearer ${rotated.access_token}`,
+          "content-type": "application/octet-stream",
+        };
+        const upload = () =>
+          fetch(`${baseUrl}/api/v1/uploads`, {
+            headers,
+            method: "POST",
+            body: new Uint8Array(syntheticFit()),
+          });
+        const queued = await upload();
+        expect(queued.status).toBe(202);
+        const receipt = z
+          .object({ uploadId: z.uuid(), state: z.literal("queued") })
+          .parse(await queued.json());
+        expect(await (await upload()).json()).toEqual(receipt);
+        const status = () => fetch(`${baseUrl}/api/v1/uploads/${receipt.uploadId}`, { headers });
+        expect(await (await status()).json()).toEqual(receipt);
+        await context.db.execute(
+          sql`UPDATE fitness.file_upload SET source_provider_id=NULL WHERE id=${receipt.uploadId}`,
+        );
+        expect((await status()).status).toBe(404);
+      } finally {
+        storage.deactivate();
+        vi.unstubAllEnvs();
+      }
+      const apps = await listMcpConnectedApps(context.db, owner.id);
+      expect(apps.items).toMatchObject([
+        { name: "Run & Ride", scopes: ["activity:write"], isActive: true },
+      ]);
+      expect(
+        await updateMcpConnectedAppScopes(context.db, owner.id, clientId, resource, [
+          "health:read",
+        ]),
+      ).toBe(false);
+      if (scenario === "disconnect") {
+        expect(await revokeMcpConnectedApp(context.db, owner.id, clientId, resource)).toBe(true);
+      } else await repository.revokeOwned(owner.id, clientId);
+      expect((await post(rotated.access_token)).status).toBe(401);
+      expect((await refresh(rotated.refresh_token)).status).toBeGreaterThanOrEqual(400);
+    },
+  );
 
   it.each(["revocation", "refresh replay"])(
     "issues public MCP tokens without offline_access and enforces %s",

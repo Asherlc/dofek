@@ -35,6 +35,17 @@ describe("DeveloperClientSecretPanel", () => {
     mocks.setStringAsync.mockResolvedValue(undefined);
   });
 
+  it("provides only a client ID for a public activity app", () => {
+    render(
+      <DeveloperClientSecretPanel
+        secret={{ ...credential, client: { ...credential.client, scopes: ["activity:write"] } }}
+        onDismiss={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(credential.client.clientId)).toBeTruthy();
+    expect(screen.queryByText(credential.clientSecret)).toBeNull();
+    expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
+  });
   it("shows the client ID and unrecoverable raw secret once", () => {
     render(<DeveloperClientSecretPanel secret={credential} onDismiss={vi.fn()} />);
 

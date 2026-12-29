@@ -6,6 +6,7 @@ import { extname, join } from "node:path";
 import { Transform, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { UnrecoverableError, WaitingChildrenError } from "bullmq";
+import { eq } from "drizzle-orm";
 import {
   claimFileUploadForProcessing,
   completeFileUploadProcessing,
@@ -14,6 +15,7 @@ import {
   updateFileUploadProgress,
 } from "../db/file-upload.ts";
 import type { SyncDatabase } from "../db/index.ts";
+import { provider } from "../db/schema/reference.ts";
 import {
   fileUploadChecksumMismatchesTotal,
   fileUploadLifecycleTotal,
@@ -98,13 +100,23 @@ async function verifyLocalFile(upload: FileUpload, filePath: string): Promise<st
   return sha256;
 }
 
-function localJob(
+async function localJob(
   job: DurableImportJob,
   upload: FileUpload,
   filePath: string,
   database: SyncDatabase,
 ) {
+  let source: LocalImportJobData["source"];
+  if (upload.sourceProviderId) {
+    const [record] = await database
+      .select({ providerId: provider.id, name: provider.name })
+      .from(provider)
+      .where(eq(provider.id, upload.sourceProviderId));
+    if (!record) throw new Error("Missing FIT upload source provider");
+    source = record;
+  }
   const data: LocalImportJobData = {
+    source,
     filePath,
     since: upload.since.toISOString(),
     userId: upload.userId,
@@ -176,7 +188,7 @@ export async function processFileUploadImportJob(
     ) {
       return;
     }
-    await processImportJob(localJob(job, upload, filePath, database), database);
+    await processImportJob(await localJob(job, upload, filePath, database), database);
     if (
       !(await accountErasureAllowsQueuedUserWork(database, upload.userId, "file upload completion"))
     ) {

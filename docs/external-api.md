@@ -1,5 +1,7 @@
 # External write API
 
+For **activity uploads**, use [Connect to Dofek](https://dofek.fit/activity-api.html) and the [activity API contract](../packages/web/src/public/activity-api.openapi.yaml). Activity applications use OAuth with a public client ID and PKCE. The client credentials and link endpoints below apply to nutrition integrations.
+
 This document defines the target-agnostic authenticated write boundary for
 separately deployed input applications. It is the contract consumed by
 external apps such as `slack-food-bot`; it is not a Slack integration API.

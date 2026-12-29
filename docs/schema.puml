@@ -1025,6 +1025,7 @@ entity "file_upload" {
   --
   user_id : uuid <<FK>>
   import_type : text
+  source_provider_id : text <<FK>>
   object_key : text
   original_filename : text
   content_type : text
@@ -1496,6 +1497,7 @@ provider ||--o{ dexa_scan
 user_profile ||--o{ dexa_scan
 dexa_scan ||--o{ dexa_scan_region
 user_profile ||--o{ file_upload
+provider ||--o{ file_upload
 file_upload ||--o{ file_upload_outbox
 user_profile ||--o{ imu_session
 user_profile ||--o{ menstrual_period

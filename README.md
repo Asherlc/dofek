@@ -215,6 +215,10 @@ available. Check access and cache permissions before deploying. See the
   time and reports ambiguous overlaps explicitly. See the
   [canonical nutrition schema](src/db/schema/nutrition.ts).
 
+## Connect to Dofek
+
+Third-party apps can [register an integration](https://dofek.fit/developer-integrations) and request permission to post activity summaries or FIT files. See the [developer guide](https://dofek.fit/activity-api.html), [OpenAPI contract](packages/web/src/public/activity-api.openapi.yaml) and [authorization flow tests](packages/server/src/mcp/oidc.integration.test.ts).
+
 ## Authentication and Secrets
 
 The clients support email/password authentication, configured Google or Apple

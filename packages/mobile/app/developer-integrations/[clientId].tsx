@@ -96,8 +96,13 @@ export function DeveloperClientDetailScreenContent({
             <Text style={styles.monospace}>{detail.scopes.join(", ")}</Text>
             <Text style={styles.label}>Created</Text>
             <Text style={styles.value}>{formatDateTime(detail.createdAt)}</Text>
-            <Text style={styles.label}>Last rotated</Text>
-            <Text style={styles.value}>{formatDateTime(detail.lastRotatedAt)}</Text>
+            {detail.scopes.includes("nutrition:write") && (
+              <>
+                {" "}
+                <Text style={styles.label}>Last rotated</Text>
+                <Text style={styles.value}>{formatDateTime(detail.lastRotatedAt)}</Text>
+              </>
+            )}
           </View>
           <Text style={styles.label}>Registered redirect URIs</Text>
           {detail.redirectUris.map((redirectUri) => (
@@ -116,7 +121,11 @@ export function DeveloperClientDetailScreenContent({
             key={JSON.stringify([detail.name, detail.redirectUris])}
             disabled={isRevoked}
             error={isSaving || !editError ? null : getQueryErrorMessage(editError)}
-            initialValue={{ name: detail.name, redirectUris: detail.redirectUris }}
+            initialValue={{
+              scope: detail.scopes[0],
+              name: detail.name,
+              redirectUris: detail.redirectUris,
+            }}
             isSubmitting={isSaving}
             onSubmit={onEdit}
             submitLabel="Save integration"
@@ -125,16 +134,18 @@ export function DeveloperClientDetailScreenContent({
 
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>Credential and access</Text>
-          <TouchableOpacity
-            accessibilityLabel="Rotate client secret"
-            accessibilityRole="button"
-            accessibilityState={{ disabled: isRevoked || isRotating || isRevoking }}
-            disabled={isRevoked || isRotating || isRevoking}
-            onPress={onRotate}
-            style={styles.secondaryButton}
-          >
-            <Text style={styles.secondaryButtonText}>Rotate client secret</Text>
-          </TouchableOpacity>
+          {detail.scopes.includes("nutrition:write") && (
+            <TouchableOpacity
+              accessibilityLabel="Rotate client secret"
+              accessibilityRole="button"
+              accessibilityState={{ disabled: isRevoked || isRotating || isRevoking }}
+              disabled={isRevoked || isRotating || isRevoking}
+              onPress={onRotate}
+              style={styles.secondaryButton}
+            >
+              <Text style={styles.secondaryButtonText}>Rotate client secret</Text>
+            </TouchableOpacity>
+          )}
           <TouchableOpacity
             accessibilityLabel="Revoke developer integration"
             accessibilityRole="button"

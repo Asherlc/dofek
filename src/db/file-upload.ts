@@ -37,6 +37,7 @@ const fileUploadRowSchema = z.object({
   id: z.uuid(),
   user_id: z.uuid(),
   import_type: fileUploadImportTypeSchema,
+  source_provider_id: z.string().nullable(),
   object_key: z.string().min(1),
   original_filename: z.string().min(1),
   content_type: z.string().min(1),
@@ -68,6 +69,7 @@ const fileUploadRowSchema = z.object({
 });
 
 export interface FileUpload {
+  sourceProviderId?: string | null;
   id: string;
   userId: string;
   importType: FileUploadImportType;
@@ -98,6 +100,7 @@ export interface FileUpload {
 }
 
 export interface CreateFileUploadInput {
+  sourceProviderId?: string;
   id: string;
   userId: string;
   importType: FileUploadImportType;
@@ -134,7 +137,7 @@ const fileUploadOutboxRequestRowSchema = z.object({
   user_id: z.uuid(),
 });
 
-const selectFileUploadColumns = sql`id, user_id, import_type, object_key,
+const selectFileUploadColumns = sql`id, user_id, import_type, source_provider_id, object_key,
   original_filename, content_type, expected_size_bytes, expected_sha256,
   verified_sha256, r2_multipart_upload_id, state, version, part_size_bytes, completion_parts,
   import_job_id, import_since, weight_unit, timezone, progress_percent, error_code,
@@ -145,6 +148,7 @@ function mapFileUpload(row: z.infer<typeof fileUploadRowSchema>): FileUpload {
     id: row.id,
     userId: row.user_id,
     importType: row.import_type,
+    sourceProviderId: row.source_provider_id,
     objectKey: row.object_key,
     originalFilename: row.original_filename,
     contentType: row.content_type,
@@ -264,6 +268,7 @@ export async function findActivityFitUploadForUser(
   database: Database,
   userId: string,
   digest: string,
+  sourceProviderId?: string,
 ): Promise<FileUpload | null> {
   const rows = await executeWithSchema(
     database,
@@ -271,6 +276,7 @@ export async function findActivityFitUploadForUser(
     sql`SELECT ${selectFileUploadColumns}
     FROM fitness.file_upload WHERE user_id = ${userId}::uuid AND expected_sha256 = ${digest}
       AND import_type = 'fit-file' AND original_filename = 'activity.fit'
+      AND source_provider_id IS NOT DISTINCT FROM ${sourceProviderId ?? null}::text
       AND state IN ('queued', 'processing', 'completed', 'failed')
     ORDER BY created_at DESC LIMIT 1`,
   );
@@ -280,6 +286,7 @@ export async function findActivityFitUploadForUser(
 function assertMatchingInitiation(existing: FileUpload, input: CreateFileUploadInput): void {
   const matches =
     existing.importType === input.importType &&
+    (existing.sourceProviderId ?? null) === (input.sourceProviderId ?? null) &&
     existing.objectKey === input.objectKey &&
     existing.originalFilename === input.originalFilename &&
     existing.contentType === input.contentType &&
@@ -304,12 +311,12 @@ export async function createFileUpload(
     sql`INSERT INTO fitness.file_upload (
           id, user_id, import_type, object_key, original_filename, content_type,
           expected_size_bytes, expected_sha256, part_size_bytes, expires_at,
-          import_since, weight_unit, timezone
+          import_since, weight_unit, timezone, source_provider_id
         ) VALUES (
           ${input.id}::uuid, ${input.userId}::uuid, ${input.importType}, ${input.objectKey},
           ${input.originalFilename}, ${input.contentType}, ${input.expectedSizeBytes},
           ${input.expectedSha256}, ${input.partSizeBytes}, ${input.expiresAt},
-          ${input.since}, ${input.weightUnit ?? null}, ${input.timezone ?? null}
+          ${input.since}, ${input.weightUnit ?? null}, ${input.timezone ?? null}, ${input.sourceProviderId ?? null}
         )
         ON CONFLICT (id) DO NOTHING
         RETURNING ${selectFileUploadColumns}`,

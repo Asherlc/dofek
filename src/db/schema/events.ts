@@ -82,6 +82,7 @@ export const fileUpload = fitness.table(
       .notNull()
       .references(() => userProfile.id, { onDelete: "cascade" }),
     importType: text("import_type").notNull(),
+    sourceProviderId: text("source_provider_id").references(() => provider.id),
     objectKey: text("object_key").notNull(),
     originalFilename: text("original_filename").notNull(),
     contentType: text("content_type").notNull(),

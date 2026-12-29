@@ -72,7 +72,7 @@ export function McpConnectedAppsPanel() {
   const beginEditScopes = (app: (typeof oauthTokens)[number]): void => {
     setErrorMessage(null);
     setEditingConnectedAppKey(`${app.oauthClientId}:${app.oauthResource}`);
-    const nextScopes = new Set<McpScope>(app.scopes);
+    const nextScopes = new Set(app.scopes.filter((scope) => scope !== "activity:write"));
     if (nextScopes.has("nutrition:write")) nextScopes.add("nutrition:read");
     setEditingScopes(nextScopes);
   };
@@ -127,6 +127,7 @@ export function McpConnectedAppsPanel() {
       ) : null}
       <View style={styles.list}>
         {oauthTokens.map((app) => {
+          const activityApp = app.scopes.includes("activity:write");
           return (
             <View key={`${app.oauthClientId}:${app.oauthResource}`} style={styles.tokenCard}>
               <View style={styles.tokenHeader}>
@@ -139,7 +140,9 @@ export function McpConnectedAppsPanel() {
                 Connected {formatTokenDate(app.connectedAt)} · Last used{" "}
                 {formatTokenDate(app.lastUsedAt)}
               </Text>
-              <Text style={styles.scopes}>{app.scopes.join(", ")}</Text>
+              <Text style={styles.scopes}>
+                {activityApp ? "Upload activities" : app.scopes.join(", ")}
+              </Text>
               {editingConnectedAppKey === `${app.oauthClientId}:${app.oauthResource}` ? (
                 <View style={styles.scopeEditor}>
                   {mcpScopeOptions.map((option) => {
@@ -194,23 +197,25 @@ export function McpConnectedAppsPanel() {
               ) : null}
               {app.isActive ? (
                 <View style={styles.actions}>
-                  <TouchableOpacity
-                    accessibilityRole="button"
-                    accessibilityLabel={`Edit scopes for ${app.name}`}
-                    accessibilityState={{
-                      disabled:
+                  {!activityApp && (
+                    <TouchableOpacity
+                      accessibilityRole="button"
+                      accessibilityLabel={`Edit scopes for ${app.name}`}
+                      accessibilityState={{
+                        disabled:
+                          revokeConnectedAppMutation.isPending ||
+                          updateConnectedAppScopesMutation.isPending,
+                      }}
+                      disabled={
                         revokeConnectedAppMutation.isPending ||
-                        updateConnectedAppScopesMutation.isPending,
-                    }}
-                    disabled={
-                      revokeConnectedAppMutation.isPending ||
-                      updateConnectedAppScopesMutation.isPending
-                    }
-                    onPress={() => beginEditScopes(app)}
-                    style={styles.editButton}
-                  >
-                    <Text style={styles.editButtonText}>Edit scopes</Text>
-                  </TouchableOpacity>
+                        updateConnectedAppScopesMutation.isPending
+                      }
+                      onPress={() => beginEditScopes(app)}
+                      style={styles.editButton}
+                    >
+                      <Text style={styles.editButtonText}>Edit scopes</Text>
+                    </TouchableOpacity>
+                  )}
                   <TouchableOpacity
                     accessibilityRole="button"
                     accessibilityLabel={`Disconnect ${app.name}`}

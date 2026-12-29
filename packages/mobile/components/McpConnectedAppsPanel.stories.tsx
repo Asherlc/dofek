@@ -9,6 +9,15 @@ import { McpConnectedAppsPanel } from "./McpConnectedAppsPanel";
 
 const connectedApps = [
   {
+    name: "Run logger",
+    scopes: ["activity:write"],
+    connectedAt: "2026-05-20T12:00:00Z",
+    lastUsedAt: null,
+    oauthClientId: "ext_app",
+    oauthResource: "https://dofek.example/api/v1",
+    isActive: true,
+  },
+  {
     name: "Claude OAuth",
     scopes: ["health:read"],
     connectedAt: "2026-05-20T12:00:00.000Z",
