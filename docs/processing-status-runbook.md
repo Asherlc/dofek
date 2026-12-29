@@ -28,6 +28,13 @@ ClickHouse ([PeerDB Postgres-to-ClickHouse CDC](https://docs.peerdb.io/mirror/cd
 The exact marker in the destination, rather than an unrelated maximum domain
 timestamp, proves that the relevant replication flow crossed the fence.
 
+PeerDB deployment canaries write the null-user parent operation and one exact
+`processing_flow_marker` row in a single Postgres transaction. They do not
+record relational output, stage events, or reconciliation work: the canary
+proves only that the destination mirror can observe its marker. Normal
+provider/import writes continue to use the processing event store and its
+outbox.
+
 Metric rows remain on the direct Redpanda-to-ClickHouse path. The producer puts
 each batch-completed marker in the same topic partition as the batch. Kafka
 guarantees write/read order within a topic partition, not across partitions
@@ -253,9 +260,15 @@ manually out of order.
    is visible in the ClickHouse destination assigned to that mirror. A stale
    row, an unrelated maximum timestamp, or another flow's marker cannot satisfy
    the gate.
+   Inspect the automatic verify result and compare new canaries since the release for
+   zero processing output, stage-event, and reconciliation outbox rows. Do not
+   include historical canaries in that comparison. The exact destination query
+   is in [`run-clickhouse-cdc-contract.ts`](../src/db/run-clickhouse-cdc-contract.ts)
+   and its timeout is in
+   [`mirror-deployment.ts`](../src/db/peerdb/mirror-deployment.ts). The deploy
+   artifact is temporary and is removed after deployment.
 6. Restore the full stack, including ClickHouse consumers, only after prepare,
-   migrations, finalize, and verify all succeed. The temporary marker artifact
-   is removed on success or failure.
+   migrations, finalize, and verify all succeed.
 
 PeerDB requires a mirror to be paused before editing and automatically resumes
 it after a table-mapping update. The reconciler therefore uses two separately
