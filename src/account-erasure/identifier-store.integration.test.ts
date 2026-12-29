@@ -1266,12 +1266,13 @@ describe("request-owned account erasure identifiers", () => {
     "captures PostgreSQL %s parents across the 500-item boundary",
     async (family) => {
       let expected: Awaited<ReturnType<typeof seedParents>> | undefined;
+      let otherExpected: Awaited<ReturnType<typeof seedParents>> | undefined;
+      const other = await createRequest(async (userId) => {
+        otherExpected = await seedParents(userId, 1);
+      }, false);
       const request = await createRequest(async (userId) => {
         expected = await seedParents(userId, 501);
       });
-      const other = await createRequest(async (userId) => {
-        await seedParents(userId, 1);
-      }, false);
       await context.db.transaction((transaction) =>
         captureAccountErasurePostgresIdentifiers(transaction, request),
       );
@@ -1286,13 +1287,28 @@ describe("request-owned account erasure identifiers", () => {
       do {
         const page = await store.readPage(family, cursor);
         identifiers.push(...page.entries.map((entry) => entry.value));
-        pageSizes.push(page.entries.map((entry) => entry.value).length);
+        pageSizes.push(page.entries.length);
         cursor = page.nextCursor ?? undefined;
       } while (cursor);
       expect(pageSizes).toEqual(family === "activity" ? [500, 500, 2] : [500, 1]);
       expect(identifiers.sort()).toEqual(expected?.[family].slice().sort());
       for (const otherFamily of families) {
         expect(await storedRows(other.requestId, otherFamily)).toHaveLength(0);
+      }
+      await context.db.transaction((transaction) =>
+        captureAccountErasurePostgresIdentifiers(transaction, other),
+      );
+      const otherStore = new AccountErasureIdentifierStore(context.db, {
+        requestId: other.requestId,
+        leaseOwner: other.leaseOwner,
+        pageSize: 500,
+      });
+      for (const otherFamily of families) {
+        const otherPage = await otherStore.readPage(otherFamily);
+        expect(otherPage.nextCursor).toBeNull();
+        expect(otherPage.entries.map((entry) => entry.value).sort()).toEqual(
+          otherExpected?.[otherFamily].slice().sort(),
+        );
       }
       await erasePostgresAccount(context.db, request.requestId, request.userId);
       await context.db.transaction((transaction) =>
