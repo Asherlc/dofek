@@ -155,8 +155,12 @@ describe("activity payload dbt batch reconciliation", () => {
       ),
       "utf8",
     );
-    expect(compiledSql).toContain("where refreshed_at >= '2026-09-06 00:00:00'");
-    expect(compiledSql).toContain("and refreshed_at < '2026-09-07 00:00:00'");
+    expect(compiledSql).toContain(
+      "where refreshed_at >= toDateTime64('2026-09-06 00:00:00', 0, 'UTC')",
+    );
+    expect(compiledSql).toContain(
+      "and refreshed_at < toDateTime64('2026-09-07 00:00:00', 0, 'UTC')",
+    );
   }, 240_000);
 
   it("reconciles a group-only membership change during the scoped historical replay", async () => {
@@ -434,7 +438,7 @@ describe("activity payload dbt batch reconciliation", () => {
       "utf8",
     );
     expect(compiledSql).toContain("affected_groups AS MATERIALIZED");
-    expect(compiledSql).not.toContain("where ingested_at >= '2026-09-06 00:00:00'");
+    expect(compiledSql).not.toContain("where ingested_at >= ");
 
     const movedPointResult = await client.query({
       query: `SELECT toString(activity_id) AS activity_id,
