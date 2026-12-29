@@ -6,12 +6,10 @@ export type OverviewProviderRequestInfo = Pick<TRPCRequestInfo, "isBatchCall" | 
 
 export type SyncProvidersReadTimingKey =
   | "connectedProviderIdsMs"
-  | "lastSyncTimesMs"
   | "latestErrorsMs"
   | "lastSuccessfulSyncTimesMs"
   | "recentLogsByProviderMs"
-  | "lastProcessedUpdateTimesMs"
-  | "recentPushUpdatesByProviderMs";
+  | "pushUpdateSummaryMs";
 
 export type SyncProvidersTiming = {
   registrationMs?: number;
@@ -100,12 +98,10 @@ function snapshotSyncProvidersTiming(timing: SyncProvidersTiming): SyncProviders
     lastCompletedRead: timing.lastCompletedRead,
     failedRead: timing.failedRead,
     connectedProviderIdsMs: timing.connectedProviderIdsMs,
-    lastSyncTimesMs: timing.lastSyncTimesMs,
     latestErrorsMs: timing.latestErrorsMs,
     lastSuccessfulSyncTimesMs: timing.lastSuccessfulSyncTimesMs,
     recentLogsByProviderMs: timing.recentLogsByProviderMs,
-    lastProcessedUpdateTimesMs: timing.lastProcessedUpdateTimesMs,
-    recentPushUpdatesByProviderMs: timing.recentPushUpdatesByProviderMs,
+    pushUpdateSummaryMs: timing.pushUpdateSummaryMs,
   };
 }
 

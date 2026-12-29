@@ -396,6 +396,26 @@ describe("syncRouter", () => {
   });
 
   describe("providers", () => {
+    it("keeps the cold parallel repository read fan-out to five reads", async () => {
+      let activeReads = 0;
+      let maximumActiveReads = 0;
+      const execute = vi.fn(async () => {
+        activeReads += 1;
+        maximumActiveReads = Math.max(maximumActiveReads, activeReads);
+        await Promise.resolve();
+        activeReads -= 1;
+        return [];
+      });
+      mockGetAllProviders.mockReturnValue([]);
+      const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
+
+      const result = await caller.providers();
+
+      expect(result).toEqual(expect.any(Array));
+      expect(execute).toHaveBeenCalledTimes(5);
+      expect(maximumActiveReads).toBe(5);
+    });
+
     it("projects an OAuth push connection without polling freshness or cooldown", async () => {
       mockGetAllProviders.mockReturnValue([
         {
@@ -459,12 +479,22 @@ describe("syncRouter", () => {
                   has_tokens: true,
                 },
               ])
-              .mockResolvedValueOnce([
-                { provider_id: "thecrag", last_synced: "2026-09-03T04:00:00.000Z" },
-              ])
               .mockResolvedValueOnce([])
               .mockResolvedValueOnce([
                 { provider_id: "thecrag", last_synced: "2026-09-03T04:00:00.000Z" },
+              ])
+              .mockResolvedValueOnce([
+                {
+                  id: "thecrag-sync",
+                  provider_id: "thecrag",
+                  status: "success",
+                  synced_at: new Date("2026-09-03T04:00:00.000Z"),
+                  duration_ms: 1,
+                  record_count: 1,
+                  data_type: "sync",
+                  error_message: null,
+                  auth_failure_reason: null,
+                },
               ])
               .mockResolvedValueOnce([]),
           },
@@ -568,13 +598,11 @@ describe("syncRouter", () => {
             .fn()
             // First call: oauth tokens
             .mockResolvedValueOnce([{ provider_id: "wahoo", has_tokens: true }])
-            // Second call: last syncs
-            .mockResolvedValueOnce([{ provider_id: "wahoo", last_synced: "2024-01-01" }])
-            // Third call: latest errors (none)
+            // Second call: latest errors (none)
             .mockResolvedValueOnce([])
-            // Fourth call: successful syncs
+            // Third call: successful syncs
             .mockResolvedValueOnce([])
-            // Fifth call: bounded recent history per provider
+            // Fourth call: bounded recent history per provider
             .mockResolvedValueOnce([
               {
                 id: "sync-log-1",
@@ -587,7 +615,9 @@ describe("syncRouter", () => {
                 error_message: null,
                 auth_failure_reason: null,
               },
-            ]),
+            ])
+            // Fifth call: push processing summary
+            .mockResolvedValueOnce([]),
         },
         userId: "user-1",
         timezone: "UTC",
@@ -619,7 +649,7 @@ describe("syncRouter", () => {
       const wahoo = result.find((p: { id: string }) => p.id === "wahoo");
       expect(wahoo?.authType).toBe("oauth");
       expect(wahoo?.authorized).toBe(true);
-      expect(wahoo?.lastSyncedAt).toBe("2024-01-01");
+      expect(wahoo?.lastSyncedAt).toBe("2024-01-01T01:00:00.000Z");
       expect(wahoo?.importOnly).toBe(false);
       expect(wahoo?.pushOnly).toBe(false);
       expect(wahoo?.needsReauth).toBe(false);
@@ -663,7 +693,6 @@ describe("syncRouter", () => {
                 updated_at: new Date("2026-10-24T09:00:00Z"),
               },
             ])
-            .mockResolvedValueOnce([{ provider_id: "garmin", last_synced: "2026-10-24T12:00:00Z" }])
             .mockResolvedValueOnce([])
             .mockResolvedValueOnce([{ provider_id: "garmin", last_synced: "2026-10-24T08:00:00Z" }])
             .mockResolvedValueOnce([
@@ -680,9 +709,6 @@ describe("syncRouter", () => {
               },
             ])
             .mockResolvedValueOnce([
-              { provider_id: "garmin", last_synced: "2026-10-24T10:00:00.000Z" },
-            ])
-            .mockResolvedValueOnce([
               {
                 id: "push-update",
                 provider_id: "garmin",
@@ -693,6 +719,8 @@ describe("syncRouter", () => {
                 data_type: "update",
                 error_message: null,
                 auth_failure_reason: null,
+                last_processed_at: "2026-10-24T10:00:00.000Z",
+                is_registered_provider: true,
               },
             ]),
         },
@@ -735,13 +763,24 @@ describe("syncRouter", () => {
                   has_tokens: true,
                 },
               ])
-              .mockResolvedValueOnce([
-                { provider_id: "wahoo", last_synced: "2026-08-12T11:55:00.000Z" },
-              ])
               .mockResolvedValueOnce([])
               .mockResolvedValueOnce([
                 { provider_id: "wahoo", last_synced: "2026-08-12T11:15:00.000Z" },
-              ]),
+              ])
+              .mockResolvedValueOnce([
+                {
+                  id: "wahoo-recent",
+                  provider_id: "wahoo",
+                  status: "success",
+                  synced_at: new Date("2026-08-12T11:55:00.000Z"),
+                  duration_ms: 10,
+                  record_count: 2,
+                  data_type: "sync",
+                  error_message: null,
+                  auth_failure_reason: null,
+                },
+              ])
+              .mockResolvedValueOnce([]),
           },
           userId: "user-1",
           timezone: "UTC",
@@ -786,13 +825,24 @@ describe("syncRouter", () => {
                   has_tokens: true,
                 },
               ])
-              .mockResolvedValueOnce([
-                { provider_id: "wahoo", last_synced: "2026-08-12T11:55:00.000Z" },
-              ])
               .mockResolvedValueOnce([])
               .mockResolvedValueOnce([
                 { provider_id: "wahoo", last_synced: "2026-08-12T10:59:59.999Z" },
-              ]),
+              ])
+              .mockResolvedValueOnce([
+                {
+                  id: "wahoo-recent",
+                  provider_id: "wahoo",
+                  status: "success",
+                  synced_at: new Date("2026-08-12T11:55:00.000Z"),
+                  duration_ms: 10,
+                  record_count: 2,
+                  data_type: "sync",
+                  error_message: null,
+                  auth_failure_reason: null,
+                },
+              ])
+              .mockResolvedValueOnce([]),
           },
           userId: "user-1",
           timezone: "UTC",
@@ -832,9 +882,8 @@ describe("syncRouter", () => {
                 has_tokens: true,
               },
             ])
-            .mockResolvedValueOnce([
-              { provider_id: "wahoo", last_synced: "2026-08-12T11:55:00.000Z" },
-            ])
+            .mockResolvedValueOnce([])
+            .mockResolvedValueOnce([])
             .mockResolvedValueOnce([])
             .mockResolvedValueOnce([]),
         },
@@ -892,10 +941,19 @@ describe("syncRouter", () => {
             .mockResolvedValueOnce([])
             .mockResolvedValueOnce([])
             .mockResolvedValueOnce([
-              { provider_id: "strava", last_synced: "2026-08-12T11:45:00.000Z" },
-              { provider_id: "strong-csv", last_synced: "2026-08-12T11:45:00.000Z" },
-              { provider_id: "whoop_ble", last_synced: "2026-08-12T11:45:00.000Z" },
-            ]),
+              {
+                id: "strava-recent",
+                provider_id: "strava",
+                status: "success",
+                synced_at: new Date("2026-08-12T11:45:00.000Z"),
+                duration_ms: 1,
+                record_count: 1,
+                data_type: "sync",
+                error_message: null,
+                auth_failure_reason: null,
+              },
+            ])
+            .mockResolvedValueOnce([]),
         },
         userId: "user-1",
         timezone: "UTC",
@@ -943,11 +1001,6 @@ describe("syncRouter", () => {
               { provider_id: "polar", has_tokens: true },
               { provider_id: "wahoo", has_tokens: true },
             ])
-            // last syncs
-            .mockResolvedValueOnce([
-              { provider_id: "polar", last_synced: "2024-01-01" },
-              { provider_id: "wahoo", last_synced: "2024-01-01" },
-            ])
             // latest errors — polar has an auth error, wahoo has a non-auth error
             .mockResolvedValueOnce([
               {
@@ -963,6 +1016,8 @@ describe("syncRouter", () => {
                 synced_at: new Date("2026-06-02T10:00:00Z"),
               },
             ])
+            .mockResolvedValueOnce([])
+            .mockResolvedValueOnce([])
             .mockResolvedValueOnce([]),
         },
         userId: "user-1",
@@ -996,8 +1051,6 @@ describe("syncRouter", () => {
             .fn()
             // no oauth tokens after stale refresh-token cleanup
             .mockResolvedValueOnce([])
-            // last syncs
-            .mockResolvedValueOnce([{ provider_id: "withings", last_synced: "2026-06-02" }])
             // latest errors
             .mockResolvedValueOnce([
               {
@@ -1008,6 +1061,8 @@ describe("syncRouter", () => {
                 synced_at: new Date("2026-06-02T10:00:00Z"),
               },
             ])
+            .mockResolvedValueOnce([])
+            .mockResolvedValueOnce([])
             .mockResolvedValueOnce([]),
         },
         userId: "user-1",
@@ -1046,8 +1101,6 @@ describe("syncRouter", () => {
                 has_tokens: true,
               },
             ])
-            // last syncs
-            .mockResolvedValueOnce([{ provider_id: "peloton", last_synced: "2026-06-02" }])
             // latest error happened before reconnect
             .mockResolvedValueOnce([
               {
@@ -1058,6 +1111,8 @@ describe("syncRouter", () => {
                 synced_at: new Date("2026-06-02T10:00:00Z"),
               },
             ])
+            .mockResolvedValueOnce([])
+            .mockResolvedValueOnce([])
             .mockResolvedValueOnce([]),
         },
         userId: "user-1",
@@ -1199,12 +1254,10 @@ describe("syncRouter", () => {
               },
             ],
           },
-          { delayMs: 140, rows: [] },
           { delayMs: 210, rows: [] },
           // Not the last read in the batch, but finishes last.
           { delayMs: 490, rows: [] },
           { delayMs: 280, rows: [] },
-          { delayMs: 350, rows: [] },
           { delayMs: 420, rows: [] },
         ]);
         mockGetActiveProviderCooldown.mockImplementationOnce(() => delayed(60, null));
@@ -1214,7 +1267,7 @@ describe("syncRouter", () => {
         const providersPromise = caller.providers();
         await vi.advanceTimersByTimeAsync(60);
         expect(mockEnsureProvidersRegistered).toHaveBeenCalledTimes(1);
-        expect(execute).toHaveBeenCalledTimes(7);
+        expect(execute).toHaveBeenCalledTimes(5);
 
         await vi.advanceTimersByTimeAsync(490);
         expect(mockGetActiveProviderCooldown).toHaveBeenCalledWith("wahoo", "user-1");
@@ -1230,12 +1283,10 @@ describe("syncRouter", () => {
               registrationMs: 60,
               readsMs: 490,
               connectedProviderIdsMs: 70,
-              lastSyncTimesMs: 140,
               latestErrorsMs: 210,
               lastSuccessfulSyncTimesMs: 490,
               recentLogsByProviderMs: 280,
-              lastProcessedUpdateTimesMs: 350,
-              recentPushUpdatesByProviderMs: 420,
+              pushUpdateSummaryMs: 420,
               lastCompletedRead: "lastSuccessfulSyncTimesMs",
               cooldownMs: 60,
             },
@@ -1251,13 +1302,13 @@ describe("syncRouter", () => {
       try {
         mockEnsureProvidersRegistered.mockResolvedValueOnce(undefined);
         const execute = createDelayedProvidersDb(
-          Array.from({ length: 7 }, () => ({ delayMs: 500, rows: [] })),
+          Array.from({ length: 5 }, () => ({ delayMs: 500, rows: [] })),
         );
         const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
 
         const providersPromise = caller.providers();
         await vi.advanceTimersByTimeAsync(0);
-        expect(execute).toHaveBeenCalledTimes(7);
+        expect(execute).toHaveBeenCalledTimes(5);
 
         await vi.advanceTimersByTimeAsync(500);
         const result = await providersPromise;
@@ -1277,9 +1328,7 @@ describe("syncRouter", () => {
         const readError = new Error("read failed");
         const execute = createDelayedProvidersDb([
           { delayMs: 100, rows: [] },
-          { delayMs: 200, rows: [] },
           { delayMs: 600, error: readError },
-          { delayMs: 900, rows: [] },
           { delayMs: 900, rows: [] },
           { delayMs: 900, rows: [] },
           { delayMs: 900, rows: [] },
@@ -1289,7 +1338,7 @@ describe("syncRouter", () => {
         const providersPromise = caller.providers();
         const rejection = expect(providersPromise).rejects.toMatchObject({ cause: readError });
         await vi.advanceTimersByTimeAsync(0);
-        expect(execute).toHaveBeenCalledTimes(7);
+        expect(execute).toHaveBeenCalledTimes(5);
 
         await vi.advanceTimersByTimeAsync(600);
         await rejection;
@@ -1302,7 +1351,6 @@ describe("syncRouter", () => {
               registrationMs: 0,
               readsMs: 600,
               connectedProviderIdsMs: 100,
-              lastSyncTimesMs: 200,
               latestErrorsMs: 600,
               lastCompletedRead: "latestErrorsMs",
               failedRead: "latestErrorsMs",
@@ -1332,15 +1380,13 @@ describe("syncRouter", () => {
           .mockReturnValueOnce(failingRead)
           .mockReturnValueOnce(failingRead)
           .mockResolvedValueOnce([])
-          .mockResolvedValueOnce([])
-          .mockResolvedValueOnce([])
           .mockResolvedValueOnce([]);
         const caller = createCaller({ db: { execute }, userId: "user-1", timezone: "UTC" });
 
         const providersPromise = caller.providers();
         const rejection = expect(providersPromise).rejects.toMatchObject({ cause: readError });
         await vi.advanceTimersByTimeAsync(0);
-        expect(execute).toHaveBeenCalledTimes(7);
+        expect(execute).toHaveBeenCalledTimes(5);
 
         await vi.advanceTimersByTimeAsync(600);
         await rejection;
@@ -1353,14 +1399,12 @@ describe("syncRouter", () => {
               registrationMs: 0,
               readsMs: 600,
               connectedProviderIdsMs: 0,
-              lastSyncTimesMs: 600,
               latestErrorsMs: 600,
-              lastSuccessfulSyncTimesMs: 0,
+              lastSuccessfulSyncTimesMs: 600,
               recentLogsByProviderMs: 0,
-              lastProcessedUpdateTimesMs: 0,
-              recentPushUpdatesByProviderMs: 0,
-              lastCompletedRead: "latestErrorsMs",
-              failedRead: "lastSyncTimesMs",
+              pushUpdateSummaryMs: 0,
+              lastCompletedRead: "lastSuccessfulSyncTimesMs",
+              failedRead: "latestErrorsMs",
             },
           ],
         ]);

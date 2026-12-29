@@ -60,7 +60,8 @@ describe("Overview provider timing", () => {
     };
     const resolverTiming = {
       readsMs: 400,
-      lastCompletedRead: "lastSyncTimesMs" as const,
+      lastCompletedRead: "pushUpdateSummaryMs" as const,
+      pushUpdateSummaryMs: 210,
       privateValue: "synthetic-private-provider-value",
     };
     const state: ProcedureTiming = {
@@ -81,7 +82,11 @@ describe("Overview provider timing", () => {
     ).toEqual({
       provider: {
         providerCache: { hit: false, lookupMs: 7 },
-        syncProvidersTiming: { readsMs: 400, lastCompletedRead: "lastSyncTimesMs" },
+        syncProvidersTiming: {
+          readsMs: 400,
+          lastCompletedRead: "pushUpdateSummaryMs",
+          pushUpdateSummaryMs: 210,
+        },
       },
     });
   });

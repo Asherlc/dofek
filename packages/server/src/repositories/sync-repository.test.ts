@@ -66,27 +66,28 @@ describe("SyncRepository", () => {
       auth_failure_reason: "authorization_failed",
     };
 
-    it("normalizes processed timestamps and binds the authenticated owner", async () => {
+    it("returns processed timestamps and registered recent outcomes from one read", async () => {
       const { repo, execute } = makeRepository([
-        { provider_id: "garmin", last_synced: processedAt },
+        { ...failureRow, last_processed_at: processedAt, is_registered_provider: true },
+        { ...processedRow, last_processed_at: processedAt, is_registered_provider: true },
+        {
+          ...processedRow,
+          id: "other-update",
+          provider_id: "other",
+          last_processed_at: processedAt,
+          is_registered_provider: true,
+        },
       ]);
 
-      await expect(repo.getLastProcessedUpdateTimes()).resolves.toEqual([
-        { providerId: "garmin", lastSynced: "2026-10-24T10:00:00.000Z" },
-      ]);
-      expect(queryBindings(execute)).toEqual(["user-1"]);
-    });
+      const result = await repo.getPushUpdateSummaryByProvider(2);
 
-    it("retains multiple outcomes per provider and keeps other providers separate", async () => {
-      const { repo, execute } = makeRepository([
-        failureRow,
-        processedRow,
-        { ...processedRow, id: "other-update", provider_id: "other" },
-      ]);
-
-      const result = await repo.getRecentPushUpdatesByProvider(2);
-
-      expect(result).toEqual(
+      expect(result.lastProcessedUpdateTimes).toEqual(
+        new Map([
+          ["garmin", processedAt.toISOString()],
+          ["other", processedAt.toISOString()],
+        ]),
+      );
+      expect(result.recentPushUpdatesByProvider).toEqual(
         new Map([
           [
             "garmin",
@@ -133,6 +134,7 @@ describe("SyncRepository", () => {
           ],
         ]),
       );
+      expect(execute).toHaveBeenCalledTimes(1);
       expect(queryBindings(execute)).toEqual(["user-1", 2]);
     });
 
@@ -187,8 +189,10 @@ describe("SyncRepository", () => {
     it("returns neutral collections when no push evidence exists", async () => {
       const { repo } = makeRepository([]);
 
-      await expect(repo.getLastProcessedUpdateTimes()).resolves.toEqual([]);
-      await expect(repo.getRecentPushUpdatesByProvider(3)).resolves.toEqual(new Map());
+      await expect(repo.getPushUpdateSummaryByProvider(3)).resolves.toEqual({
+        lastProcessedUpdateTimes: new Map(),
+        recentPushUpdatesByProvider: new Map(),
+      });
       await expect(repo.getPushUpdateFilterOptions("garmin")).resolves.toEqual({
         status: [],
         dataType: [],

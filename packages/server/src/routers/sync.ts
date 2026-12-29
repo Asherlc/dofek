@@ -329,21 +329,17 @@ const syncRouterProcedures = {
         // Batch: load connections, latest attempts, recent auth errors, successes, and history.
         const [
           allConnections,
-          lastSyncs,
           latestErrors,
           lastSuccessfulSyncs,
           recentLogsByProvider,
-          lastProcessedUpdates,
-          recentPushUpdates,
+          pushUpdateSummary,
         ] = await timed("readsMs", () =>
           Promise.all([
             trackRead("connectedProviderIdsMs", repo.getConnectedProviderIds()),
-            trackRead("lastSyncTimesMs", repo.getLastSyncTimes()),
             trackRead("latestErrorsMs", repo.getLatestErrors()),
             trackRead("lastSuccessfulSyncTimesMs", repo.getLastSuccessfulSyncTimes()),
             trackRead("recentLogsByProviderMs", repo.getRecentLogsByProvider(3)),
-            trackRead("lastProcessedUpdateTimesMs", repo.getLastProcessedUpdateTimes()),
-            trackRead("recentPushUpdatesByProviderMs", repo.getRecentPushUpdatesByProvider(3)),
+            trackRead("pushUpdateSummaryMs", repo.getPushUpdateSummaryByProvider(3)),
           ]),
         );
 
@@ -354,13 +350,15 @@ const syncRouterProcedures = {
         const connectionUpdatedAtMap = new Map(
           allConnections.map((row) => [row.providerId, row.updatedAt]),
         );
-        const lastSyncMap = new Map(lastSyncs.map((r) => [r.providerId, r.lastSynced]));
+        const lastSyncMap = new Map<string, string>();
+        for (const [providerId, logs] of recentLogsByProvider) {
+          const latestLog = logs[0];
+          if (latestLog) lastSyncMap.set(providerId, latestLog.syncedAt);
+        }
         const lastSuccessfulSyncMap = new Map(
           lastSuccessfulSyncs.map((row) => [row.providerId, row.lastSynced]),
         );
-        const lastProcessedUpdateMap = new Map(
-          lastProcessedUpdates.map((row) => [row.providerId, row.lastSynced]),
-        );
+        const lastProcessedUpdateMap = pushUpdateSummary.lastProcessedUpdateTimes;
         const authErrorProviders = new Set(
           latestErrors
             .filter((r) =>
@@ -429,7 +427,10 @@ const syncRouterProcedures = {
             pushOnly: model.pushOnly,
             needsReauth: authErrorProviders.has(model.id),
             recentLogs:
-              (model.pushOnly ? recentPushUpdates : recentLogsByProvider).get(model.id) ?? [],
+              (model.pushOnly
+                ? pushUpdateSummary.recentPushUpdatesByProvider
+                : recentLogsByProvider
+              ).get(model.id) ?? [],
           };
         });
 
