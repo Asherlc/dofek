@@ -133,11 +133,6 @@ final class WhoopBleSampleStore {
         try execute("CREATE INDEX IF NOT EXISTS samples_stream_timestamp ON samples(stream, timestamp)")
         try execute("CREATE INDEX IF NOT EXISTS samples_batch ON samples(batch) WHERE batch IS NOT NULL")
         try execute("""
-            CREATE TABLE IF NOT EXISTS batches (
-                id TEXT PRIMARY KEY, generation TEXT NOT NULL, stream TEXT NOT NULL UNIQUE,
-                device TEXT NOT NULL, body BLOB NOT NULL, count INTEGER NOT NULL)
-            """)
-        try execute("""
             CREATE TABLE IF NOT EXISTS stats (
                 stream TEXT PRIMARY KEY, received INTEGER NOT NULL DEFAULT 0,
                 confirmed INTEGER NOT NULL DEFAULT 0, erased INTEGER NOT NULL DEFAULT 0,
