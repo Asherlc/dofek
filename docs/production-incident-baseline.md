@@ -46065,6 +46065,30 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
   operation counts and reasons across complete reporting periods. No device
   validation or production impact is established here.
 
+## 2026-12-29 (UTC) — Overview climbing-attempt ranking and timing attribution
+
+- **Evidence and impact.** Anonymous mobile waits for trends, insights, and
+  findings were interrupted after 1–2 seconds at 19:04:32–33 UTC. Axiom
+  `trpc.slow_request` procedure durations were 2,262 ms at 19:04:34.283,
+  1,171 ms at 19:04:35.670, and 1,444 ms at 19:06:49.342. Impact of the
+  second server burst is uncertain. Correlated
+  `insights.findings.timing` records at 19:04:34.179, 19:04:35.371, and
+  19:06:49.111 reported `climbingAttemptsMs` of 2,243, 1,085, and 1,434 ms
+  alongside `climbingVolumeMs` of 1,177, 426, and 946 ms. No identity or
+  release linkage is established.
+- **Cause and change.** An isolated synthetic PostgreSQL plan ran `CTE ranked`
+  twice with 27 rows per pass for one relevant group. The attempt query now
+  shares a date-bounded activity-group CTE with canonical log and climbing-day
+  selection. Its regression is in
+  [climbing-volume-repository.integration.test.ts](../packages/server/src/repositories/climbing-volume-repository.integration.test.ts).
+  Attempt-read `climbingAttemptsCheckoutMs` and `climbingAttemptsHeldMs` are
+  logged when present.
+- **Validation and follow-up.** The focused regression checks result,
+  restricted access, and one ranked pass over one candidate. Compare checkout
+  with connection-held duration after validation and release. Connection-held
+  duration is not pure SQL execution time. Reassess the anonymous waits without
+  inferring production speedup or user impact from this synthetic plan.
+
 ## 2026-12-29 (UTC) — DOFEK-MOBILE-1P sign-in freeze
 
 - **Evidence and impact.** A Dec 28 23:42 UTC iPhone sign-in freeze sample
