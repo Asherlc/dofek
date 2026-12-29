@@ -399,8 +399,19 @@ jobs:
         with:
           name: coverage-integration-${{ matrix.shard }}
           path: coverage/
+      - &checkout-integration-timing-tool
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: inputs.control_commit_sha != ''
+        with:
+          ref: ${{ inputs.control_commit_sha }}
+          path: .release-tools
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: scripts/update-integration-test-timings.ts
       - name: Export fresh integration timings
-        run: pnpm tsx scripts/update-integration-test-timings.ts export reports/integration-sharding/${{ matrix.shard }}-of-${{ strategy.job-total }}
+        env: &integration-timing-tool-env
+          INTEGRATION_TIMING_TOOL: ${{ inputs.control_commit_sha != '' && '.release-tools/scripts/update-integration-test-timings.ts' || './scripts/update-integration-test-timings.ts' }}
+        run: pnpm tsx "$INTEGRATION_TIMING_TOOL" export reports/integration-sharding/${{ matrix.shard }}-of-${{ strategy.job-total }}
       - name: Upload integration timings
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -483,9 +494,11 @@ jobs:
           pattern: integration-timings-*
           path: integration-timings
           merge-multiple: false
+      - *checkout-integration-timing-tool
       - name: Validate complete integration timings
+        env: *integration-timing-tool-env
         run: >-
-          pnpm tsx scripts/update-integration-test-timings.ts merge integration-test-timings.json
+          pnpm tsx "$INTEGRATION_TIMING_TOOL" merge integration-test-timings.json
           integration-timings/integration-timings-1 integration-timings/integration-timings-2
           integration-timings/integration-timings-3 integration-timings/integration-timings-4
           integration-timings/integration-timings-5 integration-timings/integration-timings-6
