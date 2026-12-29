@@ -531,16 +531,6 @@ export async function recordCanonicalCommitInTransaction(
   return commitEvent;
 }
 
-export async function recordCanonicalCommit(
-  database: Pick<Database, "transaction">,
-  input: z.input<typeof canonicalCommitInputSchema>,
-): Promise<StoredProcessingStageEvent> {
-  const parsed = canonicalCommitInputSchema.parse(input);
-  return database.transaction((transaction) =>
-    recordCanonicalCommitInTransaction(transaction, parsed),
-  );
-}
-
 export async function recordRelationalCanonicalCommits(
   database: Pick<Database, "transaction">,
   input: z.input<typeof relationalCanonicalCommitsInputSchema>,
