@@ -93,6 +93,7 @@ jobs:
     timeout-minutes: 30
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      DERIVED_DATA_PATH: ${{ github.workspace }}/DerivedData
     permissions:
       contents: read
       actions: read
@@ -194,11 +195,13 @@ jobs:
         run: |
           TEAM_ID=$(/usr/libexec/PlistBuddy -c "Print :teamID" packages/mobile/build/ExportOptions.plist)
           xcodebuild archive \
+            -showBuildTimingSummary \
             -hideShellScriptEnvironment \
             -workspace packages/mobile/ios/Dofek.xcworkspace \
             -scheme Dofek \
             -configuration Release \
             -archivePath "$RUNNER_TEMP/Dofek.xcarchive" \
+            -derivedDataPath "$DERIVED_DATA_PATH" \
             -resultBundlePath "$RUNNER_TEMP/ios-archive.xcresult" \
             -destination 'generic/platform=iOS' \
             -allowProvisioningUpdates \

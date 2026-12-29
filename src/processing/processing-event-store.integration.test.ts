@@ -13,11 +13,11 @@ import {
   listProcessingDatasetsAwaitingCacheRefresh,
   listProcessingHistory,
   listScopedProcessingOperations,
-  recordCanonicalCommit,
   recordMetricStreamBatchPublished,
   recordProcessingOutput,
   recordRelationalCanonicalCommits,
 } from "./processing-event-store.ts";
+import { recordCanonicalCommit } from "./test-helpers.ts";
 
 describe("processing event store (integration)", () => {
   const userId = "00000000-0000-4000-8000-000000001852";

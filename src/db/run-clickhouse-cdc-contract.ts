@@ -1,13 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
+import { sql } from "drizzle-orm";
 import { Client } from "pg";
 import { z } from "zod";
 import { captureException } from "../lib/error-reporting.ts";
 import { logger } from "../logger.ts";
-import {
-  createProcessingOperation,
-  recordCanonicalCommit,
-} from "../processing/processing-event-store.ts";
+import { createProcessingOperation } from "../processing/processing-event-store.ts";
 import { createClickHouseClientFromEnv } from "./clickhouse.ts";
 import { createPeerDbMirrorApiClientFromEnv } from "./clickhouse-cdc.ts";
 import { runClickHouseMigrations } from "./clickhouse-migrations.ts";
@@ -59,25 +57,29 @@ function requireArtifactPath(command: "finalize" | "verify", path: string | unde
 
 export async function writePeerDbDeploymentMarker(
   database: Database,
-  marker: { batchKey: string; datasetKey: "activity" | "providers"; flowName: string },
+  marker: PeerDbDeploymentMarkerInput,
 ) {
-  const operation = await createProcessingOperation(database, {
-    userId: null,
-    kind: "analytics_build",
-    externalCorrelationKey: `peerdb-deploy-canary:${marker.batchKey}`,
-    datasetKeys: [marker.datasetKey],
+  return database.transaction(async (transaction) => {
+    const operation = await createProcessingOperation(transaction, {
+      userId: null,
+      kind: "analytics_build",
+      externalCorrelationKey: `peerdb-deploy-canary:${marker.batchKey}`,
+      datasetKeys: [marker.datasetKey],
+    });
+    // A deployment canary proves only the exact CDC marker, so normal output and
+    // reconciliation events would create unrelated processing work.
+    await transaction.execute(sql`INSERT INTO fitness.processing_flow_marker
+        (operation_id, dataset_key, flow_name, batch_key, source_watermark)
+      VALUES (
+        ${operation.id}::uuid,
+        ${marker.datasetKey},
+        ${marker.flowName},
+        ${marker.batchKey},
+        ${marker.batchKey}
+      )
+      ON CONFLICT (operation_id, dataset_key, flow_name, batch_key) DO NOTHING`);
+    return { operationId: operation.id, sourceWatermark: marker.batchKey };
   });
-  const commit = await recordCanonicalCommit(database, {
-    operationId: operation.id,
-    datasetKey: marker.datasetKey,
-    sourceWatermark: marker.batchKey,
-    flowNames: [marker.flowName],
-    idempotencyKey: marker.batchKey,
-  });
-  if (!commit.sourceWatermark) {
-    throw new Error(`PeerDB deployment canary ${marker.flowName} has no source watermark`);
-  }
-  return { operationId: operation.id, sourceWatermark: commit.sourceWatermark };
 }
 
 async function hasMarker(

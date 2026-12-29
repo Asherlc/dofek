@@ -10,20 +10,25 @@ type FinalizeOptions = Parameters<
   typeof import("./peerdb/mirror-deployment.ts").finalizePeerDbDeployment
 >[0];
 
+const markerExecute = vi.hoisted(() => vi.fn(async () => undefined));
+
 const {
   createDatabaseFromEnv,
   clientConstructor,
   createProcessingOperation,
   finalizePeerDbDeployment,
   postgresClient,
-  recordCanonicalCommit,
   runClickHouseMigrations,
   runtimeClickHouseClient,
   runtimeMirrorApiClient,
   preparePeerDbDeployment,
   verifyPeerDbDeployment,
 } = vi.hoisted(() => ({
-  createDatabaseFromEnv: vi.fn(() => ({ execute: vi.fn() })),
+  createDatabaseFromEnv: vi.fn(() => ({
+    transaction: async (
+      callback: (transaction: { execute: typeof markerExecute }) => Promise<unknown>,
+    ) => callback({ execute: markerExecute }),
+  })),
   clientConstructor: vi.fn(),
   createProcessingOperation: vi.fn(async () => ({
     id: "10000000-0000-4000-8000-000000000001",
@@ -33,11 +38,6 @@ const {
     end: vi.fn(async () => undefined),
     query: vi.fn(async () => ({ rows: [] })),
   },
-  recordCanonicalCommit: vi.fn(
-    async (): Promise<{ sourceWatermark: string | null }> => ({
-      sourceWatermark: "10000000-0000-4000-8000-000000000002",
-    }),
-  ),
   runClickHouseMigrations: vi.fn(async () => undefined),
   runtimeClickHouseClient: {
     close: vi.fn(async () => undefined),
@@ -96,7 +96,6 @@ vi.mock("pg", () => ({
 
 vi.mock("../processing/processing-event-store.ts", () => ({
   createProcessingOperation,
-  recordCanonicalCommit,
 }));
 
 vi.mock("./clickhouse.ts", async (importOriginal) => ({
@@ -214,7 +213,7 @@ describe("run-clickhouse-cdc-contract", () => {
     expect(runtimeClickHouseClient.close).toHaveBeenCalledOnce();
   });
 
-  it("runs the finalize CLI through the canonical marker writer", async () => {
+  it("runs finalize through the marker-only deployment writer", async () => {
     const directory = mkdtempSync(join(tmpdir(), "peerdb-contract-cli-"));
     temporaryDirectories.push(directory);
     const path = join(directory, "artifact.json");
@@ -252,16 +251,10 @@ describe("run-clickhouse-cdc-contract", () => {
       kind: "analytics_build",
       userId: null,
     });
-    expect(recordCanonicalCommit).toHaveBeenCalledWith(expect.anything(), {
-      datasetKey: "activity",
-      flowNames: ["dofek_fitness_raw_analytics"],
-      idempotencyKey: "10000000-0000-4000-8000-000000000002",
-      operationId: "10000000-0000-4000-8000-000000000001",
-      sourceWatermark: "10000000-0000-4000-8000-000000000002",
-    });
+    expect(markerExecute).toHaveBeenCalledOnce();
   });
 
-  it("fails the finalize CLI when its canonical commit has no source watermark", async () => {
+  it("fails finalize when writing the deployment marker fails", async () => {
     const directory = mkdtempSync(join(tmpdir(), "peerdb-contract-cli-"));
     temporaryDirectories.push(directory);
     process.argv.splice(
@@ -273,7 +266,7 @@ describe("run-clickhouse-cdc-contract", () => {
       join(directory, "artifact.json"),
     );
     process.env.DATABASE_URL = "postgres://health:test@db/health";
-    recordCanonicalCommit.mockResolvedValueOnce({ sourceWatermark: null });
+    markerExecute.mockRejectedValueOnce(new Error("marker insert failed"));
     finalizePeerDbDeployment.mockImplementationOnce(async (options) => {
       if (!options) throw new Error("Expected finalize dependencies");
       await options.writeMarker({
@@ -284,9 +277,7 @@ describe("run-clickhouse-cdc-contract", () => {
       return [];
     });
 
-    await expect(runClickHouseCdcContractCli()).rejects.toThrow(
-      "PeerDB deployment canary dofek_fitness_raw_analytics has no source watermark",
-    );
+    await expect(runClickHouseCdcContractCli()).rejects.toThrow("marker insert failed");
   });
 
   it("accepts the verify CLI command and clients without an optional close method", async () => {
