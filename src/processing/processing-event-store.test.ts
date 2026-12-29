@@ -526,6 +526,7 @@ describe("processing event store", () => {
       [
         {
           ...operationRow(),
+          provider_name: "Garmin",
           events: [eventRow()],
           output_manifest: [{ dataset_key: "activity", output_path: "relational" }],
         },
@@ -542,6 +543,7 @@ describe("processing event store", () => {
     ).resolves.toEqual([
       {
         ...expectedOperation(),
+        providerName: "Garmin",
         events: [expectedEvent()],
         outputManifest: { activity: ["relational"] },
       },

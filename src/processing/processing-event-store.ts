@@ -92,6 +92,7 @@ const operationOutputRowSchema = z.object({
 });
 
 const scopedOperationRowSchema = operationRowSchema.extend({
+  provider_name: z.string().nullable(),
   events: z.array(eventRowSchema),
   output_manifest: z.array(operationOutputRowSchema),
 });
@@ -668,6 +669,7 @@ export interface ProcessingHistoryPage {
 }
 
 export interface ProcessingOperationWithEvents extends ProcessingOperation {
+  providerName?: string | null;
   events: StoredProcessingStageEvent[];
   outputManifest: Partial<Record<ProcessingDatasetKey, ProcessingOutputPath[]>>;
 }
@@ -714,10 +716,11 @@ export async function listScopedProcessingOperations(
           ORDER BY operation.created_at DESC NULLS LAST, operation.id DESC
           LIMIT ${limit}
         )
-        SELECT operation.*,
+        SELECT operation.*, provider.name AS provider_name,
           coalesce(event_rows.events, '[]'::jsonb) AS events,
           coalesce(output_rows.output_manifest, '[]'::jsonb) AS output_manifest
         FROM scoped_operations operation
+        LEFT JOIN fitness.provider provider ON provider.id = operation.provider_id
         LEFT JOIN LATERAL (
           SELECT jsonb_agg(to_jsonb(latest_event) ORDER BY latest_event.sequence) AS events
           FROM (
@@ -741,6 +744,7 @@ export async function listScopedProcessingOperations(
   );
   return rows.map((row) => ({
     ...mapOperation(row),
+    providerName: row.provider_name,
     events: row.events.map(mapEvent).sort((left, right) => left.sequence - right.sequence),
     outputManifest: mapProcessingOutputManifest(row.output_manifest),
   }));

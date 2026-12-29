@@ -69,13 +69,14 @@ export async function submitActivity(
     const startedAt = new Date(input.started_at);
     const endedAt = new Date(startedAt.getTime() + input.duration_seconds * 1000);
     const homeTimezone = await loadUserHomeTimezone(transaction, userId);
-    const endUtcOffsetMinutes = homeTimezone
+    const startUtcOffsetMinutes = offsetMinutesFromTimestamp(input.started_at);
+    const homeContext = homeTimezone
       ? resolveRecordLocalTimeContext({
           startedAt,
           endedAt,
           timezone: homeTimezone,
           source: "user_home_timezone",
-        }).endUtcOffsetMinutes
+        })
       : null;
     const record = await upsertProviderActivity(
       transaction,
@@ -89,8 +90,11 @@ export async function submitActivity(
         startedAt,
         homeTimezone,
         localTimeSource: "provider_offset",
-        startUtcOffsetMinutes: offsetMinutesFromTimestamp(input.started_at),
-        endUtcOffsetMinutes,
+        startUtcOffsetMinutes,
+        endUtcOffsetMinutes:
+          homeContext && homeContext.startUtcOffsetMinutes === startUtcOffsetMinutes
+            ? homeContext.endUtcOffsetMinutes
+            : startUtcOffsetMinutes,
         endedAt,
         activityType: { canonicalType: input.sport, providerType: input.sport, modality: null },
       },

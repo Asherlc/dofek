@@ -44,6 +44,11 @@ describe("DeveloperClientSecretPanel", () => {
     );
     expect(screen.getByText(credential.client.clientId)).toBeTruthy();
     expect(screen.queryByText(credential.clientSecret)).toBeNull();
+    expect(
+      screen.getByText(
+        "Use this client ID with OAuth and Proof Key for Code Exchange (PKCE). You can find it again in Developer integrations.",
+      ),
+    ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
   });
   it("shows the client ID and unrecoverable raw secret once", () => {

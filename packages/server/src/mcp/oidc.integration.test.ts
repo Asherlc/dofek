@@ -139,35 +139,41 @@ describe("MCP oidc-provider authorization server", () => {
     });
   });
 
-  it("uses the finish instant to determine the offset across a daylight-saving transition", async () => {
-    const [owner] = await executeWithSchema(
-      context.db,
-      z.object({ id: z.string() }),
-      sql`INSERT INTO fitness.user_profile (name,email) VALUES ('Runner',gen_random_uuid()::text || '@example.test') RETURNING id`,
-    );
-    if (!owner) throw new Error("Missing owner");
-    await context.db.execute(sql`INSERT INTO fitness.user_settings (user_id,key,value)
+  it.each([
+    { startedAt: "2026-03-08T01:30:00-05:00", start: -300, end: -240 },
+    { startedAt: "2026-12-01T10:00:00-04:00", start: -240, end: -240 },
+  ])(
+    "uses home daylight-saving rules only for matching start offsets ($startedAt)",
+    async ({ startedAt, start, end }) => {
+      const [owner] = await executeWithSchema(
+        context.db,
+        z.object({ id: z.string() }),
+        sql`INSERT INTO fitness.user_profile (name,email) VALUES ('Runner',gen_random_uuid()::text || '@example.test') RETURNING id`,
+      );
+      if (!owner) throw new Error("Missing owner");
+      await context.db.execute(sql`INSERT INTO fitness.user_settings (user_id,key,value)
       VALUES (${owner.id},'homeTimezone','"America/New_York"'::jsonb)`);
-    const result = await submitActivity(
-      context.db,
-      owner.id,
-      { providerId: "app-ext_clock", name: "Clock" },
-      {
-        external_id: "transition",
-        name: "Night run",
-        sport: "running",
-        started_at: "2026-03-08T01:30:00-05:00",
-        duration_seconds: 7200,
-      },
-    );
-    const rows = await executeWithSchema(
-      context.db,
-      z.object({ start_offset: z.number(), end_offset: z.number() }),
-      sql`SELECT start_utc_offset_minutes::int AS start_offset, end_utc_offset_minutes::int AS end_offset
+      const result = await submitActivity(
+        context.db,
+        owner.id,
+        { providerId: "app-ext_clock", name: "Clock" },
+        {
+          external_id: "transition",
+          name: "Night run",
+          sport: "running",
+          started_at: startedAt,
+          duration_seconds: 7200,
+        },
+      );
+      const rows = await executeWithSchema(
+        context.db,
+        z.object({ start_offset: z.number(), end_offset: z.number() }),
+        sql`SELECT start_utc_offset_minutes::int AS start_offset, end_utc_offset_minutes::int AS end_offset
           FROM fitness.activity WHERE id=${result?.activityId}`,
-    );
-    expect(rows).toEqual([{ start_offset: -300, end_offset: -240 }]);
-  });
+      );
+      expect(rows).toEqual([{ start_offset: start, end_offset: end }]);
+    },
+  );
 
   it.each(["disconnect", "registration revocation"])(
     "authorizes activities and blocks writes and renewal after %s",

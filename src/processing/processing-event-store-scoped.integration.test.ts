@@ -51,6 +51,19 @@ describe("scoped processing operations (integration)", () => {
     await testContext?.cleanup();
   });
 
+  it("returns the registered provider name for an app upload", async () => {
+    await testContext.db.execute(
+      sql`INSERT INTO fitness.provider (id,name) VALUES ('app-ext_scoped','Runner') ON CONFLICT DO NOTHING`,
+    );
+    await testContext.db.execute(sql`INSERT INTO fitness.processing_operation (user_id, provider_id, kind, dataset_keys)
+      VALUES (${userId},'app-ext_scoped','file_import',ARRAY['activity']::text[])`);
+    const operations = await listScopedProcessingOperations(testContext.db, {
+      userId,
+      providerId: "app-ext_scoped",
+    });
+    expect(operations[0]).toMatchObject({ providerId: "app-ext_scoped", providerName: "Runner" });
+  });
+
   it("reads the 20 newest operations with ties without scanning all matching rows", async () => {
     // Timestamps tie in groups of three; ids increase with each entry, so the
     // newest-first order (created_at DESC, id DESC) is entry 10000 down to 9981.

@@ -98,7 +98,6 @@ export function DeveloperClientDetailScreenContent({
             <Text style={styles.value}>{formatDateTime(detail.createdAt)}</Text>
             {detail.scopes.includes("nutrition:write") && (
               <>
-                {" "}
                 <Text style={styles.label}>Last rotated</Text>
                 <Text style={styles.value}>{formatDateTime(detail.lastRotatedAt)}</Text>
               </>

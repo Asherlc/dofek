@@ -192,6 +192,9 @@ describe("FIT upload admission", () => {
       [database, owner, digest, "app-ext_runner"],
     ]);
     expect(mocks.ensureActivitySource).toHaveBeenCalledExactlyOnceWith(database, source);
+    expect(mocks.ensureActivitySource.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.findUpload.mock.invocationCallOrder[1] ?? 0,
+    );
     const create = mocks.createUpload.mock.calls[0]?.[1];
     expect(create).toMatchObject({
       userId: owner,

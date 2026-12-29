@@ -125,7 +125,7 @@ export function DeveloperClientForm({
       </TouchableOpacity>
 
       {!initialValue && (
-        <View accessibilityRole="radiogroup">
+        <View accessibilityRole="radiogroup" accessibilityLabel="Permission">
           <Text style={styles.label}>Permission</Text>
           {DEVELOPER_CLIENT_SCOPES.map((option) => {
             const label = option === "activity:write" ? "Upload activities" : "Log nutrition";

@@ -28,7 +28,7 @@ export function DeveloperClientSecretPanelContent({
       </Text>
       <Text style={styles.description}>
         {activityApp
-          ? "Use this client ID with OAuth and PKCE. You can find it again in Developer integrations."
+          ? "Use this client ID with OAuth and Proof Key for Code Exchange (PKCE). You can find it again in Developer integrations."
           : "This secret is shown only once and cannot be recovered. Store it securely before closing."}
       </Text>
 

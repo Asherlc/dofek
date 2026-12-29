@@ -59,6 +59,11 @@ describe("DeveloperClientSecretDialog", () => {
     );
     expect(screen.getByText(credential.client.clientId)).toBeTruthy();
     expect(screen.queryByText(credential.clientSecret)).toBeNull();
+    expect(
+      screen.getByText(
+        "Use this client ID with OAuth and Proof Key for Code Exchange (PKCE). You can find it again in Developer integrations.",
+      ),
+    ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Copy client ID" }));
     expect((await screen.findByRole("alert")).textContent).toBe(

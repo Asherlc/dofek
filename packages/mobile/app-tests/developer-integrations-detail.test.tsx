@@ -126,6 +126,8 @@ describe("DeveloperClientDetailScreen", () => {
     expect(screen.getByText("https://client.example/alternate-callback")).toBeTruthy();
     expect(screen.getAllByText("nutrition:write").length).toBeGreaterThan(0);
     expect(screen.getByText(formatDateTime(activeClient.createdAt))).toBeTruthy();
+    // React Native rejects raw text nodes directly under a View, including spaces.
+    expect(screen.getByText("Last rotated").previousSibling?.nodeType).toBe(Node.ELEMENT_NODE);
     expect(screen.getByText(formatDateTime(activeClient.lastRotatedAt))).toBeTruthy();
     expect(screen.getByText("active")).toBeTruthy();
     expect(screen.queryByText(/grant/i)).toBeNull();

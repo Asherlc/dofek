@@ -16,6 +16,7 @@ describe("DeveloperClientForm", () => {
       "disabled",
       true,
     );
+    expect(screen.getByRole("radiogroup", { name: "Permission" })).toBeTruthy();
     const scope = screen.getByRole("radio", { name: "Log nutrition" });
     expect(scope.getAttribute("aria-checked")).toBe("true");
   });

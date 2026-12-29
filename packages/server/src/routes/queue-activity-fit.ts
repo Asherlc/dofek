@@ -73,10 +73,12 @@ export async function queueActivityFit(
   );
   if (preflight !== null) return preflight;
   if (!(await validateActivity(body))) return "invalid" as const;
+  // Release the shared provider row before storing the file under the user write fence.
+  if (source)
+    await database.transaction((transaction) => ensureActivitySource(transaction, source));
   return withAccountErasureUserWriteFence(database, userId, async (transaction) => {
     const recheck = await preflightActivityFit(transaction, userId, digest, source?.providerId);
     if (recheck !== null) return recheck;
-    if (source) await ensureActivitySource(transaction, source);
     const uploadId = randomUUID();
     const objectKey = `imports/${userId}/${uploadId}/source`;
     await createFileUpload(transaction, {
