@@ -431,6 +431,7 @@ extension AppHangTimelineTests {
         let start = ContinuousClock().now
         let timeline = AppHangTimeline(baseline: start)
         _ = timeline.recordLaunchProbeSubmission(.twoSeconds, at: start + .milliseconds(2_000))
+        timeline.receivePhase(.javascript, started: true)
         _ = timeline.recordPhase(.javascript, started: true, at: start + .milliseconds(2_100))
         let delayed = try XCTUnwrap(timeline.recordLaunchProbeDelivery(
             .twoSeconds, applicationState: .background, at: start + .milliseconds(5_300)
@@ -440,7 +441,13 @@ extension AppHangTimelineTests {
         XCTAssertEqual(delayed.context["launch_probe_2s_app_state"] as? String, "background")
 
         let lateTimeline = AppHangTimeline(baseline: start)
+        lateTimeline.receivePhase(.authentication, started: true)
+        lateTimeline.receivePhase(.javascript, started: false)
+        XCTAssertNotNil(lateTimeline.recordLaunchProbeSubmission(.twoSeconds, at: start + .milliseconds(2_600)))
+        lateTimeline.receivePhase(.javascript, started: true)
         _ = lateTimeline.recordPhase(.javascript, started: true, at: start + .milliseconds(3_000))
+        lateTimeline.receivePhase(.javascript, started: false)
+        _ = lateTimeline.recordPhase(.javascript, started: false, at: start + .milliseconds(3_100))
         XCTAssertNil(lateTimeline.recordLaunchProbeSubmission(.fourSeconds, at: start + .seconds(4)))
         XCTAssertNil(lateTimeline.recordLaunchProbeDelivery(
             .fourSeconds, applicationState: .active, at: start + .milliseconds(4_020)
@@ -466,5 +473,21 @@ extension AppHangTimelineTests {
         XCTAssertEqual(delivery.context["launch_probe_4s_submitted_ms"] as? Int, 5_500)
         XCTAssertEqual(delivery.context["launch_probe_4s_delivered_ms"] as? Int, 5_510)
         XCTAssertEqual(delivery.context["launch_probe_4s_app_state"] as? String, "active")
+    }
+
+    func testProbeSubmissionIsRejectedWhenJavaScriptReceiptPrecedesQueueDrain() {
+        let start = ContinuousClock().now
+        let timeline = AppHangTimeline(baseline: start)
+        let javascriptReceipt = start + .milliseconds(3_900)
+        timeline.receivePhase(.javascript, started: true)
+        // The timer is first queued work; the JavaScript timeline update waits behind it.
+        XCTAssertNil(
+            timeline.recordLaunchProbeSubmission(.fourSeconds, at: start + .milliseconds(4_100)),
+            "a probe must not submit after JavaScript start was received"
+        )
+        _ = timeline.recordPhase(.javascript, started: true, at: javascriptReceipt)
+
+        let marker = timeline.recordLifecycle(.didBecomeActive, at: start + .seconds(5))
+        XCTAssertEqual(marker.context["javascript_start_ms"] as? Int, 3_900)
     }
 }

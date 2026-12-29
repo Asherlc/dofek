@@ -44,16 +44,22 @@ enum AppHangTelemetryRuntime {
     private static let launchProbeCallbacks: Void = {
         for probe in AppHangLaunchProbe.allCases {
             queue.asyncAfter(deadline: .now() + probe.delay) {
-                guard let update = timeline.recordLaunchProbeSubmission(probe, at: clock.now) else {
-                    return
-                }
-                DispatchQueue.main.async {
-                    let applicationState = appHangApplicationState(UIApplication.shared.applicationState)
-                    enqueue { receipt in
-                        timeline.recordLaunchProbeDelivery(
-                            probe, applicationState: applicationState, at: receipt
-                        )
+                let update: AppHangTimelineUpdate? = receiptLock.withLock {
+                    guard let update = timeline.recordLaunchProbeSubmission(probe, at: clock.now) else {
+                        return nil
                     }
+                    DispatchQueue.main.async {
+                        let applicationState = appHangApplicationState(UIApplication.shared.applicationState)
+                        enqueue { receipt in
+                            timeline.recordLaunchProbeDelivery(
+                                probe, applicationState: applicationState, at: receipt
+                            )
+                        }
+                    }
+                    return update
+                }
+                guard let update else {
+                    return
                 }
                 write(update)
             }
@@ -121,6 +127,7 @@ enum AppHangTelemetryRuntime {
 
     static func recordPhase(_ phase: AppHangJavaScriptPhase, started: Bool) -> Int? {
         receiptLock.lock()
+        timeline.receivePhase(phase, started: started)
         phaseGeneration += 1
         let generation = phaseGeneration
         let receipt = clock.now

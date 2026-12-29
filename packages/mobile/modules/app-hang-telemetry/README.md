@@ -36,12 +36,14 @@ as the file path declares them, for example `"activity/[id]"`.
 Each update is written as an `app_hang` breadcrumb with a per-process
 random `launch_id`, the stable `event`, monotonic `elapsed_ms` since
 `didFinishLaunchingWithOptions`, and for routes the `route` template.
-Receipt and enqueue happen under one short lock so queue order matches
-receipt order. The receipt instant is taken under that lock, but timeline
-and Sentry writes run later on the serial queue outside the lock, so a
-capture that happens before a queued write drains can miss the newest
-boundary. Sentry writes run outside the lock and the scope context
-is published first. The update also retains a bounded context snapshot
+Receipt instants and queue enqueues happen under one short lock so queue
+order matches receipt order. Most timeline mutations and all Sentry writes run
+later on the serial queue outside the lock, so a capture before a queued write
+drains can miss the newest boundary. The probe timer is the exception: it
+records its small submission snapshot and enqueues its main callback under the
+lock that protects the synchronous JavaScript-start receipt. This closes the
+cutoff race; Sentry writes still run after unlocking, with the scope context
+published first. The update also retains a bounded context snapshot
 (at most 32 keys) on the shared Sentry scope under `app_hang_timeline`:
 
 - `launch_id`

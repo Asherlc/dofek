@@ -103,8 +103,9 @@ private struct PhaseOffsets {
 
 /// Foundation-only timeline for the current app launch.
 ///
-/// Callers serialize every write (the runtime uses one serial queue), so
-/// this type carries no synchronization of its own. Every update carries
+/// Callers serialize timeline writes through one runtime queue. The runtime's
+/// receipt lock also protects the synchronous JavaScript-start latch and its
+/// probe-submission check; no Sentry work runs under that lock. Every update carries
 /// the same per-process `launchId` and a monotonic `elapsed_ms` measured
 /// from timeline creation with `ContinuousClock`, which keeps counting
 /// across system sleep. The context snapshot is bounded to 32 keys: the
@@ -128,6 +129,7 @@ final class AppHangTimeline {
     private var lastAccessibilityNotificationMs: Int?
     private var phaseOffsets: [AppHangJavaScriptPhase: PhaseOffsets] = [:]
     private var probeStates: [AppHangLaunchProbe: AppHangApplicationState] = [:]
+    private var javascriptStartReceived = false
 
     init(baseline: ContinuousClock.Instant) {
         self.baseline = baseline
@@ -164,11 +166,17 @@ final class AppHangTimeline {
         return makeUpdate(event: milestone.rawValue, elapsedMilliseconds: elapsed)
     }
 
+    func receivePhase(_ phase: AppHangJavaScriptPhase, started: Bool) {
+        if phase == .javascript && started {
+            javascriptStartReceived = true
+        }
+    }
+
     func recordLaunchProbeSubmission(
         _ probe: AppHangLaunchProbe,
         at submission: ContinuousClock.Instant
     ) -> AppHangTimelineUpdate? {
-        guard phaseOffsets[.javascript]?.startMs == nil,
+        guard !javascriptStartReceived,
               nativeMilliseconds[probe.submittedContextKey] == nil else { return nil }
 
         let elapsed = elapsedMilliseconds(at: submission)
