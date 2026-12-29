@@ -281,6 +281,7 @@ final class AppHangTimelineTests: XCTestCase {
         for milestone in milestones {
             _ = timeline.recordStartupMilestone(milestone, at: start)
         }
+        seedLaunchProbes(in: timeline, at: start)
 
         for index in 0..<50 {
             let receipt = start + .seconds(index)
@@ -307,22 +308,7 @@ final class AppHangTimelineTests: XCTestCase {
             }
         }
 
-        let allowedKeys: Set<String> = [
-            "launch_id",
-            "will_enter_foreground_ms", "did_become_active_ms", "did_enter_background_ms",
-            "first_main_queue_after_launch_ms", "first_main_queue_after_become_active_ms",
-            "first_window_became_visible_ms", "first_content_did_appear_ms",
-            "current_route", "route_changed_ms",
-            "last_accessibility_notification", "last_accessibility_notification_ms",
-            "javascript_start_ms", "javascript_end_ms",
-            "authentication_start_ms", "authentication_end_ms",
-            "splash_hide_start_ms", "splash_hide_end_ms",
-            "service_bootstrap_start_ms", "service_bootstrap_end_ms",
-            "foreground_focus_start_ms", "foreground_focus_end_ms",
-            "splash_hide_main_after_end_ms", "splash_hide_frame_after_end_ms",
-            "foreground_focus_main_after_end_ms", "foreground_focus_frame_after_end_ms",
-        ]
-        XCTAssertEqual(Set(update.context.keys), allowedKeys)
+        XCTAssertEqual(Set(update.context.keys), Self.allowedKeys)
         let forbiddenKeys: Set<String> = ["outcome", "state", "status", "result"]
         XCTAssertTrue(forbiddenKeys.isDisjoint(with: Set(update.context.keys)))
         XCTAssertTrue(forbiddenKeys.isDisjoint(with: Set(update.breadcrumbData.keys)))
@@ -379,5 +365,129 @@ final class AppHangTimelineTests: XCTestCase {
         for (_, key, _) in cases {
             XCTAssertNil(resetContext[key])
         }
+    }
+}
+
+extension AppHangTimelineTests {
+    private static var allowedKeys: Set<String> {
+        [
+            "launch_id",
+            "will_enter_foreground_ms", "did_become_active_ms", "did_enter_background_ms",
+            "first_main_queue_after_launch_ms", "first_main_queue_after_become_active_ms",
+            "first_window_became_visible_ms", "first_content_did_appear_ms",
+            "launch_probe_2s_submitted_ms", "launch_probe_2s_delivered_ms", "launch_probe_2s_app_state",
+            "launch_probe_4s_submitted_ms", "launch_probe_4s_delivered_ms", "launch_probe_4s_app_state",
+            "current_route", "route_changed_ms",
+            "last_accessibility_notification", "last_accessibility_notification_ms",
+            "javascript_start_ms", "javascript_end_ms",
+            "authentication_start_ms", "authentication_end_ms",
+            "splash_hide_start_ms", "splash_hide_end_ms",
+            "service_bootstrap_start_ms", "service_bootstrap_end_ms",
+            "foreground_focus_start_ms", "foreground_focus_end_ms",
+            "splash_hide_main_after_end_ms", "splash_hide_frame_after_end_ms",
+            "foreground_focus_main_after_end_ms", "foreground_focus_frame_after_end_ms",
+        ]
+    }
+
+    private func seedLaunchProbes(in timeline: AppHangTimeline, at start: ContinuousClock.Instant) {
+        for (probe, state) in [
+            (AppHangLaunchProbe.twoSeconds, AppHangApplicationState.inactive),
+            (.fourSeconds, .unknown),
+        ] {
+            _ = timeline.recordLaunchProbeSubmission(probe, at: start)
+            _ = timeline.recordLaunchProbeDelivery(probe, applicationState: state, at: start)
+        }
+    }
+
+    func testLaunchProbesRecordActualOffsetsStatesAndSuppressDuplicates() throws {
+        XCTAssertEqual(AppHangLaunchProbe.twoSeconds.delay, .seconds(2))
+        XCTAssertEqual(AppHangLaunchProbe.fourSeconds.delay, .seconds(4))
+
+        let start = ContinuousClock().now
+        let timeline = AppHangTimeline(baseline: start)
+        let submit = try XCTUnwrap(timeline.recordLaunchProbeSubmission(
+            .twoSeconds, at: start + .milliseconds(2_050)
+        ))
+        let prompt = try XCTUnwrap(timeline.recordLaunchProbeDelivery(
+            .twoSeconds, applicationState: .inactive, at: start + .milliseconds(2_060)
+        ))
+        XCTAssertNil(timeline.recordLaunchProbeSubmission(.twoSeconds, at: start + .seconds(3)))
+        XCTAssertNil(timeline.recordLaunchProbeDelivery(
+            .twoSeconds, applicationState: .active, at: start + .seconds(3)
+        ))
+
+        XCTAssertEqual(submit.breadcrumbData["event"] as? String, "launch_probe_2s_submitted")
+        XCTAssertEqual(Set(submit.breadcrumbData.keys), ["launch_id", "event", "elapsed_ms"])
+        XCTAssertEqual(prompt.breadcrumbData["event"] as? String, "launch_probe_2s_delivered")
+        XCTAssertEqual(Set(prompt.breadcrumbData.keys), ["launch_id", "event", "elapsed_ms", "app_state"])
+        XCTAssertEqual(prompt.context["launch_probe_2s_submitted_ms"] as? Int, 2_050)
+        XCTAssertEqual(prompt.context["launch_probe_2s_delivered_ms"] as? Int, 2_060)
+        XCTAssertEqual(prompt.context["launch_probe_2s_app_state"] as? String, "inactive")
+        XCTAssertNil(prompt.context["probe_id"])
+        XCTAssertNil(prompt.breadcrumbData["probe_id"])
+    }
+
+    func testLaunchProbeDelayAndJavaScriptCutoffPreserveOnlyInFlightReceipt() throws {
+        let start = ContinuousClock().now
+        let timeline = AppHangTimeline(baseline: start)
+        _ = timeline.recordLaunchProbeSubmission(.twoSeconds, at: start + .milliseconds(2_000))
+        timeline.receivePhase(.javascript, started: true)
+        _ = timeline.recordPhase(.javascript, started: true, at: start + .milliseconds(2_100))
+        let delayed = try XCTUnwrap(timeline.recordLaunchProbeDelivery(
+            .twoSeconds, applicationState: .background, at: start + .milliseconds(5_300)
+        ))
+        XCTAssertEqual(delayed.context["launch_probe_2s_submitted_ms"] as? Int, 2_000)
+        XCTAssertEqual(delayed.context["launch_probe_2s_delivered_ms"] as? Int, 5_300)
+        XCTAssertEqual(delayed.context["launch_probe_2s_app_state"] as? String, "background")
+
+        let lateTimeline = AppHangTimeline(baseline: start)
+        lateTimeline.receivePhase(.authentication, started: true)
+        lateTimeline.receivePhase(.javascript, started: false)
+        XCTAssertNotNil(lateTimeline.recordLaunchProbeSubmission(.twoSeconds, at: start + .milliseconds(2_600)))
+        lateTimeline.receivePhase(.javascript, started: true)
+        _ = lateTimeline.recordPhase(.javascript, started: true, at: start + .milliseconds(3_000))
+        lateTimeline.receivePhase(.javascript, started: false)
+        _ = lateTimeline.recordPhase(.javascript, started: false, at: start + .milliseconds(3_100))
+        XCTAssertNil(lateTimeline.recordLaunchProbeSubmission(.fourSeconds, at: start + .seconds(4)))
+        XCTAssertNil(lateTimeline.recordLaunchProbeDelivery(
+            .fourSeconds, applicationState: .active, at: start + .milliseconds(4_020)
+        ))
+        let current = lateTimeline.recordLifecycle(.didBecomeActive, at: start + .seconds(5))
+        XCTAssertNil(current.context["launch_probe_4s_submitted_ms"])
+        XCTAssertNil(current.context["launch_probe_4s_delivered_ms"])
+    }
+
+    func testLateFourSecondSubmissionCanDeliverActivelyBeforeJavaScript() throws {
+        let start = ContinuousClock().now
+        let timeline = AppHangTimeline(baseline: start)
+
+        let submission = try XCTUnwrap(timeline.recordLaunchProbeSubmission(
+            .fourSeconds, at: start + .milliseconds(5_500)
+        ))
+        let delivery = try XCTUnwrap(timeline.recordLaunchProbeDelivery(
+            .fourSeconds, applicationState: .active, at: start + .milliseconds(5_510)
+        ))
+        _ = timeline.recordPhase(.javascript, started: true, at: start + .milliseconds(6_000))
+
+        XCTAssertEqual(submission.breadcrumbData["elapsed_ms"] as? Int, 5_500)
+        XCTAssertEqual(delivery.context["launch_probe_4s_submitted_ms"] as? Int, 5_500)
+        XCTAssertEqual(delivery.context["launch_probe_4s_delivered_ms"] as? Int, 5_510)
+        XCTAssertEqual(delivery.context["launch_probe_4s_app_state"] as? String, "active")
+    }
+
+    func testProbeSubmissionIsRejectedWhenJavaScriptReceiptPrecedesQueueDrain() {
+        let start = ContinuousClock().now
+        let timeline = AppHangTimeline(baseline: start)
+        let javascriptReceipt = start + .milliseconds(3_900)
+        timeline.receivePhase(.javascript, started: true)
+        // The timer is first queued work; the JavaScript timeline update waits behind it.
+        XCTAssertNil(
+            timeline.recordLaunchProbeSubmission(.fourSeconds, at: start + .milliseconds(4_100)),
+            "a probe must not submit after JavaScript start was received"
+        )
+        _ = timeline.recordPhase(.javascript, started: true, at: javascriptReceipt)
+
+        let marker = timeline.recordLifecycle(.didBecomeActive, at: start + .seconds(5))
+        XCTAssertEqual(marker.context["javascript_start_ms"] as? Int, 3_900)
     }
 }
