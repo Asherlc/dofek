@@ -494,7 +494,16 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   waiting for and decoding the response body. `mapRowsMs` covers row
   validation. The object appears only when this procedure dispatches a query;
   missing summary values and phases that do not complete are omitted. The
-  fields contain durations only, with no SQL, parameters, headers, or rows.
+  request timing may also include numeric `requestCreatedOffsetMs`,
+  `socketAssignedOffsetMs`, `requestFinishedOffsetMs`, and `responseOffsetMs`,
+  each measured from the start of that sensor query using Node's
+  [`http.client.request.created` diagnostics channel](https://nodejs.org/api/diagnostics_channel.html#event-httpclientrequestcreated)
+  and one-shot [`ClientRequest` events](https://nodejs.org/api/http.html#class-httpclientrequest).
+  Compare adjacent offsets in event order to localize preparation, socket
+  assignment, request sending, and response wait. `queryMs - responseOffsetMs`
+  estimates driver continuation between the response event and query promise
+  completion. The fields contain numbers only, with no SQL, parameters,
+  headers, or rows.
   These timings distinguish stages but do not establish a visible client wait
   or a latency improvement.
 - A coarse allowlisted `trainingScreen` request field can identify `training`,

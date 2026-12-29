@@ -167,6 +167,10 @@ describe("TrpcTiming", () => {
     const suppliedDashboardTiming = {
       queryOffsetMs: 18,
       queryMs: 40,
+      requestCreatedOffsetMs: 2,
+      socketAssignedOffsetMs: 5,
+      requestFinishedOffsetMs: 9,
+      responseOffsetMs: 29,
       clickHouseElapsedMs: 35,
       bodyAndJsonMs: 6,
       mapRowsMs: 2,
@@ -176,9 +180,20 @@ describe("TrpcTiming", () => {
       { path: "mobileDashboard.dashboardV2", dashboardV2Read: suppliedDashboardTiming },
       { path: "mobileDashboard.dashboard", dashboardV2Read: { queryOffsetMs: 3 } },
       { path: "mobileDashboard.dashboardV2", dashboardV2Read: {} },
-    ] satisfies Array<Pick<ProcedureTiming, "path" | "dashboardV2Read">>;
-    states.forEach(({ path, dashboardV2Read }) => {
-      const state: ProcedureTiming = { path, startedAt, isQuery: true, timing, dashboardV2Read };
+      {
+        path: "dailyMetrics.trends",
+        dailyMetricsTrends: { sleepDurationRead: suppliedDashboardTiming },
+      },
+    ] satisfies Array<Pick<ProcedureTiming, "path" | "dashboardV2Read" | "dailyMetricsTrends">>;
+    states.forEach(({ path, dashboardV2Read, dailyMetricsTrends }) => {
+      const state: ProcedureTiming = {
+        path,
+        startedAt,
+        isQuery: true,
+        timing,
+        dashboardV2Read,
+        dailyMetricsTrends,
+      };
       timing.procedureStarted(state);
       timing.recordProcedure(state, true);
     });
@@ -189,12 +204,23 @@ describe("TrpcTiming", () => {
     expect(procedures[0].dashboardV2Read).toEqual({
       queryOffsetMs: 18,
       queryMs: 40,
+      requestCreatedOffsetMs: 2,
+      socketAssignedOffsetMs: 5,
+      requestFinishedOffsetMs: 9,
+      responseOffsetMs: 29,
       clickHouseElapsedMs: 35,
       bodyAndJsonMs: 6,
       mapRowsMs: 2,
     });
     expect(procedures[1]).not.toHaveProperty("dashboardV2Read");
     expect(procedures[2]).not.toHaveProperty("dashboardV2Read");
+    expect(procedures[3].dailyMetricsTrends.sleepDurationRead).toEqual({
+      queryOffsetMs: 18,
+      queryMs: 40,
+      clickHouseElapsedMs: 35,
+      bodyAndJsonMs: 6,
+      mapRowsMs: 2,
+    });
     expect(JSON.stringify(record)).not.toContain("synthetic-private-value");
   });
 

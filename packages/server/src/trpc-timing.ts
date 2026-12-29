@@ -19,6 +19,10 @@ import type { PoolQueryTiming } from "./repositories/strength-progression-query-
 export interface SensorQueryTiming {
   queryOffsetMs?: number;
   queryMs?: number;
+  requestCreatedOffsetMs?: number;
+  socketAssignedOffsetMs?: number;
+  requestFinishedOffsetMs?: number;
+  responseOffsetMs?: number;
   clickHouseElapsedMs?: number;
   bodyAndJsonMs?: number;
   mapRowsMs?: number;
@@ -34,6 +38,21 @@ function projectSensorQueryTiming(
         clickHouseElapsedMs: timing.clickHouseElapsedMs,
         bodyAndJsonMs: timing.bodyAndJsonMs,
         mapRowsMs: timing.mapRowsMs,
+      }
+    : undefined;
+}
+
+function projectDashboardSensorQueryTiming(
+  timing: SensorQueryTiming,
+): SensorQueryTiming | undefined {
+  const projected = projectSensorQueryTiming(timing);
+  return projected
+    ? {
+        ...projected,
+        requestCreatedOffsetMs: timing.requestCreatedOffsetMs,
+        socketAssignedOffsetMs: timing.socketAssignedOffsetMs,
+        requestFinishedOffsetMs: timing.requestFinishedOffsetMs,
+        responseOffsetMs: timing.responseOffsetMs,
       }
     : undefined;
 }
@@ -366,7 +385,7 @@ export class TrpcTiming {
             : undefined,
         dashboardV2Read:
           state.path === "mobileDashboard.dashboardV2" && state.dashboardV2Read
-            ? projectSensorQueryTiming(state.dashboardV2Read)
+            ? projectDashboardSensorQueryTiming(state.dashboardV2Read)
             : undefined,
         dailyMetricsTrends:
           state.path === "dailyMetrics.trends" && state.dailyMetricsTrends
