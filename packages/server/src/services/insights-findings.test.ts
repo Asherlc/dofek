@@ -1,3 +1,4 @@
+import { activePostgresReadTiming } from "dofek/db/pool-read-timing";
 import { sql } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -945,6 +946,44 @@ describe("loadInsightsFindings", () => {
         ],
       ]);
     });
+
+    it.each([
+      {
+        checkoutMs: 17,
+        heldMs: 29,
+        expected: { climbingAttemptsCheckoutMs: 17, climbingAttemptsHeldMs: 29 },
+      },
+      { checkoutMs: 0, heldMs: undefined, expected: { climbingAttemptsCheckoutMs: 0 } },
+      { checkoutMs: undefined, heldMs: 0, expected: { climbingAttemptsHeldMs: 0 } },
+    ])(
+      "logs only defined climbing attempt pool timings: $expected",
+      async ({ checkoutMs, heldMs, expected }) => {
+        mocks.getAttemptIncrease.mockImplementation(() => {
+          activePostgresReadTiming.getStore()?.postgresReads.push({
+            dispatchOffsetMs: 3,
+            ...(checkoutMs === undefined ? {} : { checkoutMs }),
+            ...(heldMs === undefined ? {} : { heldMs }),
+            idleCount: 4,
+            waitingCount: 2,
+          });
+          return Promise.resolve({ status: "below_threshold" });
+        });
+
+        await loadInsightsFindings(baseInput({ category: "climbing" }));
+
+        expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
+          [
+            "insights.findings.timing",
+            {
+              climbingMs: expect.any(Number),
+              climbingVolumeMs: 0,
+              climbingAttemptsMs: 0,
+              ...expected,
+            },
+          ],
+        ]);
+      },
+    );
 
     it("records nonzero health-status processing and omits skipped phases", async () => {
       mocks.processingDelayMs = 7;

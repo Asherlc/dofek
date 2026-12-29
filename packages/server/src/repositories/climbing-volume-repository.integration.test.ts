@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { sql } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { persistClimbingLogEntries } from "../../../../src/db/climbing-log-sync.ts";
 import { activity, activityGroup } from "../../../../src/db/schema/activity.ts";
 import { provider, userProfile } from "../../../../src/db/schema/reference.ts";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
+import { executeWithSchema } from "../lib/typed-sql.ts";
 import { ClimbingVolumeRepository } from "./climbing-volume-repository.ts";
 
 const timezone = "America/Los_Angeles";
@@ -62,6 +65,39 @@ describe("ClimbingVolumeRepository", () => {
     await addActivity("2026-10-13T07:00:00Z", "2026-10-13T13:00:00Z");
     // This workout crosses into the first recent date and belongs to the baseline by its start.
     await addActivity("2026-11-10T07:30:00Z", "2026-11-10T13:30:00Z");
+  }
+
+  async function addLog(
+    date: string,
+    count: number,
+    input?: { providerId: string; activityId?: string; includeVScale?: boolean },
+  ) {
+    await persistClimbingLogEntries(context.db, {
+      userId,
+      providerId: input?.providerId ?? logProvider,
+      entries: [
+        {
+          externalId: randomUUID(),
+          ...(input?.activityId ? { activityId: input.activityId } : {}),
+          climbedOn: date,
+          discipline: "rock_climbing",
+          climb: {
+            externalId: "fixture-boulder",
+            kind: "boulder",
+            name: "Fixture boulder",
+            publishedGrades: [
+              { system: "font", value: "6B" },
+              ...(input?.includeVScale ? [{ system: "v_scale" as const, value: "V4" }] : []),
+            ],
+            areas: [{ externalId: "fixture-gym", name: "Fixture gym" }],
+          },
+          attempts: Array.from({ length: count }, () => ({
+            scope: "climb" as const,
+            sourceCompleted: false,
+          })),
+        },
+      ],
+    });
   }
 
   function repository() {
@@ -130,37 +166,6 @@ describe("ClimbingVolumeRepository", () => {
   it.each(["climbing", "hiking"] as const)(
     "deduplicates dated logs and counts missing attempts from a %s activity",
     async (activityType) => {
-      const addLog = async (
-        date: string,
-        count: number,
-        input?: { providerId: string; activityId?: string; includeVScale?: boolean },
-      ) =>
-        persistClimbingLogEntries(context.db, {
-          userId,
-          providerId: input?.providerId ?? logProvider,
-          entries: [
-            {
-              externalId: randomUUID(),
-              ...(input?.activityId ? { activityId: input.activityId } : {}),
-              climbedOn: date,
-              discipline: "rock_climbing",
-              climb: {
-                externalId: "fixture-boulder",
-                kind: "boulder",
-                name: "Fixture boulder",
-                publishedGrades: [
-                  { system: "font", value: "6B" },
-                  ...(input?.includeVScale ? [{ system: "v_scale" as const, value: "V4" }] : []),
-                ],
-                areas: [{ externalId: "fixture-gym", name: "Fixture gym" }],
-              },
-              attempts: Array.from({ length: count }, () => ({
-                scope: "climb" as const,
-                sourceCompleted: false,
-              })),
-            },
-          ],
-        });
       await addLog("2026-10-13", 20);
       await addLog("2026-11-09", 20);
       const groupId = randomUUID();
@@ -196,4 +201,53 @@ describe("ClimbingVolumeRepository", () => {
       expect(await read()).toEqual({ status: "insufficient_data" });
     },
   );
+
+  it("ranks only the in-window attempt member once despite unrelated old history", async () => {
+    const oldActivityId = randomUUID();
+    const currentActivityId = randomUUID();
+    await addActivity("2026-10-01T18:00:00Z", null, { id: oldActivityId });
+    await addActivity("2026-11-16T18:00:00Z", null, { id: currentActivityId });
+    await addLog("2026-10-13", 20);
+    await addLog("2026-11-09", 20);
+    await addLog("2026-10-01", 20, { providerId: recordingProvider, activityId: oldActivityId });
+    await addLog("2026-11-16", 20, {
+      providerId: recordingProvider,
+      activityId: currentActivityId,
+    });
+
+    const restricted = new ClimbingVolumeRepository(context.db, userId, timezone, {
+      kind: "limited",
+      paid: false,
+      reason: "free_recent_week",
+      startDate: "2026-10-14",
+      endDateExclusive: "2026-11-17",
+    });
+    expect(await restricted.getAttemptIncrease(evaluationTime)).toEqual({
+      status: "insufficient_data",
+    });
+
+    const executeSpy = vi.spyOn(context.db, "execute");
+    try {
+      expect(await repository().getAttemptIncrease(evaluationTime)).toEqual({
+        status: "increase",
+        recentAttempts: 20,
+        baselineAttempts: 10,
+        increasePercent: 100,
+      });
+      const query = executeSpy.mock.calls[0]?.[0];
+      if (!query || typeof query === "string") throw new Error("Expected attempt increase SQL");
+      const plan = await executeWithSchema(
+        context.db,
+        z.object({ "QUERY PLAN": z.string() }),
+        sql`EXPLAIN (ANALYZE, TIMING OFF) ${query}`,
+      );
+      const lines = plan.map((row) => row["QUERY PLAN"].trim());
+      const rankedLines = lines.flatMap((line, index) =>
+        line === "CTE ranked" ? [lines[index + 1]] : [],
+      );
+      expect(rankedLines).toEqual([expect.stringMatching(/actual rows=1(?:\.0+)? loops=1[)]/)]);
+    } finally {
+      executeSpy.mockRestore();
+    }
+  });
 });
