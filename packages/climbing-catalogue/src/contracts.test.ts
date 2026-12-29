@@ -346,6 +346,15 @@ describe("discovery contracts", () => {
     url: "https://openbeta.io/area/north-face",
     ancestors: ["USA", "Yosemite"],
   };
+  it("preserves native parent IDs and rejects empty IDs", () => {
+    const validate = (parentExternalId: string) =>
+      contracts.validateAreaResult("openbeta", {
+        areas: [{ ...area, parentExternalId }],
+        complete: true,
+      });
+    expect(validate("123").areas).toEqual([{ ...area, parentExternalId: "123" }]);
+    expect(() => validate("")).toThrow();
+  });
   it("normalizes names and preserves attributed area results even when incomplete", () => {
     expect(contracts.areaNameSchema.parse("  North Face  ")).toBe(area.name);
     expect(

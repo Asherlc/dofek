@@ -45936,3 +45936,43 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
   two requests instead of three. Synthetic request independence does not
   establish a production latency saving. After release, compare sanitized
   Overview section-wait aggregates with server timing windows in Axiom.
+
+## 2026-12-28 (UTC) — node-forge production dependency audit
+
+- **Failure and impact.** The [Dependency Audit job](https://github.com/Asherlc/dofek/actions/runs/52407528870/job/162111909628)
+  ran `pnpm audit --prod --audit-level=high --ignore-registry-errors` and
+  reported high advisory [GHSA-q5xr-2c22-5qfr](https://github.com/advisories/GHSA-q5xr-2c22-5qfr)
+  against node-forge 1.4.2. The first patched release is 1.4.6. The first fatal
+  job line was `Process completed with exit code 1.` The observed impact was a
+  failed CI check. This job does not measure production exposure.
+- **Cause and fix.** The workspace override resolved node-forge to 1.4.2,
+  below the advisory's first patched release. Updated the override to 1.5.0
+  and regenerated the lockfile with pnpm. No audit exception or gate change
+  was introduced.
+- **Local validation and follow-up.** Frozen-lockfile install, all 168 tests
+  across the three dependency-pin test files, dependency-security checks,
+  strict production audit and the CI audit variant passed. Both audits found
+  31 lower-severity vulnerabilities and no High findings. The recursive pnpm
+  dependency graph reports one resolved node-forge version, 1.5.0. Workspace
+  typecheck and full lint passed. `git diff --check` passed. Hosted CI remains
+  the follow-up. Local audits reported no High findings.
+
+## 2026-12-28 (UTC) — [DOFEK-MOBILE-2Q](https://east-bay-software.sentry.io/issues/7852012407/) WHOOP daily queue-write report availability
+
+- **Evidence and impact.** A Dec 27 16:33 UTC iOS disk warning occurred while
+  SQLite committed a WHOOP queue append on build `e61eeda42`, containing
+  change #3907. In Sentry Logs for `dofek-mobile`, query the seven days ending
+  Dec 28, 2026 16:07 UTC for `operation:whoop_queue_write_summary`, group by
+  `period_end`, and select the greatest observed period end. That query's
+  latest summary period ended Dec 26 at 08:00 UTC. One report can produce
+  multiple log records; counts are log records by operation, stage, and reason
+  over complete periods, not distinct reports or devices. No linked device
+  snapshot establishes impact or joins the warning to that summary period.
+- **Cause.** Unresolved. The evidence does not establish why the warning
+  occurred. A later recurrence alone would not establish that the queue-write
+  optimization failed.
+- **Change and follow-up.** The iOS MetricKit subscriber now emits anonymous
+  fixed-reason availability logs for unusable daily inputs while preserving
+  valid summaries. After release, compare aggregate summary and unavailable
+  operation counts and reasons across complete reporting periods. No device
+  validation or production impact is established here.

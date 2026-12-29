@@ -716,6 +716,7 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
         coordinates,
         url: `${origin}/location/${encodeURIComponent(item.slug)}`,
         ancestors: parentNames(item.parent_location),
+        ...(item.parent_location ? { parentExternalId: item.parent_location.id } : {}),
         ...(isDirectUsState(item) ? { regionKind: "us-state" as const } : {}),
       });
       if (areas.size === kayaPageSize) break;
@@ -877,6 +878,7 @@ export class KayaCatalogueAdapter implements ClimbingCatalogueAdapter {
                 : null,
             url: `${origin}/location/${encodeURIComponent(item.slug)}`,
             ancestors: parentNames(item.parent_location),
+            parentExternalId: areaId,
           });
         }
         if (added < childRows.length) childrenTruncated = true;
