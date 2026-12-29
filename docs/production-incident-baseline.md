@@ -35,6 +35,12 @@ round trip, not PostgreSQL execution time. Intervals may overlap; no speedup is
 proven. After rollout, compare pool checkout and held durations with resolver
 and event-loop timing. Do not infer user impact from adjacent anonymous events.
 
+## 2026-12-28 (UTC) — Shared mutation preparation exceeded its job limit
+
+- **Evidence and impact.** [CI run 52393433614](https://github.com/Asherlc/dofek/actions/runs/52393433614) requested all branches and tags at 21:55:38 UTC. Shared Mutation Prep was canceled at 22:00:37 UTC after its five-minute limit. The downstream shared check failed because prep did not succeed. Cause of the delay is unknown. Full selected history contained 93,010 packed objects compared with 7,477 at depth two. A diverged history had 23 commits on the selected side and one on the base side, with the same 39 changed files and one shard.
+- **Fix.** Shared mutation prep uses depth two. For PRs and manual runs with an explicit base, it validates the SHA and fetches the exact selected and base commits when the base differs from the selected commit's first parent. Checkout credentials are not persisted. The fetch helper is configured on that command only. See the official [checkout depth options](https://github.com/actions/checkout#usage) and [git-fetch shallow repository guidance](https://git-scm.com/docs/git-fetch).
+- **Validation and follow-up.** Local Git fixtures exercise a diverged base, shard selection, the shallow first-parent fast path, and missing-base failure. Check later runs for prep completion within its existing limit. The cancellation cause remains unknown.
+
 ## 2026-12-27 (UTC) — Recovery body reads queued behind redundant percentage filters
 
 - **Evidence and impact.** The mobile Recovery overview's synthetic empty replay
