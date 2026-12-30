@@ -45,7 +45,7 @@ function fixture() {
     GITHUB_RUN_ID: "123",
     GITHUB_RUN_ATTEMPT: "2",
   };
-  const inventory = [0, 1, 2, 3, 4].map(
+  const inventory = [0, 1, 2, 3, 4, 5].map(
     (fileIndex) => `integration:src/${fileIndex}.integration.test.ts`,
   );
   const directories = inventory.map((key, fileIndex) => {
@@ -60,7 +60,7 @@ function fixture() {
         assignedAt: 1100,
         provenance,
         index: fileIndex + 1,
-        count: 5,
+        count: 6,
         inventory,
         selected: [key],
         baselineSha256: "b".repeat(64),
@@ -77,7 +77,7 @@ function fixture() {
         assignmentId,
         provenance,
         index: fileIndex + 1,
-        count: 5,
+        count: 6,
         baselineSha256: "b".repeat(64),
         runStartedAt: 1100,
         runFinishedAt: 1200,
@@ -118,19 +118,19 @@ describe("integration whole-suite timing export and refresh", () => {
       }),
     ).not.toThrow();
   });
-  it("exports exact fresh result caches and deterministically refreshes all five complete shards", () => {
+  it("exports exact fresh result caches and deterministically refreshes all six complete shards", () => {
     const setup = fixture();
     setup.exportAll();
     setup.merge();
     const data = JSON.parse(readFileSync(setup.output, "utf8"));
     expect(data.files.map((row: { durationMs: number }) => row.durationMs)).toEqual([
-      10, 11, 12, 13, 14,
+      10, 11, 12, 13, 14, 15,
     ]);
     expect(data.files.map((row: { file: string }) => `integration:${row.file}`)).toEqual(
       setup.inventory,
     );
     expect(data.provenance.sourceSha).toBe(setup.provenance.sourceSha);
-    expect(data.provenance.shards).toHaveLength(5);
+    expect(data.provenance.shards).toHaveLength(6);
     const first = readFileSync(setup.output, "utf8");
     setup.directories.reverse();
     setup.merge();

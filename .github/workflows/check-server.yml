@@ -282,7 +282,7 @@ jobs:
           path: .build/fit-decoder/bin/dofek-fit-decoder
 
   test-integration:
-    name: Integration Tests (${{ matrix.shard }}/5)
+    name: Integration Tests (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: test-fit-decoder
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -292,7 +292,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5]
+        shard: [1, 2, 3, 4, 5, 6]
     services:
       postgres:
         image: timescale/timescaledb-ha:pg18.3-ts2.26.4-all
@@ -371,7 +371,7 @@ jobs:
           grep '^cpu ' /proc/stat
           grep -H '^some ' /proc/pressure/cpu /proc/pressure/io /proc/pressure/memory
       - id: integration-tests
-        run: pnpm exec vitest run --project integration --coverage --shard=${{ matrix.shard }}/5
+        run: pnpm exec vitest run --project integration --coverage --shard=${{ matrix.shard }}/${{ strategy.job-total }}
         timeout-minutes: 12
         env:
           VITEST_COVERAGE_SKIP_THRESHOLDS: "true"
@@ -399,13 +399,24 @@ jobs:
         with:
           name: coverage-integration-${{ matrix.shard }}
           path: coverage/
+      - &checkout-integration-timing-tool
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: inputs.control_commit_sha != ''
+        with:
+          ref: ${{ inputs.control_commit_sha }}
+          path: .release-tools
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: scripts/update-integration-test-timings.ts
       - name: Export fresh integration timings
-        run: pnpm tsx scripts/update-integration-test-timings.ts export reports/integration-sharding/${{ matrix.shard }}-of-5
+        env: &integration-timing-tool-env
+          INTEGRATION_TIMING_TOOL: ${{ inputs.control_commit_sha != '' && '.release-tools/scripts/update-integration-test-timings.ts' || './scripts/update-integration-test-timings.ts' }}
+        run: pnpm tsx "$INTEGRATION_TIMING_TOOL" export reports/integration-sharding/${{ matrix.shard }}-of-${{ strategy.job-total }}
       - name: Upload integration timings
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: integration-timings-${{ matrix.shard }}
-          path: reports/integration-sharding/${{ matrix.shard }}-of-5/
+          path: reports/integration-sharding/${{ matrix.shard }}-of-${{ strategy.job-total }}/
           if-no-files-found: error
 
   test-peerdb-integration:
@@ -483,12 +494,14 @@ jobs:
           pattern: integration-timings-*
           path: integration-timings
           merge-multiple: false
+      - *checkout-integration-timing-tool
       - name: Validate complete integration timings
+        env: *integration-timing-tool-env
         run: >-
-          pnpm tsx scripts/update-integration-test-timings.ts merge integration-test-timings.json
+          pnpm tsx "$INTEGRATION_TIMING_TOOL" merge integration-test-timings.json
           integration-timings/integration-timings-1 integration-timings/integration-timings-2
           integration-timings/integration-timings-3 integration-timings/integration-timings-4
-          integration-timings/integration-timings-5
+          integration-timings/integration-timings-5 integration-timings/integration-timings-6
       - name: Upload complete integration timing refresh
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

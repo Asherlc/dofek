@@ -1,3 +1,6 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { channel } from "node:diagnostics_channel";
+import { ClientRequest } from "node:http";
 import { ENDURANCE_ACTIVITY_TYPES } from "@dofek/training/endurance-types";
 import {
   activityMetricSamplesSql,
@@ -22,7 +25,7 @@ import {
   type RangeDays,
   rangeDaysParams,
 } from "../lib/date-window.ts";
-import { activeProcedure } from "../trpc-timing.ts";
+import { activeProcedure, type SensorQueryTiming } from "../trpc-timing.ts";
 import { activityChartReadTiming, readClickHouseElapsedMs } from "./activity-chart-read-timing.ts";
 import {
   activityMetricParams,
@@ -53,6 +56,52 @@ interface ClickHouseActivitySensorClient
     Pick<ClickHouseCommandClient, "command"> {}
 
 const maxActivityWindowMs = 12 * 60 * 60 * 1000;
+
+interface DashboardSensorQuery {
+  startedAt: number;
+  timing: SensorQueryTiming;
+  requestSeen?: true;
+}
+
+const activeDashboardSensorQuery = new AsyncLocalStorage<DashboardSensorQuery>();
+
+channel("http.client.request.created").subscribe((message) => {
+  const query = activeDashboardSensorQuery.getStore();
+  if (
+    !query ||
+    query.requestSeen ||
+    typeof message !== "object" ||
+    message === null ||
+    !("request" in message) ||
+    !(message.request instanceof ClientRequest)
+  ) {
+    return;
+  }
+
+  query.requestSeen = true;
+  const request = message.request;
+  query.timing.requestCreatedOffsetMs = performance.now() - query.startedAt;
+  request.once("socket", () => {
+    query.timing.socketAssignedOffsetMs = performance.now() - query.startedAt;
+  });
+  request.once("finish", () => {
+    query.timing.requestFinishedOffsetMs = performance.now() - query.startedAt;
+  });
+  request.once("response", () => {
+    query.timing.responseOffsetMs = performance.now() - query.startedAt;
+  });
+});
+
+function measureDashboardSensorHttpQuery<T>(
+  timing: SensorQueryTiming | undefined,
+  startedAt: number,
+  operation: () => Promise<T>,
+): Promise<T> {
+  if (activeProcedure.getStore()?.path !== "mobileDashboard.dashboardV2" || !timing) {
+    return operation();
+  }
+  return activeDashboardSensorQuery.run({ startedAt, timing }, operation);
+}
 
 export interface ActivitySummaryReadModelRow {
   activity_id: string;
@@ -191,14 +240,16 @@ export class ClickHouseActivitySensorStore implements ActivitySensorStore {
         context.queryTiming.queryOffsetMs = Date.now() - procedureStartedAt;
       }
     }
-    const result = await this.#client.query<Record<string, unknown>>({
-      query,
-      format: "JSONEachRow",
-      query_params: params,
-      ...(options.queryId ? { query_id: options.queryId } : {}),
-      ...(options.abortSignal ? { abort_signal: options.abortSignal } : {}),
-      ...(options.useMultipartParams ? { use_multipart_params: true } : {}),
-    });
+    const result = await measureDashboardSensorHttpQuery(timing, startedAt, () =>
+      this.#client.query<Record<string, unknown>>({
+        query,
+        format: "JSONEachRow",
+        query_params: params,
+        ...(options.queryId ? { query_id: options.queryId } : {}),
+        ...(options.abortSignal ? { abort_signal: options.abortSignal } : {}),
+        ...(options.useMultipartParams ? { use_multipart_params: true } : {}),
+      }),
+    );
     if (timing) {
       timing.queryMs = performance.now() - startedAt;
       const elapsed = readClickHouseElapsedMs(result.response_headers?.["x-clickhouse-summary"]);

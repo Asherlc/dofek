@@ -1,4 +1,5 @@
 import { type SQL, sql } from "drizzle-orm";
+import type { PoolClient } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { TEST_USER_ID } from "../../../../src/db/schema/core.ts";
@@ -259,12 +260,50 @@ describe("InsightsRepository nutrition read", () => {
       await pending;
       expect(info).toHaveBeenCalledWith(
         "insights.nutrition_read",
-        expect.objectContaining({ postgresWaitCategory: "lock" }),
+        expect.objectContaining({
+          postgresWaitCategory: "lock",
+          dispatchOffsetMs: expect.any(Number),
+          checkoutMs: expect.any(Number),
+          heldMs: expect.any(Number),
+          idleCount: expect.any(Number),
+          waitingCount: expect.any(Number),
+        }),
       );
     } finally {
       release.resolve();
       await holder;
       execute.mockRestore();
+      info.mockRestore();
+    }
+  });
+
+  it("records queued checkout timing when the test pool is fully checked out", async () => {
+    const pool = context.db.$client;
+    const clients: PoolClient[] = [];
+    const info = vi.spyOn(logger, "info");
+    try {
+      let pending: ReturnType<typeof repository.computeInsights>;
+      try {
+        for (let index = 0; index < pool.options.max; index += 1) {
+          clients.push(await pool.connect());
+        }
+        pending = repository.computeInsights(days, endDate);
+        await expect.poll(() => pool.waitingCount).toBe(2);
+      } finally {
+        for (const client of clients) client.release();
+      }
+      await pending;
+      expect(info).toHaveBeenCalledWith(
+        "insights.nutrition_read",
+        expect.objectContaining({
+          dispatchOffsetMs: expect.any(Number),
+          checkoutMs: expect.any(Number),
+          heldMs: expect.any(Number),
+          idleCount: 0,
+          waitingCount: 1,
+        }),
+      );
+    } finally {
       info.mockRestore();
     }
   });
@@ -306,6 +345,11 @@ describe("InsightsRepository nutrition read", () => {
           outcome: "success",
           durationMs: expect.any(Number),
           databaseDurationMs: Math.round(rawDatabaseDurationMs),
+          dispatchOffsetMs: expect.any(Number),
+          checkoutMs: expect.any(Number),
+          heldMs: expect.any(Number),
+          idleCount: expect.any(Number),
+          waitingCount: expect.any(Number),
           ...(rawDatabaseDurationMs >= 750
             ? {
                 postgresWaitCategory: expect.stringMatching(

@@ -1,5 +1,6 @@
 import { formatDateYmdInTimeZone } from "@dofek/format/format";
 import type { Database } from "dofek/db";
+import { activePostgresReadTiming, type PostgresReadTiming } from "dofek/db/pool-read-timing";
 import type { AccessWindow } from "../billing/entitlement.ts";
 import {
   type BodyTrendEvidence,
@@ -284,6 +285,8 @@ export async function loadInsightsFindings(
 interface ClimbingTimings {
   climbingVolumeMs?: number;
   climbingAttemptsMs?: number;
+  climbingAttemptsCheckoutMs?: number;
+  climbingAttemptsHeldMs?: number;
 }
 
 async function loadClimbingFindings(
@@ -307,10 +310,20 @@ async function loadClimbingFindings(
     timings[field] = Math.round(performance.now() - startedAt);
     return result;
   }
+  const attemptsReadTiming: PostgresReadTiming = {
+    startedAt: performance.now(),
+    postgresReads: [],
+  };
   const [volume, attempts] = await Promise.all([
     timed("climbingVolumeMs", () => repository.getIncrease(now)),
-    timed("climbingAttemptsMs", () => repository.getAttemptIncrease(now)),
+    activePostgresReadTiming.run(attemptsReadTiming, () =>
+      timed("climbingAttemptsMs", () => repository.getAttemptIncrease(now)),
+    ),
   ]);
+  const [attemptsRead] = attemptsReadTiming.postgresReads;
+  if (attemptsRead?.checkoutMs !== undefined)
+    timings.climbingAttemptsCheckoutMs = attemptsRead.checkoutMs;
+  if (attemptsRead?.heldMs !== undefined) timings.climbingAttemptsHeldMs = attemptsRead.heldMs;
   const windows = {
     recentWindow: {
       startDate: dateWindowStartString(endDate, climbingVolumeDaysPerWeek - 1),

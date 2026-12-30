@@ -33,6 +33,27 @@
 - **Follow-up.** Compare automatic main timing summaries, ccache counts, signing
   duration, archive completion, and publishing separately.
 
+## 2026-12-29 (UTC) — Session lookup wait attribution incomplete
+
+**Symptoms and evidence:** A mobile Overview wait coincided with a 1,492 ms
+`dofek-web` request at 19:04:33.430 UTC. Its Axiom trace measured 696.30 ms
+session lookup, PostgreSQL intervals of 107.528 ms and 0.039 ms, and 695.73 ms
+event-loop activity with 204.54 ms maximum tick lateness. The deployed server
+release was verified at [`f01c84d63`](https://github.com/Asherlc/dofek/actions/runs/52481870091/job/162378814090)
+and its session source matched `d548f166d`. No broader user impact is
+established.
+
+**Root cause:** Unknown. The sampled release omitted per-lookup pool timings.
+The measured intervals overlap and do not establish a latency cause.
+
+**Change and follow-up:** Recording spans now use the existing pooled lookup
+and report available numeric checkout, handoff-scheduling, and fresh-connection
+timings. Regression tests cover successful lookup, failures, cleanup, numeric
+zero for reused connections, and attribute allowlisting. This instrumentation
+does not claim a latency fix. After release, inspect the attributes alongside
+query and event-loop intervals. Pre-acquire, handoff, and post-checkout
+remainder are disjoint lookup intervals. Event-loop activity can overlap them.
+
 ## 2026-12-27 (UTC) — Connected provider and processing resolver waits unexplained
 
 **Symptoms and impact:** Sampled `dofek-web` `trpc.slow_request` records showed
@@ -67,6 +88,28 @@ and release behavior.
 round trip, not PostgreSQL execution time. Intervals may overlap; no speedup is
 proven. After rollout, compare pool checkout and held durations with resolver
 and event-loop timing. Do not infer user impact from adjacent anonymous events.
+
+## 2026-12-29 (UTC) — Overview HRV baseline query work exceeded its date scope
+
+- **Symptoms and evidence.** At 19:04:32.776 UTC, the server logged a 964 ms
+  request with 908 ms in the baseline procedure and 106 ms in ClickHouse.
+  Anonymous phone logs in the same window showed a 1–2 second Overview wait.
+  There is no identity link or exact production SQL attribution. In the
+  synthetic PostgreSQL fixture of 31 accounts × 730 days, requesting 90 days
+  plus 60 warmup days, five calls each returned 90 dates. Repository medians
+  improved from 782.44 ms to 3.31 ms. Checkout was 0 ms both times. Row
+  processing was 0.37 ms before and 0.33 ms after. EXPLAIN ANALYZE execution
+  improved from 773.32 ms to 1.18 ms. Daily-metrics scan outputs fell from
+  23,510 to 300 rows, and the ranked CTE went from 730 scans to none.
+- **Change.** Bound the baseline's candidate dates to its warmup and requested
+  end date, then select non-null HRV from the user's raw daily metrics with the
+  existing provider and longest device-pattern priority ordering. Add numeric
+  baseline row-processing timing to the existing safe procedure summary.
+- **Validation and follow-up.** The focused unit tests (76) and integration
+  tests (34) passed. After release, verify production timing with
+  `postgresReads.checkoutMs`, `postgresReads.heldMs`, and
+  `baselineRowProcessingMs`. Held time includes driver, network, and database
+  time. Production query attribution remains unknown.
 
 ## 2026-12-28 (UTC) — Shared mutation preparation exceeded its job limit
 
@@ -45510,6 +45553,31 @@ for details on reading a single snapshot.
 - **Synthetic validation.** With 240 owned entries and 72 nutrient decisions, the 20-day full query fell from 174.943 to 90.708 ms. The 160-day query fell from 206.871 to 94.826 ms. Recursive rows×loops fell from 8,400 to 6,960 in both windows. The explicit-grain projection went from 14 `food_entry_nutrient` scan loops to zero. These are local synthetic measurements, not production timings.
 - **Follow-up.** After release, compare `insights.nutrition_read` database and total durations. Production improvement remains pending.
 
+## 2026-12-29 (UTC) — Nutrition read checkout and hold time were not separated
+
+**Evidence and impact.** On Dec 29 UTC, Axiom recorded
+`insights.nutrition_read` total/database durations of 1,918/1,282 ms at
+19:04:33.814, 557/545 ms at 19:04:34.155, and 1,181/966 ms at 19:06:49.116.
+The first and third had wait category unavailable. In the same order, the
+reported `trpc.slow_request` total/procedure durations were 2,251/2,210,
+691/676, and 1,689/1,378 ms. The first two server traces were mixed calls.
+Concurrent anonymous mobile Overview waits of about 1–2 seconds were
+interrupted during the first window. No identity or exact request match is
+available. No exact match or confirmed impact was established for the second
+burst. No matching unresolved Sentry issue was identified by event name.
+
+**Cause and change.** Root cause remains unresolved. Non-database time is not
+isolated by the existing event. The nutrition completion event now includes
+numeric pool dispatch, checkout, held, idle, and waiting values for its main
+read. The snapshot query and sibling reads are excluded. SQL, eligibility, and
+pool behavior are unchanged. See the [nutrition read instrumentation](../packages/server/src/repositories/insights-repository.ts).
+
+**Validation and follow-up.** Local real-Postgres regressions exercise a table
+lock and a fully queued pool, along with populated and empty reads. All 57
+focused tests passed, including local PostgreSQL coverage. After release,
+compare the flat checkout and held fields with database duration. The remaining
+interval and production cause are still unproven.
+
 ## 2026-12-26 (UTC) — Overview nutrition read wait attribution
 
 - **Evidence and impact.** In Axiom's Dec 25 03:21:50–03:22:20 UTC window,
@@ -45828,6 +45896,41 @@ on recurrence. The cause and frequency remain open.
 - **Evidence and status.** DOFEK-MOBILE-2Q remains a storage warning with unknown device cause. A local synthetic SQLite 3.54.0 comparison used 1 KiB pages, FULL WAL, the simplified staged trigger and two active indexes, with 150 commits per case. At the same 1,980 compressed bytes, one chunk averaged 7.79 cache writes and two 990-byte chunks averaged 10.75; with both indexes inactive, the two-chunk case averaged 5.28. This is synthetic evidence only and has no device attribution.
 - **Improvement and follow-up.** The existing anonymous queue-write window now groups measured append transactions by one small inserted chunk (at most 512 compressed bytes), one larger chunk, or multiple inserted chunks. Verify these counters in the next release alongside the existing append totals. No capture batching or durability behavior changed; the device cause remains unknown.
 
+## 2026-12-29 (UTC) — WHOOP queue reservation write amplification
+
+The queue write warning recurred on Dec 29 at 15:50 UTC on build `f01c84d63`.
+The matched synthetic baseline ran at `d548f166d`. Both builds contain the same
+WHOOP module. User impact and physical-device write attribution are unknown.
+The [DOFEK-MOBILE-2Q Sentry issue](https://east-bay-software.sentry.io/issues/7852012407/)
+remains open.
+
+The synthetic macOS SQLite fixture used WAL with `synchronous=FULL` and disabled
+autocheckpoint. No checkpoint reset occurred during observation. In the mixed
+run, 120 notifications produced 33 uploads. Append WAL remained 1,746,000 bytes.
+Reserve WAL fell from 1,300,568 to 1,265,984 bytes. Acknowledgment WAL fell
+from 510,376 to 475,792 bytes. Total WAL fell from 3,556,944 to 3,487,776 bytes.
+Actual gzip file bytes were 567,290 and 567,183. Unique-page checkpoint estimates
+were 104,448 and 103,424 bytes.
+
+In the single-stream run, 200 notifications produced one upload. Append WAL
+remained 822,712 bytes. Reserve WAL fell from 121,568 to 120,520 bytes.
+Acknowledgment WAL fell from 26,200 to 25,152 bytes. Total WAL fell from
+970,480 to 968,384 bytes. Actual gzip file bytes were 7,629 and 7,625.
+Checkpoint estimates were 124,928 and 123,904 bytes. Random batch IDs vary gzip
+size, so these results do not claim upload-file savings.
+
+Each reserve used one fewer 1,048-byte WAL frame. Each acknowledgment also used
+one fewer 1,048-byte frame. That is 2,096 fewer WAL bytes per completed upload.
+The rowid `batches` table stored its text primary key in a separate B-tree. The
+store now migrates the same schema to `WITHOUT ROWID` in its schema transaction,
+keeping primary-key values in the table B-tree. See SQLite's
+[`WITHOUT ROWID` guidance](https://sqlite.org/withoutrowid.html).
+
+These synthetic counts do not attribute physical writes or establish an iPhone
+improvement. They also do not show that the append warning is fixed. On the next
+native build, verify existing reserve and acknowledgment counters against
+device evidence. Keep the Sentry issue open until then.
+
 ## 2026-12-25 (UTC) — WHOOP queue append write amplification
 
 - **Evidence and scope.** Sentry recorded DOFEK-MOBILE-2Q on build `d750f1637`. A disk warning occurred on December 25 at 22:55 UTC while saving. No device snapshot is linked, so actual impact is unknown. The available MetricKit signpost window ends December 25 at 08:00 UTC, before the build; anonymous snapshots cannot associate that window with the warning. A separate SQLite experiment committed 400 synthetic 240-byte chunks with FULL synchronous WAL and 1024-byte pages. Retaining both chunk indexes wrote 2,239 aggregate pages; retaining only the `(stream, device, id)` index wrote 1,734. This is an isolated SQL result, not a physical-device measurement.
@@ -46018,6 +46121,30 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
   operation counts and reasons across complete reporting periods. No device
   validation or production impact is established here.
 
+## 2026-12-29 (UTC) — Overview climbing-attempt ranking and timing attribution
+
+- **Evidence and impact.** Anonymous mobile waits for trends, insights, and
+  findings were interrupted after 1–2 seconds at 19:04:32–33 UTC. Axiom
+  `trpc.slow_request` procedure durations were 2,262 ms at 19:04:34.283,
+  1,171 ms at 19:04:35.670, and 1,444 ms at 19:06:49.342. Impact of the
+  second server burst is uncertain. Correlated
+  `insights.findings.timing` records at 19:04:34.179, 19:04:35.371, and
+  19:06:49.111 reported `climbingAttemptsMs` of 2,243, 1,085, and 1,434 ms
+  alongside `climbingVolumeMs` of 1,177, 426, and 946 ms. No identity or
+  release linkage is established.
+- **Cause and change.** An isolated synthetic PostgreSQL plan ran `CTE ranked`
+  twice with 27 rows per pass for one relevant group. The attempt query now
+  shares a date-bounded activity-group CTE with canonical log and climbing-day
+  selection. Its regression is in
+  [climbing-volume-repository.integration.test.ts](../packages/server/src/repositories/climbing-volume-repository.integration.test.ts).
+  Attempt-read `climbingAttemptsCheckoutMs` and `climbingAttemptsHeldMs` are
+  logged when present.
+- **Validation and follow-up.** The focused regression checks result,
+  restricted access, and one ranked pass over one candidate. Compare checkout
+  with connection-held duration after validation and release. Connection-held
+  duration is not pure SQL execution time. Reassess the anonymous waits without
+  inferring production speedup or user impact from this synthetic plan.
+
 ## 2026-12-29 (UTC) — DOFEK-MOBILE-1P sign-in freeze
 
 - **Evidence and impact.** A Dec 28 23:42 UTC iPhone sign-in freeze sample
@@ -46036,40 +46163,31 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
   Verify physical-device delivery after a new native build, then reassess on
   recurrence. The cause remains unresolved.
 
-## 2026-12-29 (UTC) — WHOOP queue reservation write amplification
+## 2026-12-29 (UTC) — Mobile Overview ClickHouse request timing
 
-The queue write warning recurred on Dec 29 at 15:50 UTC on build `f01c84d63`.
-The matched synthetic baseline ran at `d548f166d`. Both builds contain the same
-WHOOP module. User impact and physical-device write attribution are unknown.
-The [DOFEK-MOBILE-2Q Sentry issue](https://east-bay-software.sentry.io/issues/7852012407/)
-remains open.
-
-The synthetic macOS SQLite fixture used WAL with `synchronous=FULL` and disabled
-autocheckpoint. No checkpoint reset occurred during observation. In the mixed
-run, 120 notifications produced 33 uploads. Append WAL remained 1,746,000 bytes.
-Reserve WAL fell from 1,300,568 to 1,265,984 bytes. Acknowledgment WAL fell
-from 510,376 to 475,792 bytes. Total WAL fell from 3,556,944 to 3,487,776 bytes.
-Actual gzip file bytes were 567,290 and 567,183. Unique-page checkpoint estimates
-were 104,448 and 103,424 bytes.
-
-In the single-stream run, 200 notifications produced one upload. Append WAL
-remained 822,712 bytes. Reserve WAL fell from 121,568 to 120,520 bytes.
-Acknowledgment WAL fell from 26,200 to 25,152 bytes. Total WAL fell from
-970,480 to 968,384 bytes. Actual gzip file bytes were 7,629 and 7,625.
-Checkpoint estimates were 124,928 and 123,904 bytes. Random batch IDs vary gzip
-size, so these results do not claim upload-file savings.
-
-Each reserve used one fewer 1,048-byte WAL frame. Each acknowledgment also used
-one fewer 1,048-byte frame. That is 2,096 fewer WAL bytes per completed upload.
-The rowid `batches` table stored its text primary key in a separate B-tree. The
-store now migrates the same schema to `WITHOUT ROWID` in its schema transaction,
-keeping primary-key values in the table B-tree. See SQLite's
-[`WITHOUT ROWID` guidance](https://sqlite.org/withoutrowid.html).
-
-These synthetic counts do not attribute physical writes or establish an iPhone
-improvement. They also do not show that the append warning is fixed. On the next
-native build, verify existing reserve and acknowledgment counters against
-device evidence. Keep the Sentry issue open until then.
+- **Evidence and impact.** Sanitized `dofek-web` Axiom slow-request records at
+  19:04:32.046 and 19:06:47.975 UTC showed total/procedure durations of
+  158/130 ms and 311/280 ms. Queue waits were 0.037/0.090 ms and
+  post-admission times 101.66/216.99 ms. Dashboard reads took 92.63/208.64 ms;
+  server snapshots were 23.53/8.95 ms, body decoding 5.13/3.77 ms, and row
+  mapping 1.34/2.79 ms. Anonymous Overview first content was ready in the
+  0.1–1 s bucket near the first burst; later sections were interrupted. The
+  second visibility is unknown. No identity linkage is available.
+- **Change.** The scoped dashboard sensor query now records numeric offsets at
+  Node HTTP request creation, socket assignment, request finish, and response
+  events. The capture uses the
+  [`http.client.request.created` diagnostics channel](https://nodejs.org/api/diagnostics_channel.html#event-httpclientrequestcreated)
+  and one-shot [`ClientRequest` events](https://nodejs.org/api/http.html#class-httpclientrequest).
+  Other procedures and the existing query behavior remain outside this scope.
+- **Uncertainty and follow-up.** The cause remains unresolved. The timing
+  records do not identify whether the remaining query time is driver
+  preparation, connection scheduling, transport, or continuation work. After
+  release, compare only offsets that are present on the next matching slow
+  request. Compute `queryMs - responseOffsetMs` only when both values are
+  present. An omitted offset is unobserved; it is not zero and does not prove
+  that a phase failed. The exact serving build for the observed
+  windows is unknown; release workflow `d548f166d` succeeded before them. No
+  Sentry mapping or cross-record identity link is available.
 
 ## 2026-12-29 (UTC) — CDC deployment canary processing work
 

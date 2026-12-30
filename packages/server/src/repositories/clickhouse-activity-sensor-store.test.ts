@@ -1,3 +1,5 @@
+import { channel } from "node:diagnostics_channel";
+import { ClientRequest } from "node:http";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { activeProcedure, type ProcedureTiming, TrpcTiming } from "../trpc-timing.ts";
@@ -6,6 +8,10 @@ import { ClickHouseActivitySensorStore } from "./clickhouse-activity-sensor-stor
 import { LimitedActivitySensorStore } from "./limited-activity-sensor-store.ts";
 
 describe("ClickHouseActivitySensorStore", () => {
+  function makeSyntheticClientRequest(): ClientRequest {
+    return Object.create(ClientRequest.prototype);
+  }
+
   function makeStore(rows: Record<string, unknown>[] = []) {
     const json = vi.fn().mockResolvedValue(rows);
     const query = vi.fn().mockResolvedValue({ json });
@@ -115,6 +121,97 @@ describe("ClickHouseActivitySensorStore", () => {
       });
       expect(queryTiming.queryOffsetMs).toBeGreaterThanOrEqual(80);
       expect(JSON.stringify(queryTiming)).not.toContain("synthetic-private-value");
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("captures isolated dashboard HTTP offsets with interleaved synthetic requests", async () => {
+    let now = 100;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const requests: ClientRequest[] = [];
+    const completions: Array<() => void> = [];
+    const json = vi.fn().mockResolvedValue([{ value: 42 }]);
+    const query = vi.fn(
+      () =>
+        new Promise<{ json: typeof json }>((resolve) => {
+          const request = makeSyntheticClientRequest();
+          requests.push(request);
+          completions.push(() => resolve({ json }));
+          queueMicrotask(() => {
+            channel("http.client.request.created").publish({ request });
+            channel("http.client.request.created").publish({
+              request: makeSyntheticClientRequest(),
+            });
+          });
+        }),
+    );
+    const store = new ClickHouseActivitySensorStore({ command: vi.fn(), query });
+    const first: Record<string, number> = {};
+    const second: Record<string, number> = {};
+    const unrelated: Record<string, number> = {};
+    const read = (path: string, timing: Record<string, number>) =>
+      activeProcedure.run({ path, startedAt: now, isQuery: true }, () =>
+        activityChartReadTiming.run({ queryTiming: timing }, () =>
+          store.query(z.object({ value: z.number() }), "SELECT 42 AS value"),
+        ),
+      );
+
+    try {
+      const firstRead = read("mobileDashboard.dashboardV2", first);
+      now = 102;
+      const secondRead = read("mobileDashboard.dashboardV2", second);
+      now = 105;
+      await Promise.resolve();
+
+      now = 110;
+      requests[0]?.emit("socket", {});
+      now = 113;
+      requests[1]?.emit("socket", {});
+      now = 120;
+      requests[0]?.emit("finish");
+      now = 124;
+      requests[1]?.emit("finish");
+      now = 139;
+      requests[0]?.emit("response", {});
+      now = 144;
+      requests[1]?.emit("response", {});
+      now = 150;
+      completions[0]?.();
+      completions[1]?.();
+      await Promise.all([firstRead, secondRead]);
+
+      expect(first).toMatchObject({
+        requestCreatedOffsetMs: 5,
+        socketAssignedOffsetMs: 10,
+        requestFinishedOffsetMs: 20,
+        responseOffsetMs: 39,
+        queryMs: 50,
+      });
+      expect(second).toMatchObject({
+        requestCreatedOffsetMs: 3,
+        socketAssignedOffsetMs: 11,
+        requestFinishedOffsetMs: 22,
+        responseOffsetMs: 42,
+        queryMs: 48,
+      });
+
+      now = 200;
+      const unrelatedRead = read("activity.stream", unrelated);
+      now = 205;
+      await Promise.resolve();
+      requests[2]?.emit("socket", {});
+      requests[2]?.emit("finish");
+      requests[2]?.emit("response", {});
+      now = 210;
+      completions[2]?.();
+      await unrelatedRead;
+
+      expect(unrelated).not.toHaveProperty("requestCreatedOffsetMs");
+      expect(unrelated).not.toHaveProperty("socketAssignedOffsetMs");
+      expect(unrelated).not.toHaveProperty("requestFinishedOffsetMs");
+      expect(unrelated).not.toHaveProperty("responseOffsetMs");
+      expect(JSON.stringify([first, second, unrelated])).not.toContain("SELECT");
     } finally {
       vi.restoreAllMocks();
     }

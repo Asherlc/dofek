@@ -3,6 +3,8 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
+const integrationShardCount = 6;
+
 const durationSchema = z.number().finite().nonnegative();
 const portableFileSchema = z
   .string()
@@ -133,11 +135,12 @@ function sameKeys(actual: string[], expected: string[], label: string): void {
     JSON.stringify([...actual].sort()) !== JSON.stringify([...expected].sort())
   )
     throw new Error(
-      `${label}: duplicate, missing or foreign integration keys; rerun all five successful shards`,
+      `${label}: duplicate, missing or foreign integration keys; rerun all six successful shards`,
     );
 }
 function checkAssignment(assignment: Assignment, environment: NodeJS.ProcessEnv): void {
-  if (assignment.count !== 5) throw new Error("Timing refresh requires exactly five shards");
+  if (assignment.count !== integrationShardCount)
+    throw new Error(`Timing refresh requires exactly ${integrationShardCount} shards`);
   if (assignment.cacheExistedBefore || !assignment.cacheEnabled)
     throw new Error("Timing cache is stale/preexisting or disabled; rerun on a fresh CI runner");
   const provenance = assignment.provenance;
@@ -190,7 +193,7 @@ export function checkIntegrationTimingResults(value: unknown, assignment: Assign
   return cache;
 }
 
-/** Export one fresh successful shard, or merge all five exports into a reviewable baseline. */
+/** Export one fresh successful shard, or merge all six exports into a reviewable baseline. */
 export function runIntegrationTimingCommand(
   args: string[],
   environment: NodeJS.ProcessEnv = process.env,
@@ -198,7 +201,7 @@ export function runIntegrationTimingCommand(
   const [command, target, ...directories] = args;
   if (!target || (command !== "export" && command !== "merge"))
     throw new Error(
-      "Usage: pnpm tsx scripts/update-integration-test-timings.ts export <shard-directory> | merge <output.json> <five shard-directories>",
+      `Usage: pnpm tsx scripts/update-integration-test-timings.ts export <shard-directory> | merge <output.json> <${integrationShardCount} shard-directories>`,
     );
   if (command === "export") {
     if (directories.length) throw new Error("Export accepts exactly one shard directory");
@@ -217,8 +220,8 @@ export function runIntegrationTimingCommand(
     writeFileSync(join(target, "results.json"), `${JSON.stringify(cache, null, 2)}\n`);
     return;
   }
-  if (directories.length !== 5)
-    throw new Error("Timing refresh requires all five shard directories");
+  if (directories.length !== integrationShardCount)
+    throw new Error(`Timing refresh requires all ${integrationShardCount} shard directories`);
   const shards = directories
     .map((directory) => {
       const assignment = timingAssignmentSchema.parse(readJson(join(directory, "assignment.json")));
@@ -230,9 +233,8 @@ export function runIntegrationTimingCommand(
     })
     .sort((a, b) => a.assignment.index - b.assignment.index);
   const first = shards[0]?.assignment;
-  if (!first) throw new Error("Timing refresh requires all five shards");
-  const indices = shards.map((shard) => shard.assignment.index);
-  if (JSON.stringify(indices) !== "[1,2,3,4,5]")
+  if (!first) throw new Error(`Timing refresh requires all ${integrationShardCount} shards`);
+  if (shards.some(({ assignment }, index) => assignment.index !== index + 1))
     throw new Error("Missing or duplicate integration shard");
   for (const { assignment } of shards) {
     if (
@@ -246,13 +248,13 @@ export function runIntegrationTimingCommand(
   sameKeys(
     rows.map(([key]) => key),
     first.inventory,
-    "Complete five-shard union",
+    "Complete six-shard union",
   );
   const baseline = timingBaselineSchema.parse({
     schemaVersion: 1,
     provenance: {
       ...first.provenance,
-      source: "Successful complete five-shard Vitest public cache results (whole-suite durations)",
+      source: "Successful complete six-shard Vitest public cache results (whole-suite durations)",
       baselineSha256: first.baselineSha256,
       inventory: first.inventory,
       shards: shards.map(({ assignment }) => assignment),

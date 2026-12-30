@@ -15,28 +15,12 @@ import {
   type SyncProvidersTiming,
 } from "./overview-provider-timing.ts";
 import type { PoolQueryTiming } from "./repositories/strength-progression-query-timing.ts";
+import { type SensorReadTiming, sensorReadTimingFields } from "./sensor-read-timing.ts";
 
-export interface SensorQueryTiming {
-  queryOffsetMs?: number;
-  queryMs?: number;
-  clickHouseElapsedMs?: number;
-  bodyAndJsonMs?: number;
-  mapRowsMs?: number;
-}
-
-function projectSensorQueryTiming(
-  timing: SensorQueryTiming | undefined,
-): SensorQueryTiming | undefined {
-  return timing?.queryOffsetMs !== undefined
-    ? {
-        queryOffsetMs: timing.queryOffsetMs,
-        queryMs: timing.queryMs,
-        clickHouseElapsedMs: timing.clickHouseElapsedMs,
-        bodyAndJsonMs: timing.bodyAndJsonMs,
-        mapRowsMs: timing.mapRowsMs,
-      }
-    : undefined;
-}
+export type {
+  ActivitySensorWindowTiming,
+  SensorQueryTiming,
+} from "./sensor-read-timing.ts";
 
 interface ClickHouseReadTiming {
   offsetMs: number;
@@ -103,29 +87,6 @@ interface ClimbingVolumeOverTimeTiming {
 
 const trainingScreenSchema = z.enum(["training", "activity-detail", "hidden", "other"]).optional();
 
-export interface ActivitySensorWindowTiming {
-  identityResolutionMs?: number;
-  sensorWindowMs?: number;
-  joinedWindow?: true;
-}
-
-interface ActivityMetricSourcesTiming extends ActivitySensorWindowTiming {
-  hardwareMs?: number;
-  ancestryMs?: number;
-  logSessionsMs?: number;
-  sourceTreeMs?: number;
-}
-
-interface DailyMetricsTrendsTiming {
-  dispatchOffsetMs?: number;
-  restingHeartRateMs?: number;
-  baselineMs?: number;
-  processingStatusMs?: number;
-  sleepDurationMs?: number;
-  trendsMs?: number;
-  sleepDurationRead?: SensorQueryTiming;
-}
-
 export interface CorrelationTiming {
   sharedLoad?: true;
   loadMs?: number;
@@ -136,7 +97,7 @@ export interface CorrelationTiming {
 
 type ActivityMetricSourcesStage = "hardwareMs" | "ancestryMs" | "logSessionsMs";
 
-export interface ProcedureTiming extends PostgresResolverTiming {
+export interface ProcedureTiming extends PostgresResolverTiming, SensorReadTiming {
   path: string;
   startedAt: number;
   isQuery: boolean;
@@ -151,12 +112,8 @@ export interface ProcedureTiming extends PostgresResolverTiming {
   foodByDate?: { settingsMs?: number; entriesMs?: number; nutritionMs?: number };
   weekListV2?: WeekListV2Timing;
   pmcChart?: PmcChartTiming;
-  activityRoute?: ActivitySensorWindowTiming;
-  activityMetricSources?: ActivityMetricSourcesTiming;
   climbingVolumeOverTime?: ClimbingVolumeOverTimeTiming;
   activityPowerZones?: ActivityPowerZonesTiming;
-  dashboardV2Read?: SensorQueryTiming;
-  dailyMetricsTrends?: DailyMetricsTrendsTiming;
   correlation?: CorrelationTiming;
 }
 
@@ -351,37 +308,7 @@ export class TrpcTiming {
                 weeklyReadMs: state.climbingVolumeOverTime.weeklyReadMs,
               }
             : undefined,
-        activityRoute: state.path === "activity.route" ? state.activityRoute : undefined,
-        activityMetricSources:
-          state.path === "activity.metricSources" && state.activityMetricSources
-            ? {
-                identityResolutionMs: state.activityMetricSources.identityResolutionMs,
-                sensorWindowMs: state.activityMetricSources.sensorWindowMs,
-                joinedWindow: state.activityMetricSources.joinedWindow,
-                hardwareMs: state.activityMetricSources.hardwareMs,
-                ancestryMs: state.activityMetricSources.ancestryMs,
-                logSessionsMs: state.activityMetricSources.logSessionsMs,
-                sourceTreeMs: state.activityMetricSources.sourceTreeMs,
-              }
-            : undefined,
-        dashboardV2Read:
-          state.path === "mobileDashboard.dashboardV2" && state.dashboardV2Read
-            ? projectSensorQueryTiming(state.dashboardV2Read)
-            : undefined,
-        dailyMetricsTrends:
-          state.path === "dailyMetrics.trends" && state.dailyMetricsTrends
-            ? {
-                dispatchOffsetMs: state.dailyMetricsTrends.dispatchOffsetMs,
-                restingHeartRateMs: state.dailyMetricsTrends.restingHeartRateMs,
-                baselineMs: state.dailyMetricsTrends.baselineMs,
-                processingStatusMs: state.dailyMetricsTrends.processingStatusMs,
-                sleepDurationMs: state.dailyMetricsTrends.sleepDurationMs,
-                trendsMs: state.dailyMetricsTrends.trendsMs,
-                sleepDurationRead: projectSensorQueryTiming(
-                  state.dailyMetricsTrends.sleepDurationRead,
-                ),
-              }
-            : undefined,
+        ...sensorReadTimingFields(state),
         correlation:
           (state.path === "correlation.computeV2" || state.path === "correlation.observations") &&
           state.correlation

@@ -358,6 +358,20 @@ Find the enclosing span in `dofek-traces` and compare it with the
 [session timings](../packages/server/src/auth/session.ts) are milliseconds.
 Use the custom trace attribute syntax above.
 
+When available, `session.pool.checkout_ms` measures the explicit checkout
+through continuation resumption, including a rejected checkout.
+`session.pool.handoff_scheduling_ms` measures from the pool's `acquire` event
+through that same continuation and is already included in checkout.
+`session.pool.fresh_connection` is numeric 1 for a new client and 0 for a
+reused client. Checkout minus handoff is the interval until acquire and may
+include connection setup. The pre-acquire interval, handoff interval, and
+post-checkout remainder (`lookup duration - checkout`) are disjoint portions
+of lookup time. The remainder includes query execution and result projection.
+Event-loop activity can overlap any of these intervals, and database time can
+overlap the lookup intervals. After checkout rejection,
+handoff and fresh-connection values are unavailable and are omitted. Missing
+measurements are not emitted; measured zero remains numeric zero.
+
 - `session.lookup.duration_ms` covers the application lookup, including pool checkout.
 - For a matching row, add `session.db.before_statement_ms` and
   `session.db.statement_elapsed_ms` to estimate the database time through row
@@ -494,9 +508,21 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   waiting for and decoding the response body. `mapRowsMs` covers row
   validation. The object appears only when this procedure dispatches a query;
   missing summary values and phases that do not complete are omitted. The
-  fields contain durations only, with no SQL, parameters, headers, or rows.
-  These timings distinguish stages but do not establish a visible client wait
-  or a latency improvement.
+  request timing may also include numeric `requestCreatedOffsetMs`,
+  `socketAssignedOffsetMs`, `requestFinishedOffsetMs`, and `responseOffsetMs`,
+  each measured from the start of that sensor query using Node's
+  [`http.client.request.created` diagnostics channel](https://nodejs.org/api/diagnostics_channel.html#event-httpclientrequestcreated)
+  and one-shot [`ClientRequest` events](https://nodejs.org/api/http.html#class-httpclientrequest).
+  Compare adjacent offsets in event order to localize preparation, socket
+  assignment, request sending, and response wait. `queryMs - responseOffsetMs`
+  estimates driver continuation between the response event and query promise
+  completion. The fields contain numbers only, with no SQL, parameters,
+  headers, or rows.
+  These are ongoing slow-request indicators for regressions in driver
+  scheduling, connection, and response phases, independent of this incident.
+  They remain fields in existing slow-request summaries emitted by the slow
+  threshold; they add no logs and do not depend on sampling. They do not
+  establish a visible client wait or a latency improvement.
 - A coarse allowlisted `trainingScreen` request field can identify `training`,
   `activity-detail`, `hidden`, or `other` dispatch context for a streamed batch
   containing `activity.byId` and `pmc.chart` or `training.weeklyVolume`.
@@ -826,6 +852,22 @@ validated deployment workflow. Swarm config objects are immutable:
 
 ## Slow Overview nutrition reads
 
+Filter `dofek-logs` for `insights.nutrition_read`. The flat numeric fields
+`dispatchOffsetMs`, `checkoutMs`, `heldMs`, `idleCount`, and `waitingCount`
+describe the main nutrition read. `dispatchOffsetMs` runs from read entry until
+pool checkout dispatch. `checkoutMs` runs from dispatch until the pool callback,
+including a failed checkout. `heldMs` runs from client assignment through
+release and can include driver and server work. It can be absent when checkout
+fails or release has not completed. `idleCount` and `waitingCount` are pool
+snapshots at dispatch.
+
+`databaseDurationMs` is the query's server-reported elapsed time from
+transaction start to `clock_timestamp()` and overlaps `heldMs`. Do not add the
+two. Subtract `dispatchOffsetMs`, `checkoutMs`, and `heldMs` from `durationMs`
+for an approximate remainder that can include scheduling and validation.
+`heldMs` minus `databaseDurationMs` includes driver, transfer, and server tail.
+Neither remainder proves a particular cause.
+
 After a read remains pending for 750 ms, the repository attempts one
 nonblocking snapshot only when the pool has an idle connection and no queued
 requests ([pool counters](https://node-postgres.com/apis/pool)). The bounded
@@ -847,7 +889,10 @@ diagnostic; use database traces or query plans to establish execution cost.
 
 For slow cache misses to `sync.providers`, `sync.logs`, `providerDetail.logs`,
 `processing.status`, and `processing.alerts`, the procedure record can include
-`postgresReads` and `eventLoop`. A `postgresReads` item contains numeric
+`postgresReads` and `eventLoop`. `dailyMetrics.hrvBaseline` also includes those
+fields and a numeric `baselineRowProcessingMs`. This measures from completion
+of the database execute call through row schema mapping and requested-date
+filtering. A `postgresReads` item contains numeric
 `dispatchOffsetMs`, `checkoutMs`, `heldMs`, `idleCount`, and `waitingCount`. At
 most eight records are retained per procedure in dispatch order.
 `dispatchOffsetMs` is relative to cache-miss resolver start. The pool counts are
@@ -860,7 +905,8 @@ intervals can overlap, and scheduling can delay callbacks. Do not sum these
 durations as elapsed request time or attribute them to SQL alone.
 `eventLoop` contains `durationMs`, `activeMs`, and `maxTickLatenessMs` sampled
 during the resolver miss. Cache hits and other procedures do not receive these
-measurements. See the node-postgres [Pool client acquisition and release
+measurements. The baseline row-processing duration does not include pool or
+driver time. See the node-postgres [Pool client acquisition and release
 contract](https://node-postgres.com/apis/pool#releasing-clients).
 
 Compare checkout delays and pool counts with resolver duration, then compare
