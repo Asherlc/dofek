@@ -35,6 +35,8 @@ interface SourceFixture {
 }
 
 describe("dbt merged activity field priorities", () => {
+  // Keep fixtures inside dbt's initial lookback window.
+  const fixtureDate = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
   const database = `activity_field_dbt_${randomUUID().replaceAll("-", "")}`;
   let client: ReturnType<typeof createClient>;
 
@@ -96,18 +98,18 @@ describe("dbt merged activity field priorities", () => {
         external_id: source.id,
         canonical_type: source.canonicalType,
         provider_type: source.providerType,
-        started_at: "2026-09-01 18:00:00",
-        ended_at: "2026-09-01 19:00:00",
+        started_at: `${fixtureDate} 18:00:00`,
+        ended_at: `${fixtureDate} 19:00:00`,
         source_name: source.sourceName ?? source.providerId,
         name: source.name,
         notes: source.notes ?? null,
         local_time_source: "unknown",
         raw: "{}",
-        source_synced_at: "2026-09-01 20:00:00",
+        source_synced_at: `${fixtureDate} 20:00:00`,
         priority: source.priority,
         refresh_version: source.refreshVersion ?? 1,
         is_deleted: 0,
-        refreshed_at: "2026-09-01 20:00:00",
+        refreshed_at: `${fixtureDate} 20:00:00`,
       })),
     });
   };
@@ -881,7 +883,7 @@ describe("dbt merged activity field priorities", () => {
           activity_source_refresh_version: canonicalVersion,
           refresh_version: 1,
           is_deleted: 0,
-          refreshed_at: "2026-09-01 20:00:00",
+          refreshed_at: `${fixtureDate} 20:00:00`,
         },
       ],
     });
@@ -912,7 +914,7 @@ describe("dbt merged activity field priorities", () => {
           activity_source_refresh_version: updatedVersion,
           refresh_version: 2,
           is_deleted: 0,
-          refreshed_at: "2026-09-01 20:01:00",
+          refreshed_at: `${fixtureDate} 20:01:00`,
         },
       ],
     });
