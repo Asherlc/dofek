@@ -1,5 +1,83 @@
 # Production Incident Baseline
 
+## 2026-12-29 (UTC) — account-erasure integration coverage shard timeout
+
+- **Evidence and impact.** [GitHub Actions run 52616962088, job 162823277235](https://github.com/Asherlc/dofek/actions/runs/52616962088/job/162823277235)
+  was integration coverage shard 2/5. Its first failure was
+  `TestTimeoutError: Test timed out in 30000ms` in the PostgreSQL identifier
+  page-boundary test. The observed impact was a CI check failure. No production
+  impact is known.
+- **Cause and fix.** One case performed paging for all three seeded families
+  within one 30-second test timeout. The initial local attempt also timed out,
+  with no per-attempt pressure signal available. A separate retry-free phase
+  run completed in 16.14 seconds, including 3.22 seconds for implicit capture,
+  12.17 seconds for paging 2,004 encrypted identifiers while PostgreSQL waited
+  on the client, and 0.56 seconds for erasure. The test now runs one independent
+  case per selected family and retains a fresh 501-per-family seed, full request
+  lifecycle, and all-family erasure and membership checks. The separate cases
+  increase aggregate setup work while bounding individual page decode cost.
+  The available evidence does not attribute the timing variation to a
+  particular host cause.
+- **Validation and follow-up.** In one local worker with coverage enabled and
+  retries disabled, the original case took 15.63 seconds and its file took
+  25.68 seconds. With the independent cases, the slowest case took 9.78 seconds
+  and the file took 32.74 seconds. Monitor both individual test duration and
+  the aggregate step budget in hosted CI.
+
+## 2026-12-29 (UTC) — Signed iOS archive exceeded its 30-minute limit
+
+- **Evidence and impact.** In main CI [run 52577059051, Archive (Release, signed), job
+  162684292272](https://github.com/Asherlc/dofek/actions/runs/52577059051/job/162684292272),
+  `xcodebuild archive` failed with the first fatal annotation:
+  `The job has exceeded the maximum execution time of 30m0s`. No signed artifact
+  was produced. [Run 52583251782](https://github.com/Asherlc/dofek/actions/runs/52583251782)
+  shows Publish Matching iOS skipped for [#3945](https://github.com/Asherlc/dofek/pull/3945).
+  Setup took 375 seconds, versus 325 seconds in [successful run 52477153275,
+  job 162342856656](https://github.com/Asherlc/dofek/actions/runs/52477153275/job/162342856656).
+  GatherProvisioningInputs through CreateBuildDescription took 325 seconds,
+  versus 75 seconds previously. Its internal cause is unknown. Both signed runs
+  had zero ccache hits and 1,074 and 1,076 misses. Concurrent [unsigned job
+  162684883091](https://github.com/Asherlc/dofek/actions/runs/52577059051/job/162684883091)
+  had 537 hits across archive and simulator work.
+- **Cause and fix.** The jobs shared a ccache key but used different DerivedData
+  compiler paths. With the workspace layout primed locally, changing to the
+  default layout missed. Returning to the workspace layout hit and produced
+  identical output. A sanitized comparison found 70 of 70 RNScreens C-family
+  commands matched between signed and unsigned archives after normalizing only
+  DerivedData roots, including SDK and module caches. The signed archive now
+  uses the unsigned job's workspace `DERIVED_DATA_PATH` and requests the timing
+  summary. It still starts with fresh build products and does not restore or
+  save DerivedData. On Xcode 27.3, local `xcodebuild -help` documents
+  `-derivedDataPath` for the Derived Data location and `-showBuildTimingSummary`
+  for build timing output. The local compiler experiment is recorded in
+  [PR #3946](https://github.com/Asherlc/dofek/pull/3946). The cache-path
+  mismatch is established. The
+  provisioning/build-description delay remains unexplained, and no total-time
+  improvement is claimed.
+- **Follow-up.** Compare automatic main timing summaries, ccache counts, signing
+  duration, archive completion, and publishing separately.
+
+## 2026-12-29 (UTC) — Session lookup wait attribution incomplete
+
+**Symptoms and evidence:** A mobile Overview wait coincided with a 1,492 ms
+`dofek-web` request at 19:04:33.430 UTC. Its Axiom trace measured 696.30 ms
+session lookup, PostgreSQL intervals of 107.528 ms and 0.039 ms, and 695.73 ms
+event-loop activity with 204.54 ms maximum tick lateness. The deployed server
+release was verified at [`f01c84d63`](https://github.com/Asherlc/dofek/actions/runs/52481870091/job/162378814090)
+and its session source matched `d548f166d`. No broader user impact is
+established.
+
+**Root cause:** Unknown. The sampled release omitted per-lookup pool timings.
+The measured intervals overlap and do not establish a latency cause.
+
+**Change and follow-up:** Recording spans now use the existing pooled lookup
+and report available numeric checkout, handoff-scheduling, and fresh-connection
+timings. Regression tests cover successful lookup, failures, cleanup, numeric
+zero for reused connections, and attribute allowlisting. This instrumentation
+does not claim a latency fix. After release, inspect the attributes alongside
+query and event-loop intervals. Pre-acquire, handoff, and post-checkout
+remainder are disjoint lookup intervals. Event-loop activity can overlap them.
+
 ## 2026-12-27 (UTC) — Connected provider and processing resolver waits unexplained
 
 **Symptoms and impact:** Sampled `dofek-web` `trpc.slow_request` records showed
@@ -34,6 +112,28 @@ and release behavior.
 round trip, not PostgreSQL execution time. Intervals may overlap; no speedup is
 proven. After rollout, compare pool checkout and held durations with resolver
 and event-loop timing. Do not infer user impact from adjacent anonymous events.
+
+## 2026-12-29 (UTC) — Overview HRV baseline query work exceeded its date scope
+
+- **Symptoms and evidence.** At 19:04:32.776 UTC, the server logged a 964 ms
+  request with 908 ms in the baseline procedure and 106 ms in ClickHouse.
+  Anonymous phone logs in the same window showed a 1–2 second Overview wait.
+  There is no identity link or exact production SQL attribution. In the
+  synthetic PostgreSQL fixture of 31 accounts × 730 days, requesting 90 days
+  plus 60 warmup days, five calls each returned 90 dates. Repository medians
+  improved from 782.44 ms to 3.31 ms. Checkout was 0 ms both times. Row
+  processing was 0.37 ms before and 0.33 ms after. EXPLAIN ANALYZE execution
+  improved from 773.32 ms to 1.18 ms. Daily-metrics scan outputs fell from
+  23,510 to 300 rows, and the ranked CTE went from 730 scans to none.
+- **Change.** Bound the baseline's candidate dates to its warmup and requested
+  end date, then select non-null HRV from the user's raw daily metrics with the
+  existing provider and longest device-pattern priority ordering. Add numeric
+  baseline row-processing timing to the existing safe procedure summary.
+- **Validation and follow-up.** The focused unit tests (76) and integration
+  tests (34) passed. After release, verify production timing with
+  `postgresReads.checkoutMs`, `postgresReads.heldMs`, and
+  `baselineRowProcessingMs`. Held time includes driver, network, and database
+  time. Production query attribution remains unknown.
 
 ## 2026-12-28 (UTC) — Shared mutation preparation exceeded its job limit
 
@@ -45477,6 +45577,31 @@ for details on reading a single snapshot.
 - **Synthetic validation.** With 240 owned entries and 72 nutrient decisions, the 20-day full query fell from 174.943 to 90.708 ms. The 160-day query fell from 206.871 to 94.826 ms. Recursive rows×loops fell from 8,400 to 6,960 in both windows. The explicit-grain projection went from 14 `food_entry_nutrient` scan loops to zero. These are local synthetic measurements, not production timings.
 - **Follow-up.** After release, compare `insights.nutrition_read` database and total durations. Production improvement remains pending.
 
+## 2026-12-29 (UTC) — Nutrition read checkout and hold time were not separated
+
+**Evidence and impact.** On Dec 29 UTC, Axiom recorded
+`insights.nutrition_read` total/database durations of 1,918/1,282 ms at
+19:04:33.814, 557/545 ms at 19:04:34.155, and 1,181/966 ms at 19:06:49.116.
+The first and third had wait category unavailable. In the same order, the
+reported `trpc.slow_request` total/procedure durations were 2,251/2,210,
+691/676, and 1,689/1,378 ms. The first two server traces were mixed calls.
+Concurrent anonymous mobile Overview waits of about 1–2 seconds were
+interrupted during the first window. No identity or exact request match is
+available. No exact match or confirmed impact was established for the second
+burst. No matching unresolved Sentry issue was identified by event name.
+
+**Cause and change.** Root cause remains unresolved. Non-database time is not
+isolated by the existing event. The nutrition completion event now includes
+numeric pool dispatch, checkout, held, idle, and waiting values for its main
+read. The snapshot query and sibling reads are excluded. SQL, eligibility, and
+pool behavior are unchanged. See the [nutrition read instrumentation](../packages/server/src/repositories/insights-repository.ts).
+
+**Validation and follow-up.** Local real-Postgres regressions exercise a table
+lock and a fully queued pool, along with populated and empty reads. All 57
+focused tests passed, including local PostgreSQL coverage. After release,
+compare the flat checkout and held fields with database duration. The remaining
+interval and production cause are still unproven.
+
 ## 2026-12-26 (UTC) — Overview nutrition read wait attribution
 
 - **Evidence and impact.** In Axiom's Dec 25 03:21:50–03:22:20 UTC window,
@@ -46012,6 +46137,30 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
   operation counts and reasons across complete reporting periods. No device
   validation or production impact is established here.
 
+## 2026-12-29 (UTC) — Overview climbing-attempt ranking and timing attribution
+
+- **Evidence and impact.** Anonymous mobile waits for trends, insights, and
+  findings were interrupted after 1–2 seconds at 19:04:32–33 UTC. Axiom
+  `trpc.slow_request` procedure durations were 2,262 ms at 19:04:34.283,
+  1,171 ms at 19:04:35.670, and 1,444 ms at 19:06:49.342. Impact of the
+  second server burst is uncertain. Correlated
+  `insights.findings.timing` records at 19:04:34.179, 19:04:35.371, and
+  19:06:49.111 reported `climbingAttemptsMs` of 2,243, 1,085, and 1,434 ms
+  alongside `climbingVolumeMs` of 1,177, 426, and 946 ms. No identity or
+  release linkage is established.
+- **Cause and change.** An isolated synthetic PostgreSQL plan ran `CTE ranked`
+  twice with 27 rows per pass for one relevant group. The attempt query now
+  shares a date-bounded activity-group CTE with canonical log and climbing-day
+  selection. Its regression is in
+  [climbing-volume-repository.integration.test.ts](../packages/server/src/repositories/climbing-volume-repository.integration.test.ts).
+  Attempt-read `climbingAttemptsCheckoutMs` and `climbingAttemptsHeldMs` are
+  logged when present.
+- **Validation and follow-up.** The focused regression checks result,
+  restricted access, and one ranked pass over one candidate. Compare checkout
+  with connection-held duration after validation and release. Connection-held
+  duration is not pure SQL execution time. Reassess the anonymous waits without
+  inferring production speedup or user impact from this synthetic plan.
+
 ## 2026-12-29 (UTC) — DOFEK-MOBILE-1P sign-in freeze
 
 - **Evidence and impact.** A Dec 28 23:42 UTC iPhone sign-in freeze sample
@@ -46029,3 +46178,53 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
   [launch responsiveness probe notes](../packages/mobile/modules/app-hang-telemetry/README.md#launch-responsiveness-probes).
   Verify physical-device delivery after a new native build, then reassess on
   recurrence. The cause remains unresolved.
+
+## 2026-12-29 (UTC) — Mobile Overview ClickHouse request timing
+
+- **Evidence and impact.** Sanitized `dofek-web` Axiom slow-request records at
+  19:04:32.046 and 19:06:47.975 UTC showed total/procedure durations of
+  158/130 ms and 311/280 ms. Queue waits were 0.037/0.090 ms and
+  post-admission times 101.66/216.99 ms. Dashboard reads took 92.63/208.64 ms;
+  server snapshots were 23.53/8.95 ms, body decoding 5.13/3.77 ms, and row
+  mapping 1.34/2.79 ms. Anonymous Overview first content was ready in the
+  0.1–1 s bucket near the first burst; later sections were interrupted. The
+  second visibility is unknown. No identity linkage is available.
+- **Change.** The scoped dashboard sensor query now records numeric offsets at
+  Node HTTP request creation, socket assignment, request finish, and response
+  events. The capture uses the
+  [`http.client.request.created` diagnostics channel](https://nodejs.org/api/diagnostics_channel.html#event-httpclientrequestcreated)
+  and one-shot [`ClientRequest` events](https://nodejs.org/api/http.html#class-httpclientrequest).
+  Other procedures and the existing query behavior remain outside this scope.
+- **Uncertainty and follow-up.** The cause remains unresolved. The timing
+  records do not identify whether the remaining query time is driver
+  preparation, connection scheduling, transport, or continuation work. After
+  release, compare only offsets that are present on the next matching slow
+  request. Compute `queryMs - responseOffsetMs` only when both values are
+  present. An omitted offset is unobserved; it is not zero and does not prove
+  that a phase failed. The exact serving build for the observed
+  windows is unknown; release workflow `d548f166d` succeeded before them. No
+  Sentry mapping or cross-record identity link is available.
+
+## 2026-12-29 (UTC) — CDC deployment canary processing work
+
+- **Evidence and impact.** Sanitized aggregate evidence covered 183 checks.
+  All 116 stalled checks, 58 inventory and 58 priority, and all nine pending
+  checks had exact live destination matches and no pending user outbox at
+  observation. The worst delay among stalled checks was 61 seconds. No user
+  outage has been established.
+- **Cause and fix.** Deployment canaries used the normal canonical-commit path,
+  adding two stage events, one output row, and one reconciliation outbox row per
+  single-flow probe. A single-flow canary emits only its marker and cannot
+  satisfy the normal multi-flow processing contract. Missing ingest evidence
+  also leaves that contract unproven even when a CDC marker is present. The
+  canary now writes only its idempotent null-user parent and exact marker in one
+  transaction. Normal provider and import processing retains its existing path.
+- **Validation and follow-up.** The real-Postgres regression passed its marker
+  and parent checks on the old path and failed the expected-zero-work assertion
+  with two events, one output row, and one outbox row. After release, check the
+  automatic verify result and confirm zero new output, stage-event, and outbox
+  rows for canaries since that release. The deploy artifact is temporary, so
+  exclude historical canaries. See the [marker writer](../src/db/run-clickhouse-cdc-contract.ts),
+  [destination verification](../src/db/peerdb/mirror-deployment.ts),
+  [dataset flow contract](../src/processing/dataset-contracts.ts), and
+  [processing reconciler](../src/processing/processing-reconciler.ts).

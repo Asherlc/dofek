@@ -28,6 +28,6 @@ RUN --mount=type=cache,target=/root/.gradle \
       > /tmp/offloader-test.log 2>&1; \
     result=$?; tail -n 30 /tmp/offloader-test.log; exit "$result"
 
-FROM apachepulsar/pulsar:5.0.1@sha256:4507075d8c11b34629f3a0b41f48e3c659951e601538562ee0c088cd2c737ec0
+FROM apachepulsar/pulsar:5.0.2@sha256:76f97de0c6a2935f7744a9eadad4e78d17d30c8e57c6bd51712a388a70140c40
 COPY --from=offloader-build /src/tiered-storage/jcloud/build/libs/tiered-storage-jcloud-5.0.1.nar \
     /pulsar/offloaders/tiered-storage-jcloud-5.0.1.nar

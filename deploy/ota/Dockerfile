@@ -1,4 +1,4 @@
-FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS source
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS source
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
@@ -14,7 +14,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build \
     -ldflags '-X xprem/internal/version.Version=3.2.7-dofek.4' -o /out/main ./cmd/api
 
-FROM ghcr.io/mercuretechnologies/xprem:v3.2.8@sha256:f7184f88986e4ae87f13aded07eb722a5fd1a6fe870f9b67c8dd56a827935000
+FROM ghcr.io/mercuretechnologies/xprem:v3.2.9@sha256:dfc851628edfbfa08edbac4c7591a4cfc11fcbafe95366c4d944a365bac16c7a
 COPY --from=build /out/main /app/main
 COPY --from=build /src/LICENSE.md /usr/share/licenses/xprem/LICENSE.md
 COPY --from=build /src/ee/LICENSE /usr/share/licenses/xprem/EE-LICENSE

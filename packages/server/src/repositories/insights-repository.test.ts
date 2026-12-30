@@ -1,3 +1,4 @@
+import { activePostgresReadTiming } from "dofek/db/pool-read-timing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { makeMockSensorStore } from "../lib/test-helpers.ts";
@@ -271,6 +272,42 @@ describe("InsightsRepository", () => {
       }
     });
 
+    it("logs flat numeric pool timing on success, including zero values", async () => {
+      const fixture = {
+        dispatchOffsetMs: 0,
+        checkoutMs: 0,
+        heldMs: 0,
+        idleCount: 0,
+        waitingCount: 0,
+      };
+      const db = {
+        $client: { idleCount: 1, waitingCount: 0 },
+        execute: vi
+          .fn()
+          .mockImplementationOnce(async () => [])
+          .mockImplementationOnce(async () => {
+            activePostgresReadTiming.getStore()?.postgresReads.push(fixture);
+            return [emptyNutritionAnchor];
+          }),
+      };
+      const repo = new InsightsRepository(db, "user-1", "UTC", makeSensorStore());
+
+      await repo.computeInsights(30, "2024-06-01");
+
+      expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
+        [
+          "insights.nutrition_read",
+          {
+            event: "insights.nutrition_read",
+            outcome: "success",
+            durationMs: expect.any(Number),
+            databaseDurationMs: 0,
+            ...fixture,
+          },
+        ],
+      ]);
+    });
+
     it("passes an empty SQL anchor row to the engine as no nutrition", async () => {
       const { computeInsights } = await import("../insights/engine.ts");
       vi.spyOn(performance, "now").mockReturnValueOnce(2000).mockReturnValueOnce(2012);
@@ -501,12 +538,25 @@ describe("InsightsRepository", () => {
     });
 
     it("logs a privacy-safe nutrition_read failure event and rethrows", async () => {
+      const fixture = {
+        dispatchOffsetMs: 4,
+        checkoutMs: 9,
+        heldMs: 12,
+        idleCount: 0,
+        waitingCount: 1,
+      };
       vi.spyOn(performance, "now").mockReturnValueOnce(2000).mockReturnValueOnce(2013.4);
       try {
         const failure = new Error("nutrition read failed");
         const db = {
           $client: { idleCount: 1, waitingCount: 0 },
-          execute: vi.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(failure),
+          execute: vi
+            .fn()
+            .mockResolvedValueOnce([])
+            .mockImplementationOnce(async () => {
+              activePostgresReadTiming.getStore()?.postgresReads.push(fixture);
+              throw failure;
+            }),
         };
         const repo = new InsightsRepository(db, "user-1", "UTC", makeSensorStore());
         await expect(repo.computeInsights(90, "2024-06-01")).rejects.toBe(failure);
@@ -517,6 +567,7 @@ describe("InsightsRepository", () => {
               event: "insights.nutrition_read",
               outcome: "failure",
               durationMs: 13,
+              ...fixture,
             },
           ],
         ]);

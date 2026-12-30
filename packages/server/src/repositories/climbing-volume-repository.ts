@@ -75,18 +75,32 @@ export class ClimbingVolumeRepository extends BaseRepository {
     if (range === null) return { status: "insufficient_data" };
 
     const activityDay = postgresActivityCalendarDate(sql`activity_group`, this.timezone);
-    const logs = canonicalClimbingLogCtes(range, {}, null, this.userId, this.timezone, (date) =>
-      this.dateAccessPredicate(date),
+    const activityGroups = sql`activity_groups_in_window AS (
+      SELECT id, user_id, provider_id, canonical_type, started_at, local_time_source,
+        start_utc_offset_minutes, member_activity_ids, name
+      FROM fitness.activity_groups_in_window(
+        ${this.userId}::uuid, ${range.startDate}::date, ${range.endDate}::date + 1
+      )
+      WHERE canonical_type IN ('climbing', 'hiking')
+    )`;
+    const logs = canonicalClimbingLogCtes(
+      range,
+      {},
+      null,
+      this.userId,
+      this.timezone,
+      (date) => this.dateAccessPredicate(date),
+      sql`activity_groups_in_window`,
     );
     const days = await this.query(
       attemptDaySchema,
-      sql`WITH ${logs},
+      sql`WITH ${activityGroups}, ${logs},
         attempts_per_day AS (
           SELECT session_date::date AS day, SUM(canonical_attempt_count)::int AS attempts
           FROM canonical_logs GROUP BY 1
         ), climbing_days AS (
           SELECT ${activityDay} AS day
-          FROM fitness.v_activity_group AS activity_group
+          FROM activity_groups_in_window AS activity_group
           WHERE activity_group.user_id = ${this.userId} AND activity_group.canonical_type = 'climbing'
             AND ${activityDay} BETWEEN ${range.startDate}::date AND ${range.endDate}::date
             AND activity_group.started_at <= ${now.toISOString()}::timestamptz

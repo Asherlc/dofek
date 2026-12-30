@@ -1,6 +1,10 @@
 import { formatDateYmdInTimeZone } from "@dofek/format/format";
 import type { Database } from "dofek/db";
-import type { PostgresPoolRead } from "dofek/db/pool-read-timing";
+import {
+  activePostgresReadTiming,
+  type PostgresPoolRead,
+  type PostgresReadTiming,
+} from "dofek/db/pool-read-timing";
 import type { AccessWindow } from "../billing/entitlement.ts";
 import {
   type BodyTrendEvidence,
@@ -38,7 +42,7 @@ import {
 } from "../repositories/resting-heart-rate-query.ts";
 import { loadSleepChangeFindings } from "../repositories/sleep-change-findings.ts";
 import { StrengthProgressionRepository } from "../repositories/strength-progression-repository.ts";
-import { projectPostgresPoolRead } from "../trpc-timing.ts";
+import { projectPostgresPoolRead } from "../sensor-read-timing.ts";
 import { lookupGoalWeightKg } from "./body-status.ts";
 import { BODY_TREND_HISTORY_DAYS, evaluateBodyTrend } from "./body-trend-finding.ts";
 import {
@@ -286,6 +290,8 @@ export async function loadInsightsFindings(
 interface ClimbingTimings {
   climbingVolumeMs?: number;
   climbingAttemptsMs?: number;
+  climbingAttemptsCheckoutMs?: number;
+  climbingAttemptsHeldMs?: number;
 }
 
 async function loadClimbingFindings(
@@ -309,10 +315,20 @@ async function loadClimbingFindings(
     timings[field] = Math.round(performance.now() - startedAt);
     return result;
   }
+  const attemptsReadTiming: PostgresReadTiming = {
+    startedAt: performance.now(),
+    postgresReads: [],
+  };
   const [volume, attempts] = await Promise.all([
     timed("climbingVolumeMs", () => repository.getIncrease(now)),
-    timed("climbingAttemptsMs", () => repository.getAttemptIncrease(now)),
+    activePostgresReadTiming.run(attemptsReadTiming, () =>
+      timed("climbingAttemptsMs", () => repository.getAttemptIncrease(now)),
+    ),
   ]);
+  const [attemptsRead] = attemptsReadTiming.postgresReads;
+  if (attemptsRead?.checkoutMs !== undefined)
+    timings.climbingAttemptsCheckoutMs = attemptsRead.checkoutMs;
+  if (attemptsRead?.heldMs !== undefined) timings.climbingAttemptsHeldMs = attemptsRead.heldMs;
   const windows = {
     recentWindow: {
       startDate: dateWindowStartString(endDate, climbingVolumeDaysPerWeek - 1),

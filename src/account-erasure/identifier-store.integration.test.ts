@@ -1261,52 +1261,72 @@ describe("request-owned account erasure identifiers", () => {
     );
   });
 
-  test("captures all three PostgreSQL parent families across the 500-item boundary", async () => {
-    let expected: Awaited<ReturnType<typeof seedParents>> | undefined;
-    const request = await createRequest(async (userId) => {
-      expected = await seedParents(userId, 501);
-    });
-    const other = await createRequest(async (userId) => {
-      await seedParents(userId, 1);
-    }, false);
-    await context.db.transaction((transaction) =>
-      captureAccountErasurePostgresIdentifiers(transaction, request),
-    );
-    const store = new AccountErasureIdentifierStore(context.db, {
-      requestId: request.requestId,
-      leaseOwner: request.leaseOwner,
-      pageSize: 500,
-    });
-    for (const family of families) {
+  // Independent cases bound per-case decode cost while retaining the full three-family seed.
+  test.each(families)(
+    "captures PostgreSQL %s parents across the 500-item boundary",
+    async (family) => {
+      let expected: Awaited<ReturnType<typeof seedParents>> | undefined;
+      let otherExpected: Awaited<ReturnType<typeof seedParents>> | undefined;
+      const other = await createRequest(async (userId) => {
+        otherExpected = await seedParents(userId, 1);
+      }, false);
+      const request = await createRequest(async (userId) => {
+        expected = await seedParents(userId, 501);
+      });
+      await context.db.transaction((transaction) =>
+        captureAccountErasurePostgresIdentifiers(transaction, request),
+      );
+      const store = new AccountErasureIdentifierStore(context.db, {
+        requestId: request.requestId,
+        leaseOwner: request.leaseOwner,
+        pageSize: 500,
+      });
       const identifiers: string[] = [];
       const pageSizes: number[] = [];
       let cursor: string | undefined;
       do {
         const page = await store.readPage(family, cursor);
         identifiers.push(...page.entries.map((entry) => entry.value));
-        pageSizes.push(page.entries.map((entry) => entry.value).length);
+        pageSizes.push(page.entries.length);
         cursor = page.nextCursor ?? undefined;
       } while (cursor);
       expect(pageSizes).toEqual(family === "activity" ? [500, 500, 2] : [500, 1]);
       expect(identifiers.sort()).toEqual(expected?.[family].slice().sort());
-      expect(await storedRows(other.requestId, family)).toHaveLength(0);
-    }
-    await erasePostgresAccount(context.db, request.requestId, request.userId);
-    await context.db.transaction((transaction) =>
-      captureAccountErasurePostgresIdentifiers(transaction, request),
-    );
-    const reopened = new AccountErasureIdentifierStore(context.db, {
-      requestId: request.requestId,
-      leaseOwner: request.leaseOwner,
-      pageSize: 500,
-    });
-    for (const family of families) {
-      const candidates = expected?.[family].slice(0, 2) ?? [];
-      expect((await reopened.findPresent(family, candidates)).sort()).toEqual(
-        candidates.slice().sort(),
+      for (const otherFamily of families) {
+        expect(await storedRows(other.requestId, otherFamily)).toHaveLength(0);
+      }
+      await context.db.transaction((transaction) =>
+        captureAccountErasurePostgresIdentifiers(transaction, other),
       );
-    }
-  });
+      const otherStore = new AccountErasureIdentifierStore(context.db, {
+        requestId: other.requestId,
+        leaseOwner: other.leaseOwner,
+        pageSize: 500,
+      });
+      for (const otherFamily of families) {
+        const otherPage = await otherStore.readPage(otherFamily);
+        expect(otherPage.nextCursor).toBeNull();
+        expect(otherPage.entries.map((entry) => entry.value).sort()).toEqual(
+          otherExpected?.[otherFamily].slice().sort(),
+        );
+      }
+      await erasePostgresAccount(context.db, request.requestId, request.userId);
+      await context.db.transaction((transaction) =>
+        captureAccountErasurePostgresIdentifiers(transaction, request),
+      );
+      const reopened = new AccountErasureIdentifierStore(context.db, {
+        requestId: request.requestId,
+        leaseOwner: request.leaseOwner,
+        pageSize: 500,
+      });
+      for (const membershipFamily of families) {
+        const candidates = expected?.[membershipFamily].slice(0, 2) ?? [];
+        expect((await reopened.findPresent(membershipFamily, candidates)).sort()).toEqual(
+          candidates.slice().sort(),
+        );
+      }
+    },
+  );
 
   test("captures overlapping parent roots once per family without retaining another owner's roots", async () => {
     let expected: Awaited<ReturnType<typeof seedParents>> | undefined;

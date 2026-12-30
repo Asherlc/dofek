@@ -1,4 +1,5 @@
 import { type Database, getPostgresBackendPid } from "dofek/db";
+import { activePostgresReadTiming, type PostgresReadTiming } from "dofek/db/pool-read-timing";
 import { captureException } from "dofek/lib/error-reporting";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
@@ -183,6 +184,7 @@ export class InsightsRepository {
 
   async #fetchNutrition(endDate: string, days: RangeDays) {
     const startedAt = performance.now();
+    const readTiming: PostgresReadTiming = { startedAt, postgresReads: [] };
     let success = false;
     let databaseDurationMs = 0;
     let failureBackendPid: number | undefined;
@@ -214,11 +216,12 @@ export class InsightsRepository {
       }
     }, nutritionWaitThresholdMs);
     try {
-      const rows = await executeWithSchema(
-        this.#db,
-        timedNutritionRowSchema,
-        // Keep one row so PostgreSQL still returns timing when nutrition is empty.
-        sql`/* insights.nutrition_read */ SELECT daily.*,
+      const rows = await activePostgresReadTiming.run(readTiming, () =>
+        executeWithSchema(
+          this.#db,
+          timedNutritionRowSchema,
+          // Keep one row so PostgreSQL still returns timing when nutrition is empty.
+          sql`/* insights.nutrition_read */ SELECT daily.*,
               pg_backend_pid() AS backend_pid,
               (EXTRACT(EPOCH FROM transaction_timestamp()) * 1000000)::bigint::text AS transaction_start_us,
               (EXTRACT(EPOCH FROM clock_timestamp() - transaction_timestamp()) * 1000)::double precision
@@ -233,6 +236,7 @@ export class InsightsRepository {
               AND date <= ${dateWindowEnd(endDate)}
           ) AS daily ON TRUE
           ORDER BY daily.date ASC`,
+        ),
       );
       const nutrition: z.infer<typeof nutritionRowSchema>[] = [];
       for (const {
@@ -270,6 +274,7 @@ export class InsightsRepository {
         event: "insights.nutrition_read",
         outcome: success ? "success" : "failure",
         durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+        ...readTiming.postgresReads[0],
         ...(success ? { databaseDurationMs: Math.round(databaseDurationMs) } : {}),
         ...(waitCategory !== undefined ? { postgresWaitCategory: waitCategory } : {}),
         ...(!success && failureBackendPid !== undefined
