@@ -84,6 +84,10 @@ type Story = StoryObj<typeof meta>;
 
 export const ConfiguredProviders: Story = {};
 
+export const LoadingSupportedSources: Story = {
+  args: { usableProviders: undefined },
+};
+
 export const MobileHeader: Story = {
   parameters: {
     viewport: { defaultViewport: "mobile1" },

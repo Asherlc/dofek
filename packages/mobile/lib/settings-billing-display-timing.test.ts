@@ -33,6 +33,18 @@ describe("SettingsBillingDisplayTiming", () => {
     expect(capture).toHaveBeenCalledExactlyOnceWith(ready);
   });
 
+  it("does not relabel a request that starts after the wait has already closed", () => {
+    const capture = vi.fn();
+    const timing = new SettingsBillingDisplayTiming(capture);
+    timing.close();
+    timing.operationStarted();
+    timing.start();
+    timing.receiveBatchLabel("other-procedure-lag");
+    timing.captureEvent(ready);
+
+    expect(capture).toHaveBeenCalledExactlyOnceWith(ready);
+  });
+
   it("does not attach the label to a failure event", () => {
     const capture = vi.fn();
     const timing = new SettingsBillingDisplayTiming(capture);

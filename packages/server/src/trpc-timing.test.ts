@@ -22,63 +22,33 @@ describe("TrpcTiming", () => {
     vi.clearAllMocks();
   });
 
+  const billing = ["billing.status", 0, 50] as const;
+  const closeSibling = ["settings.get", 10, 150] as const;
+  const lateSibling = ["settings.get", 10, 151] as const;
   it.each([
-    ["solo", [{ path: "billing.status", startedAt: 0, endedAt: 50 }]],
-    [
-      "no-significant-lag",
-      [
-        { path: "billing.status", startedAt: 0, endedAt: 50 },
-        { path: "settings.get", startedAt: 10, endedAt: 80 },
-      ],
-    ],
-    [
-      "other-procedure-lag",
-      [
-        { path: "billing.status", startedAt: 0, endedAt: 50 },
-        { path: "settings.get", startedAt: 10, endedAt: 300 },
-      ],
-    ],
-  ] as const)("labels buffered billing batches as %s", (expected, procedures) => {
+    ["solo", null, [billing], false, "solo"],
+    ["100ms sibling", null, [billing, closeSibling], false, "no-significant-lag"],
+    ["101ms sibling", null, [billing, lateSibling], false, "other-procedure-lag"],
+    ["duplicate", null, [billing, ["billing.status", 10, 80]], false, undefined],
+    ["streamed", "application/jsonl", [billing], false, undefined],
+    ["incomplete", null, [billing], true, undefined],
+  ] as const)("handles %s billing batches", (_case, accept, procedures, pending, expected) => {
     let now = 0;
-    vi.spyOn(Date, "now").mockImplementation(() => now);
-    const timing = new TrpcTiming(undefined, { isBatchCall: true, accept: null });
-    const response = Object.create(http.ServerResponse.prototype);
-    const setHeader = vi.spyOn(response, "setHeader").mockReturnValue(response);
-    vi.spyOn(response, "writeHead").mockReturnValue(response);
-    timing.observeResponse(response);
-    for (const procedure of procedures) {
-      now = procedure.endedAt;
-      timing.recordProcedure(
-        { path: procedure.path, startedAt: procedure.startedAt, isQuery: true },
-        true,
-      );
-    }
-    response.writeHead(200);
-    expect(setHeader).toHaveBeenCalledWith("x-dofek-billing-batch", expected);
-  });
-
-  it.each([
-    ["duplicate billing", null, ["billing.status", "billing.status"], false],
-    ["streamed", "application/jsonl", ["billing.status"], false],
-    ["incomplete", null, ["billing.status"], true],
-  ] as const)("omits the billing label for %s batches", (_case, accept, paths, pending) => {
-    let now = 50;
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const timing = new TrpcTiming(undefined, { isBatchCall: true, accept });
     const response = Object.create(http.ServerResponse.prototype);
     const setHeader = vi.spyOn(response, "setHeader").mockReturnValue(response);
     vi.spyOn(response, "writeHead").mockReturnValue(response);
     timing.observeResponse(response);
-    for (const path of paths) {
-      if (pending) {
-        timing.procedureStarted({ path, startedAt: 0, isQuery: true });
-      } else {
-        timing.recordProcedure({ path, startedAt: 0, isQuery: true }, true);
-      }
-      now += 40;
+    for (const [path, startedAt, endedAt] of procedures) {
+      now = endedAt;
+      pending
+        ? timing.procedureStarted({ path, startedAt, isQuery: true })
+        : timing.recordProcedure({ path, startedAt, isQuery: true }, true);
     }
     response.writeHead(200);
-    expect(setHeader).not.toHaveBeenCalledWith("x-dofek-billing-batch", expect.anything());
+    if (expected) expect(setHeader).toHaveBeenCalledWith("x-dofek-billing-batch", expected);
+    else expect(setHeader).not.toHaveBeenCalledWith("x-dofek-billing-batch", expect.anything());
   });
 
   it.each([

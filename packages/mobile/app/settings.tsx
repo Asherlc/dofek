@@ -264,7 +264,7 @@ export default function SettingsScreen() {
   const billingStatus = trpc.billing.status.useQuery(undefined, {
     trpc: {
       context: {
-        settingsBillingTiming: billingDisplayTiming,
+        settingsBillingTiming: activeCategory === "billing" ? billingDisplayTiming : undefined,
       },
     },
   });

@@ -10,7 +10,7 @@ type CaptureDisplayWait = (
 
 export class SettingsBillingDisplayTiming {
   readonly #capture: CaptureDisplayWait;
-  #open = false;
+  #open: boolean | undefined;
   #requestStarted = false;
   #label: BillingBatchLabel | undefined;
 
@@ -19,7 +19,7 @@ export class SettingsBillingDisplayTiming {
   }
 
   get isOpen(): boolean {
-    return this.#open;
+    return this.#open === true;
   }
 
   start(): void {
@@ -33,7 +33,7 @@ export class SettingsBillingDisplayTiming {
   }
 
   operationStarted(): void {
-    this.#requestStarted = true;
+    this.#requestStarted = this.#open !== false;
     this.#label = undefined;
   }
 

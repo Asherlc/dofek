@@ -48,6 +48,7 @@ const visibleWaitSurfaces = [
   "sleep-trend",
   "sleep-stages",
   "processing-alerts",
+  "landing-sources",
 ] as const;
 
 const waitingFetch = {

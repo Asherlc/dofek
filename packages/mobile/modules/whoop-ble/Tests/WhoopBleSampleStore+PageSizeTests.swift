@@ -2,6 +2,55 @@ import XCTest
 @testable import WhoopBLE
 
 extension WhoopBleSampleStoreTests {
+    func testSmallerPagesReduceMultiStreamAppendWALBytes() throws {
+        let candidateDirectory = try directory()
+        let controlDirectory = try directory()
+        let (candidate, candidateProbe) = try SQLiteWorkProbe.opening {
+            try WhoopBleSampleStore(directory: candidateDirectory)
+        }
+        let (control, controlProbe) = try SQLiteWorkProbe.opening {
+            try WhoopBleSampleStore(directory: controlDirectory)
+        }
+        try candidate.configure(owner)
+        try control.configure(owner)
+        try setFixturePageSize(1024, probe: controlProbe)
+        XCTAssertEqual(try candidateProbe.integer("PRAGMA page_size"), 512)
+        for probe in [candidateProbe, controlProbe] {
+            try probe.executeFixture("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA wal_autocheckpoint = 0")
+        }
+
+        let deviceId = "00000000-0000-4000-8000-000000000000"
+        let transactionCount = 300
+        for index in 1...transactionCount {
+            let timestamp = String(format: "2026-12-01T00:%02d:%02d.000Z", (index / 60) % 60, index % 60)
+            var realtime = samples([index])[0]
+            realtime["timestamp"] = timestamp
+            realtime["frameHex"] = syntheticFrame(index: index, count: 250)
+            var sensor = realtime
+            sensor["captureId"] = String(format: "capture-%04d", index)
+            let batch: [WhoopUploadStream: [[String: Any]]] = [
+                .realtime: [realtime],
+                .sensorRecords: [sensor],
+            ]
+            try candidate.append(deviceId: deviceId, samplesByStream: batch)
+            try control.append(deviceId: deviceId, samplesByStream: batch)
+        }
+
+        let candidateBytes = try walBytes(directory: candidateDirectory)
+        let controlBytes = try walBytes(directory: controlDirectory)
+        let candidatePayloadBytes = try candidateProbe.integer("SELECT SUM(length(payload)) FROM sample_chunks")
+        let controlPayloadBytes = try controlProbe.integer("SELECT SUM(length(payload)) FROM sample_chunks")
+        XCTAssertEqual(candidatePayloadBytes, controlPayloadBytes)
+        XCTAssertGreaterThanOrEqual(candidatePayloadBytes / transactionCount, 1_000)
+        XCTAssertLessThanOrEqual(candidatePayloadBytes / transactionCount, 1_400)
+        XCTAssertEqual(try candidate.queuedCount(stream: .realtime), transactionCount)
+        XCTAssertEqual(try control.queuedCount(stream: .realtime), transactionCount)
+        XCTAssertEqual(try candidate.queuedCount(stream: .sensorRecords), transactionCount)
+        XCTAssertEqual(try control.queuedCount(stream: .sensorRecords), transactionCount)
+        XCTAssertLessThan(candidateBytes, controlBytes)
+        print("WAL: \(candidateBytes) vs \(controlBytes) bytes; payload \(candidatePayloadBytes)")
+    }
+
     func testAutomaticCheckpointRetainsFourMegabyteTarget() throws {
         let url = try directory()
         let (store, probe) = try SQLiteWorkProbe.opening { try WhoopBleSampleStore(directory: url) }
@@ -43,13 +92,15 @@ extension WhoopBleSampleStoreTests {
     }
 
     func testPageUpgradePreservesPendingBatchesAndErasureState() throws {
-        let url = try directory()
-        let batch = try seedPageUpgradeFixture(directory: url)
-        try assertUpgradedQueue(directory: url, original: batch)
+        for pageSize in [4096, 1024, 512] {
+            let url = try directory()
+            let batch = try seedPageUpgradeFixture(directory: url, pageSize: pageSize)
+            try assertUpgradedQueue(directory: url, original: batch)
+        }
     }
 
     func testPageUpgradeResumesFromRollbackJournalOnEitherSideOfRebuild() throws {
-        for pageSize in [4096, 1024] {
+        for pageSize in [4096, 1024, 512] {
             let url = try directory()
             let batch = try seedPageUpgradeFixture(directory: url, pageSize: pageSize, journalMode: "DELETE")
             try assertUpgradedQueue(directory: url, original: batch)
@@ -100,7 +151,7 @@ extension WhoopBleSampleStoreTests {
 
     private func assertUpgradedQueue(directory: URL, original: WhoopReservation) throws {
         let (store, probe) = try SQLiteWorkProbe.opening { try WhoopBleSampleStore(directory: directory) }
-        XCTAssertEqual(try probe.integer("PRAGMA page_size"), 1024)
+        XCTAssertEqual(try probe.integer("PRAGMA page_size"), 512)
         XCTAssertEqual(try store.rows("PRAGMA journal_mode").first?["journal_mode"] as? String, "wal")
         XCTAssertEqual(try probe.integer("PRAGMA synchronous"), 2)
         XCTAssertEqual(try store.binding, owner)
@@ -124,6 +175,16 @@ extension WhoopBleSampleStoreTests {
     private func setFixturePageSize(_ size: Int, probe: SQLiteWorkProbe, journalMode: String = "WAL") throws {
         try probe.executeFixture("PRAGMA journal_mode = DELETE; PRAGMA page_size = \(size); VACUUM; PRAGMA journal_mode = \(journalMode)")
         XCTAssertEqual(try probe.integer("PRAGMA page_size"), size)
+    }
+
+    private func syntheticFrame(index: Int, count: Int) -> String {
+        (0..<count).map { offset in
+            var value = UInt32(truncatingIfNeeded: index * 1_664_525 + offset * 1_013_904_223)
+            value ^= value << 13
+            value ^= value >> 17
+            value ^= value << 5
+            return String(format: "%02x", value & 0xff)
+        }.joined()
     }
 
     private func walBytes(directory: URL) throws -> Int {
