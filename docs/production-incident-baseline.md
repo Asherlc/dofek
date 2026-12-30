@@ -1,5 +1,29 @@
 # Production Incident Baseline
 
+## 2026-12-29 (UTC) — account-erasure integration coverage shard timeout
+
+- **Evidence and impact.** [GitHub Actions run 52616962088, job 162823277235](https://github.com/Asherlc/dofek/actions/runs/52616962088/job/162823277235)
+  was integration coverage shard 2/5. Its first failure was
+  `TestTimeoutError: Test timed out in 30000ms` in the PostgreSQL identifier
+  page-boundary test. The observed impact was a CI check failure. No production
+  impact is known.
+- **Cause and fix.** One case performed paging for all three seeded families
+  within one 30-second test timeout. The initial local attempt also timed out,
+  with no per-attempt pressure signal available. A separate retry-free phase
+  run completed in 16.14 seconds, including 3.22 seconds for implicit capture,
+  12.17 seconds for paging 2,004 encrypted identifiers while PostgreSQL waited
+  on the client, and 0.56 seconds for erasure. The test now runs one independent
+  case per selected family and retains a fresh 501-per-family seed, full request
+  lifecycle, and all-family erasure and membership checks. The separate cases
+  increase aggregate setup work while bounding individual page decode cost.
+  The available evidence does not attribute the timing variation to a
+  particular host cause.
+- **Validation and follow-up.** In one local worker with coverage enabled and
+  retries disabled, the original case took 15.63 seconds and its file took
+  25.68 seconds. With the independent cases, the slowest case took 9.78 seconds
+  and the file took 32.74 seconds. Monitor both individual test duration and
+  the aggregate step budget in hosted CI.
+
 ## 2026-12-29 (UTC) — Signed iOS archive exceeded its 30-minute limit
 
 - **Evidence and impact.** In main CI [run 52577059051, Archive (Release, signed), job
