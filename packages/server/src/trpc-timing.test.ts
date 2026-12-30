@@ -1,4 +1,5 @@
 import http from "node:http";
+import { Socket } from "node:net";
 import { text } from "node:stream/consumers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { logger } from "./logger.ts";
@@ -9,7 +10,12 @@ import {
   makeSensorStore,
 } from "./repositories/activity-calendar-test-helpers.ts";
 import { ClimbingActivityLogEntryRepository } from "./repositories/climbing-activity-log-entry-repository.ts";
-import { activeProcedure, type ProcedureTiming, TrpcTiming } from "./trpc-timing.ts";
+import {
+  activeProcedure,
+  observeRawTrpcResponse,
+  type ProcedureTiming,
+  TrpcTiming,
+} from "./trpc-timing.ts";
 
 vi.mock("./logger.ts", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -857,6 +863,37 @@ describe("TrpcTiming", () => {
     timing.finish(1000, 250);
 
     expect(vi.mocked(logger.info)).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])("records raw drain duration when drained=$0", (drained) => {
+    let now = 1020;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timing = new TrpcTiming();
+    const response = new http.ServerResponse(new http.IncomingMessage(new Socket()));
+    vi.spyOn(response, "write").mockReturnValue(false);
+    observeRawTrpcResponse(response, () => timing);
+    const rawEnd = response.end;
+    response.end = function (this: http.ServerResponse, ...args: unknown[]) {
+      now = 1080;
+      return Reflect.apply(rawEnd, this, args);
+    };
+    timing.observeResponse(response);
+    response.writeHead(200);
+    now = 1030;
+    expect(response.write("synthetic")).toBe(false);
+    now = 1054;
+    if (drained) response.emit("drain");
+    now = 1060;
+    response.end();
+    timing.finish(1000, 160);
+
+    expect(vi.mocked(logger.info).mock.calls[0]?.[1]).toMatchObject({
+      writeHeadToApplicationEndMs: 40,
+      applicationEndToRawEndMs: 20,
+      rawEndToFinishMs: 80,
+      applicationBackpressure: true,
+      rawBackpressureMs: drained ? 24 : 130,
+    });
   });
 
   it.each([
