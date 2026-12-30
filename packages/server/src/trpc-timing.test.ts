@@ -1,4 +1,5 @@
 import http from "node:http";
+import { Socket } from "node:net";
 import { text } from "node:stream/consumers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { logger } from "./logger.ts";
@@ -9,7 +10,12 @@ import {
   makeSensorStore,
 } from "./repositories/activity-calendar-test-helpers.ts";
 import { ClimbingActivityLogEntryRepository } from "./repositories/climbing-activity-log-entry-repository.ts";
-import { activeProcedure, type ProcedureTiming, TrpcTiming } from "./trpc-timing.ts";
+import {
+  activeProcedure,
+  observeRawTrpcResponse,
+  type ProcedureTiming,
+  TrpcTiming,
+} from "./trpc-timing.ts";
 
 vi.mock("./logger.ts", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -20,35 +26,6 @@ describe("TrpcTiming", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.clearAllMocks();
-  });
-
-  const billing = ["billing.status", 0, 50] as const;
-  const closeSibling = ["settings.get", 10, 150] as const;
-  const lateSibling = ["settings.get", 10, 151] as const;
-  it.each([
-    ["solo", null, [billing], false, "solo"],
-    ["100ms sibling", null, [billing, closeSibling], false, "no-significant-lag"],
-    ["101ms sibling", null, [billing, lateSibling], false, "other-procedure-lag"],
-    ["duplicate", null, [billing, ["billing.status", 10, 80]], false, undefined],
-    ["streamed", "application/jsonl", [billing], false, undefined],
-    ["incomplete", null, [billing], true, undefined],
-  ] as const)("handles %s billing batches", (_case, accept, procedures, pending, expected) => {
-    let now = 0;
-    vi.spyOn(Date, "now").mockImplementation(() => now);
-    const timing = new TrpcTiming(undefined, { isBatchCall: true, accept });
-    const response = Object.create(http.ServerResponse.prototype);
-    const setHeader = vi.spyOn(response, "setHeader").mockReturnValue(response);
-    vi.spyOn(response, "writeHead").mockReturnValue(response);
-    timing.observeResponse(response);
-    for (const [path, startedAt, endedAt] of procedures) {
-      now = endedAt;
-      pending
-        ? timing.procedureStarted({ path, startedAt, isQuery: true })
-        : timing.recordProcedure({ path, startedAt, isQuery: true }, true);
-    }
-    response.writeHead(200);
-    if (expected) expect(setHeader).toHaveBeenCalledWith("x-dofek-billing-batch", expected);
-    else expect(setHeader).not.toHaveBeenCalledWith("x-dofek-billing-batch", expect.anything());
   });
 
   it.each([
@@ -888,6 +865,42 @@ describe("TrpcTiming", () => {
     expect(vi.mocked(logger.info)).toHaveBeenCalledTimes(1);
   });
 
+  it.each([true, false])("records raw drain duration when drained=$0", (drained) => {
+    let now = 1020;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timing = new TrpcTiming();
+    const response = new http.ServerResponse(new http.IncomingMessage(new Socket()));
+    vi.spyOn(response, "write").mockReturnValue(false);
+    observeRawTrpcResponse(response, () => timing);
+    const rawEnd = response.end;
+    response.end = function (this: http.ServerResponse, ...args: unknown[]) {
+      now = 1080;
+      return Reflect.apply(rawEnd, this, args);
+    };
+    timing.observeResponse(response);
+    response.writeHead(200);
+    now = 1030;
+    expect([response.write("synthetic"), response.listenerCount("drain")]).toEqual([false, 1]);
+    expect([response.write("synthetic"), response.listenerCount("drain")]).toEqual([false, 1]);
+    now = 1054;
+    if (drained) {
+      response.emit("drain");
+      expect(response.listenerCount("drain")).toBe(0);
+      now = 1055;
+      expect([response.write("synthetic"), response.listenerCount("drain")]).toEqual([false, 1]);
+    }
+    now = 1060;
+    response.end();
+    timing.finish(1000, 160);
+    expect(vi.mocked(logger.info).mock.calls[0]?.[1]).toMatchObject({
+      writeHeadToApplicationEndMs: 40,
+      applicationEndToRawEndMs: 20,
+      rawEndToFinishMs: 80,
+      applicationBackpressure: true,
+      rawBackpressure: true,
+      rawBackpressureMs: drained ? 129 : 130,
+    });
+  });
   it.each([
     { name: "before tail", firstAt: 1059, expected: undefined },
     { name: "at last completion", firstAt: 1060, expected: [0, 100] },
@@ -899,20 +912,12 @@ describe("TrpcTiming", () => {
     let now = 1000;
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const timing = new TrpcTiming();
-    timing.finishContext();
-    if (firstAt < 1060) {
-      now = firstAt;
-      timing.recordWriteHead();
-    }
     now = 1060;
     timing.recordProcedure({ path: "work", startedAt: 1010, isQuery: true }, true);
-    if (firstAt >= 1060) {
-      now = firstAt;
-      timing.recordWriteHead();
-    }
+    now = firstAt;
+    timing.recordWriteHead();
     now = Math.max(firstAt, 1100) + 1;
     timing.recordWriteHead();
-
     timing.finish(1000, 160, earlyClose);
 
     const attributes = vi.mocked(logger.info).mock.calls[0]?.[1];
@@ -938,13 +943,12 @@ describe("TrpcTiming", () => {
     async ({ kind, firstWriteAt, beforeMs, afterMs, status }) => {
       let elapsed = 0;
       vi.spyOn(Date, "now").mockImplementation(() => elapsed);
-      const timing = new TrpcTiming();
-      timing.finishContext();
+      const timing = new TrpcTiming(undefined, { isBatchCall: true, accept: null });
       let returnedResponse = false;
       const server = http.createServer((_request, response) => {
         timing.observeResponse(response);
         elapsed = 73;
-        timing.recordProcedure({ path: "synthetic", startedAt: 0, isQuery: true }, true);
+        timing.recordProcedure({ path: "billing.status", startedAt: 0, isQuery: true }, true);
         elapsed = firstWriteAt;
         if (kind === "explicit") {
           returnedResponse =
@@ -968,16 +972,20 @@ describe("TrpcTiming", () => {
             .get({ hostname: "127.0.0.1", port: address.port, path: "/" }, resolve)
             .on("error", reject);
         });
-        const body = await text(response);
         expect(response.statusCode).toBe(status);
+        expect(await text(response)).toBe("private-body-sentinel");
         expect(response.headers["x-private-sentinel"]).toBe("private-header-sentinel");
-        expect(body).toBe("private-body-sentinel");
-        expect(vi.mocked(logger.info).mock.calls[0]?.[1]).toMatchObject({
+        expect(response.headers["x-dofek-billing-batch"]).toBe("solo");
+        const attributes = vi.mocked(logger.info).mock.calls[0]?.[1];
+        expect(attributes).toMatchObject({
           totalMs: 144,
           tailMs: 71,
           beforeWriteHeadMs: beforeMs,
           writeHeadToFinishMs: afterMs,
+          eventLoopActiveMs: expect.any(Number),
         });
+        expect(attributes).not.toHaveProperty("applicationEndToRawEndMs");
+        expect(attributes).not.toHaveProperty("rawEndToFinishMs");
         const logs = JSON.stringify(vi.mocked(logger.info).mock.calls);
         expect(logs).not.toContain("private-header-sentinel");
         expect(logs).not.toContain("private-body-sentinel");

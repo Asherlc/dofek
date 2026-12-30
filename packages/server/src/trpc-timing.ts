@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ServerResponse } from "node:http";
+import { performance as nodePerformance } from "node:perf_hooks";
 import { z } from "zod";
+import { billingBatchLabel } from "./billing-batch-timing.ts";
 import type { OperationStatus } from "./lib/operation-progress.ts";
 import { logger } from "./logger.ts";
 import {
@@ -170,6 +172,31 @@ interface CompletedProcedure {
   outcome: "ok" | "error";
 }
 
+export function observeRawTrpcResponse(
+  response: ServerResponse,
+  getTiming: () => TrpcTiming | undefined,
+): void {
+  const rawWrite = response.write;
+  const rawEnd = response.end;
+  let waitingForDrain = false;
+  response.write = function (this: ServerResponse, ...args: unknown[]) {
+    const result = Reflect.apply(rawWrite, this, args);
+    if (result === false && !waitingForDrain) {
+      waitingForDrain = true;
+      getTiming()?.recordRawBackpressureStart(Date.now());
+      this.prependOnceListener("drain", () => {
+        waitingForDrain = false;
+        getTiming()?.recordRawBackpressureDrain(Date.now());
+      });
+    }
+    return result;
+  };
+  response.end = function (this: ServerResponse, ...args: unknown[]) {
+    getTiming()?.recordRawEnd(Date.now());
+    return Reflect.apply(rawEnd, this, args);
+  };
+}
+
 const MAX_PENDING_PROCEDURES = 32;
 
 export class TrpcTiming {
@@ -180,6 +207,14 @@ export class TrpcTiming {
 
   #lastCompletionAt: number | undefined;
   #firstWriteHeadAt: number | undefined;
+  #eventLoopStart: ReturnType<typeof nodePerformance.eventLoopUtilization> | undefined;
+  #applicationEndAt: number | undefined;
+  #rawEndAt: number | undefined;
+  #compression: boolean | undefined;
+  #applicationBackpressure = false;
+  #rawBackpressure = false;
+  #rawBackpressureStartedAt: number | undefined;
+  #rawBackpressureMs = 0;
   #procedures: CompletedProcedure[] = [];
   #omittedCount = 0;
   #hasQuery = false;
@@ -202,36 +237,54 @@ export class TrpcTiming {
 
   observeResponse(response: ServerResponse): void {
     const writeHead = response.writeHead;
+    const write = response.write;
+    const end = response.end;
     const timing = this;
+    response.write = function (this: ServerResponse, ...args: unknown[]) {
+      const result = Reflect.apply(write, this, args);
+      if (result === false) timing.#applicationBackpressure = true;
+      return result;
+    };
+    response.end = function (this: ServerResponse, ...args: unknown[]) {
+      timing.#applicationEndAt ??= Date.now();
+      return Reflect.apply(end, this, args);
+    };
     response.writeHead = function (this: ServerResponse, ...args: unknown[]) {
-      const billingLabel = timing.#billingBatchLabel();
-      if (billingLabel) this.setHeader("x-dofek-billing-batch", billingLabel);
+      const label = billingBatchLabel(timing.#procedures, {
+        transportMode: timing.#transportMode,
+        pendingProcedureCount: timing.#pendingProcedures.size,
+        pendingOmittedCount: timing.#pendingOmittedCount,
+        omittedCount: timing.#omittedCount,
+      });
+      if (label) this.setHeader("x-dofek-billing-batch", label);
       timing.recordWriteHead();
-      return Reflect.apply(writeHead, this, args);
+      const result = Reflect.apply(writeHead, this, args);
+      const encoding = response.getHeader("content-encoding");
+      timing.#compression =
+        typeof encoding === "string" && ["gzip", "br", "deflate"].includes(encoding.toLowerCase());
+      return result;
     };
   }
 
-  #billingBatchLabel(): "solo" | "no-significant-lag" | "other-procedure-lag" | undefined {
-    if (
-      this.#transportMode !== "buffered" ||
-      this.#pendingProcedures.size > 0 ||
-      this.#pendingOmittedCount > 0 ||
-      this.#omittedCount > 0
-    )
-      return undefined;
-    const billing = this.#procedures.filter(({ state }) => state.path === "billing.status");
-    if (billing.length !== 1 || billing[0]?.outcome !== "ok") return undefined;
-    const others = this.#procedures.filter(({ state }) => state.path !== "billing.status");
-    if (others.length === 0) return "solo";
-    const billingEnd = billing[0].state.startedAt + billing[0].durationMs;
-    return others.some(({ state, durationMs }) => state.startedAt + durationMs - billingEnd > 100)
-      ? "other-procedure-lag"
-      : "no-significant-lag";
+  recordRawEnd(at: number): void {
+    this.#rawEndAt ??= at;
+  }
+
+  recordRawBackpressureStart(at: number): void {
+    this.#rawBackpressure = true;
+    this.#rawBackpressureStartedAt ??= at;
+  }
+
+  recordRawBackpressureDrain(at: number): void {
+    if (this.#rawBackpressureStartedAt === undefined) return;
+    this.#rawBackpressureMs += at - this.#rawBackpressureStartedAt;
+    this.#rawBackpressureStartedAt = undefined;
   }
 
   /** Records only the first response-header write; carries no status, header, or body data. */
   recordWriteHead(): void {
     this.#firstWriteHeadAt ??= Date.now();
+    this.#eventLoopStart ??= nodePerformance.eventLoopUtilization();
   }
 
   /** Registers a procedure as soon as it starts, so a query still in flight at close is visible. */
@@ -361,10 +414,37 @@ export class TrpcTiming {
     ) {
       return { tailMs: finishedAt - lastCompletionAt };
     }
-    return {
+    const tail = {
       tailMs: finishedAt - lastCompletionAt,
       beforeWriteHeadMs: firstWriteHeadAt - lastCompletionAt,
       writeHeadToFinishMs: finishedAt - firstWriteHeadAt,
+    };
+    const eventLoopActiveMs = this.#eventLoopStart
+      ? Math.round(nodePerformance.eventLoopUtilization(this.#eventLoopStart).active)
+      : undefined;
+    if (
+      this.#applicationEndAt === undefined ||
+      this.#rawEndAt === undefined ||
+      firstWriteHeadAt > this.#applicationEndAt ||
+      this.#applicationEndAt > this.#rawEndAt ||
+      this.#rawEndAt > finishedAt
+    ) {
+      return { ...tail, ...(eventLoopActiveMs !== undefined ? { eventLoopActiveMs } : {}) };
+    }
+    const rawBackpressureMs =
+      this.#rawBackpressureMs +
+      (this.#rawBackpressureStartedAt === undefined
+        ? 0
+        : finishedAt - this.#rawBackpressureStartedAt);
+    return {
+      ...tail,
+      writeHeadToApplicationEndMs: this.#applicationEndAt - firstWriteHeadAt,
+      applicationEndToRawEndMs: this.#rawEndAt - this.#applicationEndAt,
+      rawEndToFinishMs: finishedAt - this.#rawEndAt,
+      ...(this.#compression !== undefined ? { compression: this.#compression } : {}),
+      ...(this.#applicationBackpressure ? { applicationBackpressure: true } : {}),
+      ...(this.#rawBackpressure ? { rawBackpressure: true, rawBackpressureMs } : {}),
+      ...(eventLoopActiveMs !== undefined ? { eventLoopActiveMs } : {}),
     };
   }
 
