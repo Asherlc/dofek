@@ -1,6 +1,8 @@
 import { userFacingErrorMessage } from "@dofek/format/user-facing-error";
 import { Link } from "@tanstack/react-router";
 import { NeuralDataFlow } from "../components/NeuralDataFlow.tsx";
+import { QueryStatePanel } from "../components/QueryStatePanel.tsx";
+import { useDisplayWait } from "../hooks/useDisplayWait.ts";
 import { trpc } from "../lib/trpc.ts";
 
 const FEATURED_PROVIDERS = [
@@ -107,10 +109,11 @@ export interface LandingPageProvider {
 
 export function LandingPage() {
   const usableProviders = trpc.sync.usableProviders.useQuery();
+  useDisplayWait("landing-sources", usableProviders, usableProviders.data !== undefined);
 
   return (
     <LandingPageView
-      usableProviders={usableProviders.data ?? []}
+      usableProviders={usableProviders.data}
       usableProvidersError={usableProviders.error}
     />
   );
@@ -120,13 +123,12 @@ export function LandingPageView({
   usableProviders,
   usableProvidersError,
 }: {
-  usableProviders: LandingPageProvider[];
+  usableProviders: LandingPageProvider[] | undefined;
   usableProvidersError?: unknown;
 }) {
-  const usableProviderIds = new Set(usableProviders.map((provider) => provider.id));
-  const featuredProviders = FEATURED_PROVIDERS.filter((provider) =>
-    usableProviderIds.has(provider.id),
-  );
+  const usableProviderIds = new Set(usableProviders?.map((provider) => provider.id));
+  const featuredProviders =
+    usableProviders && FEATURED_PROVIDERS.filter((provider) => usableProviderIds.has(provider.id));
 
   return (
     <div className="min-h-screen bg-page text-foreground">
@@ -230,7 +232,13 @@ function HeroSection() {
   );
 }
 
-function ProviderStrip({ providers, error }: { providers: FeaturedProvider[]; error?: unknown }) {
+function ProviderStrip({
+  providers,
+  error,
+}: {
+  providers: FeaturedProvider[] | undefined;
+  error?: unknown;
+}) {
   const errorMessage = userFacingErrorMessage(
     error,
     "Supported sources are temporarily unavailable. Please try again.",
@@ -248,7 +256,9 @@ function ProviderStrip({ providers, error }: { providers: FeaturedProvider[]; er
             {errorMessage}
           </div>
         ) : null}
-        {providers.length > 0 ? (
+        {providers === undefined && !error ? (
+          <QueryStatePanel variant="loading" contextLabel="Supported sources" height={72} />
+        ) : providers?.length ? (
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
             {providers.map(({ id, label, ext }) => (
               <div

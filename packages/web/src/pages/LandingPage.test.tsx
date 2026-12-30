@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
+
+import type { DisplayWaitQuery } from "@dofek/telemetry/display-wait";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LandingPage, LandingPageView } from "./LandingPage.tsx";
 
-interface MockUsableProvidersQuery {
-  data: Array<{ id: string; name: string; authType: string; importOnly: boolean }>;
-  isLoading: boolean;
+interface MockUsableProvidersQuery extends DisplayWaitQuery {
+  data?: Array<{ id: string; name: string; authType: string; importOnly: boolean }>;
   error: Error | null;
 }
 
@@ -18,10 +20,15 @@ const mockUsableProvidersQuery = vi.hoisted(() =>
       { id: "peloton", name: "Peloton", authType: "credential", importOnly: false },
       { id: "strong-csv", name: "Strong CSV", authType: "file-import", importOnly: true },
     ],
-    isLoading: false,
     error: null,
+    status: "success",
+    fetchStatus: "idle",
+    isPlaceholderData: false,
   })),
 );
+const mockCaptureDisplayWait = vi.hoisted(() => vi.fn());
+
+vi.mock("../lib/posthog.ts", () => ({ captureDisplayWait: mockCaptureDisplayWait }));
 
 vi.mock("@tanstack/react-router", () => ({
   Link: ({
@@ -53,12 +60,77 @@ vi.mock("../lib/trpc.ts", () => ({
 
 afterEach(cleanup);
 
+let now = 0;
+
+beforeEach(() => {
+  now = 0;
+  vi.stubGlobal("performance", { now: () => now });
+  mockCaptureDisplayWait.mockClear();
+  mockUsableProvidersQuery.mockReset();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 describe("LandingPage", () => {
+  it("keeps supported sources loading until the delayed first query resolves", async () => {
+    const queryFn = vi.fn(async () => [
+      { id: "strava", name: "Strava", authType: "oauth", importOnly: false },
+    ]);
+    function useLandingSourcesQuery() {
+      return useQuery({ queryKey: ["landing-sources-test"], queryFn });
+    }
+    mockUsableProvidersQuery.mockImplementation(useLandingSourcesQuery);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <LandingPage />
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByRole("status", { name: "Loading supported sources." })).toBeTruthy();
+    expect(screen.queryByText(/No supported sources are currently available/i)).toBeNull();
+
+    now = 250;
+    await screen.findByAltText("Strava");
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    expect(screen.getByAltText("Strava")).toBeTruthy();
+    expect(screen.queryByRole("status", { name: "Loading supported sources." })).toBeNull();
+    expect(mockCaptureDisplayWait).toHaveBeenCalledTimes(1);
+    expect(mockCaptureDisplayWait).toHaveBeenCalledWith({
+      surface: "landing-sources",
+      state: "waiting",
+      outcome: "ready",
+      duration: "0.1-1s",
+    });
+  });
+
+  it("shows a cached empty state during a background refresh", () => {
+    mockUsableProvidersQuery.mockReturnValue({
+      data: [],
+      error: null,
+      status: "success",
+      fetchStatus: "fetching",
+      isPlaceholderData: false,
+    });
+    const view = render(<LandingPage />);
+    expect(screen.getByText(/No supported sources are currently available/i)).toBeTruthy();
+    expect(screen.queryByRole("status", { name: "Loading supported sources." })).toBeNull();
+    now = 250;
+    view.unmount();
+
+    expect(mockCaptureDisplayWait).not.toHaveBeenCalled();
+  });
+
   it("shows a provider availability error instead of an empty supported-source state", () => {
     mockUsableProvidersQuery.mockReturnValueOnce({
-      data: [],
-      isLoading: false,
+      data: undefined,
       error: new Error("Supported sources are temporarily unavailable"),
+      status: "error",
+      fetchStatus: "idle",
+      isPlaceholderData: false,
     });
 
     render(<LandingPage />);
@@ -70,8 +142,10 @@ describe("LandingPage", () => {
   it("keeps cached supported sources visible when their background refresh fails", () => {
     mockUsableProvidersQuery.mockReturnValueOnce({
       data: [{ id: "strava", name: "Strava", authType: "oauth", importOnly: false }],
-      isLoading: false,
       error: new Error("Supported sources refresh failed"),
+      status: "error",
+      fetchStatus: "idle",
+      isPlaceholderData: false,
     });
 
     render(<LandingPage />);
