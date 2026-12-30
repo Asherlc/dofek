@@ -46128,6 +46128,32 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
   Verify physical-device delivery after a new native build, then reassess on
   recurrence. The cause remains unresolved.
 
+## 2026-12-29 (UTC) — Mobile Overview ClickHouse request timing
+
+- **Evidence and impact.** Sanitized `dofek-web` Axiom slow-request records at
+  19:04:32.046 and 19:06:47.975 UTC showed total/procedure durations of
+  158/130 ms and 311/280 ms. Queue waits were 0.037/0.090 ms and
+  post-admission times 101.66/216.99 ms. Dashboard reads took 92.63/208.64 ms;
+  server snapshots were 23.53/8.95 ms, body decoding 5.13/3.77 ms, and row
+  mapping 1.34/2.79 ms. Anonymous Overview first content was ready in the
+  0.1–1 s bucket near the first burst; later sections were interrupted. The
+  second visibility is unknown. No identity linkage is available.
+- **Change.** The scoped dashboard sensor query now records numeric offsets at
+  Node HTTP request creation, socket assignment, request finish, and response
+  events. The capture uses the
+  [`http.client.request.created` diagnostics channel](https://nodejs.org/api/diagnostics_channel.html#event-httpclientrequestcreated)
+  and one-shot [`ClientRequest` events](https://nodejs.org/api/http.html#class-httpclientrequest).
+  Other procedures and the existing query behavior remain outside this scope.
+- **Uncertainty and follow-up.** The cause remains unresolved. The timing
+  records do not identify whether the remaining query time is driver
+  preparation, connection scheduling, transport, or continuation work. After
+  release, compare only offsets that are present on the next matching slow
+  request. Compute `queryMs - responseOffsetMs` only when both values are
+  present. An omitted offset is unobserved; it is not zero and does not prove
+  that a phase failed. The exact serving build for the observed
+  windows is unknown; release workflow `d548f166d` succeeded before them. No
+  Sentry mapping or cross-record identity link is available.
+
 ## 2026-12-29 (UTC) — CDC deployment canary processing work
 
 - **Evidence and impact.** Sanitized aggregate evidence covered 183 checks.
