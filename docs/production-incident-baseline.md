@@ -46394,8 +46394,9 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
   finished more than 100 ms later. The
   response carries only a fixed label. The client adds it to the same ready
   event.
-  If Billing opens while a request from another visible Settings category is
-  pending, `billing_already_pending: true` marks that partial observation.
+  If Billing opens mid-request from another visible Settings category, a ready
+  event may include `billing_already_pending: true` only with a recognized batch
+  label. Its absence does not prove the request began after Billing opened.
   Batching, query enablement, and other screens are unchanged.
 - **Validation and follow-up.** A clean-production regression run failed the
   expected visible-wait assertions. The locked server timing run passed.
