@@ -1,8 +1,13 @@
+import { randomUUID } from "node:crypto";
+import { closeAllQueueResources, getSyncQueue } from "dofek/jobs/queues";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { TEST_USER_ID } from "../../../../src/db/schema/core.ts";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
 import { executeWithSchema } from "../lib/typed-sql.ts";
+import { syncRouter } from "./sync.ts";
+import { createTestCallerFactory } from "./test-helpers.ts";
 
 /**
  * Test that raw SQL queries use schema-qualified table names.
@@ -97,4 +102,45 @@ describe("triggerSync token lookup SQL", () => {
     );
     expect(rows).toEqual([]);
   });
+});
+
+describe("sync router queue lifecycle integration", () => {
+  let testContext: TestContext;
+  const createCaller = createTestCallerFactory(syncRouter);
+
+  beforeAll(async () => {
+    testContext = await setupTestDatabase();
+  });
+
+  afterAll(async () => {
+    await closeAllQueueResources();
+    await testContext?.cleanup();
+  });
+
+  it.each(["syncStatus", "activeSyncs"] as const)(
+    "%s reads a waiting shared queue job after queue resources close",
+    async (route) => {
+      const jobId = randomUUID();
+      const sharedQueue = getSyncQueue();
+      const caller = createCaller({ db: testContext.db, userId: TEST_USER_ID, timezone: "UTC" });
+      try {
+        expect(getSyncQueue()).toBe(sharedQueue);
+        await sharedQueue.add("sync", { userId: TEST_USER_ID, providerId: "strava" }, { jobId });
+        await closeAllQueueResources();
+        const replacementQueue = getSyncQueue();
+        expect(replacementQueue).not.toBe(sharedQueue);
+
+        if (route === "syncStatus") {
+          await expect(caller.syncStatus({ jobId })).resolves.toMatchObject({ status: "queued" });
+        } else {
+          await expect(caller.activeSyncs()).resolves.toContainEqual(
+            expect.objectContaining({ jobId: `strava:${jobId}`, status: "queued" }),
+          );
+        }
+        expect(getSyncQueue()).toBe(replacementQueue);
+      } finally {
+        await getSyncQueue().remove(jobId);
+      }
+    },
+  );
 });
