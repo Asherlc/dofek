@@ -1,3 +1,4 @@
+import { startPostgresCheckout } from "dofek/db/pool-read-timing";
 import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -357,6 +358,31 @@ describe("DailyMetricsRepository", () => {
       await expect(pendingTrends).rejects.toThrow("shared input unavailable");
       expect(sensorQuery).toHaveBeenCalledTimes(1);
       expect(execute).not.toHaveBeenCalled();
+    });
+
+    it("records PostgreSQL timing when the final trends query rejects", async () => {
+      const { repo, execute } = makeRepository();
+      const sentinel = new Error("synthetic trends query failure");
+      execute.mockImplementationOnce(() => {
+        startPostgresCheckout({ idleCount: 2, waitingCount: 3 })?.();
+        return Promise.reject(sentinel);
+      });
+      const onTiming = vi.fn();
+
+      await expect(repo.getTrends(30, "2025-03-15", undefined, onTiming)).rejects.toBe(sentinel);
+
+      expect(onTiming).toHaveBeenCalledOnce();
+      expect(onTiming).toHaveBeenCalledWith(
+        expect.any(Number),
+        expect.any(Number),
+        expect.objectContaining({
+          dispatchOffsetMs: expect.any(Number),
+          checkoutMs: expect.any(Number),
+          idleCount: 2,
+          waitingCount: 3,
+        }),
+      );
+      expect(onTiming.mock.calls[0]?.[2]).not.toHaveProperty("heldMs");
     });
 
     it("returns null when no data", async () => {

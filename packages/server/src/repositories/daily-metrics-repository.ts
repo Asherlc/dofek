@@ -478,14 +478,17 @@ export class DailyMetricsRepository extends BaseRepository {
             metric_evidence.evidence AS metric_evidence
           FROM stats LEFT JOIN latest ON true CROSS JOIN metric_evidence`,
       );
-    const rows = postgresTiming
-      ? await activePostgresReadTiming.run(postgresTiming, query)
-      : await query();
-    onTiming?.(
-      sourceMs,
-      Math.round(performance.now() - queryStart),
-      postgresTiming?.postgresReads[0],
-    );
-    return rows[0] ?? null;
+    try {
+      const rows = postgresTiming
+        ? await activePostgresReadTiming.run(postgresTiming, query)
+        : await query();
+      return rows[0] ?? null;
+    } finally {
+      onTiming?.(
+        sourceMs,
+        Math.round(performance.now() - queryStart),
+        postgresTiming?.postgresReads[0],
+      );
+    }
   }
 }
