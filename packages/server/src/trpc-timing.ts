@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ServerResponse } from "node:http";
-import { performance } from "node:perf_hooks";
+import { performance as nodePerformance } from "node:perf_hooks";
 import { z } from "zod";
 import type { OperationStatus } from "./lib/operation-progress.ts";
 import { logger } from "./logger.ts";
@@ -206,7 +206,7 @@ export class TrpcTiming {
 
   #lastCompletionAt: number | undefined;
   #firstWriteHeadAt: number | undefined;
-  #eventLoopStart: ReturnType<typeof performance.eventLoopUtilization> | undefined;
+  #eventLoopStart: ReturnType<typeof nodePerformance.eventLoopUtilization> | undefined;
   #applicationEndAt: number | undefined;
   #rawEndAt: number | undefined;
   #compression: boolean | undefined;
@@ -276,7 +276,7 @@ export class TrpcTiming {
   /** Records only the first response-header write; carries no status, header, or body data. */
   recordWriteHead(): void {
     this.#firstWriteHeadAt ??= Date.now();
-    this.#eventLoopStart ??= performance.eventLoopUtilization();
+    this.#eventLoopStart ??= nodePerformance.eventLoopUtilization();
   }
 
   /** Registers a procedure as soon as it starts, so a query still in flight at close is visible. */
@@ -412,7 +412,7 @@ export class TrpcTiming {
       writeHeadToFinishMs: finishedAt - firstWriteHeadAt,
     };
     const eventLoopActiveMs = this.#eventLoopStart
-      ? Math.round(performance.eventLoopUtilization(this.#eventLoopStart).active)
+      ? Math.round(nodePerformance.eventLoopUtilization(this.#eventLoopStart).active)
       : undefined;
     if (
       this.#applicationEndAt === undefined ||

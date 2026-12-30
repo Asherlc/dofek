@@ -880,22 +880,27 @@ describe("TrpcTiming", () => {
     timing.observeResponse(response);
     response.writeHead(200);
     now = 1030;
-    expect(response.write("synthetic")).toBe(false);
+    expect([response.write("synthetic"), response.listenerCount("drain")]).toEqual([false, 1]);
+    expect([response.write("synthetic"), response.listenerCount("drain")]).toEqual([false, 1]);
     now = 1054;
-    if (drained) response.emit("drain");
+    if (drained) {
+      response.emit("drain");
+      expect(response.listenerCount("drain")).toBe(0);
+      now = 1055;
+      expect([response.write("synthetic"), response.listenerCount("drain")]).toEqual([false, 1]);
+    }
     now = 1060;
     response.end();
     timing.finish(1000, 160);
-
     expect(vi.mocked(logger.info).mock.calls[0]?.[1]).toMatchObject({
       writeHeadToApplicationEndMs: 40,
       applicationEndToRawEndMs: 20,
       rawEndToFinishMs: 80,
       applicationBackpressure: true,
-      rawBackpressureMs: drained ? 24 : 130,
+      rawBackpressure: true,
+      rawBackpressureMs: drained ? 129 : 130,
     });
   });
-
   it.each([
     { name: "before tail", firstAt: 1059, expected: undefined },
     { name: "at last completion", firstAt: 1060, expected: [0, 100] },
@@ -907,20 +912,12 @@ describe("TrpcTiming", () => {
     let now = 1000;
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const timing = new TrpcTiming();
-    timing.finishContext();
-    if (firstAt < 1060) {
-      now = firstAt;
-      timing.recordWriteHead();
-    }
     now = 1060;
     timing.recordProcedure({ path: "work", startedAt: 1010, isQuery: true }, true);
-    if (firstAt >= 1060) {
-      now = firstAt;
-      timing.recordWriteHead();
-    }
+    now = firstAt;
+    timing.recordWriteHead();
     now = Math.max(firstAt, 1100) + 1;
     timing.recordWriteHead();
-
     timing.finish(1000, 160, earlyClose);
 
     const attributes = vi.mocked(logger.info).mock.calls[0]?.[1];
@@ -947,7 +944,6 @@ describe("TrpcTiming", () => {
       let elapsed = 0;
       vi.spyOn(Date, "now").mockImplementation(() => elapsed);
       const timing = new TrpcTiming();
-      timing.finishContext();
       let returnedResponse = false;
       const server = http.createServer((_request, response) => {
         timing.observeResponse(response);
@@ -980,12 +976,16 @@ describe("TrpcTiming", () => {
         expect(response.statusCode).toBe(status);
         expect(response.headers["x-private-sentinel"]).toBe("private-header-sentinel");
         expect(body).toBe("private-body-sentinel");
-        expect(vi.mocked(logger.info).mock.calls[0]?.[1]).toMatchObject({
+        const attributes = vi.mocked(logger.info).mock.calls[0]?.[1];
+        expect(attributes).toMatchObject({
           totalMs: 144,
           tailMs: 71,
           beforeWriteHeadMs: beforeMs,
           writeHeadToFinishMs: afterMs,
+          eventLoopActiveMs: expect.any(Number),
         });
+        expect(attributes).not.toHaveProperty("applicationEndToRawEndMs");
+        expect(attributes).not.toHaveProperty("rawEndToFinishMs");
         const logs = JSON.stringify(vi.mocked(logger.info).mock.calls);
         expect(logs).not.toContain("private-header-sentinel");
         expect(logs).not.toContain("private-body-sentinel");
