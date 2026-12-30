@@ -2434,6 +2434,24 @@ After release, group `client_display_wait` by surface (`recovery` or `body`),
 state (`waiting`, `refresh` or `inactive`), outcome and duration bucket.
 This makes no speed claim.
 
+## 2026-12-29 (UTC) — Landing supported sources showed absence while loading
+
+- **Evidence and impact.** A sanitized `dofek-web` slow-request observation
+  reported 106 ms total, including 39 ms procedure time and 60 ms after headers,
+  followed by five logo requests. No matching server trace or client duration
+  was available. The landing page converted pending undefined data to an empty
+  list, so it could show a false no-sources state before the query settled.
+- **Fix and validation.** The landing page now preserves undefined query data
+  for its loading state and records foreground waits over 100 ms without cached
+  data on `landing-sources`. The
+  [landing regression](../packages/web/src/pages/LandingPage.test.tsx) uses one
+  delayed query and checks the accessible loading state, eventual source, and
+  one fetch. The [tracker](../packages/telemetry/src/display-wait.ts) uses the
+  existing visible-wait threshold. The query is unchanged.
+- **Follow-up.** After release, compare aggregate `landing-sources`
+  `client_display_wait` events with sanitized slow-request timing windows. No
+  client-to-server request linkage or exact paint time is available.
+
 ## 2026-12-16 (UTC) — Food log wait and read attribution were unconfirmed
 
 One matching request took 171 ms total. Context took 4 ms and `food.byDateV2` took 163 ms. Its visible effect and server read costs remain unknown, so the server delay is unproven. Separately, both clients reproduced a refetch defect where an empty entries array showed loading despite a usable response. The empty-result diagnostic was removed to avoid logging user and date identifiers. See the [mobile screen](../packages/mobile/app/food.tsx), [web page](../packages/web/src/pages/NutritionPage.tsx), and [food router](../packages/server/src/routers/food.ts).
@@ -46322,3 +46340,40 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
   header-to-finish interval. These values overlap wall time and are not
   additive. Compression and backpressure fields are booleans. No field
   guarantees client receipt or establishes a cause or user impact.
+
+## 2026-12-30 (UTC) — [DOFEK-MOBILE-2Q](https://east-bay-software.sentry.io/issues/7852012407/) incoming-save storage warning
+
+- **Evidence and impact.** Build `1798601945` (`007ade60a`, Dec 30 14:06 UTC)
+  reported an incoming-save warning. A sanitized anonymous Axiom snapshot at
+  Dec 30 15:07:34 UTC was on the same build and measured 34,415 appends and
+  326,680 append pages, with zero failed or spilled measurements. Of those,
+  30,866 multi-chunk appends accounted for 303,844 pages and 37,004,926
+  compressed payload bytes. The average multi-chunk payload was about 1,200
+  bytes and the average page count about 9.84. The latest daily MetricKit
+  period with measured writes ended Dec 28 08:00 UTC, before this build. The
+  snapshot is not linked to the warning. Cause and user impact remain
+  unestablished.
+- **Controlled comparison and change.** A deterministic real-store test ran
+  300 multi-stream appends with equal compressed payload and disabled
+  autocheckpoint. At 512-byte pages it wrote 1,929,632 WAL bytes (including
+  each frame's 24-byte header), versus 2,809,720 bytes at 1,024-byte pages.
+  Both committed 300 notifications with 406,711 compressed payload bytes
+  (about 1,356 bytes per notification).
+  This synthetic result supports the 512-byte page target. It does not measure
+  production or physical device bytes. Production keeps FULL synchronous mode
+  and raises the autocheckpoint threshold from 4,000 to 8,000 pages. The prior
+  4,000-page threshold at 1,024-byte pages represented about 4 MiB. Existing
+  queue migration continues to use a rollback journal and
+  VACUUM before restoring WAL mode.
+- **Validation and follow-up.** The new comparison failed before the production
+  change because both stores used 1,024-byte pages, then passed with equivalent
+  transaction and payload totals at 512 versus 1,024 bytes. Migration tests
+  cover pending batches from both 4,096-byte and 1,024-byte WAL databases and
+  DELETE-journal databases on both sides of the rebuild. After a matching
+  build reaches devices, compare MetricKit `logical_write_bytes` on
+  `stage_samples` records only across matched physical workloads. Report
+  `appendWalPagesWritten` separately by build and do not convert it to bytes
+  or infer device writes. SQLite's
+  [page-size rules](https://www.sqlite.org/pragma.html#pragma_page_size) require
+  leaving WAL mode to change page size. SQLite's [VACUUM documentation](https://www.sqlite.org/lang_vacuum.html)
+  describes the rebuild behavior.
