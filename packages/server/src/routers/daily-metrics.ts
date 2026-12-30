@@ -54,7 +54,7 @@ function requireSensorStore(
 
 type DailyMetricsTrendsStage = Exclude<
   keyof NonNullable<ProcedureTiming["dailyMetricsTrends"]>,
-  "dispatchOffsetMs" | "sleepDurationRead"
+  "dispatchOffsetMs" | "sleepDurationRead" | "trendsPostgresRead"
 >;
 
 export const dailyMetricsRouter = router({
@@ -201,7 +201,19 @@ export const dailyMetricsRouter = router({
               return activityChartReadTiming.run({ queryTiming }, read);
             })
           : Promise.resolve(null),
-        measure("trendsMs", () => repo.getTrends(range.days, input.endDate, restingHeartRateCte)),
+        measure("trendsMs", () =>
+          repo.getTrends(
+            range.days,
+            input.endDate,
+            restingHeartRateCte,
+            (sourceMs, queryMs, read) => {
+              if (!trendsTiming) return;
+              trendsTiming.trendsSourceMs = sourceMs;
+              trendsTiming.trendsQueryMs = queryMs;
+              trendsTiming.trendsPostgresRead = read;
+            },
+          ),
+        ),
       ]);
       if (!trends) return null;
 

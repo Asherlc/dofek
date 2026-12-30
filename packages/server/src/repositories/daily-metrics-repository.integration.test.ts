@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import type { PostgresPoolRead } from "dofek/db/pool-read-timing";
 import { TEST_USER_ID } from "dofek/db/schema/core";
 import { sql } from "drizzle-orm";
+import type { PoolClient } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { createClickHouseClientFromEnv } from "../../../../src/db/clickhouse.ts";
@@ -250,6 +252,84 @@ describe("DailyMetricsRepository resting heart rate baseline", () => {
       { date: "2026-10-08", hrv: 48 },
       { date: "2026-10-10", hrv: 56 },
     ]);
+  });
+
+  it("reports the final trends PostgreSQL read for warm and queued calls", async () => {
+    const userId = randomUUID();
+    const providerId = `trends-timing-${userId}`;
+    const endDate = "2026-12-29";
+    await testContext.db.execute(
+      sql`INSERT INTO fitness.user_profile (id, name) VALUES (${userId}, 'Trends timing fixture')`,
+    );
+    await testContext.db.execute(
+      sql`INSERT INTO fitness.provider (id, name, user_id)
+          VALUES (${providerId}, 'Trends timing fixture', ${userId})`,
+    );
+    await testContext.db.execute(sql`
+      INSERT INTO fitness.daily_metrics (user_id, provider_id, date, hrv, spo2_avg, steps, skin_temp_c)
+      SELECT ${userId}, ${providerId}, ${endDate}::date - day_offset, 40 + day_offset, 95, 5000 + day_offset, 32
+      FROM generate_series(0, 89) AS days(day_offset)
+    `);
+    const trendsRepository = new DailyMetricsRepository(
+      testContext.db,
+      userId,
+      "UTC",
+      { query: async () => [] },
+      {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2026-10-02",
+        endDateExclusive: "2026-12-30",
+      },
+    );
+
+    const run = async () => {
+      let read: PostgresPoolRead | undefined;
+      const result = await trendsRepository.getTrends(
+        90,
+        endDate,
+        undefined,
+        (_sourceMs, _queryMs, postgresRead) => {
+          read = postgresRead;
+        },
+      );
+      return { read, result };
+    };
+
+    const warm = await run();
+    expect(warm.result).toMatchObject({ sample_count_hrv: 89, latest_hrv: 40 });
+
+    const leases: PoolClient[] = [];
+    let queued: ReturnType<typeof run> | undefined;
+    let afterQueue: Awaited<ReturnType<typeof run>> | undefined;
+    try {
+      for (let index = 0; index < testContext.db.$client.options.max; index += 1) {
+        leases.push(await testContext.db.$client.connect());
+      }
+      queued = run();
+      await expect.poll(() => testContext.db.$client.waitingCount).toBe(1);
+    } finally {
+      for (const lease of leases) lease.release();
+      if (queued) afterQueue = await queued;
+    }
+
+    if (!afterQueue) throw new Error("Queued trends query was not started");
+    expect(afterQueue.result).toEqual(warm.result);
+    expect(warm.read).toMatchObject({
+      dispatchOffsetMs: expect.any(Number),
+      checkoutMs: expect.any(Number),
+      heldMs: expect.any(Number),
+      idleCount: expect.any(Number),
+      waitingCount: expect.any(Number),
+    });
+    expect(afterQueue.read).toMatchObject({
+      dispatchOffsetMs: expect.any(Number),
+      checkoutMs: expect.any(Number),
+      heldMs: expect.any(Number),
+      idleCount: 0,
+      waitingCount: 0,
+    });
   });
 });
 

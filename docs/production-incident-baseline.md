@@ -46093,6 +46093,33 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
   establish a production latency saving. After release, compare sanitized
   Overview section-wait aggregates with server timing windows in Axiom.
 
+## 2026-12-29 (UTC) — Overview trends PostgreSQL timing was incomplete
+
+- **Symptoms and evidence.** Overview waits were interrupted at 1–2 seconds.
+  A buffered 1,492 ms tRPC batch had trends at 771 ms (`getTrends` 719 ms),
+  with overlapping processing at 629 ms and sleep at 159 ms. One findings
+  timing event measured 2,262 ms total. Its final query took 1,908 ms and
+  source preparation took 320 ms. Another measured 1,444 ms total. Its final
+  query took 1,274 ms and source preparation took 152 ms. A mixed Overview
+  batch also contained a 420 ms trends-shaped PostgreSQL span after a
+  same-parent connection span of 16 ms. User wait and query execution cost
+  remain unestablished. No findings traces were available.
+- **Change and interpretation.** `DailyMetricsRepository.getTrends` reports
+  the final query's existing source/query durations and optional PostgreSQL
+  pool dispatch, checkout, pool counts, and held-client duration in the
+  existing trends and findings timing events. `heldMs` includes the driver
+  round trip through release. It does not represent SQL execution alone. No
+  query or response behavior changes. No speedup is claimed.
+- **Synthetic timings and follow-up.** Against the original implementation,
+  three warm runs had median source timing of 0 ms and query timing of 22 ms.
+  Three queued runs had median source timing of 0 ms and query timing of 70 ms.
+  With instrumentation, one warm run measured source, query, checkout, and held
+  durations of 4, 16, 0, and 13 ms. One queued run measured 1, 62, 52, and
+  10 ms. The queued read was confirmed by the pool's waiting count. These are
+  synthetic local durations and do not show a production speedup. Compare later
+  sanitized timing events. Current evidence does not establish an intrinsic
+  query performance problem.
+
 ## 2026-12-28 (UTC) — node-forge production dependency audit
 
 - **Failure and impact.** The [Dependency Audit job](https://github.com/Asherlc/dofek/actions/runs/52407528870/job/162111909628)

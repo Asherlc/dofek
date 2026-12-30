@@ -1,3 +1,5 @@
+import type { PostgresPoolRead } from "dofek/db/pool-read-timing";
+
 export interface SensorQueryTiming {
   queryOffsetMs?: number;
   queryMs?: number;
@@ -30,6 +32,9 @@ interface DailyMetricsTrendsTiming {
   processingStatusMs?: number;
   sleepDurationMs?: number;
   trendsMs?: number;
+  trendsSourceMs?: number;
+  trendsQueryMs?: number;
+  trendsPostgresRead?: PostgresPoolRead;
   sleepDurationRead?: SensorQueryTiming;
 }
 
@@ -69,6 +74,20 @@ function projectDashboardSensorQueryTiming(
     : undefined;
 }
 
+export function projectPostgresPoolRead(
+  read: PostgresPoolRead | undefined,
+): PostgresPoolRead | undefined {
+  return read
+    ? {
+        dispatchOffsetMs: read.dispatchOffsetMs,
+        checkoutMs: read.checkoutMs,
+        idleCount: read.idleCount,
+        waitingCount: read.waitingCount,
+        heldMs: read.heldMs,
+      }
+    : undefined;
+}
+
 export function sensorReadTimingFields(state: SensorReadTiming & { path: string }) {
   return {
     activityRoute: state.path === "activity.route" ? state.activityRoute : undefined,
@@ -97,6 +116,11 @@ export function sensorReadTimingFields(state: SensorReadTiming & { path: string 
             processingStatusMs: state.dailyMetricsTrends.processingStatusMs,
             sleepDurationMs: state.dailyMetricsTrends.sleepDurationMs,
             trendsMs: state.dailyMetricsTrends.trendsMs,
+            trendsSourceMs: state.dailyMetricsTrends.trendsSourceMs,
+            trendsQueryMs: state.dailyMetricsTrends.trendsQueryMs,
+            trendsPostgresRead: projectPostgresPoolRead(
+              state.dailyMetricsTrends.trendsPostgresRead,
+            ),
             sleepDurationRead: projectSensorQueryTiming(state.dailyMetricsTrends.sleepDurationRead),
           }
         : undefined,

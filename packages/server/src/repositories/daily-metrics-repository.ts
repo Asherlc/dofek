@@ -1,4 +1,9 @@
 import type { Database } from "dofek/db";
+import {
+  activePostgresReadTiming,
+  type PostgresPoolRead,
+  type PostgresReadTiming,
+} from "dofek/db/pool-read-timing";
 import { type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { AccessWindow } from "../billing/entitlement.ts";
@@ -316,7 +321,7 @@ export class DailyMetricsRepository extends BaseRepository {
     days: RangeDays,
     endDate: string,
     restingHeartRateCte: SQL | Promise<SQL> = restingHeartRateValuesCte([]),
-    onTiming?: (sourceMs: number, queryMs: number) => void,
+    onTiming?: (sourceMs: number, queryMs: number, postgresRead?: PostgresPoolRead) => void,
   ): Promise<TrendsRow | null> {
     const sourceStart = performance.now();
     let sourceMs = 0;
@@ -331,6 +336,9 @@ export class DailyMetricsRepository extends BaseRepository {
       restingHeartRateCte,
     ]);
     const queryStart = performance.now();
+    const postgresTiming: PostgresReadTiming | undefined = onTiming
+      ? { startedAt: queryStart, postgresReads: [] }
+      : undefined;
     const evidenceWindowPredicate = dateWindowStartPredicate(
       sql`date`,
       endDate,
@@ -338,9 +346,10 @@ export class DailyMetricsRepository extends BaseRepository {
         ? HEALTH_METRIC_EVIDENCE_WINDOW_DAYS
         : Math.max(days, HEALTH_METRIC_EVIDENCE_WINDOW_DAYS),
     );
-    const rows = await this.query(
-      trendsRowSchema,
-      sql`WITH ${source}, ${resolvedRestingHeartRateInput},
+    const query = () =>
+      this.query(
+        trendsRowSchema,
+        sql`WITH ${source}, ${resolvedRestingHeartRateInput},
           base_dates AS (
             SELECT date
             FROM daily_metrics
@@ -468,8 +477,18 @@ export class DailyMetricsRepository extends BaseRepository {
             CASE WHEN latest.steps_date = ${dateWindowEnd(endDate)} THEN latest.steps_date ELSE NULL END AS latest_steps_date,
             metric_evidence.evidence AS metric_evidence
           FROM stats LEFT JOIN latest ON true CROSS JOIN metric_evidence`,
-    );
-    onTiming?.(sourceMs, Math.round(performance.now() - queryStart));
-    return rows[0] ?? null;
+      );
+    try {
+      const rows = postgresTiming
+        ? await activePostgresReadTiming.run(postgresTiming, query)
+        : await query();
+      return rows[0] ?? null;
+    } finally {
+      onTiming?.(
+        sourceMs,
+        Math.round(performance.now() - queryStart),
+        postgresTiming?.postgresReads[0],
+      );
+    }
   }
 }
