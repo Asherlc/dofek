@@ -113,6 +113,29 @@ round trip, not PostgreSQL execution time. Intervals may overlap; no speedup is
 proven. After rollout, compare pool checkout and held durations with resolver
 and event-loop timing. Do not infer user impact from adjacent anonymous events.
 
+## 2026-12-29 (UTC) — Overview provider read fan-out
+
+**Symptoms and impact:** At 19:04:33.430 UTC, a buffered Overview request took
+1492 ms. `sync.providers` took 560 ms and issued seven concurrent database
+reads. In that same request, 11 callers were already queued when `processing.status` requested a connection. Checkout took 247 ms. This does not establish
+that provider reads caused earlier session setup. Client impact is unknown.
+
+**Cause:** `sync.providers` separately read the latest sync time and recent
+sync history, then separately read the latest successful push time and recent
+push history. Those duplicate reads raised the procedure's concurrent query
+count to seven.
+
+**Fix:** Derive latest sync time from the first entry of the ordered recent
+sync history. `getPushUpdateSummaryByProvider` computes the full-window latest
+successful push timestamp and bounded recent history in one read. The success
+aggregation precedes the per-provider history cutoff. User scoping and
+registered-provider history behavior are preserved.
+
+**Remaining risk and follow-up:** A production speedup is unproven. After
+release, compare five-read `sync.providers` cache misses with comparable prior
+misses, including `waitingCount` and `checkoutMs`. This will show whether the
+reduced fan-out also reduces pool waiting and checkout time.
+
 ## 2026-12-29 (UTC) — Overview HRV baseline query work exceeded its date scope
 
 - **Symptoms and evidence.** At 19:04:32.776 UTC, the server logged a 964 ms

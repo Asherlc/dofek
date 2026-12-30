@@ -299,49 +299,51 @@ export class SyncRepository {
     `;
   }
 
-  /** Successful push ingestion with emitted data, independent of dashboard readiness. */
-  async getLastProcessedUpdateTimes(): Promise<LastSync[]> {
+  /** Return latest successful push processing time and bounded registered provider history. */
+  async getPushUpdateSummaryByProvider(limitPerProvider: number): Promise<{
+    lastProcessedUpdateTimes: Map<string, string>;
+    recentPushUpdatesByProvider: Map<string, ProviderRecentSyncLog[]>;
+  }> {
     const rows = await executeWithSchema(
       this.#db,
-      lastSyncRowSchema,
-      sql`
-      SELECT provider_id, MAX(synced_at) AS last_synced
-      FROM (${this.#pushUpdatesQuery()}) updates
-      WHERE status = 'success'
-      GROUP BY provider_id
-      ORDER BY provider_id
-    `,
-    );
-    return rows.map((row) => ({ providerId: row.provider_id, lastSynced: row.last_synced }));
-  }
-
-  async getRecentPushUpdatesByProvider(
-    limitPerProvider: number,
-  ): Promise<Map<string, ProviderRecentSyncLog[]>> {
-    const rows = await executeWithSchema(
-      this.#db,
-      recentSyncLogRowSchema,
+      z.object({
+        ...recentSyncLogRowSchema.shape,
+        last_processed_at: timestampStringSchema.nullable(),
+        is_registered_provider: z.boolean(),
+      }),
       sql`
       SELECT * FROM (
         SELECT updates.*,
+               MAX(updates.synced_at) FILTER (WHERE updates.status = 'success')
+                 OVER (PARTITION BY updates.provider_id) AS last_processed_at,
+               EXISTS (
+                 SELECT 1 FROM fitness.provider provider
+                 WHERE provider.id = updates.provider_id
+               ) AS is_registered_provider,
                ROW_NUMBER() OVER (
                  PARTITION BY updates.provider_id
                  ORDER BY updates.synced_at DESC, updates.id DESC
                ) AS position
         FROM (${this.#pushUpdatesQuery()}) updates
-        JOIN fitness.provider provider ON provider.id = updates.provider_id
       ) ranked
-      WHERE position <= ${limitPerProvider}
+      WHERE provider_id IS NOT NULL
+        AND position <= ${limitPerProvider}
       ORDER BY provider_id, synced_at DESC, id DESC
     `,
     );
+    const lastProcessed = new Map<string, string>();
     const histories = new Map<string, ProviderRecentSyncLog[]>();
     for (const row of rows) {
-      const logs = histories.get(row.provider_id) ?? [];
-      logs.push(recentLog(row));
-      histories.set(row.provider_id, logs);
+      if (row.last_processed_at !== null) {
+        lastProcessed.set(row.provider_id, row.last_processed_at);
+      }
+      if (row.is_registered_provider) {
+        const logs = histories.get(row.provider_id) ?? [];
+        logs.push(recentLog(row));
+        histories.set(row.provider_id, logs);
+      }
     }
-    return histories;
+    return { lastProcessedUpdateTimes: lastProcessed, recentPushUpdatesByProvider: histories };
   }
 
   async getPushUpdateHistory(
