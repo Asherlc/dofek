@@ -46305,6 +46305,42 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
   [dataset flow contract](../src/processing/dataset-contracts.ts), and
   [processing reconciler](../src/processing/processing-reconciler.ts).
 
+## 2026-12-30 (UTC) — tRPC response completion tail
+
+- **Evidence and impact.** Sanitized Dec 29 Axiom samples around the Overview
+  wait included a 19:04:34.283 request at 2,439 ms total, 2,262 ms procedure,
+  and 102 ms from headers to finish. A baseline at 19:04:34.412 was
+  230/93/117 ms. A 19:04:35.670 request was 1,484/1,171/298 ms. A mixed
+  sample at 19:04:34.501 recorded 303 ms total and 94 ms after headers. Its
+  trace recorded 306 ms. Overview initial content and baseline waits were
+  observed around the bursts. Further impact is uncertain.
+  Landing provider timing at 23:21:29.105 recorded 106 ms total, 39 ms
+  procedure, and 60 ms from headers to finish before logos. This is a separate
+  serving path.
+- **Release context.** Workflow runs
+  [52481870091](https://github.com/Asherlc/dofek/actions/runs/52481870091)
+  at source `f01c84d63` for Overview and
+  [52627210316](https://github.com/Asherlc/dofek/actions/runs/52627210316)
+  at source `8d5a0b3e45` for Landing corroborate deployment source only. The
+  timing implementation was identical in both releases.
+- **Change.** Slow tRPC records now distinguish validated numeric intervals
+  from first headers through application end, raw end after compression, and
+  response finish. They include boolean compression/backpressure signals,
+  measured raw drain duration, and overlapping event-loop active time. The raw
+  hooks are scoped to the tRPC mount and capture no headers, URLs, or bodies.
+- **Validation and follow-up.** The focused production-path regression covers
+  response traffic and compression. Timing guards retain streaming and abort
+  behavior. On the next matching slow request, compare `writeHeadToFinishMs`,
+  `writeHeadToApplicationEndMs`, `applicationEndToRawEndMs`, and
+  `rawEndToFinishMs` to locate the observed wall-time intervals.
+  `applicationEndToRawEndMs` includes scheduling during compression and does
+  not prove the client received those bytes. `rawBackpressureMs` sums time
+  waiting for raw response drain, including any episode still pending at
+  finish. `eventLoopActiveMs` is process-wide event-loop active time during the
+  header-to-finish interval. These values overlap wall time and are not
+  additive. Compression and backpressure fields are booleans. No field
+  guarantees client receipt or establishes a cause or user impact.
+
 ## 2026-12-30 (UTC) — [DOFEK-MOBILE-2Q](https://east-bay-software.sentry.io/issues/7852012407/) incoming-save storage warning
 
 - **Evidence and impact.** Build `1798601945` (`007ade60a`, Dec 30 14:06 UTC)

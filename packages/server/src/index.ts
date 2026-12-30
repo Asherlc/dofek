@@ -83,7 +83,7 @@ import {
   whoopUploadResponseMeta,
 } from "./routes/whoop-upload-encoding.ts";
 import type { Context } from "./trpc.ts";
-import { TrpcTiming } from "./trpc-timing.ts";
+import { observeRawTrpcResponse, TrpcTiming } from "./trpc-timing.ts";
 
 export function onUnhandledRejection(reason: unknown): void {
   const error = reason instanceof Error ? reason : new Error(String(reason));
@@ -247,6 +247,13 @@ function setupRoutes(
   options: CreateAppOptions,
   accountErasureRestoreLedger: AccountErasureRestoreLedger,
 ) {
+  // Compression wraps write/end and redirects drain events
+  // Capture raw response behavior first
+  app.use("/api/trpc", (_req, res, next) => {
+    observeRawTrpcResponse(res, () => res.locals.trpcTiming);
+    next();
+  });
+
   // ── Compression + Cookies ──
   // Z_SYNC_FLUSH ensures compressed chunks are flushed to the client immediately,
   // which is required for tRPC's httpBatchStreamLink to deliver results incrementally.

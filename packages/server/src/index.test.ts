@@ -329,7 +329,9 @@ describe("createApp", () => {
     { total: 108, accessWindowDuration: 5 },
     { total: 321, accessWindowDuration: 154 },
     { total: 500, accessWindowDuration: 0 },
-  ])("logs queries above 100ms ($total ms)", async ({ total, accessWindowDuration }) => {
+    { total: 500, accessWindowDuration: 0, compression: true },
+  ])("slow query $total ms ($compression)", async (sample) => {
+    const { total, accessWindowDuration, compression = false } = sample;
     const { createDatabaseFromEnv } = await import("dofek/db");
     const { router, publicProcedure, protectedProcedure } = await import("./trpc.ts");
     let elapsed = 0;
@@ -375,12 +377,21 @@ describe("createApp", () => {
           const caller = testRouter.createCaller(context);
           firstOutcome = await caller.ok();
           [failOutcome] = await Promise.allSettled([caller.fail()]);
+          if (compression) {
+            res.setHeader("Content-Type", "text/plain");
+            res.write("small synthetic response ".repeat(100));
+          }
           elapsed = total;
           res.end();
         }),
       );
       const app = createApp(createDatabaseFromEnv(), makeMockSensorStore());
-      const response = await request(app, "GET", "/api/trpc/synthetic");
+      const response = await request(
+        app,
+        "GET",
+        "/api/trpc/synthetic",
+        compression ? { "accept-encoding": "gzip" } : {},
+      );
       await closed.promise;
 
       expect(response.status).toBe(200);
@@ -399,8 +410,13 @@ describe("createApp", () => {
               sessionMs: 20,
               accessWindowMs: accessWindowDuration,
               tailMs: total - (73 + accessWindowDuration),
-              beforeWriteHeadMs: total - (73 + accessWindowDuration),
-              writeHeadToFinishMs: 0,
+              beforeWriteHeadMs: compression ? 0 : total - (73 + accessWindowDuration),
+              writeHeadToFinishMs: compression ? total - (73 + accessWindowDuration) : 0,
+              writeHeadToApplicationEndMs: compression ? total - (73 + accessWindowDuration) : 0,
+              applicationEndToRawEndMs: 0,
+              rawEndToFinishMs: 0,
+              compression,
+              eventLoopActiveMs: expect.any(Number),
               omittedCount: 0,
               procedures: JSON.stringify([
                 {
