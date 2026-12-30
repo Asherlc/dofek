@@ -606,7 +606,7 @@ services:
           memory: 400M
 
   peerdb-temporal-admin-tools:
-    image: temporalio/admin-tools:1.29
+    image: temporalio/admin-tools:1.33
     environment:
       TEMPORAL_ADDRESS: peerdb-temporal:7233
       TEMPORAL_CLI_ADDRESS: peerdb-temporal:7233
