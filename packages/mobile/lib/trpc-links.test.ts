@@ -2,10 +2,75 @@ import { createTRPCClient, createTRPCUntypedClient } from "@trpc/client";
 import type { AppRouter } from "dofek-server/router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OverviewDisplayTiming } from "./overview-display-timing";
+import { SettingsBillingDisplayTiming } from "./settings-billing-display-timing";
 import { createMobileTrpcLinks } from "./trpc-links";
 
 describe("createMobileTrpcLinks", () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it("reads only the allowlisted billing label from the shared batch response", async () => {
+    let batchedPaths = "";
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      batchedPaths = new URL(String(input)).pathname.split("/").at(-1) ?? "";
+      return Response.json([{ result: { data: {} } }, { result: { data: {} } }], {
+        headers: { "x-dofek-billing-batch": "other-procedure-lag" },
+      });
+    });
+    const client = createTRPCUntypedClient<AppRouter>({
+      links: createMobileTrpcLinks({ url: "https://dofek.test/api/trpc", fetch: fetchImpl }),
+    });
+    const capture = vi.fn();
+    const timing = new SettingsBillingDisplayTiming(capture);
+    timing.start();
+    await Promise.all([
+      client.query("billing.status", undefined, {
+        context: { settingsBillingTiming: timing },
+      }),
+      client.query("settings.get", { key: "unitSystem" }),
+    ]);
+    expect(batchedPaths.split(",")).toEqual(
+      expect.arrayContaining(["billing.status", "settings.get"]),
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    timing.captureEvent({
+      surface: "settings-billing",
+      state: "waiting",
+      outcome: "ready",
+      duration: "1-2s",
+    });
+    expect(capture).toHaveBeenCalledWith(
+      expect.objectContaining({ surface: "settings-billing", outcome: "ready" }),
+      undefined,
+      "other-procedure-lag",
+    );
+  });
+
+  it("omits unrecognized response labels from the wait event", async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json(
+        { result: { data: {} } },
+        {
+          headers: { "x-dofek-billing-batch": "private-user-value" },
+        },
+      ),
+    );
+    const client = createTRPCUntypedClient<AppRouter>({
+      links: createMobileTrpcLinks({ url: "https://dofek.test/api/trpc", fetch: fetchImpl }),
+    });
+    const capture = vi.fn();
+    const timing = new SettingsBillingDisplayTiming(capture);
+    timing.start();
+    await client.query("billing.status", undefined, { context: { settingsBillingTiming: timing } });
+    const event = {
+      surface: "settings-billing",
+      state: "waiting",
+      outcome: "ready",
+      duration: "1-2s",
+    } as const;
+    timing.captureEvent(event);
+    expect(capture).toHaveBeenCalledExactlyOnceWith(event);
+    expect(JSON.stringify(capture.mock.calls)).not.toContain("private-user-value");
+  });
 
   it("reports boundaries only for explicitly scoped Overview operations", async () => {
     let clock = 10;

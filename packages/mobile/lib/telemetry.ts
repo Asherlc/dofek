@@ -15,6 +15,7 @@ import PostHog from "posthog-react-native";
 import { Platform } from "react-native";
 import { shouldSuppressBackgroundTransientNetworkError } from "./health-kit-errors";
 import type { OverviewDisplayTimingFields } from "./overview-display-timing";
+import type { BillingBatchLabel } from "./settings-billing-display-timing";
 import { syncLogDiagnostics } from "./sync-log-diagnostics";
 import { getVersionHeaders } from "./version-headers";
 
@@ -411,6 +412,7 @@ function emitLog(
 export function captureDisplayWait(
   event: DisplayWaitEvent,
   timing?: OverviewDisplayTimingFields,
+  billingBatch?: BillingBatchLabel,
 ): void {
   if (!loggerProvider) {
     return;
@@ -426,6 +428,12 @@ export function captureDisplayWait(
       duration: event.duration,
       ...(timing
         ? { fetch_duration: timing.fetchDuration, post_fetch_duration: timing.postFetchDuration }
+        : {}),
+      ...(event.surface === "settings-billing" &&
+      event.state === "waiting" &&
+      event.outcome === "ready" &&
+      billingBatch
+        ? { billing_batch: billingBatch }
         : {}),
     },
   });

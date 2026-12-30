@@ -740,6 +740,16 @@ The 5 MiB cap measures `TextEncoder` UTF-8 output, matching the
 
 ## Mobile Telemetry
 
+The Settings Billing category emits the existing visible cold display wait as
+`settings-billing`. Its ready event may include `billing_batch` with one of
+`solo`, `no-significant-lag`, or `other-procedure-lag` when one successful,
+buffered billing response can be attributed unambiguously. Hidden categories,
+cached data, background waits, and placeholder data do not produce this wait.
+The sibling-lag label requires another completed procedure to finish more than
+100 ms after billing; exactly 100 ms is classified as no significant lag.
+The label is read from the response metadata carried by the existing tRPC batch
+link; it does not change query batching.
+
 For a cold Overview load, `client_display_wait` may include the coarse
 `fetch_duration` and `post_fetch_duration` buckets for `overview` and
 `overview-findings`. `fetch_duration` measures the individual tRPC `fetch` call

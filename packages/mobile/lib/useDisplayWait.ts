@@ -9,6 +9,8 @@ import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { OverviewDisplayTiming } from "./overview-display-timing";
 import { captureDisplayWait } from "./telemetry";
 
+type DisplayWaitTiming = Pick<OverviewDisplayTiming, "start" | "close" | "isOpen" | "captureEvent">;
+
 function isFocused() {
   return focusManager.isFocused();
 }
@@ -18,7 +20,7 @@ export function useDisplayWait(
   query: DisplayWaitQuery | undefined,
   usable: boolean,
   mode?: string,
-  timing?: OverviewDisplayTiming,
+  timing?: DisplayWaitTiming,
 ): void {
   const focused = useSyncExternalStore(focusManager.subscribe, isFocused, isFocused);
   const screenFocused = useIsFocused();
@@ -62,7 +64,9 @@ export function useDisplayWait(
       isPlaceholderData,
       mode,
     });
-    if (fetchStatus !== "fetching" && !initialRestorePending) timing?.close();
+    if (fetchStatus !== "fetching" && !initialRestorePending) {
+      timing?.close();
+    }
   }, [tracker, state, query, mode, timing]);
   useEffect(() => () => tracker.close(), [tracker]);
 }

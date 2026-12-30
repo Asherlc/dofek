@@ -48,8 +48,10 @@ import { styles } from "../components/settings.styles";
 import { ZeppPairingCard } from "../components/ZeppPairingCard";
 import { AppStoreBillingService } from "../lib/app-store-billing";
 import { useAuth } from "../lib/auth-context";
-import { captureException } from "../lib/telemetry";
+import { SettingsBillingDisplayTiming } from "../lib/settings-billing-display-timing";
+import { captureDisplayWait, captureException } from "../lib/telemetry";
 import { trpc } from "../lib/trpc";
+import { useDisplayWait } from "../lib/useDisplayWait";
 import { useRefresh } from "../lib/useRefresh";
 import type { AppStoreProduct } from "../modules/app-store-billing";
 import { colors } from "../theme";
@@ -255,7 +257,24 @@ export default function SettingsScreen() {
   );
   const setSettingMutation = trpc.settings.set.useMutation();
   const lastUnitReadError = useRef<unknown>(null);
-  const billingStatus = trpc.billing.status.useQuery();
+  const billingDisplayTiming = useMemo(
+    () => new SettingsBillingDisplayTiming(captureDisplayWait),
+    [],
+  );
+  const billingStatus = trpc.billing.status.useQuery(undefined, {
+    trpc: {
+      context: {
+        settingsBillingTiming: billingDisplayTiming,
+      },
+    },
+  });
+  useDisplayWait(
+    "settings-billing",
+    activeCategory === "billing" ? billingStatus : undefined,
+    !billingStatus.isLoading,
+    undefined,
+    billingDisplayTiming,
+  );
   const medicationDoseEvents = trpc.medicationDoseEvents.list.useQuery({ limit: 50 });
   const appStoreBillingService = useMemo(
     () =>

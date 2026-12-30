@@ -1,6 +1,7 @@
-import { httpBatchLink, httpLink, splitLink, type TRPCLink } from "@trpc/client";
+import { httpBatchLink, httpLink, loggerLink, splitLink, type TRPCLink } from "@trpc/client";
 import type { AppRouter } from "dofek-server/router";
 import { OverviewDisplayTiming } from "./overview-display-timing";
+import { SettingsBillingDisplayTiming } from "./settings-billing-display-timing";
 
 export function createMobileTrpcLinks(
   options: Parameters<typeof httpLink<AppRouter>>[0] &
@@ -82,6 +83,28 @@ export function createMobileTrpcLinks(
   });
 
   return [
+    loggerLink<AppRouter>({
+      logger: (op) => {
+        if (op.type !== "query" || op.path !== "billing.status") return;
+        const timing = op.context.settingsBillingTiming;
+        if (!(timing instanceof SettingsBillingDisplayTiming)) return;
+        const { direction } = op;
+        if (direction === "up") {
+          timing.operationStarted();
+          return;
+        }
+        const { result } = op;
+        if (result instanceof Error) return;
+        const response = result.context?.response;
+        const value =
+          response instanceof Response ? response.headers.get("x-dofek-billing-batch") : null;
+        timing.receiveBatchLabel(
+          value === "solo" || value === "no-significant-lag" || value === "other-procedure-lag"
+            ? value
+            : undefined,
+        );
+      },
+    }),
     // A one-item batch sends valid JSON when a query omits input
     // and keeps each request independent.
     splitLink({

@@ -23,6 +23,65 @@ describe("TrpcTiming", () => {
   });
 
   it.each([
+    ["solo", [{ path: "billing.status", startedAt: 0, endedAt: 50 }]],
+    [
+      "no-significant-lag",
+      [
+        { path: "billing.status", startedAt: 0, endedAt: 50 },
+        { path: "settings.get", startedAt: 10, endedAt: 80 },
+      ],
+    ],
+    [
+      "other-procedure-lag",
+      [
+        { path: "billing.status", startedAt: 0, endedAt: 50 },
+        { path: "settings.get", startedAt: 10, endedAt: 300 },
+      ],
+    ],
+  ] as const)("labels buffered billing batches as %s", (expected, procedures) => {
+    let now = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timing = new TrpcTiming(undefined, { isBatchCall: true, accept: null });
+    const response = Object.create(http.ServerResponse.prototype);
+    const setHeader = vi.spyOn(response, "setHeader").mockReturnValue(response);
+    vi.spyOn(response, "writeHead").mockReturnValue(response);
+    timing.observeResponse(response);
+    for (const procedure of procedures) {
+      now = procedure.endedAt;
+      timing.recordProcedure(
+        { path: procedure.path, startedAt: procedure.startedAt, isQuery: true },
+        true,
+      );
+    }
+    response.writeHead(200);
+    expect(setHeader).toHaveBeenCalledWith("x-dofek-billing-batch", expected);
+  });
+
+  it.each([
+    ["duplicate billing", null, ["billing.status", "billing.status"], false],
+    ["streamed", "application/jsonl", ["billing.status"], false],
+    ["incomplete", null, ["billing.status"], true],
+  ] as const)("omits the billing label for %s batches", (_case, accept, paths, pending) => {
+    let now = 50;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timing = new TrpcTiming(undefined, { isBatchCall: true, accept });
+    const response = Object.create(http.ServerResponse.prototype);
+    const setHeader = vi.spyOn(response, "setHeader").mockReturnValue(response);
+    vi.spyOn(response, "writeHead").mockReturnValue(response);
+    timing.observeResponse(response);
+    for (const path of paths) {
+      if (pending) {
+        timing.procedureStarted({ path, startedAt: 0, isQuery: true });
+      } else {
+        timing.recordProcedure({ path, startedAt: 0, isQuery: true }, true);
+      }
+      now += 40;
+    }
+    response.writeHead(200);
+    expect(setHeader).not.toHaveBeenCalledWith("x-dofek-billing-batch", expect.anything());
+  });
+
+  it.each([
     ["streamed", "application/jsonl", "first", true],
     ["buffered", null, "last", false],
   ] as const)("records mixed Overview %s results", (mode, accept, order, closes) => {

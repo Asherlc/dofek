@@ -27,6 +27,7 @@ function setup(surface: DisplayWaitSurface = "sleep") {
 }
 
 const visibleWaitSurfaces = [
+  "settings-billing",
   "data-sources-processing",
   "provider-processing",
   "overview",

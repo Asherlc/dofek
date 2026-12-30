@@ -80,6 +80,8 @@ let mockSearchParams: { tab?: string; section?: string; date?: string } = {};
 const mockLogout = vi.fn();
 let mockAuthServerUrl = "https://test.example.com";
 const mockBillingStatusInvalidate = vi.fn();
+const mockUseDisplayWait = vi.fn();
+vi.mock("../lib/useDisplayWait", () => ({ useDisplayWait: mockUseDisplayWait }));
 const mockAppStoreBilling = vi.hoisted(() => ({
   loadProduct: vi.fn().mockResolvedValue({
     productID: "com.dofek.premium.monthly",
@@ -353,9 +355,11 @@ vi.mock("../lib/trpc", () => ({
 
 vi.mock("../lib/telemetry", () => ({
   captureException: (...args: unknown[]) => mockCaptureException(...args),
+  captureDisplayWait: vi.fn(),
 }));
 
 beforeEach(() => {
+  mockUseDisplayWait.mockClear();
   mockSearchParams = {};
   mockAuthServerUrl = "https://test.example.com";
   mockProvidersQuery.data = mockProvidersData;
@@ -489,6 +493,18 @@ describe("SettingsScreen categories", () => {
     expect(screen.getByRole("button", { name: "Billing" }).getAttribute("aria-selected")).toBe(
       "true",
     );
+  });
+
+  it("measures only while the Billing category is selected", async () => {
+    const { default: SettingsScreen } = await import("../app/settings");
+    render(<SettingsScreen />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Billing" }));
+    expect(mockUseDisplayWait.mock.lastCall?.[0]).toBe("settings-billing");
+    expect(mockUseDisplayWait.mock.lastCall?.[1]).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Account" }));
+    expect(mockUseDisplayWait.mock.lastCall?.[0]).toBe("settings-billing");
+    expect(mockUseDisplayWait.mock.lastCall?.[1]).toBeUndefined();
   });
 
   it("targets the Cycling FTP section and preserves its local effective date", async () => {

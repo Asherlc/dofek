@@ -5,6 +5,7 @@ import { focusManager } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OverviewDisplayTiming } from "./overview-display-timing";
+import { SettingsBillingDisplayTiming } from "./settings-billing-display-timing";
 import { useDisplayWait } from "./useDisplayWait";
 
 const mockCaptureDisplayWait = vi.hoisted(() => vi.fn());
@@ -154,6 +155,58 @@ describe("useDisplayWait", () => {
     );
     hook.unmount();
   });
+
+  it("enriches only a delayed focused Settings Billing cold wait", () => {
+    const timing = new SettingsBillingDisplayTiming(mockCaptureDisplayWait);
+    timing.operationStarted();
+    let query: DisplayWaitQuery = {
+      status: "pending",
+      fetchStatus: "fetching",
+      isPlaceholderData: false,
+    };
+    const hook = renderHook(() =>
+      useDisplayWait("settings-billing", query, false, undefined, timing),
+    );
+    now = 150;
+    timing.receiveBatchLabel("other-procedure-lag");
+    query = { status: "success", fetchStatus: "idle", isPlaceholderData: false };
+    hook.rerender();
+
+    expect(mockCaptureDisplayWait).toHaveBeenCalledExactlyOnceWith(
+      { surface: "settings-billing", state: "waiting", outcome: "ready", duration: "0.1-1s" },
+      undefined,
+      "other-procedure-lag",
+    );
+    hook.unmount();
+  });
+
+  it.each([
+    ["fast", 80, true, true],
+    ["cached refresh", 1500, true, true],
+    ["background", 1500, true, false],
+    ["unfocused", 1500, false, true],
+  ] as const)(
+    "does not report Settings Billing %s waits",
+    (_label, elapsed, focused, appFocused) => {
+      mockScreenFocused.current = focused;
+      if (!appFocused) act(() => focusManager.setFocused(false));
+      const timing = new SettingsBillingDisplayTiming(mockCaptureDisplayWait);
+      timing.operationStarted();
+      const cached = _label === "cached refresh";
+      let query: DisplayWaitQuery = cached
+        ? { status: "success", fetchStatus: "fetching", isPlaceholderData: false }
+        : { status: "pending", fetchStatus: "fetching", isPlaceholderData: false };
+      const hook = renderHook(() =>
+        useDisplayWait("settings-billing", query, cached, undefined, timing),
+      );
+      now = elapsed;
+      timing.receiveBatchLabel("solo");
+      query = { status: "success", fetchStatus: "idle", isPlaceholderData: false };
+      hook.rerender();
+      expect(mockCaptureDisplayWait).not.toHaveBeenCalled();
+      hook.unmount();
+    },
+  );
 
   it("does not attach initial timing after restoring usable cached data", () => {
     const timing = new OverviewDisplayTiming(mockCaptureDisplayWait);

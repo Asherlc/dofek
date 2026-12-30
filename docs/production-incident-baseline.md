@@ -46286,3 +46286,27 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
   [destination verification](../src/db/peerdb/mirror-deployment.ts),
   [dataset flow contract](../src/processing/dataset-contracts.ts), and
   [processing reconciler](../src/processing/processing-reconciler.ts).
+
+## 2026-12-30 (UTC) — Settings billing wait attribution
+
+- **Evidence and impact.** On Dec 29 at 19:04:31 UTC, one sanitized buffered
+  slow request took 1,495 ms overall with `billing.status` at 17 ms and a
+  sibling at 771 ms. At 19:06:48 UTC, another took 795 ms overall with billing
+  at 63 ms and `processing.status` at 720 ms. These samples do not establish
+  that Settings was visible, that a user experienced a delay, or that billing
+  waited on a sibling.
+- **Measurement.** Add the focused Settings Billing cold wait to the existing
+  display-wait event and, only when one successful buffered batch is complete,
+  classify whether billing finished alone, without significant sibling lag, or
+  before a sibling that finished more than 100 ms later. The response carries
+  only this fixed label; the client enriches the same ready event. Batching,
+  query enablement, and other screens are unchanged.
+- **Validation and follow-up.** A clean-production regression run failed the
+  expected visible-wait assertions. The locked server timing run passed.
+  Focused coverage checks batching, safe label allowlisting, cold visible waits,
+  and category changes. After release, inspect focused Settings Billing ready
+  waits and these coarse labels. An absent label is unobserved, not evidence of
+  no sibling delay. See
+  [server timing](../packages/server/src/trpc-timing.ts), [mobile batching and
+  attribution](../packages/mobile/lib/trpc-links.ts), and [Settings wait
+  lifecycle](../packages/mobile/lib/settings-billing-display-timing.ts).

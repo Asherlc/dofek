@@ -204,9 +204,29 @@ export class TrpcTiming {
     const writeHead = response.writeHead;
     const timing = this;
     response.writeHead = function (this: ServerResponse, ...args: unknown[]) {
+      const billingLabel = timing.#billingBatchLabel();
+      if (billingLabel) this.setHeader("x-dofek-billing-batch", billingLabel);
       timing.recordWriteHead();
       return Reflect.apply(writeHead, this, args);
     };
+  }
+
+  #billingBatchLabel(): "solo" | "no-significant-lag" | "other-procedure-lag" | undefined {
+    if (
+      this.#transportMode !== "buffered" ||
+      this.#pendingProcedures.size > 0 ||
+      this.#pendingOmittedCount > 0 ||
+      this.#omittedCount > 0
+    )
+      return undefined;
+    const billing = this.#procedures.filter(({ state }) => state.path === "billing.status");
+    if (billing.length !== 1 || billing[0]?.outcome !== "ok") return undefined;
+    const others = this.#procedures.filter(({ state }) => state.path !== "billing.status");
+    if (others.length === 0) return "solo";
+    const billingEnd = billing[0].state.startedAt + billing[0].durationMs;
+    return others.some(({ state, durationMs }) => state.startedAt + durationMs - billingEnd > 100)
+      ? "other-procedure-lag"
+      : "no-significant-lag";
   }
 
   /** Records only the first response-header write; carries no status, header, or body data. */
