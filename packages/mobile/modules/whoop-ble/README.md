@@ -116,6 +116,11 @@ stream controls, orientation events, and reconnect support. The native
 store. The [uploader](ios/WhoopBleBackgroundUploader.swift) removes reserved
 rows only after a valid server acknowledgment; failures retain the rows.
 SQLite provides [atomic commits](https://sqlite.org/isolation.html).
+The durable reservation table uses `WITHOUT ROWID` to avoid a separate primary-key
+index. A synthetic macOS WAL comparison measured one fewer 1,048-byte frame at
+reserve and one at acknowledgment, or 2,096 fewer WAL bytes per completed upload.
+This does not establish physical-device write savings or resolve the append
+warning. See the [2026-12-29 baseline](../../../../docs/production-incident-baseline.md#2026-12-29-utc--whoop-queue-reservation-write-amplification).
 
 `configureUpload()`, `flushUploads()`, `disableUploads()`, `purgeAccountState()`,
 `getDataPathStats()` and `getDeviceSummary()` return Promises. They share one

@@ -45943,6 +45943,41 @@ on recurrence. The cause and frequency remain open.
 - **Evidence and status.** DOFEK-MOBILE-2Q remains a storage warning with unknown device cause. A local synthetic SQLite 3.54.0 comparison used 1 KiB pages, FULL WAL, the simplified staged trigger and two active indexes, with 150 commits per case. At the same 1,980 compressed bytes, one chunk averaged 7.79 cache writes and two 990-byte chunks averaged 10.75; with both indexes inactive, the two-chunk case averaged 5.28. This is synthetic evidence only and has no device attribution.
 - **Improvement and follow-up.** The existing anonymous queue-write window now groups measured append transactions by one small inserted chunk (at most 512 compressed bytes), one larger chunk, or multiple inserted chunks. Verify these counters in the next release alongside the existing append totals. No capture batching or durability behavior changed; the device cause remains unknown.
 
+## 2026-12-29 (UTC) — WHOOP queue reservation write amplification
+
+The queue write warning recurred on Dec 29 at 15:50 UTC on build `f01c84d63`.
+The matched synthetic baseline ran at `d548f166d`. Both builds contain the same
+WHOOP module. User impact and physical-device write attribution are unknown.
+The [DOFEK-MOBILE-2Q Sentry issue](https://east-bay-software.sentry.io/issues/7852012407/)
+remains open.
+
+The synthetic macOS SQLite fixture used WAL with `synchronous=FULL` and disabled
+autocheckpoint. No checkpoint reset occurred during observation. In the mixed
+run, 120 notifications produced 33 uploads. Append WAL remained 1,746,000 bytes.
+Reserve WAL fell from 1,300,568 to 1,265,984 bytes. Acknowledgment WAL fell
+from 510,376 to 475,792 bytes. Total WAL fell from 3,556,944 to 3,487,776 bytes.
+Actual gzip file bytes were 567,290 and 567,183. Unique-page checkpoint estimates
+were 104,448 and 103,424 bytes.
+
+In the single-stream run, 200 notifications produced one upload. Append WAL
+remained 822,712 bytes. Reserve WAL fell from 121,568 to 120,520 bytes.
+Acknowledgment WAL fell from 26,200 to 25,152 bytes. Total WAL fell from
+970,480 to 968,384 bytes. Actual gzip file bytes were 7,629 and 7,625.
+Checkpoint estimates were 124,928 and 123,904 bytes. Random batch IDs vary gzip
+size, so these results do not claim upload-file savings.
+
+Each reserve used one fewer 1,048-byte WAL frame. Each acknowledgment also used
+one fewer 1,048-byte frame. That is 2,096 fewer WAL bytes per completed upload.
+The rowid `batches` table stored its text primary key in a separate B-tree. The
+store now migrates the same schema to `WITHOUT ROWID` in its schema transaction,
+keeping primary-key values in the table B-tree. See SQLite's
+[`WITHOUT ROWID` guidance](https://sqlite.org/withoutrowid.html).
+
+These synthetic counts do not attribute physical writes or establish an iPhone
+improvement. They also do not show that the append warning is fixed. On the next
+native build, verify existing reserve and acknowledgment counters against
+device evidence. Keep the Sentry issue open until then.
+
 ## 2026-12-25 (UTC) — WHOOP queue append write amplification
 
 - **Evidence and scope.** Sentry recorded DOFEK-MOBILE-2Q on build `d750f1637`. A disk warning occurred on December 25 at 22:55 UTC while saving. No device snapshot is linked, so actual impact is unknown. The available MetricKit signpost window ends December 25 at 08:00 UTC, before the build; anonymous snapshots cannot associate that window with the warning. A separate SQLite experiment committed 400 synthetic 240-byte chunks with FULL synchronous WAL and 1024-byte pages. Retaining both chunk indexes wrote 2,239 aggregate pages; retaining only the `(stream, device, id)` index wrote 1,734. This is an isolated SQL result, not a physical-device measurement.
