@@ -34,7 +34,7 @@ describe("createMobileTrpcLinks", () => {
     timing.start();
     await Promise.all([
       client.query("billing.status", undefined, {
-        context: { settingsBillingTiming: timing },
+        context: { settingsBillingTiming: timing, settingsBillingSelected: true },
       }),
       client.query("settings.get", { key: "unitSystem" }),
     ]);
@@ -71,7 +71,9 @@ describe("createMobileTrpcLinks", () => {
     const capture = vi.fn();
     const timing = new SettingsBillingDisplayTiming(capture);
     timing.start();
-    await client.query("billing.status", undefined, { context: { settingsBillingTiming: timing } });
+    await client.query("billing.status", undefined, {
+      context: { settingsBillingTiming: timing, settingsBillingSelected: true },
+    });
     const event = {
       surface: "settings-billing",
       state: "waiting",
@@ -81,6 +83,45 @@ describe("createMobileTrpcLinks", () => {
     timing.captureEvent(event);
     expect(capture).toHaveBeenCalledExactlyOnceWith(event);
     expect(JSON.stringify(capture.mock.calls)).not.toContain("private-user-value");
+  });
+
+  it("marks a request from another visible Settings category as already pending", async () => {
+    const reached = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<void>();
+    server.use(
+      http.get("https://dofek.test/api/trpc/:procedures", async () => {
+        reached.resolve();
+        await response.promise;
+        return HttpResponse.json(
+          { result: { data: {} } },
+          { headers: { "x-dofek-billing-batch": "other-procedure-lag" } },
+        );
+      }),
+    );
+    const client = createTRPCUntypedClient<AppRouter>({
+      links: createMobileTrpcLinks({ url: "https://dofek.test/api/trpc" }),
+    });
+    const capture = vi.fn();
+    const timing = new SettingsBillingDisplayTiming(capture);
+    const query = client.query("billing.status", undefined, {
+      context: {
+        settingsBillingTiming: timing,
+        settingsBillingSelected: false,
+      },
+    });
+    await reached.promise;
+    timing.start();
+    response.resolve();
+    await query;
+    const event = {
+      surface: "settings-billing",
+      state: "waiting",
+      outcome: "ready",
+      duration: "1-2s",
+    } as const;
+    timing.captureEvent(event);
+
+    expect(capture).toHaveBeenCalledExactlyOnceWith(event, undefined, "other-procedure-lag", true);
   });
 
   it("reports boundaries only for explicitly scoped Overview operations", async () => {

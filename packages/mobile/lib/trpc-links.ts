@@ -1,3 +1,4 @@
+import { focusManager } from "@tanstack/react-query";
 import { httpBatchLink, httpLink, loggerLink, splitLink, type TRPCLink } from "@trpc/client";
 import type { AppRouter } from "dofek-server/router";
 import { OverviewDisplayTiming } from "./overview-display-timing";
@@ -90,15 +91,23 @@ export function createMobileTrpcLinks(
         if (!(timing instanceof SettingsBillingDisplayTiming)) return;
         const { direction } = op;
         if (direction === "up") {
-          timing.operationStarted();
+          timing.operationStarted(
+            op.id,
+            op.context.settingsBillingSelected === false,
+            focusManager.isFocused(),
+          );
           return;
         }
         const { result } = op;
-        if (result instanceof Error) return;
+        if (result instanceof Error) {
+          timing.receiveBatchLabel(op.id, undefined);
+          return;
+        }
         const response = result.context?.response;
         const value =
           response instanceof Response ? response.headers.get("x-dofek-billing-batch") : null;
         timing.receiveBatchLabel(
+          op.id,
           value === "solo" || value === "no-significant-lag" || value === "other-procedure-lag"
             ? value
             : undefined,

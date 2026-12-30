@@ -114,6 +114,7 @@ let mockBillingStatus = {
 };
 
 vi.mock("expo-router", () => ({
+  useIsFocused: () => true,
   useRouter: () => ({ push: mockRouterPush, setParams: mockRouterSetParams }),
   useLocalSearchParams: () => mockSearchParams,
 }));

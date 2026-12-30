@@ -6,52 +6,68 @@ type CaptureDisplayWait = (
   event: DisplayWaitEvent,
   timing?: OverviewDisplayTimingFields,
   billingBatch?: BillingBatchLabel,
+  billingAlreadyPending?: true,
 ) => void;
+
+interface PendingBillingOperation {
+  id: number;
+  alreadyPending: boolean;
+  label?: BillingBatchLabel;
+}
 
 export class SettingsBillingDisplayTiming {
   readonly #capture: CaptureDisplayWait;
-  #open: boolean | undefined;
-  #requestStarted = false;
-  #label: BillingBatchLabel | undefined;
+  #open = false;
+  #operation: PendingBillingOperation | undefined;
 
   constructor(capture: CaptureDisplayWait) {
     this.#capture = capture;
   }
 
   get isOpen(): boolean {
-    return this.#open === true;
+    return this.#open;
   }
 
   start(): void {
     this.#open = true;
   }
 
-  close(): void {
+  close(reason?: "hidden"): void {
+    if (!(reason === "hidden" && !this.#open && this.#operation?.alreadyPending)) {
+      this.#operation = undefined;
+    }
     this.#open = false;
-    this.#requestStarted = false;
-    this.#label = undefined;
   }
 
-  operationStarted(): void {
-    this.#requestStarted = this.#open !== false;
-    this.#label = undefined;
+  operationStarted(id: number, alreadyPending: boolean, focused: boolean): void {
+    this.#operation = focused ? { id, alreadyPending } : undefined;
   }
 
-  receiveBatchLabel(label: BillingBatchLabel | undefined): void {
-    this.#label = this.#open && this.#requestStarted ? label : undefined;
+  receiveBatchLabel(id: number, label: BillingBatchLabel | undefined): void {
+    const operation = this.#operation;
+    if (operation?.id !== id) return;
+    if (!this.#open) {
+      this.#operation = undefined;
+      return;
+    }
+    operation.label = label;
   }
 
   captureEvent(event: DisplayWaitEvent): void {
+    const operation = this.#operation;
     const label =
       this.#open &&
-      this.#requestStarted &&
+      operation &&
       event.surface === "settings-billing" &&
       event.state === "waiting" &&
       event.outcome === "ready"
-        ? this.#label
+        ? operation.label
         : undefined;
-    if (label) this.#capture(event, undefined, label);
-    else this.#capture(event);
-    this.close();
+    if (label && operation) {
+      if (operation.alreadyPending) this.#capture(event, undefined, label, true);
+      else this.#capture(event, undefined, label);
+    } else this.#capture(event);
+    this.#open = false;
+    this.#operation = undefined;
   }
 }

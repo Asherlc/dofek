@@ -46387,11 +46387,16 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
   that Settings was visible, that a user experienced a delay, or that billing
   waited on a sibling.
 - **Measurement.** Add the focused Settings Billing cold wait to the existing
-  display-wait event and, only when one successful buffered batch is complete,
-  classify whether billing finished alone, without significant sibling lag, or
-  before a sibling that finished more than 100 ms later. The response carries
-  only this fixed label; the client enriches the same ready event. Batching,
-  query enablement, and other screens are unchanged.
+  display-wait event. The server labels only a complete buffered response with
+  exactly one `billing.status` operation that succeeds. Completed siblings
+  count even when they failed. It classifies whether billing
+  finished alone, without significant sibling lag, or before a sibling that
+  finished more than 100 ms later. The
+  response carries only a fixed label. The client adds it to the same ready
+  event.
+  If Billing opens while a request from another visible Settings category is
+  pending, `billing_already_pending: true` marks that partial observation.
+  Batching, query enablement, and other screens are unchanged.
 - **Validation and follow-up.** A clean-production regression run failed the
   expected visible-wait assertions. The locked server timing run passed.
   Focused coverage checks batching, safe label allowlisting, cold visible waits,

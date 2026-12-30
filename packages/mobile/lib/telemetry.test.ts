@@ -1283,29 +1283,6 @@ describe("ios telemetry", () => {
         post_fetch_duration: "50-100ms",
       },
     });
-
-    mod.captureDisplayWait(
-      {
-        ...event,
-        surface: "settings-billing",
-        userId: "private-user",
-        route: "/private-route",
-      },
-      undefined,
-      "other-procedure-lag",
-    );
-    expect(mocks.mockEmit).toHaveBeenLastCalledWith({
-      severityNumber: SeverityNumber.INFO,
-      severityText: "INFO",
-      body: "client_display_wait",
-      attributes: {
-        surface: "settings-billing",
-        state: "waiting",
-        outcome: "ready",
-        duration: "1-2s",
-        billing_batch: "other-procedure-lag",
-      },
-    });
     expect(mocks.mockAddBreadcrumb).not.toHaveBeenCalled();
   });
 });

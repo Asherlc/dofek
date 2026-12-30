@@ -13,6 +13,7 @@ import * as Device from "expo-device";
 import * as Updates from "expo-updates";
 import PostHog from "posthog-react-native";
 import { Platform } from "react-native";
+import { displayWaitAttributes } from "./display-wait-attributes";
 import { shouldSuppressBackgroundTransientNetworkError } from "./health-kit-errors";
 import type { OverviewDisplayTimingFields } from "./overview-display-timing";
 import type { BillingBatchLabel } from "./settings-billing-display-timing";
@@ -413,6 +414,7 @@ export function captureDisplayWait(
   event: DisplayWaitEvent,
   timing?: OverviewDisplayTimingFields,
   billingBatch?: BillingBatchLabel,
+  billingAlreadyPending?: true,
 ): void {
   if (!loggerProvider) {
     return;
@@ -421,21 +423,7 @@ export function captureDisplayWait(
     severityNumber: SeverityNumber.INFO,
     severityText: "INFO",
     body: "client_display_wait",
-    attributes: {
-      surface: event.surface,
-      state: event.state,
-      outcome: event.outcome,
-      duration: event.duration,
-      ...(timing
-        ? { fetch_duration: timing.fetchDuration, post_fetch_duration: timing.postFetchDuration }
-        : {}),
-      ...(event.surface === "settings-billing" &&
-      event.state === "waiting" &&
-      event.outcome === "ready" &&
-      billingBatch
-        ? { billing_batch: billingBatch }
-        : {}),
-    },
+    attributes: displayWaitAttributes(event, timing, billingBatch, billingAlreadyPending),
   });
 }
 

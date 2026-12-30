@@ -158,7 +158,7 @@ describe("useDisplayWait", () => {
 
   it("enriches only a delayed focused Settings Billing cold wait", () => {
     const timing = new SettingsBillingDisplayTiming(mockCaptureDisplayWait);
-    timing.operationStarted();
+    timing.operationStarted(1, false, true);
     let query: DisplayWaitQuery = {
       status: "pending",
       fetchStatus: "fetching",
@@ -168,7 +168,7 @@ describe("useDisplayWait", () => {
       useDisplayWait("settings-billing", query, false, undefined, timing),
     );
     now = 150;
-    timing.receiveBatchLabel("other-procedure-lag");
+    timing.receiveBatchLabel(1, "other-procedure-lag");
     query = { status: "success", fetchStatus: "idle", isPlaceholderData: false };
     hook.rerender();
 
@@ -191,7 +191,7 @@ describe("useDisplayWait", () => {
       mockScreenFocused.current = focused;
       if (!appFocused) act(() => focusManager.setFocused(false));
       const timing = new SettingsBillingDisplayTiming(mockCaptureDisplayWait);
-      timing.operationStarted();
+      timing.operationStarted(2, false, appFocused);
       const cached = _label === "cached refresh";
       let query: DisplayWaitQuery = cached
         ? { status: "success", fetchStatus: "fetching", isPlaceholderData: false }
@@ -200,13 +200,116 @@ describe("useDisplayWait", () => {
         useDisplayWait("settings-billing", query, cached, undefined, timing),
       );
       now = elapsed;
-      timing.receiveBatchLabel("solo");
+      timing.receiveBatchLabel(2, "solo");
       query = { status: "success", fetchStatus: "idle", isPlaceholderData: false };
       hook.rerender();
       expect(mockCaptureDisplayWait).not.toHaveBeenCalled();
       hook.unmount();
     },
   );
+
+  it("keeps a focused account request through the undefined query before Billing opens", () => {
+    const timing = new SettingsBillingDisplayTiming(mockCaptureDisplayWait);
+    timing.operationStarted(31, true, true);
+    let query: DisplayWaitQuery | undefined;
+    let usable = false;
+    const hook = renderHook(() =>
+      useDisplayWait("settings-billing", query, usable, undefined, timing),
+    );
+
+    query = { status: "pending", fetchStatus: "fetching", isPlaceholderData: false };
+    hook.rerender();
+    now = 150;
+    timing.receiveBatchLabel(31, "other-procedure-lag");
+    query = { status: "success", fetchStatus: "idle", isPlaceholderData: false };
+    usable = true;
+    hook.rerender();
+
+    expect(mockCaptureDisplayWait).toHaveBeenCalledExactlyOnceWith(
+      { surface: "settings-billing", state: "waiting", outcome: "ready", duration: "0.1-1s" },
+      undefined,
+      "other-procedure-lag",
+      true,
+    );
+    hook.unmount();
+  });
+
+  it("enriches a fresh focused retry that starts before the next wait effect", () => {
+    const timing = new SettingsBillingDisplayTiming(mockCaptureDisplayWait);
+    let query: DisplayWaitQuery = {
+      status: "pending",
+      fetchStatus: "fetching",
+      isPlaceholderData: false,
+    };
+    let usable = false;
+    timing.operationStarted(41, false, true);
+    const hook = renderHook(() =>
+      useDisplayWait("settings-billing", query, usable, undefined, timing),
+    );
+
+    now = 150;
+    timing.receiveBatchLabel(41, "solo");
+    query = { status: "error", fetchStatus: "idle", isPlaceholderData: false };
+    hook.rerender();
+
+    timing.operationStarted(42, false, true);
+    query = { status: "pending", fetchStatus: "fetching", isPlaceholderData: false };
+    now = 200;
+    hook.rerender();
+    now = 350;
+    timing.receiveBatchLabel(42, "other-procedure-lag");
+    query = { status: "success", fetchStatus: "idle", isPlaceholderData: false };
+    usable = true;
+    hook.rerender();
+
+    expect(mockCaptureDisplayWait.mock.calls).toEqual([
+      [{ surface: "settings-billing", state: "waiting", outcome: "failure", duration: "0.1-1s" }],
+      [
+        { surface: "settings-billing", state: "waiting", outcome: "ready", duration: "0.1-1s" },
+        undefined,
+        "other-procedure-lag",
+      ],
+    ]);
+    hook.unmount();
+  });
+
+  it("clears a settled or pending Billing label when the visible wait closes and reopens", () => {
+    const timing = new SettingsBillingDisplayTiming(mockCaptureDisplayWait);
+    let query: DisplayWaitQuery | undefined = {
+      status: "pending",
+      fetchStatus: "fetching",
+      isPlaceholderData: false,
+    };
+    let usable = false;
+    timing.operationStarted(51, false, true);
+    const hook = renderHook(() =>
+      useDisplayWait("settings-billing", query, usable, undefined, timing),
+    );
+
+    now = 150;
+    query = undefined;
+    hook.rerender();
+    query = { status: "pending", fetchStatus: "fetching", isPlaceholderData: false };
+    hook.rerender();
+    now = 300;
+    timing.receiveBatchLabel(51, "other-procedure-lag");
+    query = { status: "success", fetchStatus: "idle", isPlaceholderData: false };
+    usable = true;
+    hook.rerender();
+
+    expect(mockCaptureDisplayWait.mock.calls).toEqual([
+      [
+        {
+          surface: "settings-billing",
+          state: "waiting",
+          outcome: "interrupted",
+          duration: "0.1-1s",
+        },
+      ],
+      [{ surface: "settings-billing", state: "waiting", outcome: "ready", duration: "0.1-1s" }],
+    ]);
+    hook.unmount();
+  });
 
   it("does not attach initial timing after restoring usable cached data", () => {
     const timing = new OverviewDisplayTiming(mockCaptureDisplayWait);

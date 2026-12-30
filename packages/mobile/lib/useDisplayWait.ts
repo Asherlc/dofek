@@ -9,7 +9,9 @@ import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { OverviewDisplayTiming } from "./overview-display-timing";
 import { captureDisplayWait } from "./telemetry";
 
-type DisplayWaitTiming = Pick<OverviewDisplayTiming, "start" | "close" | "isOpen" | "captureEvent">;
+type DisplayWaitTiming = Pick<OverviewDisplayTiming, "start" | "isOpen" | "captureEvent"> & {
+  close(reason?: "hidden"): void;
+};
 
 function isFocused() {
   return focusManager.isFocused();
@@ -35,7 +37,7 @@ export function useDisplayWait(
   const state = focused && screenFocused ? (usable ? "refresh" : "waiting") : "inactive";
   useEffect(() => {
     if (query === undefined) {
-      timing?.close();
+      timing?.close(state === "inactive" ? undefined : "hidden");
       tracker.close();
       return;
     }
