@@ -2434,6 +2434,24 @@ After release, group `client_display_wait` by surface (`recovery` or `body`),
 state (`waiting`, `refresh` or `inactive`), outcome and duration bucket.
 This makes no speed claim.
 
+## 2026-12-29 (UTC) — Landing supported sources showed absence while loading
+
+- **Evidence and impact.** A sanitized `dofek-web` slow-request observation
+  reported 106 ms total, including 39 ms procedure time and 60 ms after headers,
+  followed by five logo requests. No matching server trace or client duration
+  was available. The landing page converted pending undefined data to an empty
+  list, so it could show a false no-sources state before the query settled.
+- **Fix and validation.** The landing page now preserves undefined query data
+  for its loading state and records foreground waits over 100 ms without cached
+  data on `landing-sources`. The
+  [landing regression](../packages/web/src/pages/LandingPage.test.tsx) uses one
+  delayed query and checks the accessible loading state, eventual source, and
+  one fetch. The [tracker](../packages/telemetry/src/display-wait.ts) uses the
+  existing visible-wait threshold. The query is unchanged.
+- **Follow-up.** After release, compare aggregate `landing-sources`
+  `client_display_wait` events with sanitized slow-request timing windows. No
+  client-to-server request linkage or exact paint time is available.
+
 ## 2026-12-16 (UTC) — Food log wait and read attribution were unconfirmed
 
 One matching request took 171 ms total. Context took 4 ms and `food.byDateV2` took 163 ms. Its visible effect and server read costs remain unknown, so the server delay is unproven. Separately, both clients reproduced a refetch defect where an empty entries array showed loading despite a usable response. The empty-result diagnostic was removed to avoid logging user and date identifiers. See the [mobile screen](../packages/mobile/app/food.tsx), [web page](../packages/web/src/pages/NutritionPage.tsx), and [food router](../packages/server/src/routers/food.ts).
