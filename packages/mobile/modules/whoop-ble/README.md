@@ -259,17 +259,23 @@ downgrading. An overlapping cutoff invalidates a chunk reservation and
 releases its chunks in capture order.
 [SQLite triggers](https://www.sqlite.org/lang_createtrigger.html).
 
-The queue uses 1 KiB SQLite pages to reduce bytes written per notification.
-Automatic checkpoints start at 4,000 pages, preserving the approximately
-4 MiB target used before the page-size reduction. This lets SQLite combine
-more updates to the same page before writing it back to the database.
+The queue uses 512-byte SQLite pages to reduce WAL bytes for small append
+transactions. Automatic checkpoints start at 8,000 pages, preserving the
+approximately 4 MiB checkpoint target used before the page-size reduction.
+The controlled multi-stream append regression compares actual complete WAL
+file sizes with autocheckpoint disabled. This byte accounting is test-only.
+Production `appendWalPagesWritten` remains a cache-write page count. Do not
+convert it to bytes or infer device writes. Compare MetricKit `stage_samples`
+`logical_write_bytes` only across matched physical workloads, and report
+production page counts separately by build because the page size changed.
 [SQLite automatic checkpoints](https://www.sqlite.org/wal.html#automatic_checkpoint).
 Opening an older queue rebuilds it in place once, before capture or upload uses
 it, then restores WAL mode. If startup is interrupted, the next open resumes
 from the persisted page size. The one-time rebuild requires temporary free
 space and preserves pending batches, account ownership, and the erasure cutoff.
-[SQLite WAL format](https://www.sqlite.org/fileformat2.html#wal_file_format) and
-[SQLite database rebuilds](https://www.sqlite.org/lang_vacuum.html).
+[SQLite page-size rules](https://www.sqlite.org/pragma.html#pragma_page_size),
+[WAL format](https://www.sqlite.org/fileformat2.html#wal_file_format), and
+[database rebuilds](https://www.sqlite.org/lang_vacuum.html).
 Rows survive app recreation and can wait offline. Account changes and sign-out
 purge compressed chunks and indexed rows and cancel their tasks. The SQLite
 ownership trigger also clears chunks when an older build rotates the queue

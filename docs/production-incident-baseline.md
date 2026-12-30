@@ -46286,3 +46286,40 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
   [destination verification](../src/db/peerdb/mirror-deployment.ts),
   [dataset flow contract](../src/processing/dataset-contracts.ts), and
   [processing reconciler](../src/processing/processing-reconciler.ts).
+
+## 2026-12-30 (UTC) — [DOFEK-MOBILE-2Q](https://east-bay-software.sentry.io/issues/7852012407/) incoming-save storage warning
+
+- **Evidence and impact.** Build `1798601945` (`007ade60a`, Dec 30 14:06 UTC)
+  reported an incoming-save warning. A sanitized anonymous Axiom snapshot at
+  Dec 30 15:07:34 UTC was on the same build and measured 34,415 appends and
+  326,680 append pages, with zero failed or spilled measurements. Of those,
+  30,866 multi-chunk appends accounted for 303,844 pages and 37,004,926
+  compressed payload bytes. The average multi-chunk payload was about 1,200
+  bytes and the average page count about 9.84. The latest daily MetricKit
+  period with measured writes ended Dec 28 08:00 UTC, before this build. The
+  snapshot is not linked to the warning. Cause and user impact remain
+  unestablished.
+- **Controlled comparison and change.** A deterministic real-store test ran
+  300 multi-stream appends with equal compressed payload and disabled
+  autocheckpoint. At 512-byte pages it wrote 1,929,632 WAL bytes (including
+  each frame's 24-byte header), versus 2,809,720 bytes at 1,024-byte pages.
+  Both committed 300 notifications with 406,711 compressed payload bytes
+  (about 1,356 bytes per notification).
+  This synthetic result supports the 512-byte page target. It does not measure
+  production or physical device bytes. Production keeps FULL synchronous mode
+  and raises the autocheckpoint threshold from 4,000 to 8,000 pages. The prior
+  4,000-page threshold at 1,024-byte pages represented about 4 MiB. Existing
+  queue migration continues to use a rollback journal and
+  VACUUM before restoring WAL mode.
+- **Validation and follow-up.** The new comparison failed before the production
+  change because both stores used 1,024-byte pages, then passed with equivalent
+  transaction and payload totals at 512 versus 1,024 bytes. Migration tests
+  cover pending batches from both 4,096-byte and 1,024-byte WAL databases and
+  DELETE-journal databases on both sides of the rebuild. After a matching
+  build reaches devices, compare MetricKit `logical_write_bytes` on
+  `stage_samples` records only across matched physical workloads. Report
+  `appendWalPagesWritten` separately by build and do not convert it to bytes
+  or infer device writes. SQLite's
+  [page-size rules](https://www.sqlite.org/pragma.html#pragma_page_size) require
+  leaving WAL mode to change page size. SQLite's [VACUUM documentation](https://www.sqlite.org/lang_vacuum.html)
+  describes the rebuild behavior.
