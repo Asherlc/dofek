@@ -39,6 +39,7 @@ type ShortWaitSurface = (typeof SHORT_WAIT_SURFACES)[number];
 
 /** Report only visible waits over 100 ms on these screens. */
 const VISIBLE_WAIT_SURFACES = [
+  "settings-billing",
   "data-sources-processing",
   "provider-processing",
   "overview",

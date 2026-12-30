@@ -1,11 +1,128 @@
 import { createTRPCClient, createTRPCUntypedClient } from "@trpc/client";
 import type { AppRouter } from "dofek-server/router";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { HttpResponse, http } from "msw";
+import { setupServer } from "msw/node";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { OverviewDisplayTiming } from "./overview-display-timing";
+import { SettingsBillingDisplayTiming } from "./settings-billing-display-timing";
 import { createMobileTrpcLinks } from "./trpc-links";
 
 describe("createMobileTrpcLinks", () => {
-  afterEach(() => vi.restoreAllMocks());
+  const server = setupServer();
+  beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
+  afterEach(() => {
+    server.resetHandlers();
+    vi.restoreAllMocks();
+  });
+  afterAll(() => server.close());
+
+  it("reads only the allowlisted billing label from the shared batch response", async () => {
+    let batchedPaths = "";
+    server.use(
+      http.get("https://dofek.test/api/trpc/:procedures", ({ params }) => {
+        batchedPaths = String(params.procedures);
+        return HttpResponse.json([{ result: { data: {} } }, { result: { data: {} } }], {
+          headers: { "x-dofek-billing-batch": "other-procedure-lag" },
+        });
+      }),
+    );
+    const client = createTRPCUntypedClient<AppRouter>({
+      links: createMobileTrpcLinks({ url: "https://dofek.test/api/trpc" }),
+    });
+    const capture = vi.fn();
+    const timing = new SettingsBillingDisplayTiming(capture);
+    timing.start();
+    await Promise.all([
+      client.query("billing.status", undefined, {
+        context: { settingsBillingTiming: timing, settingsBillingSelected: true },
+      }),
+      client.query("settings.get", { key: "unitSystem" }),
+    ]);
+    expect(batchedPaths.split(",")).toEqual(
+      expect.arrayContaining(["billing.status", "settings.get"]),
+    );
+    timing.captureEvent({
+      surface: "settings-billing",
+      state: "waiting",
+      outcome: "ready",
+      duration: "1-2s",
+    });
+    expect(capture).toHaveBeenCalledWith(
+      expect.objectContaining({ surface: "settings-billing", outcome: "ready" }),
+      undefined,
+      "other-procedure-lag",
+    );
+  });
+
+  it("omits unrecognized response labels from the wait event", async () => {
+    server.use(
+      http.get("https://dofek.test/api/trpc/:procedures", () =>
+        HttpResponse.json(
+          { result: { data: {} } },
+          {
+            headers: { "x-dofek-billing-batch": "private-user-value" },
+          },
+        ),
+      ),
+    );
+    const client = createTRPCUntypedClient<AppRouter>({
+      links: createMobileTrpcLinks({ url: "https://dofek.test/api/trpc" }),
+    });
+    const capture = vi.fn();
+    const timing = new SettingsBillingDisplayTiming(capture);
+    timing.start();
+    await client.query("billing.status", undefined, {
+      context: { settingsBillingTiming: timing, settingsBillingSelected: true },
+    });
+    const event = {
+      surface: "settings-billing",
+      state: "waiting",
+      outcome: "ready",
+      duration: "1-2s",
+    } as const;
+    timing.captureEvent(event);
+    expect(capture).toHaveBeenCalledExactlyOnceWith(event);
+    expect(JSON.stringify(capture.mock.calls)).not.toContain("private-user-value");
+  });
+
+  it("marks a request from another visible Settings category as already pending", async () => {
+    const reached = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<void>();
+    server.use(
+      http.get("https://dofek.test/api/trpc/:procedures", async () => {
+        reached.resolve();
+        await response.promise;
+        return HttpResponse.json(
+          { result: { data: {} } },
+          { headers: { "x-dofek-billing-batch": "other-procedure-lag" } },
+        );
+      }),
+    );
+    const client = createTRPCUntypedClient<AppRouter>({
+      links: createMobileTrpcLinks({ url: "https://dofek.test/api/trpc" }),
+    });
+    const capture = vi.fn();
+    const timing = new SettingsBillingDisplayTiming(capture);
+    const query = client.query("billing.status", undefined, {
+      context: {
+        settingsBillingTiming: timing,
+        settingsBillingSelected: false,
+      },
+    });
+    await reached.promise;
+    timing.start();
+    response.resolve();
+    await query;
+    const event = {
+      surface: "settings-billing",
+      state: "waiting",
+      outcome: "ready",
+      duration: "1-2s",
+    } as const;
+    timing.captureEvent(event);
+
+    expect(capture).toHaveBeenCalledExactlyOnceWith(event, undefined, "other-procedure-lag", true);
+  });
 
   it("reports boundaries only for explicitly scoped Overview operations", async () => {
     let clock = 10;

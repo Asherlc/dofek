@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { ServerResponse } from "node:http";
 import { performance as nodePerformance } from "node:perf_hooks";
 import { z } from "zod";
+import { billingBatchLabel } from "./billing-batch-timing.ts";
 import type { OperationStatus } from "./lib/operation-progress.ts";
 import { logger } from "./logger.ts";
 import {
@@ -249,6 +250,13 @@ export class TrpcTiming {
       return Reflect.apply(end, this, args);
     };
     response.writeHead = function (this: ServerResponse, ...args: unknown[]) {
+      const label = billingBatchLabel(timing.#procedures, {
+        transportMode: timing.#transportMode,
+        pendingProcedureCount: timing.#pendingProcedures.size,
+        pendingOmittedCount: timing.#pendingOmittedCount,
+        omittedCount: timing.#omittedCount,
+      });
+      if (label) this.setHeader("x-dofek-billing-batch", label);
       timing.recordWriteHead();
       const result = Reflect.apply(writeHead, this, args);
       const encoding = response.getHeader("content-encoding");

@@ -943,12 +943,12 @@ describe("TrpcTiming", () => {
     async ({ kind, firstWriteAt, beforeMs, afterMs, status }) => {
       let elapsed = 0;
       vi.spyOn(Date, "now").mockImplementation(() => elapsed);
-      const timing = new TrpcTiming();
+      const timing = new TrpcTiming(undefined, { isBatchCall: true, accept: null });
       let returnedResponse = false;
       const server = http.createServer((_request, response) => {
         timing.observeResponse(response);
         elapsed = 73;
-        timing.recordProcedure({ path: "synthetic", startedAt: 0, isQuery: true }, true);
+        timing.recordProcedure({ path: "billing.status", startedAt: 0, isQuery: true }, true);
         elapsed = firstWriteAt;
         if (kind === "explicit") {
           returnedResponse =
@@ -972,10 +972,10 @@ describe("TrpcTiming", () => {
             .get({ hostname: "127.0.0.1", port: address.port, path: "/" }, resolve)
             .on("error", reject);
         });
-        const body = await text(response);
         expect(response.statusCode).toBe(status);
+        expect(await text(response)).toBe("private-body-sentinel");
         expect(response.headers["x-private-sentinel"]).toBe("private-header-sentinel");
-        expect(body).toBe("private-body-sentinel");
+        expect(response.headers["x-dofek-billing-batch"]).toBe("solo");
         const attributes = vi.mocked(logger.info).mock.calls[0]?.[1];
         expect(attributes).toMatchObject({
           totalMs: 144,

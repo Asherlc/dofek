@@ -46377,3 +46377,33 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
   [page-size rules](https://www.sqlite.org/pragma.html#pragma_page_size) require
   leaving WAL mode to change page size. SQLite's [VACUUM documentation](https://www.sqlite.org/lang_vacuum.html)
   describes the rebuild behavior.
+
+## 2026-12-30 (UTC) — Settings billing wait attribution
+
+- **Evidence and impact.** On Dec 29 at 19:04:31 UTC, one sanitized buffered
+  slow request took 1,495 ms overall with `billing.status` at 17 ms and a
+  sibling at 771 ms. At 19:06:48 UTC, another took 795 ms overall with billing
+  at 63 ms and `processing.status` at 720 ms. These samples do not establish
+  that Settings was visible, that a user experienced a delay, or that billing
+  waited on a sibling.
+- **Measurement.** Add the focused Settings Billing cold wait to the existing
+  display-wait event. The server labels only a complete buffered response with
+  exactly one `billing.status` operation that succeeds. Completed siblings
+  count even when they failed. It classifies whether billing
+  finished alone, without significant sibling lag, or before a sibling that
+  finished more than 100 ms later. The
+  response carries only a fixed label. The client adds it to the same ready
+  event.
+  If Billing opens mid-request from another visible Settings category, a ready
+  event may include `billing_already_pending: true` only with a recognized batch
+  label. Its absence does not prove the request began after Billing opened.
+  Batching, query enablement, and other screens are unchanged.
+- **Validation and follow-up.** A clean-production regression run failed the
+  expected visible-wait assertions. The locked server timing run passed.
+  Focused coverage checks batching, safe label allowlisting, cold visible waits,
+  and category changes. After release, inspect focused Settings Billing ready
+  waits and these coarse labels. An absent label is unobserved, not evidence of
+  no sibling delay. See
+  [server timing](../packages/server/src/trpc-timing.ts), [mobile batching and
+  attribution](../packages/mobile/lib/trpc-links.ts), and [Settings wait
+  lifecycle](../packages/mobile/lib/settings-billing-display-timing.ts).
