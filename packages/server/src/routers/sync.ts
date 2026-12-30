@@ -258,9 +258,6 @@ const queueBackpressureStates = ["waiting", "active", "delayed", "failed"] as co
 
 export { sanitizeErrorMessage };
 
-/** Shared CLI queue included in sync status and active-sync listings. */
-const sharedSyncQueue = getSyncQueue();
-
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -520,7 +517,7 @@ const syncRouterProcedures = {
       }
       // Fall back to legacy queue for old jobs
       if (!job) {
-        job = await sharedSyncQueue.getJob(rawId);
+        job = await getSyncQueue().getJob(rawId);
       }
     } catch (error: unknown) {
       captureException(error, {
@@ -620,7 +617,7 @@ const syncRouterProcedures = {
       ]);
       const queues: Array<Queue<SyncJobData>> = [
         ...[...providerIds].map((id) => getProviderSyncQueue(id)),
-        sharedSyncQueue,
+        getSyncQueue(),
       ];
       const pendingJobArrays = queues.map(async (queue) => {
         const getJobsStartedAt = performance.now();
