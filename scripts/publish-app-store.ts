@@ -18,7 +18,7 @@ const appStoreVersion = z.object({
 const buildList = z.object({
   data: z.array(
     z.object({
-      id: z.string().trim().min(1),
+      id: z.string().min(1),
       attributes: z.object({ version: z.string(), processingState: z.string() }),
     }),
   ),
@@ -111,7 +111,12 @@ function createOrRecoverVersion(version: string, copyright: string | null | unde
     ],
     { encoding: "utf8" },
   );
-  const diagnostic = create.stderr?.trim().replace(/^Error: /, "") ?? "";
+  const diagnostic =
+    create.stderr
+      ?.trim()
+      .replace(/^Error: /, "")
+      .replace(/\nHint: Increase the request timeout \(e\.g\. set `ASC_TIMEOUT=90s`\)\.$/, "") ??
+    "";
   const timedOut =
     create.status === 1 &&
     /^versions create: request failed: Post "[^"]*appStoreVersions": context deadline exceeded$/.test(

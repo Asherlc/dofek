@@ -26,7 +26,11 @@ const draft = {
 const timeoutCreateFailure = {
   status: 1,
   stderr:
-    'Error: versions create: request failed: Post "https://api.appstoreconnect.apple.com/v1/appStoreVersions": context deadline exceeded',
+    'Error: versions create: request failed: Post "synthetic/appStoreVersions": context deadline exceeded',
+};
+const timeoutCreateWithHint = {
+  ...timeoutCreateFailure,
+  stderr: `${timeoutCreateFailure.stderr}\nHint: Increase the request timeout (e.g. set \`ASC_TIMEOUT=90s\`).`,
 };
 const safeRecoveryVersions = [
   { ...live, attributes: { ...live.attributes, platform: "IOS" } },
@@ -145,8 +149,7 @@ function appStore({
     writeFileSync(
       join(directory, "asc"),
       `#!/usr/bin/env node
-const { appendFileSync } = require("node:fs");
-const { readFileSync } = require("node:fs");
+const { appendFileSync, readFileSync } = require("node:fs");
 const args = process.argv.slice(2);
 const outputArgs = args.splice(-2);
 if (outputArgs.join(" ") !== "--output json") process.exit(2);
@@ -397,13 +400,18 @@ describe("App Store publisher CLI", () => {
     expect(stageCalls.map((args) => args.at(-1))).toEqual(["--confirm"]);
   });
 
-  it("recovers one exact iOS draft after the create request times out", () => {
+  it.each([
+    ["single-line timeout", timeoutCreateFailure],
+    ["timeout with the exact hint", timeoutCreateWithHint],
+  ])("recovers one exact iOS draft after a %s", (_caseName, createFailure) => {
     const run = appStore({
-      createFailure: timeoutCreateFailure,
+      createFailure,
       recoveryVersions: safeRecoveryVersions,
     });
     expect(run.status, run.stderr).toBe(0);
     expect(run.output).toBe("outcome=submitted");
+    expect(run.stderr).not.toContain("synthetic/appStoreVersions");
+    expect(run.stderr).not.toContain("ASC_TIMEOUT");
     expect(
       run.calls.filter((args) => args.slice(0, 2).join(" ") === "versions create"),
     ).toHaveLength(1);
@@ -473,20 +481,28 @@ describe("App Store publisher CLI", () => {
       false,
     );
   });
-  it("reports definitive create failures without echoing raw stderr", () => {
-    const run = appStore({
-      createFailure: {
-        status: 1,
-        stderr: `fatal rejection secret-token-value\n${timeoutCreateFailure.stderr}`,
-      },
-    });
-    expect(run.status).toBe(1);
-    expect(run.stderr).toContain("exit code 1");
-    expect(run.stderr).not.toContain("secret-token-value");
-    expect(run.calls.filter((args) => args.slice(0, 2).join(" ") === "versions list")).toHaveLength(
-      1,
-    );
-  });
+  it.each([
+    ["preceding error", "Error: unrelated rejection secret-token-value\n", "", 1],
+    ["trailing error", "", "\nError: unrelated rejection secret-token-value", 1],
+    ["non-1 exit after timeout hint", "", "", 3],
+  ])(
+    "does not recover from a definitive create failure with %s",
+    (_caseName, prefix, suffix, status) => {
+      const run = appStore({
+        createFailure: {
+          status,
+          stderr: `${prefix}${timeoutCreateWithHint.stderr}${suffix}`,
+        },
+      });
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain(`exit code ${status}`);
+      expect(run.stderr).not.toContain("synthetic/appStoreVersions");
+      expect(run.stderr).not.toContain("secret-token-value");
+      expect(
+        run.calls.filter((args) => args.slice(0, 2).join(" ") === "versions list"),
+      ).toHaveLength(1);
+    },
+  );
   it("rejects a successful create response for a different version without further calls", () => {
     const run = appStore({
       createSuccess: { id: "wrong-version", versionString: "1.2.9999", platform: "IOS" },
