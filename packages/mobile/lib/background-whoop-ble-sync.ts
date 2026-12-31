@@ -39,12 +39,15 @@ function deviceStatusValues(
   return values;
 }
 
-function sameDeviceStatus(a: WhoopDeviceStatusValues, b: WhoopDeviceStatusValues): boolean {
+function sameDeviceStatus(
+  previousStatus: WhoopDeviceStatusValues,
+  currentStatus: WhoopDeviceStatusValues,
+): boolean {
   return (
-    a.batteryPercentage === b.batteryPercentage &&
-    a.isCharging === b.isCharging &&
-    a.fullHistoryRecordingEnabled === b.fullHistoryRecordingEnabled &&
-    a.fullHistoryRecordingStatus === b.fullHistoryRecordingStatus
+    previousStatus.batteryPercentage === currentStatus.batteryPercentage &&
+    previousStatus.isCharging === currentStatus.isCharging &&
+    previousStatus.fullHistoryRecordingEnabled === currentStatus.fullHistoryRecordingEnabled &&
+    previousStatus.fullHistoryRecordingStatus === currentStatus.fullHistoryRecordingStatus
   );
 }
 
@@ -125,7 +128,7 @@ export async function initBackgroundWhoopBleSync(
     let previous: { id: string | null; values: WhoopDeviceStatusValues } | undefined;
     session.deviceStateSubscription = deps.addDeviceStateListener((summary: WhoopDeviceSummary) => {
       if (!session.active) return;
-      const deviceId = summary.id ?? "";
+      const deviceId = summary.id;
       const current = deviceStatusValues(summary, null);
       if (Object.keys(current).length === 0) {
         // Cleared reading: re-arm so the next useful reading is reported.

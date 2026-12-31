@@ -655,4 +655,34 @@ describe("native WHOOP lifecycle", () => {
       expect.not.objectContaining({ batteryPercentage: expect.anything() }),
     );
   });
+  it("captures snapshot without device status when device summary fails", async () => {
+    const info = vi.spyOn(telemetry.logger, "info");
+    const native = deps();
+    const stats = makeWhoopCaptureStats();
+    native.getDataPathStats.mockResolvedValue(stats);
+    const failure = new Error("summary unavailable");
+    native.getDeviceSummary.mockRejectedValueOnce(failure);
+    await initBackgroundWhoopBleSync(context, native);
+    expect(telemetry.captureException).toHaveBeenCalledWith(failure, {
+      source: "whoop-ble-device-summary",
+      trigger: "initial",
+    });
+    const snapshot = info.mock.calls.find(
+      ([category, event]) => category === "whoop-ble" && event === "capture_snapshot",
+    );
+    assert.isDefined(snapshot);
+    expect(snapshot[2]).toEqual(
+      expect.objectContaining({
+        trigger: "initial",
+        lastKnownDeviceId: stats.lastKnownDeviceId,
+        connectionState: stats.connectionState,
+        totalFramesParsed: stats.totalFramesParsed,
+        receiver: stats.receiver,
+      }),
+    );
+    expect(snapshot[2]).not.toHaveProperty("batteryPercentage");
+    expect(snapshot[2]).not.toHaveProperty("isCharging");
+    expect(snapshot[2]).not.toHaveProperty("fullHistoryRecordingEnabled");
+    expect(snapshot[2]).not.toHaveProperty("fullHistoryRecordingStatus");
+  });
 });
