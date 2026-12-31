@@ -1,8 +1,13 @@
 import { type SQL, sql } from "drizzle-orm";
+import type { PoolClient } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { TEST_USER_ID } from "../../../../src/db/schema/core.ts";
-import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
+import {
+  createTestBarrier,
+  setupTestDatabase,
+  type TestContext,
+} from "../../../../src/db/test-helpers.ts";
 import { nutritionRowSchema } from "../insights/schemas.ts";
 import { logger } from "../logger.ts";
 import { InsightsRepository } from "./insights-repository.ts";
@@ -233,6 +238,76 @@ describe("InsightsRepository nutrition read", () => {
     expect(nutrientScanLoops).toBe(0);
   });
 
+  it("reports a matched wait category for a nutrition read blocked on a real table lock", async () => {
+    const acquired = createTestBarrier();
+    const release = createTestBarrier();
+    const holder = context.db.transaction(async (transaction) => {
+      await transaction.execute(sql`LOCK TABLE fitness.food_entry IN ACCESS EXCLUSIVE MODE`);
+      acquired.resolve();
+      await release.promise;
+    });
+    await acquired.promise;
+    const info = vi.spyOn(logger, "info");
+    const execute = vi.spyOn(context.db, "execute");
+    const pending = repository.computeInsights(days, endDate);
+    try {
+      await expect.poll(() => execute.mock.results.length).toBeGreaterThanOrEqual(3);
+      const snapshot = await execute.mock.results[2]?.value;
+      expect(snapshot).toEqual(
+        expect.arrayContaining([expect.objectContaining({ wait_event_type: "Lock" })]),
+      );
+      release.resolve();
+      await pending;
+      expect(info).toHaveBeenCalledWith(
+        "insights.nutrition_read",
+        expect.objectContaining({
+          postgresWaitCategory: "lock",
+          dispatchOffsetMs: expect.any(Number),
+          checkoutMs: expect.any(Number),
+          heldMs: expect.any(Number),
+          idleCount: expect.any(Number),
+          waitingCount: expect.any(Number),
+        }),
+      );
+    } finally {
+      release.resolve();
+      await holder;
+      execute.mockRestore();
+      info.mockRestore();
+    }
+  });
+
+  it("records queued checkout timing when the test pool is fully checked out", async () => {
+    const pool = context.db.$client;
+    const clients: PoolClient[] = [];
+    const info = vi.spyOn(logger, "info");
+    try {
+      let pending: ReturnType<typeof repository.computeInsights>;
+      try {
+        for (let index = 0; index < pool.options.max; index += 1) {
+          clients.push(await pool.connect());
+        }
+        pending = repository.computeInsights(days, endDate);
+        await expect.poll(() => pool.waitingCount).toBe(2);
+      } finally {
+        for (const client of clients) client.release();
+      }
+      await pending;
+      expect(info).toHaveBeenCalledWith(
+        "insights.nutrition_read",
+        expect.objectContaining({
+          dispatchOffsetMs: expect.any(Number),
+          checkoutMs: expect.any(Number),
+          heldMs: expect.any(Number),
+          idleCount: 0,
+          waitingCount: 1,
+        }),
+      );
+    } finally {
+      info.mockRestore();
+    }
+  });
+
   it("preserves exact nutrient counts for explicit-grain entries", async () => {
     const explicitCounts = z.array(z.object({ nutrient_count: z.number() })).parse(
       await context.db.execute(sql`
@@ -261,13 +336,27 @@ describe("InsightsRepository nutrition read", () => {
           (row): row is { database_elapsed_ms: number } => "database_elapsed_ms" in row,
         );
         expect(timingRows.length).toBeGreaterThan(0);
+        const rawDatabaseDurationMs = Math.max(
+          0,
+          ...timingRows.map(({ database_elapsed_ms }) => database_elapsed_ms),
+        );
         expect(info).toHaveBeenCalledWith("insights.nutrition_read", {
           event: "insights.nutrition_read",
           outcome: "success",
           durationMs: expect.any(Number),
-          databaseDurationMs: Math.round(
-            Math.max(0, ...timingRows.map(({ database_elapsed_ms }) => database_elapsed_ms)),
-          ),
+          databaseDurationMs: Math.round(rawDatabaseDurationMs),
+          dispatchOffsetMs: expect.any(Number),
+          checkoutMs: expect.any(Number),
+          heldMs: expect.any(Number),
+          idleCount: expect.any(Number),
+          waitingCount: expect.any(Number),
+          ...(rawDatabaseDurationMs >= 750
+            ? {
+                postgresWaitCategory: expect.stringMatching(
+                  /^(lock|io|lwlock|other_wait|no_reported_wait|unmatched|unavailable)$/,
+                ),
+              }
+            : {}),
         });
       } finally {
         execute.mockRestore();

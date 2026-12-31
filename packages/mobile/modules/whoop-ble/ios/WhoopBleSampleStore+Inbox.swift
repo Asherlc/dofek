@@ -145,11 +145,10 @@ extension WhoopBleSampleStore {
     func reserveChunks(
         stream: WhoopUploadStream, limit: Int, binding: WhoopUploadBinding
     ) throws -> WhoopReservation? {
-        let head = try rows("""
-            SELECT device FROM sample_chunks WHERE stream = ? AND batch IS NULL ORDER BY id LIMIT 1
-            """, [stream.rawValue])
-        guard let first = head.first else { return nil }
-        let device: String = try field("device", in: first)
+        guard let head = try unreservedChunkHeads(stream: stream.rawValue).min(by: { $0.id < $1.id }) else {
+            return nil
+        }
+        let device = head.device
         let selection = try selectChunks(stream: stream, device: device, limit: limit)
         if selection.payloads.isEmpty {
             try materializeHeadChunk(stream: stream, device: device)
@@ -254,6 +253,26 @@ extension WhoopBleSampleStore {
         return (ids, payloads)
     }
 
+    private func unreservedChunkHeads(stream: String) throws -> [(device: String, id: Int)] {
+        // Keyset seeks follow the stream/device index without sorting every queued chunk.
+        let firstSQL = """
+            SELECT device, id FROM sample_chunks
+            WHERE stream = ? AND batch IS NULL ORDER BY device, id LIMIT 1
+            """
+        let nextSQL = """
+            SELECT device, id FROM sample_chunks
+            WHERE stream = ? AND batch IS NULL AND device > ? ORDER BY device, id LIMIT 1
+            """
+        var heads: [(device: String, id: Int)] = []
+        var next = try rows(firstSQL, [stream]).first
+        while let row = next {
+            let device: String = try field("device", in: row)
+            heads.append((device, try field("id", in: row)))
+            next = try rows(nextSQL, [stream, device]).first
+        }
+        return heads
+    }
+
     private func materializeHeadChunk(stream: WhoopUploadStream, device: String) throws {
         let head = try rows("""
             SELECT id, count, oldest, newest, payload FROM sample_chunks
@@ -332,35 +351,38 @@ extension WhoopBleSampleStore {
         // Generated rowids are positive, so zero is below the first key. Each
         // query finishes before its UPDATE/DELETE, and the keyset advances past
         // the captured row so a rewrite cannot select it again.
-        var lastID = 0
-        while true {
-            let partial = try rows(
-                """
-                SELECT id, count, oldest, newest, payload FROM sample_chunks
-                WHERE stream = ? AND batch IS NULL AND oldest <= ? AND newest > ? AND id > ?
-                ORDER BY id LIMIT 1
-                """,
-                [stream, cutoff, cutoff, lastID]
-            )
-            guard let row = partial.first else { break }
-            let id: Int = try field("id", in: row)
-            lastID = id
-            let entries = try chunkEntries(row)
-            let kept = entries.filter { $0.timestamp > cutoff }
-            erased += entries.count - kept.count
-            if kept.isEmpty {
-                try execute("DELETE FROM sample_chunks WHERE id = ?", [id])
-            } else {
-                let encoded = try inboxEncoder.encode(kept)
-                let payload = try (encoded as NSData).compressed(using: .lzfse) as Data
-                let oldest = kept.reduce(Double.greatestFiniteMagnitude) { min($0, $1.timestamp) }
-                let newest = kept.reduce(-Double.greatestFiniteMagnitude) { max($0, $1.timestamp) }
-                try execute(
+        for head in try unreservedChunkHeads(stream: stream) {
+            var lastID = 0
+            while true {
+                let partial = try rows(
                     """
-                    UPDATE sample_chunks SET count = ?, oldest = ?, newest = ?, payload = ? WHERE id = ?
+                    SELECT id, count, oldest, newest, payload FROM sample_chunks
+                    WHERE stream = ? AND device = ? AND batch IS NULL
+                      AND oldest <= ? AND newest > ? AND id > ?
+                    ORDER BY id LIMIT 1
                     """,
-                    [kept.count, oldest, newest, payload, id]
+                    [stream, head.device, cutoff, cutoff, lastID]
                 )
+                guard let row = partial.first else { break }
+                let id: Int = try field("id", in: row)
+                lastID = id
+                let entries = try chunkEntries(row)
+                let kept = entries.filter { $0.timestamp > cutoff }
+                erased += entries.count - kept.count
+                if kept.isEmpty {
+                    try execute("DELETE FROM sample_chunks WHERE id = ?", [id])
+                } else {
+                    let encoded = try inboxEncoder.encode(kept)
+                    let payload = try (encoded as NSData).compressed(using: .lzfse) as Data
+                    let oldest = kept.reduce(Double.greatestFiniteMagnitude) { min($0, $1.timestamp) }
+                    let newest = kept.reduce(-Double.greatestFiniteMagnitude) { max($0, $1.timestamp) }
+                    try execute(
+                        """
+                        UPDATE sample_chunks SET count = ?, oldest = ?, newest = ?, payload = ? WHERE id = ?
+                        """,
+                        [kept.count, oldest, newest, payload, id]
+                    )
+                }
             }
         }
         return erased

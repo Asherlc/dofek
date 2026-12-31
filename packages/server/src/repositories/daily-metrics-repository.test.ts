@@ -1,3 +1,4 @@
+import { startPostgresCheckout } from "dofek/db/pool-read-timing";
 import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -284,6 +285,54 @@ describe("DailyMetricsRepository", () => {
   });
 
   describe("getTrends", () => {
+    it("rounds source and query durations", async () => {
+      const { repo } = makeRepository([makeTrendsRow()]);
+      const performanceNow = vi
+        .spyOn(performance, "now")
+        .mockReturnValueOnce(100)
+        .mockReturnValueOnce(101.4)
+        .mockReturnValueOnce(200)
+        .mockReturnValueOnce(202.6);
+      const onTiming = vi.fn();
+
+      try {
+        await repo.getTrends(30, "2025-03-15", restingHeartRateValuesCte([]), onTiming);
+
+        expect(onTiming).toHaveBeenCalledWith(1, 3, undefined);
+      } finally {
+        performanceNow.mockRestore();
+      }
+    });
+
+    it.each([
+      { sourceMs: 20, inputMs: 50 },
+      { sourceMs: 50, inputMs: 20 },
+    ])(
+      "times overlapping inputs then query ($sourceMs, $inputMs)",
+      async ({ sourceMs, inputMs }) => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+        try {
+          const { repo, execute, sensorQuery } = makeRepository([makeTrendsRow()]);
+          const delay = <Value>(value: Value, ms: number) =>
+            new Promise<Value>((resolve) => setTimeout(() => resolve(value), ms));
+          sensorQuery.mockImplementationOnce(() => delay([], sourceMs));
+          execute.mockImplementationOnce(() => delay([makeTrendsRow()], 13));
+          const durations: Array<[number, number]> = [];
+          const pending = repo.getTrends(
+            30,
+            "2025-03-15",
+            delay(restingHeartRateValuesCte([]), inputMs),
+            (source, query) => durations.push([source, query]),
+          );
+          await vi.runAllTimersAsync();
+          await pending;
+          expect(durations).toEqual([[sourceMs, 13]]);
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
+
     it("waits for a pending resting heart rate CTE before issuing one query", async () => {
       const { repo, execute, sensorQuery } = makeRepository([makeTrendsRow()]);
       const { promise: restingHeartRateInputPromise, resolve } = Promise.withResolvers<SQL>();
@@ -309,6 +358,31 @@ describe("DailyMetricsRepository", () => {
       await expect(pendingTrends).rejects.toThrow("shared input unavailable");
       expect(sensorQuery).toHaveBeenCalledTimes(1);
       expect(execute).not.toHaveBeenCalled();
+    });
+
+    it("records PostgreSQL timing when the final trends query rejects", async () => {
+      const { repo, execute } = makeRepository();
+      const sentinel = new Error("synthetic trends query failure");
+      execute.mockImplementationOnce(() => {
+        startPostgresCheckout({ idleCount: 2, waitingCount: 3 })?.();
+        return Promise.reject(sentinel);
+      });
+      const onTiming = vi.fn();
+
+      await expect(repo.getTrends(30, "2025-03-15", undefined, onTiming)).rejects.toBe(sentinel);
+
+      expect(onTiming).toHaveBeenCalledOnce();
+      expect(onTiming).toHaveBeenCalledWith(
+        expect.any(Number),
+        expect.any(Number),
+        expect.objectContaining({
+          dispatchOffsetMs: expect.any(Number),
+          checkoutMs: expect.any(Number),
+          idleCount: 2,
+          waitingCount: 3,
+        }),
+      );
+      expect(onTiming.mock.calls[0]?.[2]).not.toHaveProperty("heldMs");
     });
 
     it("returns null when no data", async () => {

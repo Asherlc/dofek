@@ -1,9 +1,207 @@
 import { createTRPCClient, createTRPCUntypedClient } from "@trpc/client";
 import type { AppRouter } from "dofek-server/router";
-import { describe, expect, it, vi } from "vitest";
+import { HttpResponse, http } from "msw";
+import { setupServer } from "msw/node";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { OverviewDisplayTiming } from "./overview-display-timing";
+import { SettingsBillingDisplayTiming } from "./settings-billing-display-timing";
 import { createMobileTrpcLinks } from "./trpc-links";
 
 describe("createMobileTrpcLinks", () => {
+  const server = setupServer();
+  beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
+  afterEach(() => {
+    server.resetHandlers();
+    vi.restoreAllMocks();
+  });
+  afterAll(() => server.close());
+
+  it("reads only the allowlisted billing label from the shared batch response", async () => {
+    let batchedPaths = "";
+    server.use(
+      http.get("https://dofek.test/api/trpc/:procedures", ({ params }) => {
+        batchedPaths = String(params.procedures);
+        return HttpResponse.json([{ result: { data: {} } }, { result: { data: {} } }], {
+          headers: { "x-dofek-billing-batch": "other-procedure-lag" },
+        });
+      }),
+    );
+    const client = createTRPCUntypedClient<AppRouter>({
+      links: createMobileTrpcLinks({ url: "https://dofek.test/api/trpc" }),
+    });
+    const capture = vi.fn();
+    const timing = new SettingsBillingDisplayTiming(capture);
+    timing.start();
+    await Promise.all([
+      client.query("billing.status", undefined, {
+        context: { settingsBillingTiming: timing, settingsBillingSelected: true },
+      }),
+      client.query("settings.get", { key: "unitSystem" }),
+    ]);
+    expect(batchedPaths.split(",")).toEqual(
+      expect.arrayContaining(["billing.status", "settings.get"]),
+    );
+    timing.captureEvent({
+      surface: "settings-billing",
+      state: "waiting",
+      outcome: "ready",
+      duration: "1-2s",
+    });
+    expect(capture).toHaveBeenCalledWith(
+      expect.objectContaining({ surface: "settings-billing", outcome: "ready" }),
+      undefined,
+      "other-procedure-lag",
+    );
+  });
+
+  it("omits unrecognized response labels from the wait event", async () => {
+    server.use(
+      http.get("https://dofek.test/api/trpc/:procedures", () =>
+        HttpResponse.json(
+          { result: { data: {} } },
+          {
+            headers: { "x-dofek-billing-batch": "private-user-value" },
+          },
+        ),
+      ),
+    );
+    const client = createTRPCUntypedClient<AppRouter>({
+      links: createMobileTrpcLinks({ url: "https://dofek.test/api/trpc" }),
+    });
+    const capture = vi.fn();
+    const timing = new SettingsBillingDisplayTiming(capture);
+    timing.start();
+    await client.query("billing.status", undefined, {
+      context: { settingsBillingTiming: timing, settingsBillingSelected: true },
+    });
+    const event = {
+      surface: "settings-billing",
+      state: "waiting",
+      outcome: "ready",
+      duration: "1-2s",
+    } as const;
+    timing.captureEvent(event);
+    expect(capture).toHaveBeenCalledExactlyOnceWith(event);
+    expect(JSON.stringify(capture.mock.calls)).not.toContain("private-user-value");
+  });
+
+  it("marks a request from another visible Settings category as already pending", async () => {
+    const reached = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<void>();
+    server.use(
+      http.get("https://dofek.test/api/trpc/:procedures", async () => {
+        reached.resolve();
+        await response.promise;
+        return HttpResponse.json(
+          { result: { data: {} } },
+          { headers: { "x-dofek-billing-batch": "other-procedure-lag" } },
+        );
+      }),
+    );
+    const client = createTRPCUntypedClient<AppRouter>({
+      links: createMobileTrpcLinks({ url: "https://dofek.test/api/trpc" }),
+    });
+    const capture = vi.fn();
+    const timing = new SettingsBillingDisplayTiming(capture);
+    const query = client.query("billing.status", undefined, {
+      context: {
+        settingsBillingTiming: timing,
+        settingsBillingSelected: false,
+      },
+    });
+    await reached.promise;
+    timing.start();
+    response.resolve();
+    await query;
+    const event = {
+      surface: "settings-billing",
+      state: "waiting",
+      outcome: "ready",
+      duration: "1-2s",
+    } as const;
+    timing.captureEvent(event);
+
+    expect(capture).toHaveBeenCalledExactlyOnceWith(event, undefined, "other-procedure-lag", true);
+  });
+
+  it("reports boundaries only for explicitly scoped Overview operations", async () => {
+    let clock = 10;
+    const fetchImpl = vi.fn<typeof fetch>(async () => {
+      clock = 50;
+      const response = Response.json({ result: { data: {} } });
+      const readJson = response.json.bind(response);
+      response.json = async () => {
+        clock = 250;
+        return readJson();
+      };
+      return response;
+    });
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    const client = createTRPCUntypedClient<AppRouter>({
+      links: createMobileTrpcLinks({
+        url: "https://dofek.test/api/trpc",
+        fetch: fetchImpl,
+        methodOverride: "POST",
+      }),
+    });
+    const ready = {
+      surface: "overview-findings",
+      state: "waiting",
+      outcome: "ready",
+      duration: "0.1-1s",
+    } as const;
+    const findingsCapture = vi.fn();
+    const findingsTiming = new OverviewDisplayTiming(findingsCapture);
+    findingsTiming.start();
+
+    await client.query(
+      "insights.findings",
+      {},
+      {
+        context: { overviewDisplayWait: findingsTiming },
+      },
+    );
+    clock = 350;
+    findingsTiming.captureEvent(ready, clock);
+    expect(findingsCapture).toHaveBeenCalledWith(ready, {
+      fetchDuration: "<50ms",
+      postFetchDuration: "250-500ms",
+    });
+
+    clock = 10;
+    const dashboardCapture = vi.fn();
+    const dashboardTiming = new OverviewDisplayTiming(dashboardCapture);
+    dashboardTiming.start();
+    await client.query(
+      "mobileDashboard.dashboardV2",
+      { endDate: "2026-12-28" },
+      {
+        context: { overviewDisplayWait: dashboardTiming },
+      },
+    );
+    clock = 350;
+    const dashboardReady = { ...ready, surface: "overview" };
+    dashboardTiming.captureEvent(dashboardReady, clock);
+    expect(dashboardCapture).toHaveBeenCalledWith(dashboardReady, {
+      fetchDuration: "<50ms",
+      postFetchDuration: "250-500ms",
+    });
+
+    clock = 10;
+    const recoveryCapture = vi.fn();
+    const recoveryTiming = new OverviewDisplayTiming(recoveryCapture);
+    recoveryTiming.start();
+    await client.query(
+      "mobileDashboard.recovery",
+      { days: 7, endDate: "2026-12-28" },
+      {
+        context: { overviewDisplayWait: recoveryTiming },
+      },
+    );
+    recoveryTiming.captureEvent(ready, 350);
+    expect(recoveryCapture).toHaveBeenCalledWith(ready);
+  });
+
   it("lets realtime finish independently while the motion HTTP response is pending", async () => {
     const motionResponse = Promise.withResolvers<void>();
     const realtimeResponse = Promise.withResolvers<void>();
@@ -129,6 +327,61 @@ describe("createMobileTrpcLinks", () => {
     expect(fetchImpl.mock.calls.map(([, init]) => init?.method)).toEqual(["POST", "POST"]);
   });
 
+  it("lets climbing strengths and a sibling finish while volume is pending", async () => {
+    const volumeStarted = Promise.withResolvers<void>();
+    const volumeResponse = Promise.withResolvers<void>();
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input));
+      const paths = url.pathname.split("/").at(-1)?.split(",") ?? [];
+      if (paths.includes("climbing.volumeOverTime")) {
+        volumeStarted.resolve();
+        await volumeResponse.promise;
+      }
+      const results = paths.map((path) => ({
+        result: { data: path },
+      }));
+      return Response.json(url.searchParams.has("batch") ? results : results[0]);
+    });
+    const client = createTRPCUntypedClient<AppRouter>({
+      links: createMobileTrpcLinks({
+        url: "https://dofek.test/api/trpc",
+        fetch: fetchImpl,
+        methodOverride: "POST",
+      }),
+    });
+    const volumeInput = { days: 30 };
+    const volume = client.query("climbing.volumeOverTime", volumeInput);
+    const strengths = client.query("climbing.strengths", {
+      days: 30,
+      endDate: "2026-12-26",
+      responseVersion: 2,
+      includeAreaMetadata: false,
+    });
+    const sibling = client.query("climbing.locationMap", { days: 30 });
+
+    try {
+      await volumeStarted.promise;
+      const volumeRequest = new Request(...fetchImpl.mock.calls[0]);
+      expect(new URL(volumeRequest.url).pathname).toBe("/api/trpc/climbing.volumeOverTime");
+      expect(new URL(volumeRequest.url).searchParams.has("batch")).toBe(false);
+      expect(volumeRequest.method).toBe("POST");
+      await expect(volumeRequest.json()).resolves.toEqual(volumeInput);
+      await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
+      const requests = fetchImpl.mock.calls.map(([input, init]) => new Request(input, init));
+      const batchedPaths = requests
+        .filter((request) => new URL(request.url).searchParams.has("batch"))
+        .map((request) => new URL(request.url).pathname);
+      expect(batchedPaths).toEqual(["/api/trpc/climbing.strengths,climbing.locationMap"]);
+
+      await expect(strengths).resolves.toBe("climbing.strengths");
+      await expect(sibling).resolves.toBe("climbing.locationMap");
+    } finally {
+      volumeResponse.resolve();
+      await Promise.allSettled([volume, strengths, sibling]);
+    }
+    await expect(volume).resolves.toBe("climbing.volumeOverTime");
+  });
+
   it("keeps dashboard and timeline requests independent and batches other requests by operation type", async () => {
     const fetchImpl = vi.fn<typeof fetch>(async (input) => {
       const url = new URL(String(input));
@@ -248,6 +501,8 @@ describe("createMobileTrpcLinks", () => {
   it("delivers Overview metrics and status while insights.compute is pending", async () => {
     const computeStarted = Promise.withResolvers<void>();
     const releaseCompute = Promise.withResolvers<void>();
+    const trendsStarted = Promise.withResolvers<void>();
+    const releaseTrends = Promise.withResolvers<void>();
     const fetchImpl = vi.fn<typeof fetch>(async (input) => {
       const url = new URL(String(input));
       const paths = url.pathname.split("/").at(-1)?.split(",") ?? [];
@@ -258,6 +513,10 @@ describe("createMobileTrpcLinks", () => {
           { error: { code: -32603, message: "Synthetic server failure" } },
           { status: 500 },
         );
+      }
+      if (paths.includes("dailyMetrics.trends")) {
+        trendsStarted.resolve();
+        await releaseTrends.promise;
       }
       const results = paths.map((path) => ({ result: { data: path } }));
       return Response.json(url.searchParams.has("batch") ? results : results[0]);
@@ -281,26 +540,45 @@ describe("createMobileTrpcLinks", () => {
 
     try {
       await computeStarted.promise;
-      await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
+      await trendsStarted.promise;
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
       const requests = fetchImpl.mock.calls.map(([input, init]) => new Request(input, init));
-      expect(requests.map((request) => new URL(request.url).pathname)).toEqual([
+      const paths = requests.map((request) => new URL(request.url).pathname);
+      expect(paths.sort()).toEqual([
+        "/api/trpc/dailyMetrics.hrvBaseline",
+        "/api/trpc/dailyMetrics.trends,processing.status",
         "/api/trpc/insights.compute",
-        "/api/trpc/dailyMetrics.trends,dailyMetrics.hrvBaseline,processing.status",
       ]);
       expect(requests.every((request) => request.method === "POST")).toBe(true);
       expect(requests.every((request) => request.headers.get("x-test") === "synthetic")).toBe(true);
-      expect(new URL(requests[0].url).searchParams.has("batch")).toBe(false);
-      expect(new URL(requests[1].url).searchParams.get("batch")).toBe("1");
+      const baselineRequest = requests.find(
+        (request) => new URL(request.url).pathname === "/api/trpc/dailyMetrics.hrvBaseline",
+      );
+      const computeRequest = requests.find(
+        (request) => new URL(request.url).pathname === "/api/trpc/insights.compute",
+      );
+      const trendsStatusRequest = requests.find((request) =>
+        new URL(request.url).pathname.endsWith("dailyMetrics.trends,processing.status"),
+      );
+      if (!baselineRequest || !computeRequest || !trendsStatusRequest) {
+        throw new Error("Expected Overview requests were not dispatched");
+      }
+      expect(new URL(computeRequest.url).searchParams.has("batch")).toBe(false);
+      expect(new URL(baselineRequest.url).searchParams.has("batch")).toBe(false);
+      expect(new URL(trendsStatusRequest.url).searchParams.get("batch")).toBe("1");
+      await expect(baselineRequest.json()).resolves.toEqual(overviewInput);
 
-      await expect(Promise.all([trends, baseline, status])).resolves.toEqual([
+      await expect(baseline).resolves.toEqual("dailyMetrics.hrvBaseline");
+      releaseTrends.resolve();
+      await expect(Promise.all([trends, status])).resolves.toEqual([
         "dailyMetrics.trends",
-        "dailyMetrics.hrvBaseline",
         "processing.status",
       ]);
       releaseCompute.resolve();
       await expect(compute).rejects.toThrow("Synthetic server failure");
     } finally {
       releaseCompute.resolve();
+      releaseTrends.resolve();
       await Promise.allSettled([compute, trends, baseline, status]);
     }
   });
@@ -384,9 +662,13 @@ describe("createMobileTrpcLinks", () => {
   });
 
   it("delivers sleep chart reads while the late-workouts batch is held", async () => {
-    const releaseGate = Promise.withResolvers<void>();
+    const releaseConsistency = Promise.withResolvers<void>();
+    const releaseLateWorkouts = Promise.withResolvers<void>();
     const chartsDelivered = vi.fn();
-    const batchPaths = vi.fn();
+    const statusDelivered = vi.fn();
+    const consistencyDelivered = vi.fn();
+    const lateWorkoutsDelivered = vi.fn();
+    const requestPaths = vi.fn();
     const analyticsPath = "recovery.sleepAnalytics";
     const stagesPath = "sleep.stagesByDate";
     const consistencyPath = "recovery.sleepConsistency";
@@ -395,12 +677,12 @@ describe("createMobileTrpcLinks", () => {
     const fetchImpl = vi.fn<typeof fetch>(async (input) => {
       const url = new URL(String(input));
       const paths = url.pathname.split("/").at(-1)?.split(",") ?? [];
-      if (paths.includes("sync.providerStats")) {
-        await releaseGate.promise;
+      requestPaths(paths);
+      if (paths.includes(consistencyPath)) {
+        await releaseConsistency.promise;
       }
-      if (paths.includes(latePath)) {
-        batchPaths(paths);
-        await releaseGate.promise;
+      if (paths.includes(latePath) || paths.includes("sync.providerStats")) {
+        await releaseLateWorkouts.promise;
       }
       const results = paths.map((path) => ({ result: { data: path } }));
       return Response.json(url.searchParams.has("batch") ? results : results[0]);
@@ -419,15 +701,24 @@ describe("createMobileTrpcLinks", () => {
     const stages = client.query(stagesPath, { date: endDate });
     const consistency = client.query(consistencyPath, { days });
     const status = client.query(statusPath);
+    void status.then(statusDelivered);
+    void consistency.then(consistencyDelivered);
     const providerStats = client.query("sync.providerStats");
     const lateWorkouts = client.query(latePath, { days, endDate });
+    void lateWorkouts.then(lateWorkoutsDelivered);
     void Promise.all([analytics, stageWithoutInput, stages]).then(chartsDelivered);
 
     try {
       await vi.waitFor(() => {
+        expect(statusDelivered).toHaveBeenCalledWith(statusPath);
         expect(chartsDelivered).toHaveBeenCalledWith([analyticsPath, stagesPath, stagesPath]);
-        expect(batchPaths).toHaveBeenCalledWith([consistencyPath, statusPath, latePath]);
+        expect(requestPaths).toHaveBeenCalledWith([consistencyPath]);
+        expect(requestPaths).toHaveBeenCalledWith([latePath]);
       });
+      expect(lateWorkoutsDelivered).not.toHaveBeenCalled();
+      releaseConsistency.resolve();
+      await vi.waitFor(() => expect(consistencyDelivered).toHaveBeenCalledWith(consistencyPath));
+      expect(lateWorkoutsDelivered).not.toHaveBeenCalled();
 
       const requests = fetchImpl.mock.calls.map(([input, init]) => new Request(input, init));
       const stageRequests = requests.filter(
@@ -440,7 +731,8 @@ describe("createMobileTrpcLinks", () => {
       const stageBodies = await Promise.all(stageRequests.map((request) => request.json()));
       expect(stageBodies).toEqual(expect.arrayContaining([{}, { "0": { date: endDate } }]));
     } finally {
-      releaseGate.resolve();
+      releaseConsistency.resolve();
+      releaseLateWorkouts.resolve();
       await Promise.allSettled([
         analytics,
         stageWithoutInput,

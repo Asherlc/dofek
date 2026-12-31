@@ -116,6 +116,11 @@ stream controls, orientation events, and reconnect support. The native
 store. The [uploader](ios/WhoopBleBackgroundUploader.swift) removes reserved
 rows only after a valid server acknowledgment; failures retain the rows.
 SQLite provides [atomic commits](https://sqlite.org/isolation.html).
+The durable reservation table uses `WITHOUT ROWID` to avoid a separate primary-key
+index. A synthetic macOS WAL comparison measured one fewer 1,048-byte frame at
+reserve and one at acknowledgment, or 2,096 fewer WAL bytes per completed upload.
+This does not establish physical-device write savings or resolve the append
+warning. See the [2026-12-29 baseline](../../../../docs/production-incident-baseline.md#2026-12-29-utc--whoop-queue-reservation-write-amplification).
 
 `configureUpload()`, `flushUploads()`, `disableUploads()`, `purgeAccountState()`,
 `getDataPathStats()` and `getDeviceSummary()` return Promises. They share one
@@ -232,7 +237,11 @@ the first queued device and reserves whole chunks for that device within the
 request limits. A batch can have room left when the next chunk would exceed a
 limit. If the head chunk alone is too large, the store expands it to indexed
 rows so it can upload in parts. Capture order is preserved within each device
-and stream. Indexed rows and split chunks can change how devices interleave.
+and stream. The chunk queue keeps its `(stream, device, id)` index for ordered
+head and per-device erasure scans; a redundant `(stream, id)` index is removed
+because those scans use device-keyed seeks, following SQLite's
+[query planner guidance](https://www.sqlite.org/queryplanner.html). Indexed
+rows and split chunks can change how devices interleave.
 A new reservation tags its source rows and stores a zero-length BLOB in
 `batches.body` in the same transaction. It returns the generated JSON for the
 initial send. On retry, the store validates the references and rebuilds the body
@@ -250,17 +259,23 @@ downgrading. An overlapping cutoff invalidates a chunk reservation and
 releases its chunks in capture order.
 [SQLite triggers](https://www.sqlite.org/lang_createtrigger.html).
 
-The queue uses 1 KiB SQLite pages to reduce bytes written per notification.
-Automatic checkpoints start at 4,000 pages, preserving the approximately
-4 MiB target used before the page-size reduction. This lets SQLite combine
-more updates to the same page before writing it back to the database.
+The queue uses 512-byte SQLite pages to reduce WAL bytes for small append
+transactions. Automatic checkpoints start at 8,000 pages, preserving the
+approximately 4 MiB checkpoint target used before the page-size reduction.
+The controlled multi-stream append regression compares actual complete WAL
+file sizes with autocheckpoint disabled. This byte accounting is test-only.
+Production `appendWalPagesWritten` remains a cache-write page count. Do not
+convert it to bytes or infer device writes. Compare MetricKit `stage_samples`
+`logical_write_bytes` only across matched physical workloads, and report
+production page counts separately by build because the page size changed.
 [SQLite automatic checkpoints](https://www.sqlite.org/wal.html#automatic_checkpoint).
 Opening an older queue rebuilds it in place once, before capture or upload uses
 it, then restores WAL mode. If startup is interrupted, the next open resumes
 from the persisted page size. The one-time rebuild requires temporary free
 space and preserves pending batches, account ownership, and the erasure cutoff.
-[SQLite WAL format](https://www.sqlite.org/fileformat2.html#wal_file_format) and
-[SQLite database rebuilds](https://www.sqlite.org/lang_vacuum.html).
+[SQLite page-size rules](https://www.sqlite.org/pragma.html#pragma_page_size),
+[WAL format](https://www.sqlite.org/fileformat2.html#wal_file_format), and
+[database rebuilds](https://www.sqlite.org/lang_vacuum.html).
 Rows survive app recreation and can wait offline. Account changes and sign-out
 purge compressed chunks and indexed rows and cancel their tasks. The SQLite
 ownership trigger also clears chunks when an older build rotates the queue
@@ -545,6 +560,22 @@ and `acknowledge_batch`) and align with MetricKit windows by `period_start`,
 travels beside `capture_snapshot` and gives matched totals for one uploader
 lifetime.
 [Apple MetricKit signpost measurements](https://developer.apple.com/documentation/metrickit/mxsignpostintervaldata/cumulativelogicalwrites)
+
+The daily anonymous `whoop_queue_write_summary` log is emitted for recognized
+stages with finite, nonnegative logical-write bytes; zero is valid. The
+`whoop_queue_write_unavailable` log uses one of `mixed_versions`,
+`no_matching_stage`, `missing_writes`, or `invalid_writes`. The latter two
+include the recognized `stage`; every unavailable log includes
+`period_start`/`period_end` and, for single-version reports, a nonempty
+`report_build` when MetricKit supplies one. Unavailable logs never include
+bytes or counts, and there is at most one unavailable entry per recognized
+stage/reason per report. Mixed-version logs omit stage and build. After a
+native release, compare aggregate counts by operation and reason over complete
+MetricKit periods. If neither operation appears, there is no observation for
+that period. A report can produce multiple log records, so count records by
+operation, stage, and reason over complete periods, not distinct reports or
+devices. This telemetry does not link a report to an individual disk warning
+or prove cause or impact.
 
 After a transaction or prepared upload, the mobile logger emits an anonymous
 report at the existing snapshot cadence. It skips reports without a native

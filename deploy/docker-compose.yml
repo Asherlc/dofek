@@ -389,7 +389,7 @@ services:
           memory: 2G
 
   clickhouse:
-    image: clickhouse/clickhouse-server:26.11.1.2942-alpine@sha256:88fbd6fa721bc039313dac7d72121568d99bfc446bb631e4d557417cab3309cb
+    image: clickhouse/clickhouse-server:26.12.4.14-alpine@sha256:98bd29193ce4f54df858458b814c2392219ad3a37e19c441b8928592adc50cd8
     environment:
       CLICKHOUSE_DB: fitness
       CLICKHOUSE_USER: default
@@ -606,7 +606,7 @@ services:
           memory: 400M
 
   peerdb-temporal-admin-tools:
-    image: temporalio/admin-tools:1.29
+    image: temporalio/admin-tools:1.33
     environment:
       TEMPORAL_ADDRESS: peerdb-temporal:7233
       TEMPORAL_CLI_ADDRESS: peerdb-temporal:7233
@@ -623,7 +623,7 @@ services:
     # service's own name deadlocks the first start (the task cannot resolve
     # itself and never becomes a task). The S3 API still binds 0.0.0.0:9000.
     # https://github.com/seaweedfs/seaweedfs/releases/tag/4.47
-    image: chrislusf/seaweedfs:4.55@sha256:7ca46aeae2f223b37e5d91593c17ab37738eec6df6ab69b48a0487f7643342b9
+    image: chrislusf/seaweedfs:4.59@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef
     environment:
       # Credential names retained for PeerDB client env wiring; SeaweedFS accepts
       # these as S3 access/secret keys for path-style clients.
@@ -702,7 +702,7 @@ services:
           memory: 128M
 
   peerdb-flow-api:
-    image: ghcr.io/peerdb-io/flow-api:stable-v0.37.17
+    image: ghcr.io/peerdb-io/flow-api:stable-v0.37.19
     environment: &peerdb-flow-environment
       PEERDB_CATALOG_HOST: peerdb-catalog
       PEERDB_CATALOG_PORT: "5432"
@@ -737,7 +737,7 @@ services:
           memory: 512M
 
   peerdb-flow-worker:
-    image: ghcr.io/peerdb-io/flow-worker:stable-v0.37.17
+    image: ghcr.io/peerdb-io/flow-worker:stable-v0.37.18
     environment: *peerdb-flow-environment
     deploy:
       resources:
@@ -766,7 +766,7 @@ services:
           memory: 128M
 
   peerdb-ui:
-    image: ghcr.io/peerdb-io/peerdb-ui:stable-v0.37.17
+    image: ghcr.io/peerdb-io/peerdb-ui:stable-v0.37.18
     environment:
       PEERDB_CATALOG_HOST: peerdb-catalog
       PEERDB_CATALOG_PORT: "5432"
@@ -857,7 +857,7 @@ services:
         failure_action: rollback
 
   collector:
-    image: otel/opentelemetry-collector-contrib:0.165.0
+    image: otel/opentelemetry-collector-contrib:0.167.0
     user: "0:0"
     env_file: ${COLLECTOR_ENV_FILE:?COLLECTOR_ENV_FILE is required}
     volumes:

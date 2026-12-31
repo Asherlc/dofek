@@ -249,10 +249,17 @@ ${
 }
 pairs AS (
   SELECT
-${episodeAnalysis ? "    left_sleep.island AS island,\n" : ""}    left_sleep.id AS id1,
+${
+  episodeAnalysis
+    ? `    left_sleep.island AS island,
+    -- Islands start at one. Unmatched right rows have zero or null.
+    right_sleep.island > 0 AS has_pair,
+`
+    : ""
+}    left_sleep.id AS id1,
     right_sleep.id AS id2
   FROM ${pairSource} AS left_sleep
-  INNER JOIN ${pairSource} AS right_sleep
+  ${episodeAnalysis ? "LEFT" : "INNER"} JOIN ${pairSource} AS right_sleep
     ON left_sleep.user_id = right_sleep.user_id
 ${episodeAnalysis ? "   AND left_sleep.island = right_sleep.island\n" : ""}   AND toString(left_sleep.id) < toString(right_sleep.id)
    AND greatest(left_sleep.started_at, right_sleep.started_at) < least(
@@ -312,15 +319,13 @@ ${
       session_ids
     ) AS group_ids
   FROM (
-    SELECT island, groupArray(toString(id)) AS session_ids
-    FROM ranked_islands
-    GROUP BY island
-  ) AS sessions
-  LEFT JOIN (
-    SELECT island, groupArray(tuple(toString(id1), toString(id2))) AS overlapping_pairs
+    SELECT
+      island,
+      groupUniqArray(toString(id1)) AS session_ids,
+      groupArrayIf(tuple(toString(id1), toString(id2)), has_pair) AS overlapping_pairs
     FROM pairs
     GROUP BY island
-  ) AS edges ON sessions.island = edges.island
+  ) AS sessions
 ),
 final_groups AS MATERIALIZED (
   SELECT toUUID(member.1) AS sleep_id, member.2 AS group_id

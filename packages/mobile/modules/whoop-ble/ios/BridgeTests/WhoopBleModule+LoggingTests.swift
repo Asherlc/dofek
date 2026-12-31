@@ -95,6 +95,59 @@ extension WhoopBleModuleTests {
         XCTAssertNil(options.beforeSendLog?(summary))
     }
 
+    func testWriteUnavailableLogAllowlistAppliesToCallbackReplacementAndNil() throws {
+        let options = Sentry.Options()
+        let input = SentryLog(level: .info, body: "WHOOP queue write data unavailable", attributes: [
+            "operation": .init(string: "whoop_queue_write_unavailable"),
+            "reason": .init(string: "missing_writes"),
+            "stage": .init(string: "stage_samples"),
+            "period_start": .init(string: "2026-12-26T08:00:00Z"),
+            "period_end": .init(string: "2026-12-27T08:00:00Z")
+        ])
+        let replacement = SentryLog(level: .info, body: input.body, attributes: [
+            "operation": .init(string: "whoop_queue_write_unavailable"),
+            "reason": .init(string: "missing_writes"),
+            "stage": .init(string: "stage_samples"),
+            "logical_write_bytes": .init(double: 99),
+            "user.id": .init(string: "account-B")
+        ])
+        let activeTrace = SentryId()
+        replacement.traceId = activeTrace
+        replacement.spanId = SpanId()
+        options.beforeSendLog = { _ in replacement }
+        WhoopBleModule.configureCleanupLogAttribution(options)
+
+        let filtered = try XCTUnwrap(options.beforeSendLog?(input))
+        XCTAssertTrue(filtered === replacement)
+        XCTAssertEqual(Set(filtered.attributes.keys), ["operation", "reason", "stage"])
+        XCTAssertNotEqual(filtered.traceId, activeTrace)
+        XCTAssertNotEqual(filtered.traceId, .empty)
+        XCTAssertNil(filtered.spanId)
+
+        let mixed = SentryLog(level: .info, body: input.body, attributes: [
+            "operation": .init(string: "whoop_queue_write_unavailable"),
+            "reason": .init(string: "mixed_versions"),
+            "period_start": .init(string: "2026-12-26T08:00:00Z"),
+            "period_end": .init(string: "2026-12-27T08:00:00Z")
+        ])
+        let mixedReplacement = SentryLog(level: .info, body: mixed.body, attributes: [
+            "operation": .init(string: "whoop_queue_write_unavailable"),
+            "stage": .init(string: "stage_samples"),
+            "report_build": .init(string: "test-build"),
+            "logical_write_bytes": .init(double: 99),
+            "signpost_count": .init(integer: 3)
+        ])
+        options.beforeSendLog = { _ in mixedReplacement }
+        WhoopBleModule.configureCleanupLogAttribution(options)
+        let filteredMixed = try XCTUnwrap(options.beforeSendLog?(mixed))
+        XCTAssertTrue(filteredMixed === mixedReplacement)
+        XCTAssertEqual(Set(filteredMixed.attributes.keys), ["operation"])
+
+        options.beforeSendLog = { _ in nil }
+        WhoopBleModule.configureCleanupLogAttribution(options)
+        XCTAssertNil(options.beforeSendLog?(input))
+    }
+
     func testUploadAuthLogAttributionStripsAccountAttributesAndAllowlistsAttributes() throws {
         let options = Sentry.Options()
         let authLog = SentryLog(level: .info, body: "WHOOP upload auth", attributes: [

@@ -1264,7 +1264,10 @@ describe("ios telemetry", () => {
       userId: "private-user",
       route: "/private-route",
     };
-    mod.captureDisplayWait(event);
+    mod.captureDisplayWait(event, {
+      fetchDuration: "100-250ms",
+      postFetchDuration: "50-100ms",
+    });
 
     expect(mocks.mockGetLogger).toHaveBeenCalledExactlyOnceWith("client_display_wait");
     expect(mocks.mockEmit).toHaveBeenCalledExactlyOnceWith({
@@ -1276,6 +1279,8 @@ describe("ios telemetry", () => {
         state: "waiting",
         outcome: "ready",
         duration: "1-2s",
+        fetch_duration: "100-250ms",
+        post_fetch_duration: "50-100ms",
       },
     });
     expect(mocks.mockAddBreadcrumb).not.toHaveBeenCalled();

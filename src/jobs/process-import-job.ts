@@ -115,7 +115,7 @@ export async function processImportJob(job: ImportJob, db: SyncDatabase): Promis
   const datasetKeys = processingDatasetKeysForImport(importType);
   const processingOperation = await createProcessingOperation(db, {
     userId,
-    providerId: processingProviderId(importType),
+    providerId: job.data.source?.providerId ?? processingProviderId(importType),
     kind: "file_import",
     externalCorrelationKey: job.id,
     datasetKeys: [...datasetKeys],
@@ -396,7 +396,11 @@ export async function processImportJob(job: ImportJob, db: SyncDatabase): Promis
           }
         } else if (importType === "fit-file") {
           await reportImportProgress(job, 0, "Starting FIT file import...");
-          await ensureProvider(db, "fit-file", "FIT File", undefined, userId);
+          const { providerId, name: sourceName } = job.data.source ?? {
+            providerId: "fit-file",
+            name: "FIT File",
+          };
+          if (!job.data.source) await ensureProvider(db, providerId, sourceName, undefined, userId);
           const { importFitFile } = await import("./process-fit-file-import-job.ts");
           const result = await importFitFile(
             db,
@@ -404,8 +408,8 @@ export async function processImportJob(job: ImportJob, db: SyncDatabase): Promis
               filePath,
               originalPath: "uploaded.fit",
               userId,
-              providerId: "fit-file",
-              sourceName: "FIT File",
+              providerId,
+              sourceName,
             },
             (info) => updateImportJobProgress(job, info),
             metricStreamPublisher,
@@ -414,8 +418,8 @@ export async function processImportJob(job: ImportJob, db: SyncDatabase): Promis
 
           await logImportCompletion(
             db,
-            "fit-file",
-            "FIT file",
+            providerId,
+            sourceName,
             "records",
             result,
             importStart,

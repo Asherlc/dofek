@@ -2,6 +2,16 @@
 
 # Axiom logs, traces, and field limits
 
+## Strength findings latency
+
+For slow `insights.findings` requests, inspect `insights.findings.strength_timing`
+in `dofek-logs`. When a node-postgres pool is available, `checkoutMs` and
+`queryDriverMs` split pool checkout from post-checkout Drizzle/driver execution;
+both are subintervals of `dbMs`. The fields are omitted when the interval is
+unknown. Compare multiple events before drawing conclusions: these measurements
+do not establish a cause or imply a speed improvement. See the timing code in
+[`strength-progression-repository.ts`](../packages/server/src/repositories/strength-progression-repository.ts).
+
 ## Dataset contract
 
 Application and infrastructure logs go to `dofek-logs`; spans go to
@@ -348,6 +358,20 @@ Find the enclosing span in `dofek-traces` and compare it with the
 [session timings](../packages/server/src/auth/session.ts) are milliseconds.
 Use the custom trace attribute syntax above.
 
+When available, `session.pool.checkout_ms` measures the explicit checkout
+through continuation resumption, including a rejected checkout.
+`session.pool.handoff_scheduling_ms` measures from the pool's `acquire` event
+through that same continuation and is already included in checkout.
+`session.pool.fresh_connection` is numeric 1 for a new client and 0 for a
+reused client. Checkout minus handoff is the interval until acquire and may
+include connection setup. The pre-acquire interval, handoff interval, and
+post-checkout remainder (`lookup duration - checkout`) are disjoint portions
+of lookup time. The remainder includes query execution and result projection.
+Event-loop activity can overlap any of these intervals, and database time can
+overlap the lookup intervals. After checkout rejection,
+handoff and fresh-connection values are unavailable and are omitted. Missing
+measurements are not emitted; measured zero remains numeric zero.
+
 - `session.lookup.duration_ms` covers the application lookup, including pool checkout.
 - For a matching row, add `session.db.before_statement_ms` and
   `session.db.statement_elapsed_ms` to estimate the database time through row
@@ -380,6 +404,12 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
 - `totalMs` measures time from the HTTP request logger to response finish,
   or to connection close when `closedBeforeFinish` is present (below).
   Shared setup takes `contextMs`, including `sessionMs` for session lookup.
+  `accessWindowMs` is present only when an authenticated session attempted
+  access-window resolution. It measures that awaited call, including failures;
+  zero is a measured zero-duration call. Compute remaining setup as
+  `contextMs - sessionMs - accessWindowMs`. These sequential timers can differ
+  by clock granularity and scheduling. The measurement does not establish
+  visible wait or a speedup.
 - If the connection closes before the response finishes, the server writes
   its one record at close instead, but only past 100 ms with at least one
   started query procedure. The close listener runs only while the response
@@ -403,6 +433,12 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   record proves the server saw the connection close before finishing the
   response and shows which queries were in flight then. It does not prove
   who closed the connection, why, or that a pending query caused the close.
+- For a batch containing `sync.providers` and either
+  `dailyMetrics.trends` or `dailyMetrics.hrvBaseline`, `transportMode` is the
+  fixed `buffered` or `streamed` classification derived from tRPC request
+  metadata. Compare each procedure's `offsetMs` and `durationMs` to see its
+  interval and completion order. This reports server transport mode. It does
+  not establish a client's render or individual UI wait.
 - Parse `procedures` as JSON. Each entry gives the registered `procedure`,
   its `offsetMs` from request start, `durationMs` and `outcome`. Separate
   invocations of the same procedure name remain separate entries, listed
@@ -428,6 +464,13 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   have a successful status check. The [timing serializer](../packages/server/src/trpc-timing.ts)
   places these fields under `syncStatus` and omits skipped steps.
   No identifiers, progress values or messages are added.
+- A `sync.providers` entry has `providerCache.hit` and `providerCache.lookupMs`
+  after its cache lookup completes. Resolver timing fields are absent on cache
+  hits. On a miss, `syncProvidersTiming` reports registration, grouped reads,
+  cooldown lookup, and per-read elapsed times. Individual stages are omitted
+  when they did not run. These stages can overlap. Compare them with the
+  procedure interval rather than summing them. They are recorded below the
+  separate 500 ms `sync.providers.timing` log threshold too.
 - `sync.activeSyncs` summaries may include a numeric `activeSyncs` object with
   `queueMs` and `progressMs`. `queueMs` covers parallel queue enumeration
   through completion. `progressMs` sums progress reads for owned jobs and is
@@ -456,6 +499,30 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   intervals. These durations are request-local stage measurements. Read
   intervals can overlap and are not additive. No activity identifiers or
   query inputs are included.
+- `mobileDashboard.dashboardV2` summaries may include a numeric
+  `dashboardV2Read` object for the generic ClickHouse query. `queryOffsetMs`
+  measures from procedure start to query dispatch. `queryMs` measures from the
+  client query call until response headers arrive; it includes driver, server,
+  and transport time. `clickHouseElapsedMs` is the server-side snapshot from
+  `X-ClickHouse-Summary` and can overlap `queryMs`. `bodyAndJsonMs` measures
+  waiting for and decoding the response body. `mapRowsMs` covers row
+  validation. The object appears only when this procedure dispatches a query;
+  missing summary values and phases that do not complete are omitted. The
+  request timing may also include numeric `requestCreatedOffsetMs`,
+  `socketAssignedOffsetMs`, `requestFinishedOffsetMs`, and `responseOffsetMs`,
+  each measured from the start of that sensor query using Node's
+  [`http.client.request.created` diagnostics channel](https://nodejs.org/api/diagnostics_channel.html#event-httpclientrequestcreated)
+  and one-shot [`ClientRequest` events](https://nodejs.org/api/http.html#class-httpclientrequest).
+  Compare adjacent offsets in event order to localize preparation, socket
+  assignment, request sending, and response wait. `queryMs - responseOffsetMs`
+  estimates driver continuation between the response event and query promise
+  completion. The fields contain numbers only, with no SQL, parameters,
+  headers, or rows.
+  These are ongoing slow-request indicators for regressions in driver
+  scheduling, connection, and response phases, independent of this incident.
+  They remain fields in existing slow-request summaries emitted by the slow
+  threshold; they add no logs and do not depend on sampling. They do not
+  establish a visible client wait or a latency improvement.
 - A coarse allowlisted `trainingScreen` request field can identify `training`,
   `activity-detail`, `hidden`, or `other` dispatch context for a streamed batch
   containing `activity.byId` and `pmc.chart` or `training.weeklyVolume`.
@@ -500,6 +567,17 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   delay or production improvement.
   See [activity power-zone instrumentation](../packages/server/src/routers/activity.ts),
   [threshold reads](../packages/server/src/repositories/cycling-threshold-repository.ts),
+  and [request timing serialization](../packages/server/src/trpc-timing.ts).
+- `climbing.volumeOverTime` may include numeric elapsed durations in
+  `climbingVolumeOverTime`: `repositorySetupMs` covers repository creation,
+  including grade preference loading, and `weeklyReadMs` covers the awaited
+  volume query. These measure elapsed time, not SQL execution time alone.
+  Missing fields indicate work was skipped or not reached after a failure.
+  When both fields are present, `durationMs` minus their sum is an approximate
+  residual for other procedure work and measurement overhead. A rejection still
+  records the attempted stage duration. These fields do not establish user wait
+  or user-visible delay. See
+  [climbing volume instrumentation](../packages/server/src/routers/climbing.ts)
   and [request timing serialization](../packages/server/src/trpc-timing.ts).
 - The record is a snapshot taken at HTTP response finish, or at connection
   close for a `closedBeforeFinish` record. It does not wait
@@ -566,6 +644,74 @@ measures cache invalidation and scheduling, even if scheduling times out. The
 server does not wait for the worker to finish. The record contains no activity
 identifiers or raw data. Transaction stage durations are rounded independently
 and exclude `refreshSchedulingMs`, so their sum may differ from `transactionMs`.
+
+### Correlating timed Sleep and Overview reads
+
+Timed `sleep.lateWorkouts`, `recovery.sleepAnalytics`,
+`recovery.sleepConsistency`, and `sleep.stagesByDate` entries, and
+`mobileDashboard.dashboardV2` reads, can include `clickhouseReads[].queryId`.
+It matches ClickHouse's `query_id` for the owning read. Coalesced callers
+share that read and do not create another interval. The request-wide timing
+record retains at most 32 read intervals.
+
+For `sleep.lateWorkouts`, timing attribution remains provisional until the
+matched database `query_duration_ms` is compared with the read's
+`postAdmissionMs`. A large gap can be time outside the database, including
+transport or client decoding. Do not infer a speed change from this
+correlation.
+
+When requested, the optional duration read in `dailyMetrics.trends` also
+includes `clickhouseReads[].queryId`. The matching numeric
+`dailyMetricsTrends.sleepDurationRead`
+phases appear only when the duration query was dispatched. `queryOffsetMs`
+measures from procedure start to dispatch. `queryMs` runs from the client query
+call until response headers arrive and includes driver, server, and transport
+time. `clickHouseElapsedMs` is the server-side snapshot from
+`X-ClickHouse-Summary` and can overlap `queryMs`. `bodyAndJsonMs` measures
+waiting for and decoding the response body, and `mapRowsMs` covers row
+validation. These header and phase semantics match `mobileDashboard.dashboardV2`.
+The [daily metrics trends router](../packages/server/src/routers/daily-metrics.ts)
+scopes this correlation to the owning timed optional duration read.
+
+The same `dailyMetrics.trends` timing also reports `trendsSourceMs` for source
+CTE preparation (including a sensor-store read when used) and `trendsQueryMs`
+for the final PostgreSQL repository read, plus an optional
+`trendsPostgresRead` with numeric pool dispatch, checkout, pool counts, and
+held-client durations. `heldMs` includes the driver round trip through client
+release. It is not PostgreSQL execution time. Its `dispatchOffsetMs` is
+relative to the final query stage. The procedure-level dispatch offset has a
+different reference point.
+These fields appear only when the scoped read was recorded.
+`insights.findings.timing` has corresponding
+`healthStatusTrendsSourceMs`, `healthStatusTrendsQueryMs`, and
+`healthStatusTrendsPostgresRead` fields. Compare the intervals to classify
+queueing versus the rest of the read; overlap and round-trip duration do not
+establish SQL execution cost or a speedup.
+
+Use exact ID equality and the event day of completion in the ClickHouse server
+timezone. Keep the lookup diagnostic only and do not inspect or export raw SQL,
+query parameters, or result rows.
+
+```sql
+SELECT
+    type,
+    query_id,
+    event_time,
+    query_duration_ms,
+    ProfileEvents['QueryAnalysisMicroseconds'] / 1000 AS analysis_ms,
+    ProfileEvents['SynchronousReadWaitMicroseconds'] / 1000 AS synchronous_read_wait_ms,
+    arrayCount(table -> startsWith(table, '_temporary'), tables) AS temporary_table_count
+FROM system.query_log
+WHERE query_id = {read_id:String}
+  AND event_date = {event_day:Date}
+  AND type IN ('QueryFinish', 'ExceptionBeforeStart', 'ExceptionWhileProcessing')
+```
+
+Compare analysis and synchronous read wait separately. Synchronous read wait
+is not total read cost. Some failed reads may have no query-log entry.
+The [ClickHouse JavaScript client documentation](https://clickhouse.com/docs/integrations/javascript)
+describes query options, and the [query log reference](https://clickhouse.com/docs/operations/system-tables/query_log)
+describes retained query metadata.
 
 ### Activity Detail chart reads
 
@@ -718,3 +864,70 @@ Collector changes must use a new Swarm config-object version and the normal
 validated deployment workflow. Swarm config objects are immutable:
 [Docker configs](https://docs.docker.com/engine/swarm/configs/),
 [deployment procedure](../deploy/README.md).
+
+## Slow Overview nutrition reads
+
+Filter `dofek-logs` for `insights.nutrition_read`. The flat numeric fields
+`dispatchOffsetMs`, `checkoutMs`, `heldMs`, `idleCount`, and `waitingCount`
+describe the main nutrition read. `dispatchOffsetMs` runs from read entry until
+pool checkout dispatch. `checkoutMs` runs from dispatch until the pool callback,
+including a failed checkout. `heldMs` runs from client assignment through
+release and can include driver and server work. It can be absent when checkout
+fails or release has not completed. `idleCount` and `waitingCount` are pool
+snapshots at dispatch.
+
+`databaseDurationMs` is the query's server-reported elapsed time from
+transaction start to `clock_timestamp()` and overlaps `heldMs`. Do not add the
+two. Subtract `dispatchOffsetMs`, `checkoutMs`, and `heldMs` from `durationMs`
+for an approximate remainder that can include scheduling and validation.
+`heldMs` minus `databaseDurationMs` includes driver, transfer, and server tail.
+Neither remainder proves a particular cause.
+
+After a read remains pending for 750 ms, the repository attempts one
+nonblocking snapshot only when the pool has an idle connection and no queued
+requests ([pool counters](https://node-postgres.com/apis/pool)). The bounded
+`postgresWaitCategory` is emitted only on success when the unrounded
+`databaseDurationMs` is at least 750 ms; values are `lock`, `io`, `lwlock`,
+`other_wait`, `no_reported_wait`, `unmatched`, and `unavailable`. `unavailable`
+includes skipped attempts, a still-pending probe, and probe failure. The
+snapshot matches the read by backend PID and transaction start; those
+identifiers are not emitted. A `no_reported_wait` result does not prove CPU
+execution, and a snapshot can miss a transient wait. `pg_stat_activity` is a
+point-in-time view, not a historical wait profile
+([official documentation](https://www.postgresql.org/docs/current/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY-VIEW)).
+
+After release, inspect several slow events and compare the category with the
+query duration and request completion. Treat categories as a point-in-time
+diagnostic; use database traces or query plans to establish execution cost.
+
+## Connected provider and processing reads
+
+For slow cache misses to `sync.providers`, `sync.logs`, `providerDetail.logs`,
+`processing.status`, and `processing.alerts`, the procedure record can include
+`postgresReads` and `eventLoop`. `dailyMetrics.hrvBaseline` also includes those
+fields and a numeric `baselineRowProcessingMs`. This measures from completion
+of the database execute call through row schema mapping and requested-date
+filtering. A `postgresReads` item contains numeric
+`dispatchOffsetMs`, `checkoutMs`, `heldMs`, `idleCount`, and `waitingCount`. At
+most eight records are retained per procedure in dispatch order.
+`dispatchOffsetMs` is relative to cache-miss resolver start. The pool counts are
+sampled at dispatch. `checkoutMs` is elapsed time from dispatch until the
+callback, including a failed checkout. It alone does not prove a client was
+acquired. `heldMs` is the driver's client-use interval through release, not pure
+SQL execution time. An absent `heldMs` can mean no client was acquired or that
+release happened after the response snapshot. Concurrent checkout and release
+intervals can overlap, and scheduling can delay callbacks. Do not sum these
+durations as elapsed request time or attribute them to SQL alone.
+`eventLoop` contains `durationMs`, `activeMs`, and `maxTickLatenessMs` sampled
+during the resolver miss. Cache hits and other procedures do not receive these
+measurements. The baseline row-processing duration does not include pool or
+driver time. See the node-postgres [Pool client acquisition and release
+contract](https://node-postgres.com/apis/pool#releasing-clients).
+
+Compare checkout delays and pool counts with resolver duration, then compare
+the overlapping intervals with the event-loop sample. These fields do not
+isolate database execution, establish a cause, or prove a speedup. Missing
+values mean the stage was not recorded or the slow-request snapshot occurred
+before it completed.
+Records contain numeric timing and pool state only; they omit SQL, parameters,
+rows, client identities, and errors.

@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { type SQLWrapper, sql } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { setupTestDatabase, type TestContext } from "../../../../src/db/test-helpers.ts";
 import { executeWithSchema, timestampStringSchema } from "../lib/typed-sql.ts";
+import { logger } from "../logger.ts";
+import { activeProcedure } from "../trpc-timing.ts";
 import { StrengthProgressionRepository } from "./strength-progression-repository.ts";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -931,5 +933,38 @@ describe("StrengthProgressionRepository strength evidence", () => {
       endDateExclusive: day(17),
     }).getStrengthProgression();
     expect(limited).toEqual([]);
+  });
+
+  it("records bounded pool and driver timing for a real scoped database read", async () => {
+    const info = vi.spyOn(logger, "info").mockReturnValue(logger);
+    const result = await activeProcedure.run(
+      { path: "insights.findings", startedAt: Date.now(), isQuery: true },
+      () => new StrengthProgressionRepository(context.db, userId, "UTC").getStrengthProgression(),
+    );
+
+    expect(result).toEqual(
+      await new StrengthProgressionRepository(context.db, userId, "UTC").getStrengthProgression(),
+    );
+    expect(info).toHaveBeenCalledWith(
+      "insights.findings.strength_timing",
+      expect.objectContaining({
+        status: "ok",
+        checkoutMs: expect.any(Number),
+        queryDriverMs: expect.any(Number),
+      }),
+    );
+    const event = info.mock.calls.find(
+      ([name]) => name === "insights.findings.strength_timing",
+    )?.[1];
+    expect(Object.keys(event ?? {}).sort()).toEqual([
+      "checkoutMs",
+      "dbMs",
+      "processingMs",
+      "queryDriverMs",
+      "status",
+      "totalMs",
+      "validationMs",
+    ]);
+    info.mockRestore();
   });
 });

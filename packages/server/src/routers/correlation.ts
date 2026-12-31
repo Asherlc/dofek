@@ -272,6 +272,7 @@ export const correlationRouter = router({
         ctx.timezone,
         ctx.sensorStore,
         ctx.accessWindow,
+        ctx.correlationLoads,
       );
       return repo.computeV2(
         input.metricX,
@@ -297,6 +298,7 @@ export const correlationRouter = router({
         ctx.timezone,
         ctx.sensorStore,
         ctx.accessWindow,
+        ctx.correlationLoads,
       );
       return repo.listObservations(
         input.metricX,

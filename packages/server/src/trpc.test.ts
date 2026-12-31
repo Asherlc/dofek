@@ -31,10 +31,15 @@ vi.mock("./logger.ts", () => ({
 
 const safeInternalErrorMessage =
   "We couldn't complete this request. Please try again. If the problem continues, contact support.";
+const procedureRecordsSchema = z.array(z.record(z.string(), z.unknown()));
 
 function testContext(partial: Partial<Context>): Context {
   const context: Context = partial;
   return context;
+}
+
+function timingContext(trpcTiming: TrpcTiming): Context {
+  return testContext({ db: {}, sensorStore: {}, userId: "user-1", timezone: "UTC", trpcTiming });
 }
 
 async function serializeTransportError(error: unknown) {
@@ -736,6 +741,53 @@ describe("slow-request timing for overlapping siblings", () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     await queryCache.invalidateAll();
+  });
+
+  it("records sync.providers cache hit and miss timings without cache keys", async () => {
+    vi.spyOn(Date, "now").mockReturnValueOnce(1000).mockReturnValueOnce(1010).mockReturnValue(1030);
+    const performanceTimes = [0, 10, 17, 20, 30, 40, 45, 50];
+    vi.spyOn(performance, "now").mockImplementation(() => performanceTimes.shift() ?? 50);
+    const timing = new TrpcTiming();
+    await queryCache.set(
+      requestCacheKey("user-1", "sync.providers", { key: "synthetic-private-cache-input" }, "UTC"),
+      "cached-hit",
+      CacheTTL.SHORT,
+    );
+    const resolver = vi.fn(({ input }: { input: { key: string } }) => input.key);
+    const caller = router({
+      sync: router({
+        providers: cachedProtectedQuery({ maxAge: CacheTTL.SHORT })
+          .input(z.object({ key: z.string() }))
+          .query(resolver),
+      }),
+    }).createCaller(timingContext(timing));
+
+    await expect(caller.sync.providers({ key: "synthetic-private-cache-input" })).resolves.toBe(
+      "cached-hit",
+    );
+    await expect(caller.sync.providers({ key: "miss" })).resolves.toBe("miss");
+    timing.finish(1000, 200);
+
+    const record = vi
+      .mocked(logger.info)
+      .mock.calls.find(([event]) => event === "trpc.slow_request")?.[1];
+    const procedures = procedureRecordsSchema.parse(JSON.parse(String(record?.procedures)));
+    const milliseconds = expect.any(Number);
+    expect(procedures).toMatchObject([
+      { providerCache: { hit: true, lookupMs: 7 } },
+      {
+        providerCache: { hit: false, lookupMs: 5 },
+        postgresReads: [],
+        eventLoop: {
+          durationMs: milliseconds,
+          activeMs: milliseconds,
+          maxTickLatenessMs: milliseconds,
+        },
+      },
+    ]);
+    expect(procedures[0]).not.toHaveProperty("eventLoop");
+    expect(procedures[0]).not.toHaveProperty("postgresReads");
+    expect(JSON.stringify(record)).not.toContain("synthetic-private-cache-input");
   });
 
   it("records overlapping cache hits and live calls without input or metadata", async () => {

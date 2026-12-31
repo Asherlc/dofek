@@ -42,9 +42,22 @@ recursively load its descendants. When a source recorded `childAreasCount`
 from a parent listing, the facade reuses that count for the matching source
 if the child area response omits its own count.
 
+Pass an async `childAreaNamesById` callback to `getAreaRoutes(area, { childAreaNamesById })`. It receives the direct children’s attributions in one batch and returns a `Map` from `providerId:externalId` to each child’s own child names. The catalogue makes no extra provider requests.
+
+Named browse callers may opt into `getAreaRoutes(area, { includeChildPaths: true })`. When returned direct children include Mountain Project areas with subareas, the catalogue can make up to three parallel, quoted OR searches of at most 12 distinct safe child names each through the configured Mountain Project adapter. The [path resolver](src/nested-child-paths.ts) requires a unique guide hit under a listed parent. It checks nearby pins or, for children without any coordinates, consistent country and region ancestry across every source. Only a confirmed path supplies `nestedPath`. A unique nearby exact positive can place a child even when a batch is truncated. Missing results never imply absence. Unresolved, ambiguous, distant, or malformed results are left unplaced. No ancestry searches run by default, and no search is made for each row.
+
+Only complete searches support shortened labels for paths or sibling matches. A truncated or unverified search can still supply a unique exact match. When a pinned child could match a listed park or bouldering area by a shorter name, the resolver scopes the existing batch to the public Mountain Project parent if all immediate ancestors agree on its safe normalized name. A shorter label can join a listed sibling only when the search identifies that sibling by native ID, the parent agrees, the guides are distinct, and every available pin is within 200 metres of the hit. A named rock inside a park keeps its own row.
+
+For search and direct listings, [matching](src/matching-groups.ts) can combine several IDs from one guide when a distinctive label, exact pin, native parent ID and full ancestry agree. A pin shared by other labels disqualifies the match. [KAYA](src/kaya.ts) exposes the native parent ID when available. For cached direct children, the [catalogue](src/catalogue.ts) can use the verified listing parent internally. If any adapter contradicts the verified listing parent, the catalogue excludes that native ID from grouping and path discovery across all adapters. The original guide records stay available.
+
 When upper hierarchies differ, [matching names and immediate parents](src/matching-groups.ts)
 can identify one area if both pins are within 100 metres. Direct children of a
-unified area can match without both pins. Each entry in
+unified area can match without both pins, and child-list grouping can use
+sibling-only regional aliases or shared child-name evidence.
+Broad child listings with the same normalized label and immediate parent can
+also use up to 150 km when at least eight distinctive shared child names cover
+75% of the larger child list.
+Each entry in
 [`sources`](https://github.com/Asherlc/dofek/blob/main/packages/climbing-catalogue/src/catalogue.ts)
 retains its adapter ID, provider ID, external ID, URL, and original ancestry.
 
@@ -457,20 +470,31 @@ omits its own count.
 - `failed` carries the provider error. Successful results from other providers
   remain available. Invalid area names or nearby inputs reject before dispatch.
 
-Kaya uses the public GraphQL `webSearchForLocation`, `webClimbsForLocation`, and
-`webLocationsForLocation` operations in the [observed web client bundle](https://kaya-app.kayaclimb.com/static/js/main.43b335fd.chunk.js).
+Kaya uses the public GraphQL `webSearchForLocation`, `webSearchForGym`,
+`webClimbsForLocation`, and `webLocationsForLocation` operations in the
+[observed web client bundle](https://kaya-app.kayaclimb.com/static/js/main.43b335fd.chunk.js).
+Area discovery combines `webSearchForLocation` with `webSearchForGym` in one
+request against the live GraphQL endpoint `https://kaya-beta.kayaclimb.com/graphql`,
+echoing gym areas with a `gym:<id>` external ID, the
+[Kaya gym profile URL](https://kaya-app.kayaclimb.com/gym/touchstonepacificpipe),
+and country, region, and city ancestry when present.
 Area routes are filtered to the deepest matching outdoor location,
 deduplicated by climb ID, and paginated in batches of 25. It echoes the
 requested area with null name/coordinates when no returned climb confirms it.
+Gym routes read `webClimbsForGym(gym_id)` at the live GraphQL endpoint
+`https://kaya-beta.kayaclimb.com/graphql` in batches of 25 with offsets capped
+at 150. A full page at offset 150 marks the list as truncated. Unnamed gym
+climbs use color, grade and #climbId.
 When children are requested, climb and child pages share an offset and are
 fetched together while both lists continue to progress. Each list stops
 independently on a short page or when a page adds no new raw IDs. Later-page
 unavailability or cancellation returns collected data as `truncated`, as do
 repeated rows. First-page
 errors, authentication failures, malformed responses, and other errors still
-throw. Apart from one immediate retry for an `INTERNAL_SERVER_ERROR` response,
-there are no retries or fixed page limits, and fully paged results are
-`unverified` because public totals are unavailable. Area search returns at most 25 results.
+throw. Kaya retries an INTERNAL_SERVER_ERROR once.
+Only outdoor locations have child pages and no fixed climb page limit.
+Fully paged climb results are unverified because public totals are unavailable.
+Area search returns up to 25 outdoor locations and 25 gyms independently.
 Destination, area, and subarea type IDs `2`, `3`, and `4` are included while
 other types are excluded. The public climb shape omits wallarea data and nearby
 discovery is unsupported. Area results include the reported parent chain,

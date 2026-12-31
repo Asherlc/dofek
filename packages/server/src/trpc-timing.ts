@@ -1,13 +1,34 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ServerResponse } from "node:http";
+import { performance as nodePerformance } from "node:perf_hooks";
 import { z } from "zod";
+import { billingBatchLabel } from "./billing-batch-timing.ts";
 import type { OperationStatus } from "./lib/operation-progress.ts";
 import { logger } from "./logger.ts";
+import {
+  mixedOverviewProviderTransportMode,
+  type OverviewProviderRequestInfo,
+  type OverviewProviderTransportMode,
+  type PostgresResolverTiming,
+  postgresResolverTimingFields,
+  projectOverviewProviderTransportMode,
+  providerTimingFields,
+  type SyncProvidersCacheTiming,
+  type SyncProvidersTiming,
+} from "./overview-provider-timing.ts";
+import type { PoolQueryTiming } from "./repositories/strength-progression-query-timing.ts";
+import { type SensorReadTiming, sensorReadTimingFields } from "./sensor-read-timing.ts";
+
+export type {
+  ActivitySensorWindowTiming,
+  SensorQueryTiming,
+} from "./sensor-read-timing.ts";
 
 interface ClickHouseReadTiming {
   offsetMs: number;
   waitMs: number;
   postAdmissionMs: number;
+  queryId?: string;
 }
 
 export interface SyncStatusTiming {
@@ -20,6 +41,14 @@ export interface SyncStatusTiming {
 interface ActiveSyncsTiming {
   queueMs?: number;
   progressMs?: number;
+  dispatchMs?: number;
+  queueCount?: number;
+  jobCount?: number;
+  medianGetJobsMs?: number;
+  maxEmptyGetJobsMs?: number;
+  maxNonemptyGetJobsMs?: number;
+  eventLoopActiveMs?: number;
+  maxTickLatenessMs?: number;
 }
 
 export interface WeekListV2Timing {
@@ -53,38 +82,41 @@ interface ActivityPowerZonesTiming {
   zoneReadMs?: number;
 }
 
-const trainingScreenSchema = z.enum(["training", "activity-detail", "hidden", "other"]).optional();
-
-export interface ActivitySensorWindowTiming {
-  identityResolutionMs?: number;
-  sensorWindowMs?: number;
-  joinedWindow?: true;
+interface ClimbingVolumeOverTimeTiming {
+  repositorySetupMs?: number;
+  weeklyReadMs?: number;
 }
 
-interface ActivityMetricSourcesTiming extends ActivitySensorWindowTiming {
-  hardwareMs?: number;
-  ancestryMs?: number;
-  logSessionsMs?: number;
-  sourceTreeMs?: number;
+const trainingScreenSchema = z.enum(["training", "activity-detail", "hidden", "other"]).optional();
+
+export interface CorrelationTiming {
+  sharedLoad?: true;
+  loadMs?: number;
+  readMs?: number;
+  joinMs?: number;
+  computeMs?: number;
 }
 
 type ActivityMetricSourcesStage = "hardwareMs" | "ancestryMs" | "logSessionsMs";
 
-export interface ProcedureTiming {
+export interface ProcedureTiming extends PostgresResolverTiming, SensorReadTiming {
   path: string;
   startedAt: number;
   isQuery: boolean;
   timing?: TrpcTiming;
   clickhouseReads?: ClickHouseReadTiming[];
   calendarReadMs?: number;
+  calendarRead?: PoolQueryTiming & { rowProcessingMs?: number };
   syncStatus?: SyncStatusTiming;
+  providerCache?: SyncProvidersCacheTiming;
+  syncProvidersTiming?: SyncProvidersTiming;
   activeSyncs?: ActiveSyncsTiming;
   foodByDate?: { settingsMs?: number; entriesMs?: number; nutritionMs?: number };
   weekListV2?: WeekListV2Timing;
   pmcChart?: PmcChartTiming;
-  activityRoute?: ActivitySensorWindowTiming;
-  activityMetricSources?: ActivityMetricSourcesTiming;
+  climbingVolumeOverTime?: ClimbingVolumeOverTimeTiming;
   activityPowerZones?: ActivityPowerZonesTiming;
+  correlation?: CorrelationTiming;
 }
 
 export const activeProcedure = new AsyncLocalStorage<ProcedureTiming>();
@@ -119,10 +151,50 @@ export async function measurePowerZonePhase<T>(
   }
 }
 
+export async function measureClimbingVolumeOverTimePhase<T>(
+  phase: keyof ClimbingVolumeOverTimeTiming,
+  work: () => Promise<T>,
+): Promise<T> {
+  const procedure = activeProcedure.getStore();
+  if (procedure?.path !== "climbing.volumeOverTime") return work();
+  const startedAt = performance.now();
+  try {
+    return await work();
+  } finally {
+    procedure.climbingVolumeOverTime ??= {};
+    procedure.climbingVolumeOverTime[phase] = Math.round(performance.now() - startedAt);
+  }
+}
+
 interface CompletedProcedure {
   state: ProcedureTiming;
   durationMs: number;
   outcome: "ok" | "error";
+}
+
+export function observeRawTrpcResponse(
+  response: ServerResponse,
+  getTiming: () => TrpcTiming | undefined,
+): void {
+  const rawWrite = response.write;
+  const rawEnd = response.end;
+  let waitingForDrain = false;
+  response.write = function (this: ServerResponse, ...args: unknown[]) {
+    const result = Reflect.apply(rawWrite, this, args);
+    if (result === false && !waitingForDrain) {
+      waitingForDrain = true;
+      getTiming()?.recordRawBackpressureStart(Date.now());
+      this.prependOnceListener("drain", () => {
+        waitingForDrain = false;
+        getTiming()?.recordRawBackpressureDrain(Date.now());
+      });
+    }
+    return result;
+  };
+  response.end = function (this: ServerResponse, ...args: unknown[]) {
+    getTiming()?.recordRawEnd(Date.now());
+    return Reflect.apply(rawEnd, this, args);
+  };
 }
 
 const MAX_PENDING_PROCEDURES = 32;
@@ -131,9 +203,18 @@ export class TrpcTiming {
   readonly contextStartedAt = Date.now();
   sessionMs = 0;
   contextMs = 0;
+  accessWindowMs: number | undefined;
 
   #lastCompletionAt: number | undefined;
   #firstWriteHeadAt: number | undefined;
+  #eventLoopStart: ReturnType<typeof nodePerformance.eventLoopUtilization> | undefined;
+  #applicationEndAt: number | undefined;
+  #rawEndAt: number | undefined;
+  #compression: boolean | undefined;
+  #applicationBackpressure = false;
+  #rawBackpressure = false;
+  #rawBackpressureStartedAt: number | undefined;
+  #rawBackpressureMs = 0;
   #procedures: CompletedProcedure[] = [];
   #omittedCount = 0;
   #hasQuery = false;
@@ -143,9 +224,11 @@ export class TrpcTiming {
   #pendingReadCount = 0;
   #emitted = false;
   readonly #trainingScreen: z.infer<typeof trainingScreenSchema>;
+  readonly #transportMode: OverviewProviderTransportMode | undefined;
 
-  constructor(trainingScreen?: string) {
+  constructor(trainingScreen?: string, requestInfo?: OverviewProviderRequestInfo) {
     this.#trainingScreen = trainingScreenSchema.safeParse(trainingScreen).data;
+    this.#transportMode = projectOverviewProviderTransportMode(requestInfo);
   }
 
   finishContext(): void {
@@ -154,16 +237,54 @@ export class TrpcTiming {
 
   observeResponse(response: ServerResponse): void {
     const writeHead = response.writeHead;
+    const write = response.write;
+    const end = response.end;
     const timing = this;
-    response.writeHead = function (this: ServerResponse, ...args: unknown[]) {
-      timing.recordWriteHead();
-      return Reflect.apply(writeHead, this, args);
+    response.write = function (this: ServerResponse, ...args: unknown[]) {
+      const result = Reflect.apply(write, this, args);
+      if (result === false) timing.#applicationBackpressure = true;
+      return result;
     };
+    response.end = function (this: ServerResponse, ...args: unknown[]) {
+      timing.#applicationEndAt ??= Date.now();
+      return Reflect.apply(end, this, args);
+    };
+    response.writeHead = function (this: ServerResponse, ...args: unknown[]) {
+      const label = billingBatchLabel(timing.#procedures, {
+        transportMode: timing.#transportMode,
+        pendingProcedureCount: timing.#pendingProcedures.size,
+        pendingOmittedCount: timing.#pendingOmittedCount,
+        omittedCount: timing.#omittedCount,
+      });
+      if (label) this.setHeader("x-dofek-billing-batch", label);
+      timing.recordWriteHead();
+      const result = Reflect.apply(writeHead, this, args);
+      const encoding = response.getHeader("content-encoding");
+      timing.#compression =
+        typeof encoding === "string" && ["gzip", "br", "deflate"].includes(encoding.toLowerCase());
+      return result;
+    };
+  }
+
+  recordRawEnd(at: number): void {
+    this.#rawEndAt ??= at;
+  }
+
+  recordRawBackpressureStart(at: number): void {
+    this.#rawBackpressure = true;
+    this.#rawBackpressureStartedAt ??= at;
+  }
+
+  recordRawBackpressureDrain(at: number): void {
+    if (this.#rawBackpressureStartedAt === undefined) return;
+    this.#rawBackpressureMs += at - this.#rawBackpressureStartedAt;
+    this.#rawBackpressureStartedAt = undefined;
   }
 
   /** Records only the first response-header write; carries no status, header, or body data. */
   recordWriteHead(): void {
     this.#firstWriteHeadAt ??= Date.now();
+    this.#eventLoopStart ??= nodePerformance.eventLoopUtilization();
   }
 
   /** Registers a procedure as soon as it starts, so a query still in flight at close is visible. */
@@ -222,27 +343,54 @@ export class TrpcTiming {
         outcome,
         clickhouseReads: state.clickhouseReads,
         calendarReadMs: state.calendarReadMs,
+        calendarRead:
+          state.path === "calendar.calendarData" && state.calendarRead
+            ? {
+                checkoutMs: state.calendarRead.checkoutMs,
+                queryDriverMs: state.calendarRead.queryDriverMs,
+                rowProcessingMs: state.calendarRead.rowProcessingMs,
+              }
+            : undefined,
         syncStatus: state.syncStatus,
+        ...(providerTimingFields(state) ?? {}),
+        ...(postgresResolverTimingFields(state) ?? {}),
         activeSyncs:
           state.path === "sync.activeSyncs" && state.activeSyncs
-            ? { queueMs: state.activeSyncs.queueMs, progressMs: state.activeSyncs.progressMs }
+            ? {
+                queueMs: state.activeSyncs.queueMs,
+                progressMs: state.activeSyncs.progressMs,
+                dispatchMs: state.activeSyncs.dispatchMs,
+                queueCount: state.activeSyncs.queueCount,
+                jobCount: state.activeSyncs.jobCount,
+                medianGetJobsMs: state.activeSyncs.medianGetJobsMs,
+                maxEmptyGetJobsMs: state.activeSyncs.maxEmptyGetJobsMs,
+                maxNonemptyGetJobsMs: state.activeSyncs.maxNonemptyGetJobsMs,
+                eventLoopActiveMs: state.activeSyncs.eventLoopActiveMs,
+                maxTickLatenessMs: state.activeSyncs.maxTickLatenessMs,
+              }
             : undefined,
         foodByDate: state.foodByDate,
         weekListV2: state.weekListV2,
         pmcChart: state.pmcChart,
         activityPowerZones:
           state.path === "activity.powerZones" ? state.activityPowerZones : undefined,
-        activityRoute: state.path === "activity.route" ? state.activityRoute : undefined,
-        activityMetricSources:
-          state.path === "activity.metricSources" && state.activityMetricSources
+        climbingVolumeOverTime:
+          state.path === "climbing.volumeOverTime" && state.climbingVolumeOverTime
             ? {
-                identityResolutionMs: state.activityMetricSources.identityResolutionMs,
-                sensorWindowMs: state.activityMetricSources.sensorWindowMs,
-                joinedWindow: state.activityMetricSources.joinedWindow,
-                hardwareMs: state.activityMetricSources.hardwareMs,
-                ancestryMs: state.activityMetricSources.ancestryMs,
-                logSessionsMs: state.activityMetricSources.logSessionsMs,
-                sourceTreeMs: state.activityMetricSources.sourceTreeMs,
+                repositorySetupMs: state.climbingVolumeOverTime.repositorySetupMs,
+                weeklyReadMs: state.climbingVolumeOverTime.weeklyReadMs,
+              }
+            : undefined,
+        ...sensorReadTimingFields(state),
+        correlation:
+          (state.path === "correlation.computeV2" || state.path === "correlation.observations") &&
+          state.correlation
+            ? {
+                sharedLoad: state.correlation.sharedLoad,
+                loadMs: state.correlation.loadMs,
+                readMs: state.correlation.readMs,
+                joinMs: state.correlation.joinMs,
+                computeMs: state.correlation.computeMs,
               }
             : undefined,
       })),
@@ -266,10 +414,37 @@ export class TrpcTiming {
     ) {
       return { tailMs: finishedAt - lastCompletionAt };
     }
-    return {
+    const tail = {
       tailMs: finishedAt - lastCompletionAt,
       beforeWriteHeadMs: firstWriteHeadAt - lastCompletionAt,
       writeHeadToFinishMs: finishedAt - firstWriteHeadAt,
+    };
+    const eventLoopActiveMs = this.#eventLoopStart
+      ? Math.round(nodePerformance.eventLoopUtilization(this.#eventLoopStart).active)
+      : undefined;
+    if (
+      this.#applicationEndAt === undefined ||
+      this.#rawEndAt === undefined ||
+      firstWriteHeadAt > this.#applicationEndAt ||
+      this.#applicationEndAt > this.#rawEndAt ||
+      this.#rawEndAt > finishedAt
+    ) {
+      return { ...tail, ...(eventLoopActiveMs !== undefined ? { eventLoopActiveMs } : {}) };
+    }
+    const rawBackpressureMs =
+      this.#rawBackpressureMs +
+      (this.#rawBackpressureStartedAt === undefined
+        ? 0
+        : finishedAt - this.#rawBackpressureStartedAt);
+    return {
+      ...tail,
+      writeHeadToApplicationEndMs: this.#applicationEndAt - firstWriteHeadAt,
+      applicationEndToRawEndMs: this.#rawEndAt - this.#applicationEndAt,
+      rawEndToFinishMs: finishedAt - this.#rawEndAt,
+      ...(this.#compression !== undefined ? { compression: this.#compression } : {}),
+      ...(this.#applicationBackpressure ? { applicationBackpressure: true } : {}),
+      ...(this.#rawBackpressure ? { rawBackpressure: true, rawBackpressureMs } : {}),
+      ...(eventLoopActiveMs !== undefined ? { eventLoopActiveMs } : {}),
     };
   }
 
@@ -283,12 +458,18 @@ export class TrpcTiming {
     }
     this.#emitted = true;
     const finishAt = startedAt + totalMs;
+    const procedurePaths = [
+      ...this.#procedures.map(({ state }) => state.path),
+      ...[...this.#pendingProcedures].map((state) => state.path),
+    ];
+    const transportMode = mixedOverviewProviderTransportMode(this.#transportMode, procedurePaths);
     const lastCompletionAt = this.#lastCompletionAt ?? this.contextStartedAt + this.contextMs;
     const omittedReadCount = this.#omittedReadCount();
     logger.info("trpc.slow_request", {
       totalMs,
       contextMs: this.contextMs,
       sessionMs: this.sessionMs,
+      ...(this.accessWindowMs !== undefined ? { accessWindowMs: this.accessWindowMs } : {}),
       ...(closedBeforeFinish
         ? {
             closedBeforeFinish: true,
@@ -308,6 +489,7 @@ export class TrpcTiming {
       ...(this.#pendingReadCount > 0 ? { pendingReadCount: this.#pendingReadCount } : {}),
       procedures: this.#serializedProcedures(startedAt),
       ...(this.#trainingScreen ? { trainingScreen: this.#trainingScreen } : {}),
+      ...(transportMode ? { transportMode } : {}),
     });
   }
 }

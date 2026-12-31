@@ -1,5 +1,6 @@
 import { vi } from "vitest";
 import { z } from "zod";
+import { baselineRelativeMetricSchema } from "../contracts/baseline-relative-metrics.ts";
 import type { ActivitySensorStore } from "../repositories/activity-repository.ts";
 import type {
   BodyFatPrediction,
@@ -13,6 +14,57 @@ import type {
 import type { BodyDecisionContext } from "./body-decision-context.ts";
 import type { loadMobileRecoveryTab } from "./mobile-recovery-tab.ts";
 
+export function delayed<Value>(value: Value, milliseconds: number): Promise<Value> {
+  return new Promise<Value>((resolve) => {
+    setTimeout(() => resolve(value), milliseconds);
+  });
+}
+
+export function baselineMetric(
+  metric: string,
+  value: number,
+  mean: number,
+  standardDeviation: number,
+) {
+  return baselineRelativeMetricSchema.parse({
+    metric,
+    label: metric,
+    value,
+    baseline: {
+      windowDays: 30 as const,
+      mean,
+      standardDeviation,
+      zScore: (value - mean) / standardDeviation,
+      sampleCount: 25,
+      coverage: 0.9,
+    },
+    comparison: {
+      recentDays: 7 as const,
+      baselineDays: 28 as const,
+      recentMean: value,
+      baselineMean: mean,
+      delta: value - mean,
+      direction: value < mean ? "decreasing" : "increasing",
+    },
+  });
+}
+
+export function baselineRow(date: string, metrics: ReturnType<typeof baselineMetric>[]) {
+  return { date, metrics };
+}
+
+export function anomaly(metric: string, date: string) {
+  return {
+    date,
+    metric,
+    value: 75,
+    baselineMean: 60,
+    baselineStddev: 5,
+    zScore: 3,
+    rawZScore: 3.004,
+    severity: "warning" as const,
+  };
+}
 export function baseTrends(endDate: string) {
   return {
     avg_hrv: 60,
@@ -171,6 +223,7 @@ export async function runRecoveryTab(
     timezone: "UTC",
     accessWindow: { kind: "full" as const, paid: true as const, reason: "paid_grant" as const },
     sensorStore,
+    loadProcessingStatus: async () => null,
   };
 
   vi.spyOn(

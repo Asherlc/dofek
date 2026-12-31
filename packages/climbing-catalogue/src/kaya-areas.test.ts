@@ -6,6 +6,7 @@ import { kayaClimb } from "./fixtures/kaya.ts";
 import { KayaCatalogueAdapter } from "./kaya.ts";
 
 const endpoint = "https://kaya-beta.kayaclimb.com/graphql";
+const pageBody = z.object({ query: z.string(), variables: z.object({ offset: z.number() }) });
 const server = setupServer();
 function californiaSitemap(onRequest?: () => void) {
   return http.get("https://kayaclimb.com/s3_sitemap/destination_sitemap_master_0.xml", () => {
@@ -62,6 +63,7 @@ describe("Kaya catalogue areas", () => {
                   parent_location: null,
                 }),
               ],
+              webSearchForGym: [],
             },
           });
         detailVariables = body.variables;
@@ -112,7 +114,7 @@ describe("Kaya catalogue areas", () => {
           .object({ query: z.string(), variables: z.unknown() })
           .parse(await request.json());
         if (body.query.includes("webSearchForLocation"))
-          return HttpResponse.json({ data: { webSearchForLocation: [] } });
+          return HttpResponse.json({ data: { webSearchForLocation: [], webSearchForGym: [] } });
         detailVariables = body.variables;
         return HttpResponse.json({
           data: {
@@ -145,7 +147,7 @@ describe("Kaya catalogue areas", () => {
       http.post(endpoint, async ({ request }) => {
         const body = z.object({ query: z.string() }).parse(await request.json());
         if (body.query.includes("webSearchForLocation"))
-          return HttpResponse.json({ data: { webSearchForLocation: [] } });
+          return HttpResponse.json({ data: { webSearchForLocation: [], webSearchForGym: [] } });
         detailRequests += 1;
         return HttpResponse.json({ data: { webLocation: null } });
       }),
@@ -168,7 +170,7 @@ describe("Kaya catalogue areas", () => {
       http.post(endpoint, async ({ request }) => {
         const body = z.object({ query: z.string() }).parse(await request.json());
         return body.query.includes("webSearchForLocation")
-          ? HttpResponse.json({ data: { webSearchForLocation: [] } })
+          ? HttpResponse.json({ data: { webSearchForLocation: [], webSearchForGym: [] } })
           : HttpResponse.json({
               data: {
                 webLocation: area("6503", {
@@ -209,6 +211,7 @@ describe("Kaya catalogue areas", () => {
                   },
                 }),
               ],
+              webSearchForGym: [],
             },
           });
         return HttpResponse.json({ data: { webLocation: null } });
@@ -224,7 +227,9 @@ describe("Kaya catalogue areas", () => {
 
   it("surfaces sitemap and state-detail provider failures", async () => {
     server.use(
-      http.post(endpoint, () => HttpResponse.json({ data: { webSearchForLocation: [] } })),
+      http.post(endpoint, () =>
+        HttpResponse.json({ data: { webSearchForLocation: [], webSearchForGym: [] } }),
+      ),
       http.get(
         "https://kayaclimb.com/s3_sitemap/destination_sitemap_master_0.xml",
         () => new HttpResponse("unavailable", { status: 503 }),
@@ -237,7 +242,7 @@ describe("Kaya catalogue areas", () => {
       http.post(endpoint, async ({ request }) => {
         const body = z.object({ query: z.string() }).parse(await request.json());
         return body.query.includes("webSearchForLocation")
-          ? HttpResponse.json({ data: { webSearchForLocation: [] } })
+          ? HttpResponse.json({ data: { webSearchForLocation: [], webSearchForGym: [] } })
           : HttpResponse.json({ data: { webLocation: null }, errors: [{ message: "upstream" }] });
       }),
     );
@@ -246,7 +251,7 @@ describe("Kaya catalogue areas", () => {
       http.post(endpoint, async ({ request }) => {
         const body = z.object({ query: z.string() }).parse(await request.json());
         return body.query.includes("webSearchForLocation")
-          ? HttpResponse.json({ data: { webSearchForLocation: [] } })
+          ? HttpResponse.json({ data: { webSearchForLocation: [], webSearchForGym: [] } })
           : HttpResponse.json({ data: { webLocation: null } });
       }),
     );
@@ -272,6 +277,7 @@ describe("Kaya catalogue areas", () => {
               area("11", { location_type: { id: "2", name: "Destination" } }),
               area("12", { location_type: { id: "7", name: "Gym" } }),
             ],
+            webSearchForGym: [],
           },
         });
       }),
@@ -285,6 +291,7 @@ describe("Kaya catalogue areas", () => {
         scope: "area",
         coordinates: { latitude: 37.9, longitude: -122.3 },
         url: "https://kaya-app.kayaclimb.com/location/Cragmont%20Park",
+        parentExternalId: "90",
         ancestors: ["Berkeley"],
       },
       {
@@ -293,6 +300,7 @@ describe("Kaya catalogue areas", () => {
         scope: "area",
         coordinates: { latitude: 37.89, longitude: -122.27 },
         url: "https://kaya-app.kayaclimb.com/location/area-11",
+        parentExternalId: "90",
         ancestors: ["Berkeley"],
       },
     ]);
@@ -308,6 +316,7 @@ describe("Kaya catalogue areas", () => {
               area("10", { latitude: null, longitude: "-122.2", parent_location: null }),
               area("11", { latitude: "37.9", longitude: null }),
             ],
+            webSearchForGym: [],
           },
         }),
       ),
@@ -330,7 +339,7 @@ describe("Kaya catalogue areas", () => {
     server.use(
       http.post(endpoint, () =>
         HttpResponse.json({
-          data: { webSearchForLocation: [area("10")] },
+          data: { webSearchForLocation: [area("10")], webSearchForGym: [] },
           errors: [{ message: "private upstream detail" }],
         }),
       ),
@@ -343,7 +352,9 @@ describe("Kaya catalogue areas", () => {
     await expect(adapter().searchAreas("Crag")).rejects.toThrow();
     server.use(
       http.post(endpoint, () =>
-        HttpResponse.json({ data: { webSearchForLocation: [{ id: "bad" }] } }),
+        HttpResponse.json({
+          data: { webSearchForLocation: [{ id: "bad" }], webSearchForGym: [] },
+        }),
       ),
     );
     await expect(adapter().searchAreas("Crag")).rejects.toThrow();
@@ -355,6 +366,7 @@ describe("Kaya catalogue areas", () => {
         HttpResponse.json({
           data: {
             webSearchForLocation: Array.from({ length: 25 }, (_, index) => area(String(index + 1))),
+            webSearchForGym: [],
           },
         }),
       ),
@@ -447,9 +459,7 @@ describe("Kaya catalogue areas", () => {
     const offsets: number[] = [];
     server.use(
       http.post(endpoint, async ({ request }) => {
-        const body = z
-          .object({ query: z.string(), variables: z.object({ offset: z.number() }) })
-          .parse(await request.json());
+        const body = pageBody.parse(await request.json());
         offsets.push(body.variables.offset);
         const start = body.variables.offset;
         const rows = Array.from({ length: start < 125 ? 25 : 7 }, (_, index) => {
@@ -479,9 +489,7 @@ describe("Kaya catalogue areas", () => {
     const offsets: number[] = [];
     server.use(
       http.post(endpoint, async ({ request }) => {
-        const body = z
-          .object({ variables: z.object({ offset: z.number() }) })
-          .parse(await request.json());
+        const body = pageBody.parse(await request.json());
         offsets.push(body.variables.offset);
         if (body.variables.offset === 100)
           return HttpResponse.json({
@@ -532,9 +540,7 @@ describe("Kaya catalogue areas", () => {
       };
       server.use(
         http.post(endpoint, async ({ request }) => {
-          const body = z
-            .object({ variables: z.object({ offset: z.number() }) })
-            .parse(await request.json());
+          const body = pageBody.parse(await request.json());
           offsets.push(body.variables.offset);
           return HttpResponse.json({
             data: {
@@ -575,9 +581,7 @@ describe("Kaya catalogue areas", () => {
     const offsets: number[] = [];
     server.use(
       http.post(endpoint, async ({ request }) => {
-        const body = z
-          .object({ variables: z.object({ offset: z.number() }) })
-          .parse(await request.json());
+        const body = pageBody.parse(await request.json());
         offsets.push(body.variables.offset);
         if (body.variables.offset > 0)
           return HttpResponse.json({
@@ -611,9 +615,7 @@ describe("Kaya catalogue areas", () => {
     const calls: { offset: number; query: string }[] = [];
     server.use(
       http.post(endpoint, async ({ request }) => {
-        const body = z
-          .object({ query: z.string(), variables: z.object({ offset: z.number() }) })
-          .parse(await request.json());
+        const body = pageBody.parse(await request.json());
         const offset = body.variables.offset;
         calls.push({ offset, query: body.query });
         if (offset === 50)
@@ -669,9 +671,7 @@ describe("Kaya catalogue areas", () => {
     const offsets: number[] = [];
     server.use(
       http.post(endpoint, async ({ request }) => {
-        const body = z
-          .object({ query: z.string(), variables: z.object({ offset: z.number() }) })
-          .parse(await request.json());
+        const body = pageBody.parse(await request.json());
         offsets.push(body.variables.offset);
         return HttpResponse.json({
           data: {
@@ -699,9 +699,7 @@ describe("Kaya catalogue areas", () => {
     }));
     server.use(
       http.post(endpoint, async ({ request }) => {
-        const body = z
-          .object({ variables: z.object({ offset: z.number() }) })
-          .parse(await request.json());
+        const body = pageBody.parse(await request.json());
         offsets.push(body.variables.offset);
         return HttpResponse.json({ data: { webClimbsForLocation: rows } });
       }),
@@ -752,6 +750,7 @@ describe("Kaya catalogue areas", () => {
     expect(body).toMatchObject({ variables: { location_id: "100", offset: 0, count: 25 } });
     expect(body).toHaveProperty("query");
     expect(result.candidates.map((candidate) => candidate.externalId)).toEqual([kayaClimb.id]);
+    const parent = { parentExternalId: "100", ancestors: ["Parent"] };
     expect(result.childAreas?.areas).toEqual([
       {
         externalId: "200",
@@ -759,7 +758,7 @@ describe("Kaya catalogue areas", () => {
         scope: "area",
         coordinates: { latitude: 37.89, longitude: -122.27 },
         url: "https://kaya-app.kayaclimb.com/location/area-200",
-        ancestors: ["Parent"],
+        ...parent,
       },
       {
         externalId: "203",
@@ -767,7 +766,7 @@ describe("Kaya catalogue areas", () => {
         scope: "area",
         coordinates: null,
         url: "https://kaya-app.kayaclimb.com/location/area-203",
-        ancestors: ["Parent"],
+        ...parent,
       },
       {
         externalId: "204",
@@ -775,7 +774,7 @@ describe("Kaya catalogue areas", () => {
         scope: "area",
         coordinates: null,
         url: "https://kaya-app.kayaclimb.com/location/area-204",
-        ancestors: ["Parent"],
+        ...parent,
       },
     ]);
   });
@@ -822,6 +821,7 @@ describe("Kaya catalogue areas", () => {
                 area("30", { parent_location: ancestorChain }),
                 area("41", { parent_location: null }),
               ],
+              webSearchForGym: [],
             },
           });
         }
@@ -847,9 +847,7 @@ describe("Kaya catalogue areas", () => {
     const calls: { offset: number; query: string }[] = [];
     server.use(
       http.post(endpoint, async ({ request }) => {
-        const body = z
-          .object({ query: z.string(), variables: z.object({ offset: z.number() }) })
-          .parse(await request.json());
+        const body = pageBody.parse(await request.json());
         calls.push({ offset: body.variables.offset, query: body.query });
         return HttpResponse.json({
           data: {

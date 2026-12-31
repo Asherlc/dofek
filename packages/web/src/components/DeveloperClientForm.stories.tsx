@@ -39,3 +39,9 @@ export const Submitting: Story = {
     isSubmitting: true,
   },
 };
+
+export const ActivityUploads: Story = {
+  play: async ({ canvasElement, userEvent }) => {
+    await userEvent.click(within(canvasElement).getByRole("radio", { name: "Upload activities" }));
+  },
+};

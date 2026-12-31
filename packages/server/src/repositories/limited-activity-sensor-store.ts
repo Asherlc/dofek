@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { trace } from "@opentelemetry/api";
 import type { z } from "zod";
 import type { AccessWindow } from "../billing/entitlement.ts";
@@ -6,6 +7,7 @@ import { ConcurrencyLimiter, type LimitedOperation } from "../lib/concurrency-li
 import type { RangeDays } from "../lib/date-window.ts";
 import { logger } from "../logger.ts";
 import { activeProcedure } from "../trpc-timing.ts";
+import { activityChartReadTiming } from "./activity-chart-read-timing.ts";
 import type {
   ActivitySensorQueryOptions,
   ActivitySensorStore,
@@ -37,6 +39,7 @@ class ClickHouseQueueLimiter {
   async run<T>(
     operation: LimitedOperation<T>,
     readStage?: ActivitySensorQueryOptions["readStage"],
+    queryId?: string,
   ): Promise<T> {
     const state = activeProcedure.getStore();
     state?.timing?.readStarted();
@@ -74,6 +77,7 @@ class ClickHouseQueueLimiter {
             offsetMs,
             waitMs,
             postAdmissionMs: performance.now() - postAdmissionStartedAt,
+            ...(queryId ? { queryId } : {}),
           });
         }
       });
@@ -112,11 +116,29 @@ export class LimitedActivitySensorStore implements ActivitySensorStore {
       }
     }
 
+    const { queryId: _callerQueryId, ...delegateOptions } = options;
+    const state = activeProcedure.getStore();
+    const durationQueryTiming = state?.dailyMetricsTrends?.sleepDurationRead;
+    const queryId =
+      state?.timing &&
+      ((state.path === "dailyMetrics.trends" &&
+        durationQueryTiming !== undefined &&
+        durationQueryTiming === activityChartReadTiming.getStore()?.queryTiming) ||
+        state.path === "recovery.sleepAnalytics" ||
+        state.path === "recovery.sleepConsistency" ||
+        state.path === "sleep.stagesByDate" ||
+        state.path === "mobileDashboard.dashboardV2" ||
+        state.path === "sleep.lateWorkouts")
+        ? randomUUID()
+        : undefined;
+    const queryOptions = queryId ? { ...delegateOptions, queryId } : delegateOptions;
+
     const limiter =
       options.priority === "dashboard" ? this.#dashboardLimiter : this.#regularLimiter;
     const promise = limiter.run(
-      () => this.#delegate.query(schema, query, params, options),
+      () => this.#delegate.query(schema, query, params, queryOptions),
       options.readStage,
+      queryId,
     );
     if (!options.abortSignal) {
       this.#inFlightQueries.set(key, promise);

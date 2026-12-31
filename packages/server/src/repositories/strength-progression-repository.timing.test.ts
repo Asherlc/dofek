@@ -1,3 +1,5 @@
+import type { Database } from "dofek/db";
+import { Client, Pool } from "pg";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { logger } from "../logger.ts";
 import { activeProcedure } from "../trpc-timing.ts";
@@ -36,7 +38,7 @@ function inFindings<T>(operation: () => Promise<T>) {
   return activeProcedure.run({ path: "insights.findings", startedAt, isQuery: true }, operation);
 }
 
-/** Fixed monotonic readings: start, execute completion, validated rows, finish. */
+/** Fixed monotonic readings for timing assertions. */
 function clock(values: readonly number[]) {
   let index = 0;
   const now = vi.spyOn(performance, "now");
@@ -49,6 +51,136 @@ afterEach(() => {
 });
 
 describe("StrengthProgressionRepository strength timing", () => {
+  it("separates synthetic pool checkout and driver delays", async () => {
+    const loggerInfo = vi.spyOn(logger, "info").mockReturnValue(logger);
+    let elapsed = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+    const pool = new Pool();
+    const release = vi.fn();
+    const client = Object.assign(new Client(), { release });
+    vi.spyOn(pool, "connect").mockImplementation(async () => {
+      elapsed += 10;
+      return client;
+    });
+    const query = vi.spyOn(client, "query").mockImplementation(async () => {
+      elapsed += 20;
+      return { command: "SELECT", fields: [], oid: 0, rowCount: 1, rows: [summaryRow] };
+    });
+    const execute = vi.fn<Database["execute"]>();
+    const db = { execute, $client: pool } satisfies Pick<Database, "execute"> & { $client?: Pool };
+
+    await inFindings(() =>
+      new StrengthProgressionRepository(db, userId, "UTC").getStrengthProgression(),
+    );
+
+    expect(pool.connect).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledWith(undefined);
+    expect(loggerInfo).toHaveBeenCalledExactlyOnceWith("insights.findings.strength_timing", {
+      status: "ok",
+      totalMs: 30,
+      dbMs: 30,
+      checkoutMs: 10,
+      queryDriverMs: 20,
+      validationMs: 0,
+      processingMs: 0,
+    });
+  });
+
+  it("records driver rejection time and discards a failed client", async () => {
+    const loggerInfo = vi.spyOn(logger, "info").mockReturnValue(logger);
+    let elapsed = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+    const pool = new Pool();
+    const error = new Error("synthetic driver failure");
+    const release = vi.fn();
+    const client = Object.assign(new Client(), { release });
+    vi.spyOn(pool, "connect").mockImplementation(async () => {
+      elapsed += 10;
+      return client;
+    });
+    vi.spyOn(client, "query").mockImplementation(async () => {
+      elapsed += 15;
+      throw error;
+    });
+    const initialErrorListeners = client.listenerCount("error");
+    const execute = vi.fn<Database["execute"]>();
+    const db = { execute, $client: pool } satisfies Pick<Database, "execute"> & { $client?: Pool };
+
+    await expect(
+      inFindings(() =>
+        new StrengthProgressionRepository(db, userId, "UTC").getStrengthProgression(),
+      ),
+    ).rejects.toThrow();
+
+    expect(release).toHaveBeenCalledWith(error);
+    expect(client.listenerCount("error")).toBe(initialErrorListeners);
+    expect(loggerInfo.mock.calls[0]?.[1]).toMatchObject({
+      checkoutMs: 10,
+      queryDriverMs: 15,
+      dbMs: 25,
+      status: "error",
+    });
+  });
+
+  it("logs checkout rejection without query timing", async () => {
+    const loggerInfo = vi.spyOn(logger, "info").mockReturnValue(logger);
+    let elapsed = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+    const pool = new Pool();
+    const error = new Error("synthetic checkout failure");
+    vi.spyOn(pool, "connect").mockImplementation(async () => {
+      elapsed += 7;
+      throw error;
+    });
+    const execute = vi.fn<Database["execute"]>();
+    const db = { execute, $client: pool } satisfies Pick<Database, "execute"> & { $client?: Pool };
+
+    await expect(
+      inFindings(() =>
+        new StrengthProgressionRepository(db, userId, "UTC").getStrengthProgression(),
+      ),
+    ).rejects.toBe(error);
+
+    expect(loggerInfo).toHaveBeenCalledExactlyOnceWith("insights.findings.strength_timing", {
+      status: "error",
+      totalMs: 7,
+      dbMs: 7,
+      checkoutMs: 7,
+      validationMs: 0,
+      processingMs: 0,
+    });
+  });
+
+  it("cleans up the client error listener and discards on an emitted client error", async () => {
+    const loggerInfo = vi.spyOn(logger, "info").mockReturnValue(logger);
+    let elapsed = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+    const pool = new Pool();
+    const clientError = new Error("synthetic emitted client error");
+    const release = vi.fn();
+    const client = Object.assign(new Client(), { release });
+    vi.spyOn(pool, "connect").mockImplementation(async () => client);
+    vi.spyOn(client, "query").mockImplementation(async () => {
+      elapsed += 4;
+      client.emit("error", clientError);
+      return { command: "SELECT", fields: [], oid: 0, rowCount: 1, rows: [summaryRow] };
+    });
+    const initialErrorListeners = client.listenerCount("error");
+    const execute = vi.fn<Database["execute"]>();
+    const db = { execute, $client: pool } satisfies Pick<Database, "execute"> & { $client?: Pool };
+
+    await expect(
+      inFindings(() =>
+        new StrengthProgressionRepository(db, userId, "UTC").getStrengthProgression(),
+      ),
+    ).rejects.toThrow();
+
+    expect(release).toHaveBeenCalledWith(clientError);
+    expect(client.listenerCount("error")).toBe(initialErrorListeners);
+    expect(loggerInfo.mock.calls[0]?.[1]).toMatchObject({ status: "error", queryDriverMs: 4 });
+  });
+
   it("logs one scoped event with separate execute, validation and processing durations", async () => {
     const loggerInfo = vi.spyOn(logger, "info").mockReturnValue(logger);
     const now = clock([100, 120, 125, 140]);

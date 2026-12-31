@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 const { warn, info } = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn() }));
 interface ResourceCallbacks {
-  resourceServerInfo?: (ctx: unknown, resource: string) => Promise<unknown>;
+  resourceServerInfo?: (ctx: unknown, resource: string, clientId?: string) => Promise<unknown>;
   issueRefreshToken?: (
     ctx: unknown,
     client: { grantTypeAllowed(grantType: string): boolean },
@@ -25,8 +25,8 @@ vi.mock("oidc-provider", async (importOriginal) => {
         callbacks.issueRefreshToken = args[1].issueRefreshToken;
         const callback = args[1].features?.resourceIndicators?.getResourceServerInfo;
         if (typeof callback === "function") {
-          callbacks.resourceServerInfo = (ctx, resource) =>
-            Promise.resolve(callback(ctx, resource));
+          callbacks.resourceServerInfo = (ctx, resource, clientId = metadataUrl) =>
+            Promise.resolve(callback(ctx, resource, { clientId }));
         }
       }
     },
@@ -81,6 +81,23 @@ describe("MCP OIDC token exchange diagnostics", () => {
     await expect(getInfo({}, "https://other.example.test/api/mcp")).rejects.toBeInstanceOf(
       errors.InvalidTarget,
     );
+  });
+
+  it("limits registered activity clients to the upload resource", async () => {
+    createOidcProvider({ execute: vi.fn() }, { cookiesKeys: ["test-key"] });
+    const getInfo = callbacks.resourceServerInfo;
+    if (!getInfo) throw new Error("Resource configuration callback was not installed");
+    const resource = "https://app.example.test/api/v1";
+    await expect(getInfo({}, resource, "ext_runner")).resolves.toEqual({
+      audience: resource,
+      scope: "activity:write",
+      accessTokenFormat: "opaque",
+      accessTokenTTL: 3600,
+    });
+    await expect(getInfo({}, resource)).rejects.toBeInstanceOf(errors.InvalidTarget);
+    await expect(
+      getInfo({}, "https://app.example.test/api/mcp", "ext_runner"),
+    ).rejects.toBeInstanceOf(errors.InvalidTarget);
   });
 
   it("negotiates ChatGPT's CIMD authentication choices to public PKCE", () => {

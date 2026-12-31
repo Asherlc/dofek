@@ -27,6 +27,7 @@ function setup(surface: DisplayWaitSurface = "sleep") {
 }
 
 const visibleWaitSurfaces = [
+  "settings-billing",
   "data-sources-processing",
   "provider-processing",
   "overview",
@@ -47,6 +48,7 @@ const visibleWaitSurfaces = [
   "sleep-trend",
   "sleep-stages",
   "processing-alerts",
+  "landing-sources",
 ] as const;
 
 const waitingFetch = {
@@ -271,6 +273,8 @@ const shortWaitSurfaces = [
   "training-weekly-volume",
   "nutrition",
   "climbing-strengths",
+  "correlation-result",
+  "correlation-observations",
 ] as const;
 
 describe("createDisplayWait short wait thresholds", () => {

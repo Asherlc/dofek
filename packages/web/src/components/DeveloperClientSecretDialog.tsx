@@ -1,5 +1,4 @@
 import type { DeveloperClientSecret } from "@dofek/auth/developer-clients";
-import { userFacingErrorMessage } from "@dofek/format/user-facing-error";
 import { useEffect, useRef, useState } from "react";
 import { captureException } from "../lib/telemetry.ts";
 import { ModalDialog, ModalDialogDescription, ModalDialogTitle } from "./ModalDialog.tsx";
@@ -13,6 +12,7 @@ export function DeveloperClientSecretDialog({
   onDismiss,
   secret,
 }: DeveloperClientSecretDialogProps) {
+  const activityApp = secret?.client.scopes.includes("activity:write");
   const credentialContext = secret
     ? `${secret.client.clientId}:${secret.client.lastRotatedAt}`
     : null;
@@ -20,7 +20,6 @@ export function DeveloperClientSecretDialog({
   const [copyError, setCopyError] = useState<{
     credentialContext: string | null;
     generation: number;
-    message: string;
   } | null>(null);
 
   useEffect(() => {
@@ -42,7 +41,6 @@ export function DeveloperClientSecretDialog({
       setCopyError({
         credentialContext,
         generation,
-        message: "Copy failed. Select and copy the value manually.",
       });
     }
   }
@@ -60,10 +58,12 @@ export function DeveloperClientSecretDialog({
       contentClassName="w-[calc(100%-2rem)] max-w-lg rounded-xl border border-border bg-surface-solid p-6 shadow-2xl"
     >
       <ModalDialogTitle className="text-lg font-semibold text-foreground">
-        Save your developer credential
+        {activityApp ? "Activity uploads enabled" : "Save your developer credential"}
       </ModalDialogTitle>
       <ModalDialogDescription className="mt-2 text-sm text-muted">
-        This secret is shown only once and cannot be recovered. Store it securely before closing.
+        {activityApp
+          ? "Use this client ID with OAuth and Proof Key for Code Exchange (PKCE). You can find it again in Developer integrations."
+          : "This secret is shown only once and cannot be recovered. Store it securely before closing."}
       </ModalDialogDescription>
 
       {secret ? (
@@ -84,31 +84,30 @@ export function DeveloperClientSecretDialog({
               </button>
             </div>
           </div>
-          <div className="space-y-1">
-            <div className="text-xs font-medium uppercase tracking-wide text-muted">
-              Client secret
+          {!activityApp && (
+            <div className="space-y-1">
+              <div className="text-xs font-medium uppercase tracking-wide text-muted">
+                Client secret
+              </div>
+              <div className="flex items-center gap-2">
+                <code className="min-w-0 flex-1 select-all overflow-x-auto rounded bg-background p-2 text-sm text-foreground">
+                  {secret.clientSecret}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => void copy(secret.clientSecret)}
+                  aria-label="Copy client secret"
+                  className="rounded border border-border px-3 py-2 text-sm text-foreground"
+                >
+                  Copy
+                </button>
+              </div>
             </div>
-            <div className="flex items-center gap-2">
-              <code className="min-w-0 flex-1 select-all overflow-x-auto rounded bg-background p-2 text-sm text-foreground">
-                {secret.clientSecret}
-              </code>
-              <button
-                type="button"
-                onClick={() => void copy(secret.clientSecret)}
-                aria-label="Copy client secret"
-                className="rounded border border-border px-3 py-2 text-sm text-foreground"
-              >
-                Copy
-              </button>
-            </div>
-          </div>
+          )}
           {copyError?.generation === copyGeneration.current &&
           copyError.credentialContext === credentialContext ? (
             <p role="alert" className="text-sm text-red-400">
-              {userFacingErrorMessage(
-                copyError,
-                "The client secret could not be copied. Please try again.",
-              )}
+              Copy failed. Select and copy the value manually.
             </p>
           ) : null}
           <div className="flex justify-end">
@@ -117,7 +116,7 @@ export function DeveloperClientSecretDialog({
               onClick={dismiss}
               className="rounded bg-accent px-4 py-2 text-sm font-medium text-on-accent"
             >
-              I saved the secret
+              {activityApp ? "Done" : "I saved the secret"}
             </button>
           </div>
         </div>

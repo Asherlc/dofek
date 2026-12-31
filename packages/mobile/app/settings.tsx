@@ -13,7 +13,7 @@ import {
 import type { GhostSessionsGetResponse } from "@dofek/training/ghost-sessions";
 import { useQueryClient } from "@tanstack/react-query";
 import { getQueryKey } from "@trpc/react-query";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -48,68 +48,24 @@ import { styles } from "../components/settings.styles";
 import { ZeppPairingCard } from "../components/ZeppPairingCard";
 import { AppStoreBillingService } from "../lib/app-store-billing";
 import { useAuth } from "../lib/auth-context";
-import { captureException } from "../lib/telemetry";
+import { SettingsBillingDisplayTiming } from "../lib/settings-billing-display-timing";
+import {
+  normalizeSettingsCategory,
+  SETTINGS_CATEGORIES,
+  type SettingsCategory,
+} from "../lib/settings-categories";
+import { captureDisplayWait, captureException } from "../lib/telemetry";
 import { trpc } from "../lib/trpc";
+import { useDisplayWait } from "../lib/useDisplayWait";
 import { useRefresh } from "../lib/useRefresh";
 import type { AppStoreProduct } from "../modules/app-store-billing";
 import { colors } from "../theme";
 
 type UnitSystem = "metric" | "imperial";
 type AppStoreBillingAction = "manage" | "restore" | "subscribe";
-type SettingsCategory =
-  | "account"
-  | "data-sources"
-  | "models-units"
-  | "privacy-export"
-  | "medications"
-  | "billing"
-  | "advanced";
-
 const UNIT_OPTIONS: { value: UnitSystem; label: string; description: string }[] = [
   { value: "metric", label: "Metric", description: "kg, km, °C" },
   { value: "imperial", label: "Imperial", description: "lbs, mi, °F" },
-];
-const SETTINGS_CATEGORIES: readonly {
-  id: SettingsCategory;
-  label: string;
-  searchText: string;
-}[] = [
-  {
-    id: "account",
-    label: "Account",
-    searchText: "account linked accounts password help support",
-  },
-  {
-    id: "data-sources",
-    label: "Data Sources",
-    searchText: "data sources providers Zepp integrations Bluetooth devices WHOOP heart rate",
-  },
-  {
-    id: "models-units",
-    label: "Models & Units",
-    searchText: "models units goal weight algorithm personalization cycling FTP threshold power",
-  },
-  {
-    id: "privacy-export",
-    label: "Privacy/Export",
-    searchText: "privacy export data export download delete danger zone",
-  },
-  {
-    id: "medications",
-    label: "Medications",
-    searchText: "medications medication doses",
-  },
-  {
-    id: "billing",
-    label: "Billing",
-    searchText: "billing subscription access checkout",
-  },
-  {
-    id: "advanced",
-    label: "Advanced",
-    searchText:
-      "advanced dashboard layout developer integrations OAuth callback API MCP Claude ChatGPT Cursor VS Code Codex Gemini Windsurf",
-  },
 ];
 const reportedUnitReadErrors = new WeakSet<object>();
 const IOS_PASSWORD_RULES = `minlength: ${PASSWORD_MIN_LENGTH}; maxlength: ${PASSWORD_MAX_LENGTH};`;
@@ -159,21 +115,6 @@ function SettingsPasswordInput({
   );
 }
 
-function isSettingsCategory(value: unknown): value is SettingsCategory {
-  return SETTINGS_CATEGORIES.some((category) => category.id === value);
-}
-
-const LEGACY_SETTINGS_CATEGORY_MAP: Readonly<Record<string, SettingsCategory>> = {
-  connections: "data-sources",
-  general: "models-units",
-  health: "models-units",
-};
-
-function normalizeSettingsCategory(value: unknown): SettingsCategory | undefined {
-  if (isSettingsCategory(value)) return value;
-  return typeof value === "string" ? LEGACY_SETTINGS_CATEGORY_MAP[value] : undefined;
-}
-
 function formatDateRangeForRecentWeek(startDate: string, endDateExclusive: string): string {
   const endInclusive = new Date(`${endDateExclusive}T12:00:00.000Z`);
   endInclusive.setUTCDate(endInclusive.getUTCDate() - 1);
@@ -185,6 +126,7 @@ function formatDateRangeForRecentWeek(startDate: string, endDateExclusive: strin
 
 export default function SettingsScreen() {
   const auth = useAuth();
+  const settingsScreenFocused = useIsFocused();
   const router = useRouter();
   const searchParams = useLocalSearchParams<{
     tab?: string;
@@ -255,7 +197,25 @@ export default function SettingsScreen() {
   );
   const setSettingMutation = trpc.settings.set.useMutation();
   const lastUnitReadError = useRef<unknown>(null);
-  const billingStatus = trpc.billing.status.useQuery();
+  const billingDisplayTiming = useMemo(
+    () => new SettingsBillingDisplayTiming(captureDisplayWait),
+    [],
+  );
+  const billingStatus = trpc.billing.status.useQuery(undefined, {
+    trpc: {
+      context: {
+        settingsBillingTiming: settingsScreenFocused ? billingDisplayTiming : undefined,
+        settingsBillingSelected: activeCategory === "billing",
+      },
+    },
+  });
+  useDisplayWait(
+    "settings-billing",
+    activeCategory === "billing" ? billingStatus : undefined,
+    !billingStatus.isLoading,
+    undefined,
+    billingDisplayTiming,
+  );
   const medicationDoseEvents = trpc.medicationDoseEvents.list.useQuery({ limit: 50 });
   const appStoreBillingService = useMemo(
     () =>

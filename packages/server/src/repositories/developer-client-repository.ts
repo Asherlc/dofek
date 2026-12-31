@@ -6,6 +6,7 @@ import {
   type DeveloperClientSummary,
   type DeveloperClientUpdate,
   DeveloperClientUpdateSchema,
+  developerClientScopeSchema,
 } from "@dofek/auth/developer-clients";
 import type { Database, TransactionDatabase } from "dofek/db";
 import { and, eq, isNull, sql } from "drizzle-orm";
@@ -26,14 +27,13 @@ export interface DeveloperClientSupportSummary extends DeveloperClientSummary {
   ownerEmail: string | null;
 }
 
-const scopesSchema = z.array(z.literal("nutrition:write")).length(1);
 const statusSchema = z.enum(["active", "revoked"]);
 const secretHashSchema = z.string().regex(/^[a-f0-9]{64}$/);
 const clientIdRowSchema = z.object({ client_id: z.string().min(1) });
 const clientSummaryRowSchema = z.object({
   client_id: z.string().min(1),
   name: z.string().min(1),
-  scopes: scopesSchema,
+  scopes: z.array(developerClientScopeSchema).length(1),
   status: statusSchema,
   created_at: timestampStringSchema,
   last_rotated_at: timestampStringSchema,
@@ -133,6 +133,11 @@ async function revokeLockedClient(
     .update(externalGrant)
     .set({ revokedAt: sql`now()` })
     .where(and(eq(externalGrant.clientId, clientId), isNull(externalGrant.revokedAt)));
+  await transaction.execute(
+    sql`DELETE FROM fitness.mcp_oidc_adapter
+        WHERE payload->>'clientId' = ${clientId}
+          AND model IN ('Grant', 'AccessToken', 'RefreshToken', 'AuthorizationCode')`,
+  );
   await appendAudit(transaction, { action: "revoke", actorUserId, clientId });
 }
 

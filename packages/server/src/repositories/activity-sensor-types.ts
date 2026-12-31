@@ -35,6 +35,8 @@ export interface ActivitySensorQueryOptions {
   useMultipartParams?: boolean;
   /** Telemetry only. Labels the read stage for queue-wait attribution. */
   readStage?: "totals" | "types";
+  /** Server-generated correlation ID for selected timed sleep reads. */
+  queryId?: string;
 }
 
 export interface ActivitySensorQueryStore {

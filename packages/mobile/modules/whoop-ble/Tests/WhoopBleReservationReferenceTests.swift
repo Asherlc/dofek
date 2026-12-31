@@ -5,6 +5,60 @@ import XCTest
 /// queue. The request body is rebuilt from the tagged source rows when a
 /// pending reservation is retried after a store reopen.
 extension WhoopBleSampleStoreTests {
+    func testReservationAndAcknowledgmentStayWithinBatchWriteBudgetAfterLegacyReopen() throws {
+        let url = try directory()
+        let referenceIdentity: String
+        let referenceBody: Data
+        let legacyIdentity: String
+        let legacyBody: Data
+        do {
+            let store = try WhoopBleSampleStore(directory: url)
+            try store.configure(owner)
+            try store.execute("DROP TABLE batches")
+            try store.execute("""
+                CREATE TABLE batches (
+                    id TEXT PRIMARY KEY, generation TEXT NOT NULL, stream TEXT NOT NULL UNIQUE,
+                    device TEXT NOT NULL, body BLOB NOT NULL, count INTEGER NOT NULL)
+                """)
+            try store.append(deviceId: "a", samplesByStream: [.realtime: samples([1])])
+            let (referenceBatch, body) = try XCTUnwrap(store.reserve(stream: .realtime))
+            referenceIdentity = referenceBatch.generation + "." + referenceBatch.id
+            referenceBody = body
+            try store.append(deviceId: "a", samplesByStream: [.imu: samples([2])])
+            let (legacyBatch, legacyReservationBody) = try XCTUnwrap(store.reserve(stream: .imu))
+            legacyIdentity = legacyBatch.generation + "." + legacyBatch.id
+            legacyBody = try JSONSerialization.data(
+                withJSONObject: JSONSerialization.jsonObject(with: legacyReservationBody),
+                options: [.prettyPrinted, .sortedKeys]
+            )
+            try store.execute("UPDATE batches SET body = ? WHERE id = ?", [legacyBody, legacyBatch.id])
+        }
+
+        let (migrated, probe) = try SQLiteWorkProbe.opening { try WhoopBleSampleStore(directory: url) }
+        let (referenceRetry, retriedReferenceBody) = try XCTUnwrap(migrated.reserve(stream: .realtime))
+        let (legacyRetry, retriedLegacyBody) = try XCTUnwrap(migrated.reserve(stream: .imu))
+        XCTAssertEqual(referenceRetry.generation + "." + referenceRetry.id, referenceIdentity)
+        XCTAssertEqual(retriedReferenceBody, referenceBody)
+        XCTAssertEqual(legacyRetry.generation + "." + legacyRetry.id, legacyIdentity)
+        XCTAssertEqual(retriedLegacyBody, legacyBody)
+
+        XCTAssertTrue(try migrated.acknowledge(id: referenceRetry.id, generation: referenceRetry.generation))
+        let cutoff = try XCTUnwrap(migrated.formatter.date(from: Self.reservationTimestamp(2)))
+        try migrated.advanceErasureCutoff(to: cutoff)
+        try migrated.append(deviceId: "a", samplesByStream: [.sensorRecords: samples([3])])
+        let reserveStart = probe.cacheWrites
+        let (newBatch, _) = try XCTUnwrap(migrated.reserve(stream: .sensorRecords))
+        let reserveWrites = probe.cacheWrites - reserveStart
+        XCTAssertLessThanOrEqual(reserveWrites, 6, "A fresh reservation rewrote more than six cache pages")
+        let ackStart = probe.cacheWrites
+        XCTAssertTrue(try migrated.acknowledge(id: newBatch.id, generation: newBatch.generation))
+        let ackWrites = probe.cacheWrites - ackStart
+        XCTAssertLessThanOrEqual(ackWrites, 6, "Acknowledging a fresh batch rewrote more than six cache pages")
+        let reopened = try WhoopBleSampleStore(directory: url)
+        XCTAssertNil(try reopened.reserve(stream: .realtime))
+        XCTAssertNil(try reopened.reserve(stream: .imu))
+    }
+
     func testNewChunkReservationStoresNoBodyAndRecoversIdenticalBodyAfterReopen() throws {
         let url = try directory()
         let storedLength: Int

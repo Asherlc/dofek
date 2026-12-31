@@ -1,5 +1,14 @@
+import { type PostgresPoolRead, startPostgresCheckout } from "dofek/db/pool-read-timing";
 import { describe, expect, it, vi } from "vitest";
-import { collectSqlText, createTestCallerFactory, makeMockSensorStore } from "./test-helpers.ts";
+import { logger } from "../logger.ts";
+import { activityChartReadTiming } from "../repositories/activity-chart-read-timing.ts";
+import { activeProcedure, type ProcedureTiming, TrpcTiming } from "../trpc-timing.ts";
+import {
+  collectSqlText,
+  createTestCallerFactory,
+  makeMockSensorStore,
+  makeTrendsRow,
+} from "./test-helpers.ts";
 
 type ProcessingStatusQuery = { datasets?: readonly ["recovery"] };
 type ProcessingStatus = "ready" | "active" | "failed";
@@ -88,37 +97,6 @@ function makeCaller(rows: Record<string, unknown>[] = []) {
     userId: "user-1",
     timezone: "UTC",
   });
-}
-
-function makeTrendsRow(overrides: Record<string, unknown> = {}) {
-  return {
-    avg_hrv: 60,
-    avg_resting_hr: 54,
-    avg_spo2: 98,
-    avg_steps: 8000,
-    avg_active_energy: 500,
-    avg_skin_temp: 36.5,
-    stddev_hrv: 10.5,
-    stddev_resting_hr: 2.5,
-    stddev_spo2: 0.5,
-    stddev_steps: 1200,
-    stddev_skin_temp: 0.3,
-    latest_hrv: 62,
-    latest_resting_hr: 53,
-    latest_spo2: 98,
-    latest_steps: 9000,
-    latest_active_energy: 550,
-    latest_skin_temp: 36.6,
-    sample_count_hrv: 4,
-    sample_count_resting_hr: 3,
-    sample_count_spo2: 4,
-    sample_count_steps: 4,
-    sample_count_skin_temp: 4,
-    latest_date: "2024-01-16",
-    latest_steps_date: "2024-01-16",
-    latest_active_energy_date: "2024-01-16",
-    ...overrides,
-  };
 }
 
 describe("dailyMetricsRouter", () => {
@@ -303,6 +281,148 @@ describe("dailyMetricsRouter", () => {
   });
 
   describe("trends", () => {
+    it("starts the trends source while processing and duration reads are pending", async () => {
+      const phases = {
+        queryOffsetMs: 0,
+        queryMs: 41,
+        clickHouseElapsedMs: 37,
+        bodyAndJsonMs: 3,
+        mapRowsMs: 1,
+      };
+      const gate = Promise.withResolvers<void>();
+      const durationStarted = Promise.withResolvers<void>();
+      const execute = vi.fn(async () => {
+        const finishCheckout = startPostgresCheckout({ idleCount: 2, waitingCount: 1 });
+        finishCheckout?.();
+        return [makeTrendsRow()];
+      });
+      const sensorStore = makeMockSensorStore([]);
+      const originalProcessingStatus = processingStatusMock.getMockImplementation();
+      const originalSleepDurationReading = sleepDurationReadingMock.getMockImplementation();
+      processingStatusMock.mockImplementationOnce(async (input) => {
+        await gate.promise;
+        if (!originalProcessingStatus) throw new Error("Missing processing status mock");
+        return originalProcessingStatus(input);
+      });
+      sleepDurationReadingMock.mockImplementationOnce(async (input) => {
+        durationStarted.resolve();
+        const queryTiming = activityChartReadTiming.getStore()?.queryTiming;
+        if (!queryTiming) throw new Error("Missing duration query timing context");
+        Object.assign(queryTiming, { ...phases, privateMarker: "omit" });
+        await gate.promise;
+        if (!originalSleepDurationReading) throw new Error("Missing sleep duration mock");
+        return originalSleepDurationReading(input);
+      });
+      const caller = createCaller({
+        db: { execute },
+        sensorStore,
+        userId: "user-1",
+        timezone: "UTC",
+      });
+
+      const procedureStartedAt = Date.now();
+      const dateNow = vi.spyOn(Date, "now").mockReturnValue(procedureStartedAt + 10);
+      let monotonicNow = 100;
+      const performanceNow = vi.spyOn(performance, "now").mockImplementation(() => monotonicNow);
+      const loggerInfo = vi.spyOn(logger, "info");
+      const procedureState: ProcedureTiming = {
+        path: "dailyMetrics.trends",
+        startedAt: procedureStartedAt,
+        isQuery: true,
+      };
+      const result = activeProcedure.run(procedureState, () =>
+        caller.trends({
+          days: 30,
+          endDate: "2024-01-16",
+          includeSleepDuration: true,
+        }),
+      );
+
+      try {
+        await durationStarted.promise;
+        const sensorQueriesBeforeDurationRelease = vi.mocked(sensorStore.query).mock.calls.length;
+        monotonicNow = 150;
+        gate.resolve();
+        await result;
+        // The resting-heart-rate and baseline reads are already in flight when
+        // the duration read starts; the third call is the trends source.
+        expect(sensorQueriesBeforeDurationRelease).toBe(3);
+        expect(execute).toHaveBeenCalledOnce();
+        expect(procedureState).toHaveProperty(
+          "dailyMetricsTrends",
+          expect.objectContaining({
+            dispatchOffsetMs: 10,
+            restingHeartRateMs: expect.any(Number),
+            baselineMs: expect.any(Number),
+            processingStatusMs: 50,
+            sleepDurationMs: 50,
+            trendsMs: expect.any(Number),
+            trendsSourceMs: expect.any(Number),
+            trendsQueryMs: expect.any(Number),
+          }),
+        );
+        const expectedDailyMetricsTrends = procedureState.dailyMetricsTrends;
+        if (!expectedDailyMetricsTrends) throw new Error("Missing daily metrics trends timing");
+        const postgresRead: PostgresPoolRead | undefined =
+          expectedDailyMetricsTrends.trendsPostgresRead;
+        if (!postgresRead) throw new Error("Missing PostgreSQL checkout timing");
+        expect(postgresRead).toMatchObject({
+          dispatchOffsetMs: expect.any(Number),
+          checkoutMs: expect.any(Number),
+          idleCount: 2,
+          waitingCount: 1,
+        });
+        const timing = new TrpcTiming();
+        const markedProcedureState = {
+          ...procedureState,
+          dailyMetricsTrends: {
+            ...expectedDailyMetricsTrends,
+            privateMarker: "omit",
+            trendsPostgresRead: { ...postgresRead, privateMarker: "omit" },
+          },
+        };
+        timing.recordProcedure(markedProcedureState, true);
+        timing.recordProcedure(
+          {
+            path: "dailyMetrics.list",
+            startedAt: procedureStartedAt,
+            isQuery: true,
+            dailyMetricsTrends: { dispatchOffsetMs: 99 },
+          },
+          true,
+        );
+        timing.finish(procedureStartedAt, 200);
+        const log = loggerInfo.mock.calls.find(([event]) => event === "trpc.slow_request");
+        const procedures = JSON.parse(String(log?.[1]?.procedures));
+        expect(
+          procedures.map(
+            (procedure: { dailyMetricsTrends?: unknown }) => procedure.dailyMetricsTrends,
+          ),
+        ).toEqual([{ ...expectedDailyMetricsTrends, sleepDurationRead: phases }, undefined]);
+      } finally {
+        gate.resolve();
+        dateNow.mockRestore();
+        performanceNow.mockRestore();
+        loggerInfo.mockRestore();
+      }
+    });
+
+    it("omits sleep duration timing when the optional read is not requested", async () => {
+      const caller = makeCaller([makeTrendsRow()]);
+      const procedureState: ProcedureTiming = {
+        path: "dailyMetrics.trends",
+        startedAt: Date.now() - 20,
+        isQuery: true,
+      };
+
+      await activeProcedure.run(procedureState, () =>
+        caller.trends({ days: 30, endDate: "2024-01-16" }),
+      );
+
+      expect(procedureState).toHaveProperty("dailyMetricsTrends");
+      expect(procedureState).not.toHaveProperty("dailyMetricsTrends.sleepDurationMs");
+    });
+
     it("requests processing status for the recovery dataset", async () => {
       processingStatusMock.mockClear();
 

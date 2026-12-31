@@ -52,7 +52,7 @@ import { checkReadiness } from "./lib/readiness.ts";
 import { requestTimezoneSchema } from "./lib/request-timezone.ts";
 import { initSentry, sentryErrorHandler } from "./lib/sentry.ts";
 import { logger } from "./logger.ts";
-import { createMcpOAuthRouter, type McpAuthRateLimitOptions } from "./mcp/oauth-route.ts";
+import { createOidcRouter, type McpAuthRateLimitOptions } from "./mcp/oauth-route.ts";
 import { classifyOidcTimingPath } from "./mcp/oidc/timing.ts";
 import { createMcpRouter } from "./mcp/route.ts";
 import { BillingProfileNotFoundError } from "./repositories/billing-repository.ts";
@@ -61,6 +61,7 @@ import { DeveloperClientRepository } from "./repositories/developer-client-repos
 import { LimitedActivitySensorStore } from "./repositories/limited-activity-sensor-store.ts";
 import { appRouter } from "./router.ts";
 import { ensureProvidersRegistered } from "./routers/sync-helpers.ts";
+import { createActivityApiRouter } from "./routes/activity-api.ts";
 import { createActivityExportRouter } from "./routes/activity-export.ts";
 import { createActivityFitRouter } from "./routes/activity-fit.ts";
 import { createAppStoreWebhookRouter } from "./routes/app-store-webhook.ts";
@@ -82,7 +83,7 @@ import {
   whoopUploadResponseMeta,
 } from "./routes/whoop-upload-encoding.ts";
 import type { Context } from "./trpc.ts";
-import { TrpcTiming } from "./trpc-timing.ts";
+import { observeRawTrpcResponse, TrpcTiming } from "./trpc-timing.ts";
 
 export function onUnhandledRejection(reason: unknown): void {
   const error = reason instanceof Error ? reason : new Error(String(reason));
@@ -246,6 +247,13 @@ function setupRoutes(
   options: CreateAppOptions,
   accountErasureRestoreLedger: AccountErasureRestoreLedger,
 ) {
+  // Compression wraps write/end and redirects drain events
+  // Capture raw response behavior first
+  app.use("/api/trpc", (_req, res, next) => {
+    observeRawTrpcResponse(res, () => res.locals.trpcTiming);
+    next();
+  });
+
   // ── Compression + Cookies ──
   // Z_SYNC_FLUSH ensures compressed chunks are flushed to the client immediately,
   // which is required for tRPC's httpBatchStreamLink to deliver results incrementally.
@@ -266,6 +274,7 @@ function setupRoutes(
   // ── Request logging + metrics ──
   app.use((req, res, next) => {
     const start = Date.now();
+    const requestStartedAt = performance.now();
     const oidcTimingPath = classifyOidcTimingPath(req.path)?.path;
     const oidcWebPath =
       oidcTimingPath ??
@@ -303,6 +312,7 @@ function setupRoutes(
     res.on("finish", () => {
       const finishedAt = Date.now();
       const durationMs = finishedAt - start;
+      res.locals.finishPasswordLogin?.(requestStartedAt, performance.now());
       const route = fixedPath ?? req.route?.path ?? req.originalUrl.split("?")[0];
       httpRequestDuration.observe(
         { method: req.method, route, status_code: res.statusCode },
@@ -432,13 +442,14 @@ function setupRoutes(
   app.use("/api/external/v1", createExternalWriteApiRouter({ db }));
   app.use("/api/activities", createActivityFitRouter({ db }));
   app.use("/api/activity", createActivityExportRouter({ db, sensorStore }));
-  const mcpOAuth = createMcpOAuthRouter(db, options.mcpAuthRateLimit);
-  app.use(mcpOAuth.router);
+  const issuer = createOidcRouter(db, options.mcpAuthRateLimit);
+  app.use("/api/v1", createActivityApiRouter({ db, provider: issuer.provider }));
+  app.use(issuer.router);
   app.use(
     "/api/mcp",
     createMcpRouter({
       db,
-      provider: mcpOAuth.provider,
+      provider: issuer.provider,
       rateLimit: options.mcpAuthRateLimit,
       sensorStore,
     }),
@@ -472,8 +483,11 @@ function setupRoutes(
     app,
     createExpressMiddleware({
       router: appRouter,
-      createContext: async ({ req, res }): Promise<Context> => {
-        const trpcTiming = new TrpcTiming(getSingleHeaderValue(req.headers["x-training-screen"]));
+      createContext: async ({ req, res, info }): Promise<Context> => {
+        const trpcTiming = new TrpcTiming(
+          getSingleHeaderValue(req.headers["x-training-screen"]),
+          info,
+        );
         res.locals.trpcTiming = trpcTiming;
         trpcTiming.observeResponse(res);
         try {
@@ -504,22 +518,26 @@ function setupRoutes(
           const timezone = timezoneResult.data;
           const appVersion = getSingleHeaderValue(req.headers["x-app-version"]);
           const assetsVersion = getSingleHeaderValue(req.headers["x-assets-version"]);
-          let accessWindow: Context["accessWindow"];
-          try {
-            accessWindow = session
-              ? await getAccessWindowForUser(db, session.userId, timezone)
-              : undefined;
-          } catch (error) {
-            if (error instanceof BillingProfileNotFoundError) {
-              throw new TRPCError({ code: "NOT_FOUND", message: error.message });
+          let accessWindow: Context["accessWindow"] = undefined;
+          if (session) {
+            const accessWindowStartedAt = Date.now();
+            try {
+              accessWindow = await getAccessWindowForUser(db, session.userId, timezone);
+            } catch (error) {
+              if (error instanceof BillingProfileNotFoundError) {
+                throw new TRPCError({ code: "NOT_FOUND", message: error.message });
+              }
+              throw error;
+            } finally {
+              trpcTiming.accessWindowMs = Date.now() - accessWindowStartedAt;
             }
-            throw error;
           }
           return {
             accountErasureRestoreLedger,
             db,
             sensorStore,
             sensorWindowRequests: session ? new Map() : undefined,
+            correlationLoads: session ? new Map() : undefined,
             metricStreamPublisher: options.metricStreamPublisher,
             userId: session?.userId ?? null,
             authenticatedAt: session?.authenticatedAt,

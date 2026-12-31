@@ -4,6 +4,7 @@ import { SpanStatusCode, trace } from "@opentelemetry/api";
 import { initTRPC, TRPCError } from "@trpc/server";
 import { middlewareMarker } from "@trpc/server/unstable-core-do-not-import";
 import type { Database } from "dofek/db";
+import { activePostgresReadTiming, type PostgresReadTiming } from "dofek/db/pool-read-timing";
 import { queryCache } from "dofek/lib/cache";
 import { captureException } from "dofek/lib/error-reporting";
 import { ZodError, type ZodType } from "zod";
@@ -13,6 +14,7 @@ import type { SessionSource } from "./auth/cookies.ts";
 import { InvalidCredentialsError } from "./auth/password-credential.ts";
 import type { SessionRejectionReason } from "./auth/session.ts";
 import type { AccessWindow } from "./billing/entitlement.ts";
+import { startEventLoopTiming } from "./lib/event-loop-timing.ts";
 import {
   cacheHitsTotal,
   cacheMissesTotal,
@@ -22,10 +24,12 @@ import {
   trpcSlowQueriesTotal,
 } from "./lib/metrics.ts";
 import { logger } from "./logger.ts";
+import { hasPostgresResolverTiming } from "./overview-provider-timing.ts";
 import type {
   ActivitySensorStore,
   ActivitySensorWindowRequests,
 } from "./repositories/activity-repository.ts";
+import type { CorrelationLoadRequests } from "./repositories/correlation-repository.ts";
 import {
   activeProcedure,
   type ProcedureTiming,
@@ -63,6 +67,8 @@ export interface Context {
   syncStatusTiming?: SyncStatusTiming;
   /** In-flight sensor-window lookups shared by identical reads in this request. */
   sensorWindowRequests?: ActivitySensorWindowRequests;
+  /** In-flight correlation source loads shared only within this authenticated request. */
+  correlationLoads?: CorrelationLoadRequests;
 }
 
 /** Context after auth middleware — userId is guaranteed non-null. */
@@ -435,10 +441,20 @@ function cached(policy: CachePolicy) {
         hit = undefined;
       }
     }
+    const cacheLookupMs = performance.now() - cacheLookupStart;
     trpcCacheLookupDuration.observe(
       { procedure: path, hit: hit !== undefined ? "true" : "false" },
-      (performance.now() - cacheLookupStart) / 1000,
+      cacheLookupMs / 1000,
     );
+    if (path === "sync.providers") {
+      const procedure = activeProcedure.getStore();
+      if (procedure?.path === path) {
+        procedure.providerCache = {
+          hit: hit !== undefined,
+          lookupMs: Math.round(cacheLookupMs),
+        };
+      }
+    }
 
     if (hit !== undefined) {
       cacheHitsTotal.inc({ procedure: path });
@@ -454,7 +470,20 @@ function cached(policy: CachePolicy) {
     }
 
     const dbStart = performance.now();
-    const result = await next();
+    const procedure = activeProcedure.getStore();
+    let result: Awaited<ReturnType<typeof next>>;
+    if (procedure?.timing && hasPostgresResolverTiming(procedure.path)) {
+      const timing: PostgresReadTiming = { startedAt: dbStart, postgresReads: [] };
+      const stopEventLoopTiming = startEventLoopTiming();
+      try {
+        result = await activePostgresReadTiming.run(timing, () => next());
+      } finally {
+        procedure.eventLoop = stopEventLoopTiming();
+        procedure.postgresReads = timing.postgresReads.map((read) => ({ ...read }));
+      }
+    } else {
+      result = await next();
+    }
     const dbDurationMs = performance.now() - dbStart;
     const totalDurationMs = performance.now() - start;
     trpcDbQueryDuration.observe({ procedure: path }, dbDurationMs / 1000);

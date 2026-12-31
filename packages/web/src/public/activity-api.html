@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Connect to Dofek · Activity API</title>
+<link rel="icon" href="/icon.svg">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#fbfcf9;color:#19372f;font:17px/1.58 system-ui,sans-serif}
+main,header{max-width:810px;margin:auto;padding:0 22px}header,nav,header a{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{padding-block:23px;justify-content:space-between}header a{font-weight:650;text-decoration:none}nav{gap:22px;font-size:15px}a{color:#126849;text-underline-offset:3px}a:hover{text-decoration:underline}
+h1,h2{line-height:1.14;letter-spacing:-.035em}h1{font-size:clamp(2.4rem,7vw,3.7rem);margin:12px 0}h2{font-size:1.65rem;margin:2.4rem 0 .8rem}section{border-top:1px solid #ceded6;margin-top:36px}small{font-size:.8rem;font-weight:700;letter-spacing:.13em;color:#22654c}p{margin:.7em 0 1em}
+pre,code{font: .91em/1.6 ui-monospace,monospace}code{background:#e5efe9;border-radius:4px;padding:2px 4px;overflow-wrap:anywhere}pre{background:#102d25;color:#e4f5ed;padding:18px;border-radius:12px;overflow:auto;tab-size:2;font-size:14px}pre code{background:none;padding:0;font:inherit}pre:focus-visible{outline:3px solid #29966c}footer{margin:40px 0;font-size:15px}
+</style>
+</head>
+<body>
+<header><a href="/"><img src="/icon.svg" alt="" width="36" height="36">Dofek</a><nav><a href="/activity-api.openapi.yaml" download>OpenAPI 3.1 ↓</a><a href="/developer-integrations">Register an app ↗</a></nav></header>
+<main>
+<section>
+<p><small>DEVELOPER GUIDE · V1</small></p>
+<h1>Connect to Dofek</h1>
+<p>Let athletes send workouts from your app to Dofek. They sign in on Dofek and approve uploads. Your app can then submit summaries, send FIT files and check its own uploads. This permission gives no access to the athlete’s activity history.</p>
+<nav><a href="#connect">Authorization</a><a href="#json">JSON</a><a href="#fit">FIT uploads</a><a href="#renew">Refresh and disconnect</a></nav>
+</section>
+<section id="connect">
+<h2>1. Register and connect</h2>
+<p>Open <a href="/developer-integrations">Developer integrations</a>, register for activity uploads and enter the full HTTPS callback URL. Copy the client ID. This is a public OAuth client with no client secret in the flow. Native apps should use the system browser and a <a href="https://www.rfc-editor.org/rfc/rfc8252#section-7.2">claimed HTTPS link</a>.</p>
+<p>Point the button at the route in your app that starts authorization. <a href="/connect-to-dofek.svg" download>Download the button</a>.</p>
+<img src="/connect-to-dofek.svg" alt="Connect to Dofek" width="218" height="48">
+<pre><code>&lt;a href="/connect/dofek"&gt;
+  &lt;img src="https://dofek.fit/connect-to-dofek.svg"
+       alt="Connect to Dofek" width="218" height="48"&gt;
+&lt;/a&gt;</code></pre>
+<p>Use an OAuth library with <a href="https://www.rfc-editor.org/rfc/rfc7636">PKCE</a>. This Node.js example builds the redirect URL. Store the verifier and state in a single-use record tied to the signed-in app user before redirecting. Use the exact callback URL saved during registration.</p>
+<pre><code>import { createHash, randomBytes } from "node:crypto";
+
+const client_id = "YOUR_CLIENT_ID";
+const redirect_uri = "https://example.org/oauth/dofek";
+const resource = "https://dofek.fit/api/v1";
+const verifier = randomBytes(32).toString("base64url");
+const state = randomBytes(32).toString("base64url");
+const authorize = new URL("https://dofek.fit/authorize");
+authorize.search = new URLSearchParams({
+  client_id, redirect_uri, resource, state,
+  response_type: "code",
+  scope: "activity:write offline_access",
+  prompt: "consent",
+  code_challenge_method: "S256",
+  code_challenge: createHash("sha256")
+    .update(verifier).digest("base64url")
+}).toString();</code></pre>
+<p>On return, verify <code>state</code> against that record and <code>iss</code> against <code>https://dofek.fit/</code>. Stop on mismatch. If the athlete declines, handle <code>error=access_denied</code> by leaving the app disconnected. Otherwise exchange the returned code once, using the saved verifier.</p>
+<pre><code>curl https://dofek.fit/token \
+  --data-urlencode grant_type=authorization_code \
+  --data-urlencode client_id="$CLIENT_ID" \
+  --data-urlencode redirect_uri="$REDIRECT_URI" \
+  --data-urlencode resource=https://dofek.fit/api/v1 \
+  --data-urlencode code="$CODE" \
+  --data-urlencode code_verifier="$VERIFIER"</code></pre>
+<p>Store <code>access_token</code> and <code>refresh_token</code> securely per athlete. Use <code>expires_in</code> in seconds to schedule renewal. Send the <a href="https://www.rfc-editor.org/rfc/rfc8707">resource</a> on each exchange. Keep tokens out of URLs and logs.</p>
+</section>
+<section id="json">
+<h2>2. Post a workout</h2>
+<p>Choose one format per workout. Use JSON for a summary. Supply a stable ID from your app, a name, a <a href="/activity-api.openapi.yaml">supported sport</a>, a timestamp with UTC offset and elapsed seconds. Send the offset at the workout location. Dofek checks it against the athlete’s home timezone. When the start offset matches, Dofek uses that timezone’s daylight-saving rules for the finish. Otherwise it keeps the supplied offset for both times, subject to plausibility checks. Without a configured home timezone, calendar displays can use the viewer’s timezone. Distance in meters is optional. Dofek retains the submitted distance with the source record. Use FIT for sensor and location analytics.</p>
+<pre><code>curl https://dofek.fit/api/v1/activities \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "external_id": "run-42",
+    "name": "Morning run",
+    "sport": "running",
+    "started_at": "2026-08-14T08:00:00Z",
+    "duration_seconds": 1800,
+    "distance_meters": 5200
+  }'</code></pre>
+<p>A new submission returns <code>201</code> with <code>{"activityId":"…"}</code>. An identical retry by the same app and athlete returns <code>200</code> with the original ID. Reusing the ID with different data returns <code>409</code>. Fix invalid fields before retrying a <code>422</code>.</p>
+</section>
+<section id="fit">
+<h2>3. Upload a FIT file and check progress</h2>
+<p>Send a single uncompressed FIT activity up to 16 MiB. The body is the file itself. A <code>202</code> receipt such as <code>{"uploadId":"…","state":"queued"}</code> means the worker will process it. Set <code>UPLOAD_ID</code> to the returned identifier.</p>
+<pre><code>curl https://dofek.fit/api/v1/uploads \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/octet-stream" \
+  --data-binary @workout.fit
+
+curl "https://dofek.fit/api/v1/uploads/$UPLOAD_ID" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"</code></pre>
+<p>Poll with increasing delays while the state is <code>queued</code> or <code>processing</code>. Stop at <code>completed</code> or <code>failed</code>. Unknown uploads and uploads outside this connection return <code>404</code>. Retrying identical bytes returns the existing receipt, including <code>200</code> for a completed import or <code>409</code> for a failed one. A <code>409</code> can also indicate account deletion.</p>
+<p>Allow up to 10 new file uploads and 30 upload attempts per minute per account. Summaries and status checks share a limit of 120 requests per minute per account per server process. On <code>429</code>, honor Retry-After. Retry temporary server errors with backoff and the same payload.</p>
+</section>
+<section id="renew">
+<h2>4. Refresh and disconnect</h2>
+<pre><code>curl https://dofek.fit/token \
+  --data-urlencode grant_type=refresh_token \
+  --data-urlencode client_id="$CLIENT_ID" \
+  --data-urlencode resource=https://dofek.fit/api/v1 \
+  --data-urlencode refresh_token="$REFRESH_TOKEN"</code></pre>
+<p>Refresh once per connection at a time and replace both tokens together. Reusing a rotated token can invalidate the connection. The grant lasts 30 days. On <code>401</code>, try one refresh. If renewal fails with <code>invalid_grant</code>, ask the athlete to reconnect. An <code>invalid_client</code> error calls for checking your registration.</p>
+<p>Athletes can disconnect in Settings under Connected apps. To revoke from your app, submit the current refresh token, then delete local credentials and stop uploads.</p>
+<pre><code>curl https://dofek.fit/revoke \
+  --data-urlencode client_id="$CLIENT_ID" \
+  --data-urlencode token="$REFRESH_TOKEN" \
+  --data-urlencode token_type_hint=refresh_token</code></pre>
+</section>
+<footer><nav><a href="/.well-known/oauth-authorization-server">OAuth discovery</a><a href="https://www.rfc-editor.org/rfc/rfc9700">OAuth security guidance</a><a href="/activity-api.openapi.yaml">API reference</a></nav></footer>
+</main></body></html>

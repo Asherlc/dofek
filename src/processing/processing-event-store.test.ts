@@ -11,11 +11,11 @@ import {
   listProcessingDatasetsAwaitingCacheRefresh,
   listProcessingHistory,
   listScopedProcessingOperations,
-  recordCanonicalCommit,
   recordMetricStreamBatchPublished,
   recordProcessingOutput,
   recordRelationalCanonicalCommits,
 } from "./processing-event-store.ts";
+import { recordCanonicalCommit } from "./test-helpers.ts";
 
 const operationId = "10000000-0000-4000-8000-000000000001";
 const userId = "10000000-0000-4000-8000-000000000002";
@@ -526,6 +526,7 @@ describe("processing event store", () => {
       [
         {
           ...operationRow(),
+          provider_name: "Garmin",
           events: [eventRow()],
           output_manifest: [{ dataset_key: "activity", output_path: "relational" }],
         },
@@ -542,6 +543,7 @@ describe("processing event store", () => {
     ).resolves.toEqual([
       {
         ...expectedOperation(),
+        providerName: "Garmin",
         events: [expectedEvent()],
         outputManifest: { activity: ["relational"] },
       },

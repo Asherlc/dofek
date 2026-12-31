@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -8,9 +7,10 @@ import {
   createClickHouseTestSleepEpisodeStore,
   getClickHouseTestClient,
 } from "../routers/clickhouse-integration-test-helpers.ts";
+import { activeProcedure, type ProcedureTiming, TrpcTiming } from "../trpc-timing.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
-import { ClickHouseActivitySensorStore } from "./clickhouse-activity-sensor-store.ts";
 import { listCanonicalSleepNights } from "./clickhouse-sleep-repository.ts";
+import { LimitedActivitySensorStore } from "./limited-activity-sensor-store.ts";
 import { listSleepEpisodes } from "./sleep-episode-analysis.ts";
 import { SleepRepository } from "./sleep-repository.ts";
 
@@ -156,20 +156,36 @@ describe("canonical sleep episode range and access stability", () => {
     ).toMatchObject({ provider_id: "apple_health", duration_minutes: 330 });
   });
 
-  it("uses the longest device pattern and provider fallback while preserving member provenance within two temporary tables", async () => {
-    const queryId = `sleep-episode-device-priority-${randomUUID()}`;
+  it("preserves sleep priority and provenance while correlating chart/control reads", async () => {
     const client = getClickHouseTestClient(context);
-    const measuredStore = new ClickHouseActivitySensorStore({
-      query: (options) => client.query({ ...options, query_id: queryId }),
-      command: (options) => client.command(options),
-    });
-    const episodes = await listSleepEpisodes(measuredStore, {
-      userId: TEST_USER_ID,
-      startDate: "2026-04-20",
-      endDate: "2026-04-23",
-      profileTimezone: "UTC",
-      dateBasis: "chart",
-    });
+    const measuredStore = new LimitedActivitySensorStore(sensorStore);
+    const chartState: ProcedureTiming = {
+      path: "recovery.sleepAnalytics",
+      timing: new TrpcTiming(),
+      startedAt: Date.now(),
+      isQuery: true,
+    };
+    const controlState: ProcedureTiming = {
+      path: "sleep.stagesByDate",
+      timing: new TrpcTiming(),
+      startedAt: Date.now(),
+      isQuery: true,
+    };
+    const [episodes, controlRows] = await Promise.all([
+      activeProcedure.run(chartState, () =>
+        listSleepEpisodes(measuredStore, {
+          userId: TEST_USER_ID,
+          startDate: "2026-04-20",
+          endDate: "2026-04-23",
+          profileTimezone: "UTC",
+          dateBasis: "chart",
+        }),
+      ),
+      activeProcedure.run(controlState, () =>
+        measuredStore.query(z.object({ value: z.number() }), "SELECT 1 AS value"),
+      ),
+    ]);
+    expect(controlRows).toEqual([{ value: 1 }]);
     expect(episodes.map((episode) => episode.timing.selected_session_id)).toEqual([
       devicePatternWinner,
       providerFallbackWinner,
@@ -183,16 +199,30 @@ describe("canonical sleep episode range and access stability", () => {
       providerFallbackAlternate,
     ]);
 
+    const chartQueryId = chartState.clickhouseReads?.[0]?.queryId;
+    const controlQueryId = controlState.clickhouseReads?.[0]?.queryId;
+    if (!chartQueryId) throw new Error("Timed chart read did not include its query ID");
+    if (!controlQueryId) throw new Error("Timed control read did not include its query ID");
+    expect(controlQueryId).not.toBe(chartQueryId);
     await client.command({ query: "SYSTEM FLUSH LOGS" });
-    const [loggedQuery] = await sensorStore.query(
-      z.object({ temporary_table_count: z.coerce.number().int().nonnegative() }),
-      `SELECT arrayCount(table -> startsWith(table, '_temporary'), tables) AS temporary_table_count
-        FROM system.query_log
-        WHERE query_id = {queryId:String} AND type = 'QueryFinish'`,
-      { queryId },
+    const queryLogSchema = z.object({
+      query_id: z.string(),
+      temporary_table_count: z.coerce.number().int().nonnegative(),
+    });
+    const queryLogs = await sensorStore.query(
+      queryLogSchema,
+      `SELECT query_id,
+        arrayCount(table -> startsWith(table, '_temporary'), tables) AS temporary_table_count
+      FROM system.query_log
+      WHERE query_id IN ({chartId:String}, {controlId:String}) AND type = 'QueryFinish'`,
+      { chartId: chartQueryId, controlId: controlQueryId },
     );
-    expect(loggedQuery?.temporary_table_count).toBeGreaterThan(0);
-    expect(loggedQuery?.temporary_table_count).toBeLessThanOrEqual(2);
+    expect(queryLogs).toHaveLength(2);
+    const chartLog = queryLogs.find((row) => row.query_id === chartQueryId);
+    const controlLog = queryLogs.find((row) => row.query_id === controlQueryId);
+    expect(chartLog?.temporary_table_count).toBeGreaterThan(0);
+    expect(chartLog?.temporary_table_count).toBeLessThanOrEqual(2);
+    expect(controlLog?.temporary_table_count).toBe(0);
   });
 
   it.each(["chart", "wake"] as const)(
@@ -236,7 +266,7 @@ describe("canonical sleep episode range and access stability", () => {
       expect(night?.timing.source_session_ids).toContain(alternateId);
 
       expect(joinCount).toBeGreaterThan(0);
-      expect(joinCount).toBeLessThanOrEqual(5);
+      expect(joinCount).toBeLessThanOrEqual(4);
     },
   );
 });

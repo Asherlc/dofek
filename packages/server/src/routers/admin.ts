@@ -173,7 +173,7 @@ const developerClientSupportSummarySchema = z
   .object({
     clientId: z.string(),
     name: z.string(),
-    scopes: z.array(z.literal("nutrition:write")),
+    scopes: z.array(z.union([z.literal("nutrition:write"), z.literal("activity:write")])),
     status: z.enum(["active", "revoked"]),
     createdAt: timestampStringSchema,
     lastRotatedAt: timestampStringSchema,

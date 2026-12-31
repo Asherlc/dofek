@@ -42,14 +42,19 @@ export function DeveloperIntegrationsPageContent({
   return (
     <PageLayout
       title="Developer integrations"
-      subtitle="Register integrations that write nutrition data with explicit user consent."
+      subtitle="Register an app to upload activities or log nutrition with user consent."
     >
       <PageSection title="How authorization works">
         <div className="space-y-3 text-sm text-muted">
           <p>
-            Your integration sends users through Dofek sign-in and consent. Keep the Proof Key for
-            Code Exchange (PKCE) verifier in your integration and send the bearer client credential
-            only in the Authorization header.
+            For activity uploads, use the client ID with OAuth and PKCE.{" "}
+            <a href="/activity-api.html" className="text-accent underline">
+              Activity API guide
+            </a>
+          </p>
+          <p>
+            For nutrition, keep the Proof Key for Code Exchange (PKCE) verifier in your integration
+            and send the bearer client credential only in the Authorization header.
           </p>
           <a
             href="https://github.com/Asherlc/dofek/blob/main/docs/external-api.md"
@@ -116,7 +121,9 @@ Content-Type: application/json
                       Scope: <span className="font-mono">{client.scopes.join(", ")}</span>
                     </span>
                     <span>Created {formatDateTime(client.createdAt)}</span>
-                    <span>Last rotated {formatDateTime(client.lastRotatedAt)}</span>
+                    {client.scopes.includes("nutrition:write") && (
+                      <span>Last rotated {formatDateTime(client.lastRotatedAt)}</span>
+                    )}
                   </div>
                 </a>
               ))}

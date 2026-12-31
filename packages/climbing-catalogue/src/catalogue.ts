@@ -9,6 +9,8 @@ import {
   type CatalogueSeed,
   type CatalogueSourceResult,
   type ClimbingCatalogueAdapter,
+  type ClimbingCatalogueArea,
+  type ClimbingCatalogueAreaSource,
   type ClimbingCatalogueAttribution,
   type ClimbingCatalogueClimb,
   type ClimbingCatalogueClimbSource,
@@ -25,6 +27,7 @@ import {
   nameRank,
   normalizeCatalogueName,
 } from "./matching.ts";
+import { addNestedChildPaths } from "./nested-child-paths.ts";
 import {
   findCatalogueRegions,
   type ClimbingCatalogueRegion as RegionResult,
@@ -45,7 +48,13 @@ const providerLabels: Record<CatalogueProviderId, string> = {
   "eight-a": "8a.nu",
 };
 
-export type { ClimbingCatalogueAttribution, ClimbingCatalogueClimb, ClimbingCatalogueClimbSource };
+export type {
+  ClimbingCatalogueArea,
+  ClimbingCatalogueAreaSource,
+  ClimbingCatalogueAttribution,
+  ClimbingCatalogueClimb,
+  ClimbingCatalogueClimbSource,
+} from "./contracts.ts";
 
 export type ClimbingCatalogueIssue = {
   sourceLabel: string;
@@ -53,18 +62,6 @@ export type ClimbingCatalogueIssue = {
   providerId: CatalogueProviderId;
   status: "failed" | "unsupported" | "incomplete";
   message: string;
-};
-
-export type ClimbingCatalogueAreaSource = {
-  area: CatalogueAreaResult["areas"][number];
-  adapterId?: string;
-  attribution: ClimbingCatalogueAttribution;
-};
-
-export type ClimbingCatalogueArea = {
-  area: CatalogueAreaResult["areas"][number];
-  attribution: ClimbingCatalogueAttribution;
-  sources: readonly ClimbingCatalogueAreaSource[];
 };
 
 export type ClimbingCatalogueAreasResult = {
@@ -153,14 +150,21 @@ function nativeAreaKey(member: AreaMember): string {
   return `${member.attribution.providerId}:${member.area.externalId}`;
 }
 
-function locatedObservation(member: AreaMember, nativeKey: string): LocatedArea {
+function locatedObservation(
+  member: AreaMember,
+  nativeKey: string,
+  children?: readonly string[],
+): LocatedArea {
   return {
     area: {
       id: nativeKey,
       providerId: member.attribution.providerId,
       name: member.area.name,
       coordinates: member.area.coordinates,
+      parentExternalId: member.area.parentExternalId,
+      childAreasCount: member.area.childAreasCount,
     },
+    childNames: children && new Set(children.map(normalizeCatalogueName).filter(Boolean)),
     parents: member.area.ancestors.map((name) => ({ name })),
     owner: "catalogue-search",
     setting: null,
@@ -182,6 +186,8 @@ function conflictingObservations(left: LocatedArea, right: LocatedArea) {
 function groupAreas(
   members: readonly AreaMember[],
   context: "search" | "nearby" | "children" = "search",
+  childNames?: ReadonlyMap<string, readonly string[]>,
+  listingParents?: ReadonlyMap<string, string | null>,
 ): ClimbingCatalogueArea[] {
   const unique = new Map<string, AreaMember>();
   for (const member of members) {
@@ -202,7 +208,10 @@ function groupAreas(
     )
       continue;
     const key = nativeAreaKey(member);
-    const observation = locatedObservation(member, key);
+    const parent = listingParents?.get(key);
+    if (parent === null) continue;
+    const observation = locatedObservation(member, key, childNames?.get(key));
+    observation.area.parentExternalId ??= parent;
     const group = located.get(key);
     if (group) group.push(observation);
     else located.set(key, [observation]);
@@ -417,7 +426,16 @@ export class ClimbingCatalogue {
     };
   }
 
-  async getAreaRoutes(area: ClimbingCatalogueArea): Promise<ClimbingCatalogueRoutesResult> {
+  async getAreaRoutes(
+    area: ClimbingCatalogueArea,
+    options?: {
+      includeChildPaths?: boolean;
+      /** Optional caller-owned batch lookup, keyed by providerId:externalId. */
+      childAreaNamesById?: (
+        children: readonly ClimbingCatalogueAttribution[],
+      ) => Promise<ReadonlyMap<string, readonly string[]>>;
+    },
+  ): Promise<ClimbingCatalogueRoutesResult> {
     const results = await Promise.all(
       area.sources.map(async (source) => {
         const lookupId = source.adapterId ?? source.attribution.providerId;
@@ -441,7 +459,7 @@ export class ClimbingCatalogue {
           });
           return result.providerId === null
             ? { ...result, providerId: source.attribution.providerId }
-            : result;
+            : { ...result, listingParentId: source.area.externalId };
         } catch (error) {
           return {
             adapterId: lookupId,
@@ -454,6 +472,7 @@ export class ClimbingCatalogue {
     );
     const issues: ClimbingCatalogueIssue[] = [];
     const children: AreaMember[] = [];
+    const listingParents = new Map<string, string | null>();
     for (const result of results) {
       if (result.status === "failed")
         issues.push(
@@ -501,15 +520,42 @@ export class ClimbingCatalogue {
                 result.adapterId,
               ),
             );
-          for (const foundArea of result.childAreas.areas)
-            children.push({
+          for (const foundArea of result.childAreas.areas) {
+            const member = {
               area: foundArea,
               adapterId: result.adapterId,
               attribution: attribution(result.providerId, foundArea.externalId, foundArea.url),
-            });
+            };
+            children.push(member);
+            // Search verified the requested parent. A contradiction from any
+            // adapter rules out the entire native key, regardless of order.
+            const key = nativeAreaKey(member);
+            const parent = result.listingParentId;
+            const previous = listingParents.get(key);
+            const agrees =
+              (previous === undefined || previous === parent) &&
+              (foundArea.parentExternalId ?? parent) === parent;
+            listingParents.set(key, agrees ? parent : null);
+          }
         }
       }
     }
+    const childNames = children.length
+      ? await options?.childAreaNamesById?.(children.map((child) => child.attribution))
+      : undefined;
+    const childAreas = groupAreas(children, "children", childNames, listingParents);
+    const mountainProjectAdapter = options?.includeChildPaths
+      ? this.#adapters.find(
+          (adapter) => adapter.providerId === "mountain-project" && adapter.searchAreas,
+        )
+      : undefined;
+    const enrichedChildAreas = mountainProjectAdapter?.searchAreas
+      ? await addNestedChildPaths(
+          childAreas,
+          mountainProjectAdapter.searchAreas.bind(mountainProjectAdapter),
+          (child) => listingParents.get(nativeAreaKey(child)) !== null,
+        )
+      : childAreas;
     return {
       climbs: groupClimbMembers(
         results.flatMap(routeMembers),
@@ -522,7 +568,7 @@ export class ClimbingCatalogue {
           ),
         ),
       ),
-      childAreas: groupAreas(children, "children"),
+      childAreas: enrichedChildAreas,
       ...combinedCoverage(
         results.flatMap((result) =>
           result.status === "ok"

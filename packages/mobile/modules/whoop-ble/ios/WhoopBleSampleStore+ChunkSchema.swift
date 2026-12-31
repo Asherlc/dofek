@@ -1,6 +1,25 @@
 extension WhoopBleSampleStore {
     func prepareChunkSchema() throws {
         try transactionLocked {
+            let batchTable = try rows("SELECT wr FROM pragma_table_list WHERE schema = 'main' AND name = 'batches'")
+            if batchTable.first?["wr"] as? Int != 1 {
+                try execute("DROP TRIGGER IF EXISTS sample_chunks_cutoff")
+                try execute("DROP TRIGGER IF EXISTS sample_chunks_retire")
+                if !batchTable.isEmpty { try execute("ALTER TABLE batches RENAME TO batches_legacy") }
+                try execute("""
+                    CREATE TABLE batches (
+                        id TEXT PRIMARY KEY, generation TEXT NOT NULL, stream TEXT NOT NULL UNIQUE,
+                        device TEXT NOT NULL, body BLOB NOT NULL, count INTEGER NOT NULL
+                    ) WITHOUT ROWID
+                    """)
+                if !batchTable.isEmpty {
+                    try execute("""
+                        INSERT INTO batches (id, generation, stream, device, body, count)
+                        SELECT id, generation, stream, device, body, count FROM batches_legacy
+                        """)
+                    try execute("DROP TABLE batches_legacy")
+                }
+            }
             let legacy = try rows("SELECT name FROM sqlite_schema WHERE name = 'incoming_samples' AND type = 'table'")
             if !legacy.isEmpty {
                 // Apple SQLite may leave trigger bodies untouched on ALTER TABLE.
@@ -13,7 +32,7 @@ extension WhoopBleSampleStore {
                     id INTEGER PRIMARY KEY, stream TEXT NOT NULL, device TEXT NOT NULL,
                     count INTEGER NOT NULL, oldest REAL NOT NULL, newest REAL NOT NULL, payload BLOB NOT NULL, batch TEXT)
                 """)
-            try execute("CREATE INDEX IF NOT EXISTS sample_chunks_stream ON sample_chunks(stream, id)")
+            try execute("DROP INDEX IF EXISTS sample_chunks_stream")
             try execute("""
                 CREATE INDEX IF NOT EXISTS sample_chunks_stream_device ON sample_chunks(stream, device, id)
                 """)

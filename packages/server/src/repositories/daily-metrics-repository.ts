@@ -1,4 +1,9 @@
 import type { Database } from "dofek/db";
+import {
+  activePostgresReadTiming,
+  type PostgresPoolRead,
+  type PostgresReadTiming,
+} from "dofek/db/pool-read-timing";
 import { type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { AccessWindow } from "../billing/entitlement.ts";
@@ -11,7 +16,8 @@ import {
   type RangeDays,
   rangeDaysOrNullAdd,
 } from "../lib/date-window.ts";
-import { dateStringSchema } from "../lib/typed-sql.ts";
+import { dateStringSchema, executeWithSchema } from "../lib/typed-sql.ts";
+import { activeProcedure } from "../trpc-timing.ts";
 import type { ActivitySensorStore } from "./activity-repository.ts";
 import { fetchDailyMetricsWithSpo2Cte } from "./daily-metrics-spo2-query.ts";
 import { localDateString, restingHeartRateValuesCte } from "./resting-heart-rate-query.ts";
@@ -232,7 +238,20 @@ export class DailyMetricsRepository extends BaseRepository {
     restingHeartRateCte: SQL = restingHeartRateValuesCte([]),
   ): Promise<HrvBaselineRow[]> {
     const warmupDays = rangeDaysOrNullAdd(days, HRV_BASELINE_WARMUP_DAYS);
-    const rows = await this.query(
+    const procedureTiming = activeProcedure.getStore();
+    const timedBaseline =
+      procedureTiming?.path === "dailyMetrics.hrvBaseline" && procedureTiming.timing
+        ? procedureTiming
+        : undefined;
+    let executeEndedAt: number | undefined;
+    const rows = await executeWithSchema(
+      {
+        execute: async (query) => {
+          const result = await this.db.execute(query);
+          executeEndedAt = timedBaseline ? performance.now() : undefined;
+          return result;
+        },
+      },
       hrvBaselineRowSchema,
       sql`WITH ${restingHeartRateCte},
           base_dates AS (
@@ -240,6 +259,7 @@ export class DailyMetricsRepository extends BaseRepository {
             FROM fitness.v_daily_metrics
             WHERE user_id = ${this.userId}
               ${dateWindowStartPredicate(sql`date`, endDate, warmupDays)}
+              AND date <= ${dateWindowEnd(endDate)}
             UNION
             SELECT date
             FROM resting_heart_rate
@@ -247,16 +267,34 @@ export class DailyMetricsRepository extends BaseRepository {
           current AS (
             SELECT
               base_dates.date,
-              dm.hrv,
+              hrv.hrv,
               drhr.resting_hr
             FROM base_dates
-            LEFT JOIN fitness.v_daily_metrics dm
-              ON dm.user_id = ${this.userId}
-             AND dm.date = base_dates.date
+            -- Keep canonical date membership, but resolve HRV from date-scoped source rows;
+            -- the canonical view's ranked CTE scans broadly (drizzle/_views/04_v_daily_metrics.sql).
+            LEFT JOIN LATERAL (
+              SELECT dm.hrv
+              FROM fitness.daily_metrics dm
+              LEFT JOIN fitness.provider_priority pp ON pp.provider_id = dm.provider_id
+              LEFT JOIN LATERAL (
+                SELECT dp2.recovery_priority, dp2.priority
+                FROM fitness.device_priority dp2
+                WHERE dp2.provider_id = dm.provider_id
+                  AND dm.source_name LIKE dp2.source_name_pattern
+                ORDER BY length(dp2.source_name_pattern) DESC
+                LIMIT 1
+              ) dp ON true
+              WHERE dm.user_id = ${this.userId}
+                AND dm.date = base_dates.date
+                AND dm.hrv IS NOT NULL
+              ORDER BY COALESCE(dp.recovery_priority, pp.recovery_priority, dp.priority, pp.priority, 100)
+              LIMIT 1
+            ) hrv ON true
             LEFT JOIN resting_heart_rate drhr
               ON drhr.date = base_dates.date
             WHERE true
               ${dateWindowStartPredicate(sql`base_dates.date`, endDate, warmupDays)}
+              AND base_dates.date <= ${dateWindowEnd(endDate)}
               ${this.dateAccessPredicate(sql`base_dates.date`)}
           )
           SELECT date, hrv, resting_hr,
@@ -268,11 +306,14 @@ export class DailyMetricsRepository extends BaseRepository {
           ORDER BY date ASC`,
     );
 
-    if (days === null) return rows.filter((row) => row.date <= endDate);
-
-    // Discard warmup rows — only return the requested date range
-    const cutoffStr = dateWindowStartString(endDate, days - 1);
-    return rows.filter((row) => row.date >= cutoffStr && row.date <= endDate);
+    const cutoff = days === null ? null : dateWindowStartString(endDate, days - 1);
+    const result = rows.filter(
+      (row) => row.date <= endDate && (cutoff === null || row.date >= cutoff),
+    );
+    if (timedBaseline && executeEndedAt !== undefined) {
+      timedBaseline.baselineRowProcessingMs = performance.now() - executeEndedAt;
+    }
+    return result;
   }
 
   /** Aggregate trends (averages, standard deviations) and latest values for the date window. */
@@ -280,14 +321,24 @@ export class DailyMetricsRepository extends BaseRepository {
     days: RangeDays,
     endDate: string,
     restingHeartRateCte: SQL | Promise<SQL> = restingHeartRateValuesCte([]),
+    onTiming?: (sourceMs: number, queryMs: number, postgresRead?: PostgresPoolRead) => void,
   ): Promise<TrendsRow | null> {
+    const sourceStart = performance.now();
+    let sourceMs = 0;
     const [source, resolvedRestingHeartRateInput] = await Promise.all([
       this.#source(
         days === null ? null : Math.max(days, HEALTH_METRIC_EVIDENCE_WINDOW_DAYS),
         endDate,
-      ),
+      ).then((result) => {
+        sourceMs = Math.round(performance.now() - sourceStart);
+        return result;
+      }),
       restingHeartRateCte,
     ]);
+    const queryStart = performance.now();
+    const postgresTiming: PostgresReadTiming | undefined = onTiming
+      ? { startedAt: queryStart, postgresReads: [] }
+      : undefined;
     const evidenceWindowPredicate = dateWindowStartPredicate(
       sql`date`,
       endDate,
@@ -295,9 +346,10 @@ export class DailyMetricsRepository extends BaseRepository {
         ? HEALTH_METRIC_EVIDENCE_WINDOW_DAYS
         : Math.max(days, HEALTH_METRIC_EVIDENCE_WINDOW_DAYS),
     );
-    const rows = await this.query(
-      trendsRowSchema,
-      sql`WITH ${source}, ${resolvedRestingHeartRateInput},
+    const query = () =>
+      this.query(
+        trendsRowSchema,
+        sql`WITH ${source}, ${resolvedRestingHeartRateInput},
           base_dates AS (
             SELECT date
             FROM daily_metrics
@@ -425,7 +477,18 @@ export class DailyMetricsRepository extends BaseRepository {
             CASE WHEN latest.steps_date = ${dateWindowEnd(endDate)} THEN latest.steps_date ELSE NULL END AS latest_steps_date,
             metric_evidence.evidence AS metric_evidence
           FROM stats LEFT JOIN latest ON true CROSS JOIN metric_evidence`,
-    );
-    return rows[0] ?? null;
+      );
+    try {
+      const rows = postgresTiming
+        ? await activePostgresReadTiming.run(postgresTiming, query)
+        : await query();
+      return rows[0] ?? null;
+    } finally {
+      onTiming?.(
+        sourceMs,
+        Math.round(performance.now() - queryStart),
+        postgresTiming?.postgresReads[0],
+      );
+    }
   }
 }

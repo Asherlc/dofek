@@ -26,10 +26,17 @@ import { captureException } from "dofek/lib/error-reporting";
 import { sanitizeErrorMessage } from "dofek/lib/sanitize-error";
 import { ProviderModel, providerTokenAuthSchema } from "dofek/providers/provider-model";
 import { getAllProviders } from "dofek/providers/registry";
+import { median } from "simple-statistics";
 import { z } from "zod";
+import { startEventLoopTiming } from "../lib/event-loop-timing.ts";
 import { operationStatusOutputSchema, readOperationProgress } from "../lib/operation-progress.ts";
 import { hasCurrentProviderAuthFailure } from "../lib/provider-auth-state.ts";
 import { logger } from "../logger.ts";
+import {
+  recordSyncProvidersTiming,
+  type SyncProvidersReadTimingKey,
+  type SyncProvidersTiming,
+} from "../overview-provider-timing.ts";
 import { SyncRepository } from "../repositories/sync-repository.ts";
 import { evaluateProviderSyncFreshness } from "../services/provider-sync-freshness.ts";
 import {
@@ -251,9 +258,6 @@ const queueBackpressureStates = ["waiting", "active", "delayed", "failed"] as co
 
 export { sanitizeErrorMessage };
 
-/** Shared CLI queue included in sync status and active-sync listings. */
-const sharedSyncQueue = getSyncQueue();
-
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -285,21 +289,7 @@ const syncRouterProcedures = {
     .output(z.array(syncProviderRowOutputSchema))
     .query(async ({ ctx }) => {
       const handlerStart = performance.now();
-      type ReadTimingKey =
-        | "connectedProviderIdsMs"
-        | "lastSyncTimesMs"
-        | "latestErrorsMs"
-        | "lastSuccessfulSyncTimesMs"
-        | "recentLogsByProviderMs"
-        | "lastProcessedUpdateTimesMs"
-        | "recentPushUpdatesByProviderMs";
-      const timing: {
-        registrationMs?: number;
-        readsMs?: number;
-        cooldownMs?: number;
-        lastCompletedRead?: ReadTimingKey;
-        failedRead?: ReadTimingKey;
-      } & Partial<Record<ReadTimingKey, number>> = {};
+      const timing: SyncProvidersTiming = {};
       const timed = async <T>(
         key: "registrationMs" | "readsMs" | "cooldownMs",
         operation: () => Promise<T>,
@@ -318,7 +308,10 @@ const syncRouterProcedures = {
         const repo = new SyncRepository(ctx.db, ctx.userId, ctx.sensorStore);
 
         const readsStart = performance.now();
-        const trackRead = async <T>(key: ReadTimingKey, operation: Promise<T>): Promise<T> => {
+        const trackRead = async <T>(
+          key: SyncProvidersReadTimingKey,
+          operation: Promise<T>,
+        ): Promise<T> => {
           try {
             return await operation;
           } catch (error) {
@@ -333,21 +326,17 @@ const syncRouterProcedures = {
         // Batch: load connections, latest attempts, recent auth errors, successes, and history.
         const [
           allConnections,
-          lastSyncs,
           latestErrors,
           lastSuccessfulSyncs,
           recentLogsByProvider,
-          lastProcessedUpdates,
-          recentPushUpdates,
+          pushUpdateSummary,
         ] = await timed("readsMs", () =>
           Promise.all([
             trackRead("connectedProviderIdsMs", repo.getConnectedProviderIds()),
-            trackRead("lastSyncTimesMs", repo.getLastSyncTimes()),
             trackRead("latestErrorsMs", repo.getLatestErrors()),
             trackRead("lastSuccessfulSyncTimesMs", repo.getLastSuccessfulSyncTimes()),
             trackRead("recentLogsByProviderMs", repo.getRecentLogsByProvider(3)),
-            trackRead("lastProcessedUpdateTimesMs", repo.getLastProcessedUpdateTimes()),
-            trackRead("recentPushUpdatesByProviderMs", repo.getRecentPushUpdatesByProvider(3)),
+            trackRead("pushUpdateSummaryMs", repo.getPushUpdateSummaryByProvider(3)),
           ]),
         );
 
@@ -358,13 +347,15 @@ const syncRouterProcedures = {
         const connectionUpdatedAtMap = new Map(
           allConnections.map((row) => [row.providerId, row.updatedAt]),
         );
-        const lastSyncMap = new Map(lastSyncs.map((r) => [r.providerId, r.lastSynced]));
+        const lastSyncMap = new Map<string, string>();
+        for (const [providerId, logs] of recentLogsByProvider) {
+          const latestLog = logs[0];
+          if (latestLog) lastSyncMap.set(providerId, latestLog.syncedAt);
+        }
         const lastSuccessfulSyncMap = new Map(
           lastSuccessfulSyncs.map((row) => [row.providerId, row.lastSynced]),
         );
-        const lastProcessedUpdateMap = new Map(
-          lastProcessedUpdates.map((row) => [row.providerId, row.lastSynced]),
-        );
+        const lastProcessedUpdateMap = pushUpdateSummary.lastProcessedUpdateTimes;
         const authErrorProviders = new Set(
           latestErrors
             .filter((r) =>
@@ -433,7 +424,10 @@ const syncRouterProcedures = {
             pushOnly: model.pushOnly,
             needsReauth: authErrorProviders.has(model.id),
             recentLogs:
-              (model.pushOnly ? recentPushUpdates : recentLogsByProvider).get(model.id) ?? [],
+              (model.pushOnly
+                ? pushUpdateSummary.recentPushUpdatesByProvider
+                : recentLogsByProvider
+              ).get(model.id) ?? [],
           };
         });
 
@@ -459,6 +453,7 @@ const syncRouterProcedures = {
         return [...registeredProviders, ...pushProviders];
       } finally {
         const elapsedMs = performance.now() - handlerStart;
+        recordSyncProvidersTiming(activeProcedure.getStore(), timing);
         if (elapsedMs > 500) {
           logger.info("sync.providers.timing", { totalMs: Math.round(elapsedMs), ...timing });
         }
@@ -522,7 +517,7 @@ const syncRouterProcedures = {
       }
       // Fall back to legacy queue for old jobs
       if (!job) {
-        job = await sharedSyncQueue.getJob(rawId);
+        job = await getSyncQueue().getJob(rawId);
       }
     } catch (error: unknown) {
       captureException(error, {
@@ -612,17 +607,49 @@ const syncRouterProcedures = {
     // Collect jobs from all per-provider queues + legacy queue
     let jobs: Job<SyncJobData>[];
     const queueStartedAt = performance.now();
+    const stopEventLoopTiming =
+      timing?.path === "sync.activeSyncs" ? startEventLoopTiming() : undefined;
     try {
       const states: Array<"active" | "waiting" | "delayed"> = ["active", "waiting", "delayed"];
       const providerIds = new Set([
         ...getAllConfiguredProviderIds(),
         ...getAllProviders().map((p) => p.id),
       ]);
-      const jobArrays: Job<SyncJobData>[][] = await Promise.all([
-        ...[...providerIds].map((id) => getProviderSyncQueue(id).getJobs(states)),
-        sharedSyncQueue.getJobs(states),
-      ]);
-      jobs = jobArrays.flat();
+      const queues: Array<Queue<SyncJobData>> = [
+        ...[...providerIds].map((id) => getProviderSyncQueue(id)),
+        getSyncQueue(),
+      ];
+      const pendingJobArrays = queues.map(async (queue) => {
+        const getJobsStartedAt = performance.now();
+        const queueJobs = await queue.getJobs(states);
+        return { jobs: queueJobs, durationMs: performance.now() - getJobsStartedAt };
+      });
+      const dispatchMs = performance.now() - queueStartedAt;
+      const jobArrays = await Promise.all(pendingJobArrays);
+      jobs = jobArrays.flatMap((result) => result.jobs);
+      if (timing?.path === "sync.activeSyncs") {
+        const queueDurations = jobArrays.map((result) => result.durationMs);
+        const medianGetJobsMs = median(queueDurations);
+        const emptyDurations = jobArrays
+          .filter((result) => result.jobs.length === 0)
+          .map((result) => result.durationMs);
+        const nonemptyDurations = jobArrays
+          .filter((result) => result.jobs.length > 0)
+          .map((result) => result.durationMs);
+        timing.activeSyncs = {
+          ...timing.activeSyncs,
+          dispatchMs: Math.round(dispatchMs),
+          queueCount: queues.length,
+          jobCount: jobs.length,
+          medianGetJobsMs: Math.round(medianGetJobsMs),
+          ...(emptyDurations.length > 0 && {
+            maxEmptyGetJobsMs: Math.round(Math.max(...emptyDurations)),
+          }),
+          ...(nonemptyDurations.length > 0 && {
+            maxNonemptyGetJobsMs: Math.round(Math.max(...nonemptyDurations)),
+          }),
+        };
+      }
     } catch (error: unknown) {
       captureException(error, {
         tags: { procedure: "sync.activeSyncs" },
@@ -636,6 +663,11 @@ const syncRouterProcedures = {
       if (timing?.path === "sync.activeSyncs") {
         timing.activeSyncs ??= {};
         timing.activeSyncs.queueMs = Math.round(performance.now() - queueStartedAt);
+        const eventLoopTiming = stopEventLoopTiming?.();
+        if (eventLoopTiming) {
+          timing.activeSyncs.eventLoopActiveMs = Math.round(eventLoopTiming.activeMs);
+          timing.activeSyncs.maxTickLatenessMs = Math.round(eventLoopTiming.maxTickLatenessMs);
+        }
       }
     }
 

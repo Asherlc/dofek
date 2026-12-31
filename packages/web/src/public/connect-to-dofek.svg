@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="218" height="48" viewBox="0 0 218 48" role="img" aria-labelledby="label">
+  <title id="label">Connect to Dofek</title>
+  <rect width="218" height="48" rx="10" fill="#18392d"/>
+  <path d="M14 25h7l5-12 6 22 4-10h9" fill="none" stroke="#99e6b8" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="57" y="30" font-family="system-ui, sans-serif" font-size="16" font-weight="600" fill="white">Connect to Dofek</text>
+</svg>

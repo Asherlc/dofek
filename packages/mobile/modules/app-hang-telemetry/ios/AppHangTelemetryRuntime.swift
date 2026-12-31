@@ -30,6 +30,7 @@ enum AppHangTelemetryRuntime {
         qos: .utility
     )
     private static let receiptLock = NSLock()
+    private static var phaseGeneration = 0
     private static let launchMainQueueCallback: Void = {
         DispatchQueue.main.async {
             recordStartupMilestone(.firstMainQueueAfterLaunch)
@@ -38,6 +39,30 @@ enum AppHangTelemetryRuntime {
     private static let becomeActiveMainQueueCallback: Void = {
         DispatchQueue.main.async {
             recordStartupMilestone(.firstMainQueueAfterBecomeActive)
+        }
+    }()
+    private static let launchProbeCallbacks: Void = {
+        for probe in AppHangLaunchProbe.allCases {
+            queue.asyncAfter(deadline: .now() + probe.delay) {
+                let update: AppHangTimelineUpdate? = receiptLock.withLock {
+                    guard let update = timeline.recordLaunchProbeSubmission(probe, at: clock.now) else {
+                        return nil
+                    }
+                    DispatchQueue.main.async {
+                        let applicationState = appHangApplicationState(UIApplication.shared.applicationState)
+                        enqueue { receipt in
+                            timeline.recordLaunchProbeDelivery(
+                                probe, applicationState: applicationState, at: receipt
+                            )
+                        }
+                    }
+                    return update
+                }
+                guard let update else {
+                    return
+                }
+                write(update)
+            }
         }
     }()
     private static let firstWindowReceipt: Void = recordStartupMilestone(.firstWindowBecameVisible)
@@ -82,6 +107,7 @@ enum AppHangTelemetryRuntime {
         _ = accessibilityObservers
         _ = startupObservers
         _ = launchMainQueueCallback
+        _ = launchProbeCallbacks
     }
 
     static func recordLifecycle(_ event: AppHangLifecycleEvent) {
@@ -99,9 +125,41 @@ enum AppHangTelemetryRuntime {
         }
     }
 
-    static func recordPhase(_ phase: AppHangJavaScriptPhase, started: Bool) {
+    static func recordPhase(_ phase: AppHangJavaScriptPhase, started: Bool) -> Int? {
+        receiptLock.lock()
+        timeline.receivePhase(phase, started: started)
+        phaseGeneration += 1
+        let generation = phaseGeneration
+        let receipt = clock.now
+        queue.async {
+            let update = timeline.recordPhase(
+                phase,
+                started: started,
+                generation: started ? nil : generation,
+                at: receipt
+            )
+            write(update)
+        }
+        receiptLock.unlock()
+
+        guard !started, phase.recordsPostEndReceipts else { return nil }
+        DispatchQueue.main.async {
+            recordPostPhaseReceipt(phase, source: .mainQueue, generation: generation)
+        }
+        return generation
+    }
+
+    static func recordPostPhaseAnimationFrame(_ phase: AppHangJavaScriptPhase, generation: Int) {
+        recordPostPhaseReceipt(phase, source: .animationFrame, generation: generation)
+    }
+
+    private static func recordPostPhaseReceipt(
+        _ phase: AppHangJavaScriptPhase,
+        source: AppHangPostPhaseReceipt,
+        generation: Int
+    ) {
         enqueue { receipt in
-            timeline.recordPhase(phase, started: started, at: receipt)
+            timeline.recordPostPhaseReceipt(phase, source: source, generation: generation, at: receipt)
         }
     }
 
@@ -116,6 +174,15 @@ enum AppHangTelemetryRuntime {
     private static func recordStartupMilestone(_ milestone: AppHangStartupMilestone) {
         enqueue { receipt in
             timeline.recordStartupMilestone(milestone, at: receipt)
+        }
+    }
+
+    private static func appHangApplicationState(_ state: UIApplication.State) -> AppHangApplicationState {
+        switch state {
+        case .active: .active
+        case .inactive: .inactive
+        case .background: .background
+        @unknown default: .unknown
         }
     }
 

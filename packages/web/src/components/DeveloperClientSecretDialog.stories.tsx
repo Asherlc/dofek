@@ -57,3 +57,12 @@ export const CopyFailureGuidance: Story = {
     await canvas.findByText("Copy failed. Select and copy the value manually.");
   },
 };
+
+export const ActivityClient: Story = {
+  args: {
+    secret: {
+      ...exampleCredential,
+      client: { ...exampleCredential.client, scopes: ["activity:write"] },
+    },
+  },
+};

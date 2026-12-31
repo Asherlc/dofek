@@ -142,7 +142,21 @@ jobs:
         with:
           ref: ${{ inputs.commit_sha }}
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: 2
+      - name: Ensure mutation base is available
+        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.mutation_base_sha != '')
+        env:
+          BASE_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.mutation_base_sha || github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! [[ "$BASE_SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo "::error::mutation base SHA is missing or invalid"
+            exit 1
+          fi
+          if [ "$BASE_SHA" = "$(git rev-parse HEAD^1)" ]; then
+            exit 0
+          fi
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' fetch --no-tags --unshallow origin "$(git rev-parse HEAD)" "$BASE_SHA"
       - uses: ./.github/actions/setup-node-pnpm
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: inputs.control_commit_sha != ''

@@ -48,7 +48,7 @@ export const mcpConnectedAppSchema = z.object({
   oauthClientId: z.string(),
   oauthResource: z.string(),
   name: z.string(),
-  scopes: z.array(mcpScopeSchema),
+  scopes: z.array(personalTokenScopeSchema),
   connectedAt: timestampStringSchema,
   lastUsedAt: timestampStringSchema.nullable(),
   isActive: z.boolean(),
@@ -88,7 +88,7 @@ const connectedAppRowSchema = z.object({
   oauth_client_id: z.string(),
   oauth_resource: z.string(),
   name: z.string(),
-  scopes: z.array(mcpScopeSchema),
+  scopes: z.array(personalTokenScopeSchema),
   connected_at: timestampStringSchema,
   last_used_at: timestampStringSchema.nullable(),
   is_active: z.boolean(),
@@ -271,7 +271,7 @@ export async function listMcpConnectedApps(
           SELECT
             grant_payload.payload->>'clientId' AS oauth_client_id,
             resource.resource_uri AS oauth_resource,
-            grant_payload.payload->>'clientId' AS name,
+            COALESCE(MAX(client.name),grant_payload.payload->>'clientId') AS name,
             COALESCE(
               ARRAY_AGG(DISTINCT granted_scope.value ORDER BY granted_scope.value)
                 FILTER (WHERE granted_scope.value IS NOT NULL),
@@ -286,17 +286,19 @@ export async function listMcpConnectedApps(
                 AND refresh.expires_at > NOW()
             )) AS is_active
           FROM fitness.mcp_oidc_adapter grant_payload
+          LEFT JOIN fitness.external_client client ON client.client_id=grant_payload.payload->>'clientId'
           CROSS JOIN LATERAL jsonb_each_text(grant_payload.payload->'resources')
             AS resource(resource_uri, scope)
           LEFT JOIN LATERAL unnest(
             string_to_array(NULLIF(resource.scope, ''), ' ')
           ) AS granted_scope(value) ON granted_scope.value IN (
             ${sql.join(
-              mcpScopeSchema.options.map((scope) => sql`${scope}`),
+              personalTokenScopeSchema.options.map((scope) => sql`${scope}`),
               sql`, `,
             )}
           )
           WHERE grant_payload.model = 'Grant'
+            AND client.revoked_at IS NULL
             AND grant_payload.user_id = ${userId}::uuid
             AND grant_payload.expires_at > NOW()
           GROUP BY grant_payload.payload->>'clientId', resource.resource_uri
@@ -361,6 +363,7 @@ export async function updateMcpConnectedAppScopes(
             AND user_id = ${userId}::uuid
             AND payload->>'clientId' = ${oauthClientId}
             AND payload->'resources' ? ${oauthResource}
+            AND payload->'resources'->>${oauthResource}::text <> 'activity:write'
             AND expires_at > NOW()
           RETURNING id
         ), deleted_access_tokens AS (

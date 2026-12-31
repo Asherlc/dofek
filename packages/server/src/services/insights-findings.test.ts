@@ -1,3 +1,4 @@
+import { activePostgresReadTiming } from "dofek/db/pool-read-timing";
 import { sql } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -10,14 +11,6 @@ type BodyCompRow = {
   weight_kg: number | null;
   body_fat_pct: number | null;
 };
-
-function emptyBodyRows(): BodyWeightRow[] {
-  return [];
-}
-
-function emptyBodyCompRows(): BodyCompRow[] {
-  return [];
-}
 
 const mocks = vi.hoisted(() => ({
   loadSleepChangeFindings: vi.fn(),
@@ -35,8 +28,8 @@ const mocks = vi.hoisted(() => ({
   fetchBodyCompRows: vi.fn(),
   getStrengthProgression: vi.fn(),
   processingDelayMs: 0,
-  weightBodyRows: emptyBodyRows(),
-  bodyCompRows: emptyBodyCompRows(),
+  weightBodyRows: Array.of<BodyWeightRow>(),
+  bodyCompRows: Array.of<BodyCompRow>(),
 }));
 
 vi.mock("../repositories/sleep-change-findings.ts", async (importOriginal) => {
@@ -119,10 +112,9 @@ vi.mock("../repositories/strength-progression-repository.ts", () => ({
 
 vi.mock("./body-status.ts", () => ({ lookupGoalWeightKg: mocks.lookupGoalWeightKg }));
 
-import { baselineRelativeMetricSchema } from "../contracts/baseline-relative-metrics.ts";
 import { logger } from "../logger.ts";
 import { loadInsightsFindings } from "./insights-findings.ts";
-import { baseTrends } from "./test-helpers.ts";
+import { anomaly, baselineMetric, baselineRow, baseTrends, delayed } from "./test-helpers.ts";
 
 const now = new Date("2026-11-29T08:00:00.000Z");
 const endDate = "2026-11-29";
@@ -175,47 +167,6 @@ function baseInput(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function baselineMetric(metric: string, value: number, mean: number, standardDeviation: number) {
-  return baselineRelativeMetricSchema.parse({
-    metric,
-    label: metric,
-    value,
-    baseline: {
-      windowDays: 30 as const,
-      mean,
-      standardDeviation,
-      zScore: (value - mean) / standardDeviation,
-      sampleCount: 25,
-      coverage: 0.9,
-    },
-    comparison: {
-      recentDays: 7 as const,
-      baselineDays: 28 as const,
-      recentMean: value,
-      baselineMean: mean,
-      delta: value - mean,
-      direction: value < mean ? "decreasing" : "increasing",
-    },
-  });
-}
-
-function baselineRow(date: string, metrics: ReturnType<typeof baselineMetric>[]) {
-  return { date, metrics };
-}
-
-function anomaly(metric: string) {
-  return {
-    date: endDate,
-    metric,
-    value: 75,
-    baselineMean: 60,
-    baselineStddev: 5,
-    zScore: 3,
-    rawZScore: 3.004,
-    severity: "warning" as const,
-  };
-}
-
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.loadSleepChangeFindings.mockResolvedValue([]);
@@ -239,8 +190,8 @@ beforeEach(() => {
     ) => (options.requireBodyFat ? [] : mocks.weightBodyRows),
   );
   mocks.fetchBodyCompRows.mockImplementation(async () => mocks.bodyCompRows);
-  mocks.weightBodyRows = emptyBodyRows();
-  mocks.bodyCompRows = emptyBodyCompRows();
+  mocks.weightBodyRows = Array.of<BodyWeightRow>();
+  mocks.bodyCompRows = Array.of<BodyCompRow>();
   mocks.getStrengthProgression.mockResolvedValue([]);
   mocks.processingDelayMs = 0;
 });
@@ -273,7 +224,7 @@ describe("loadInsightsFindings", () => {
   it("normalizes the resting-heart-rate anomaly metric and id", async () => {
     mocks.getTrends.mockResolvedValue({ ...baseTrends(endDate), latest_steps: 8000 });
     mocks.checkAnomalies.mockResolvedValue({
-      anomalies: [anomaly("Resting Heart Rate")],
+      anomalies: [anomaly("Resting Heart Rate", endDate)],
       checkedMetrics: ["resting_hr"],
     });
 
@@ -307,7 +258,8 @@ describe("loadInsightsFindings", () => {
       },
     );
     expect(mocks.fetchRhrRows).toHaveBeenCalledTimes(1);
-    expect(mocks.getTrends).toHaveBeenCalledWith(90, endDate, expect.any(Promise));
+    const callback = expect.any(Function);
+    expect(mocks.getTrends).toHaveBeenCalledWith(90, endDate, expect.any(Promise), callback);
   });
 
   it("bounds anomaly RHR to 35 dates while Health Status keeps the 90-day fallback", async () => {
@@ -335,7 +287,7 @@ describe("loadInsightsFindings", () => {
 
   it("does not load recovery sources for a sleep-only anomaly read", async () => {
     mocks.checkAnomalies.mockResolvedValue({
-      anomalies: [anomaly("Sleep Duration")],
+      anomalies: [anomaly("Sleep Duration", endDate)],
       checkedMetrics: ["sleep_duration"],
     });
 
@@ -375,7 +327,7 @@ describe("loadInsightsFindings", () => {
       },
     ]);
     mocks.checkAnomalies.mockResolvedValue({
-      anomalies: [anomaly("Sleep Duration")],
+      anomalies: [anomaly("Sleep Duration", endDate)],
       checkedMetrics: ["sleep_duration"],
     });
 
@@ -578,7 +530,7 @@ describe("loadInsightsFindings", () => {
   });
 
   it("reads body fat from body-composition rows whose weight is null", async () => {
-    mocks.weightBodyRows = emptyBodyRows();
+    mocks.weightBodyRows = Array.of<BodyWeightRow>();
     setBodyObservations(
       [],
       bodySeries((daysAgo) => (daysAgo < 14 ? 24 : 20)),
@@ -839,12 +791,6 @@ describe("loadInsightsFindings", () => {
       vi.useRealTimers();
     });
 
-    function delayed<Value>(value: Value, milliseconds: number): Promise<Value> {
-      return new Promise<Value>((resolve) => {
-        setTimeout(() => resolve(value), milliseconds);
-      });
-    }
-
     it("starts baseline and trends while the shared input is pending", async () => {
       const { promise: rowsPromise, resolve: resolveRows } = Promise.withResolvers<unknown[]>();
       mocks.fetchRhrRows.mockReturnValueOnce(rowsPromise);
@@ -862,19 +808,31 @@ describe("loadInsightsFindings", () => {
     });
 
     it.each([
-      { sharedMs: 100, baselineMs: 11, trendsMs: 20 },
-      { sharedMs: 10, baselineMs: 30, trendsMs: 20 },
-      { sharedMs: 10, baselineMs: 11, trendsMs: 20 },
+      { sharedMs: 100, baselineMs: 11, trendsMs: 20, hasRead: true },
+      { sharedMs: 10, baselineMs: 40, trendsMs: 20, hasRead: true },
+      { sharedMs: 10, baselineMs: 11, trendsMs: 20, hasRead: true },
+      { sharedMs: 10, baselineMs: 11, trendsMs: 20, hasRead: false },
     ])(
-      "logs parallel health-status reads ($sharedMs, $baselineMs, $trendsMs)",
-      async ({ sharedMs, baselineMs, trendsMs }) => {
+      "logs parallel health-status reads ($sharedMs, $baselineMs, $trendsMs, read: $hasRead)",
+      async ({ sharedMs, baselineMs, trendsMs, hasRead }) => {
         mocks.processingDelayMs = 7;
         mocks.listRange.mockImplementationOnce(() => delayed([], baselineMs));
         mocks.fetchRhrRows.mockImplementation(() => delayed([], sharedMs));
-        mocks.getTrends.mockImplementation(async (_days, _date, restingHeartRateInput) => {
-          await Promise.all([restingHeartRateInput, delayed(undefined, trendsMs)]);
-          return { ...baseTrends(endDate), latest_steps: 8000 };
-        });
+        const read = {
+          dispatchOffsetMs: 3,
+          checkoutMs: 4,
+          heldMs: 9,
+          idleCount: 2,
+          waitingCount: 1,
+        };
+        mocks.getTrends.mockImplementation(
+          async (_days, _date, restingHeartRateInput, onTiming) => {
+            await Promise.all([restingHeartRateInput, delayed(undefined, trendsMs)]);
+            await delayed(undefined, 13);
+            onTiming?.(trendsMs, 13, hasRead ? { ...read, privateMarker: "omit" } : undefined);
+            return { ...baseTrends(endDate), latest_steps: 8000 };
+          },
+        );
         mocks.getStrengthProgression.mockImplementation(() => delayed([], 150));
         mocks.loadSleepChangeFindings.mockImplementation(() => delayed([], 40));
 
@@ -894,10 +852,13 @@ describe("loadInsightsFindings", () => {
               climbingVolumeMs: 0,
               climbingAttemptsMs: 0,
               anomalyMs: sharedMs,
-              healthStatusMs: Math.max(baselineMs, sharedMs, trendsMs) + 7,
+              healthStatusMs: Math.max(baselineMs, Math.max(sharedMs, trendsMs) + 13) + 7,
               healthStatusInputMs: sharedMs,
               healthStatusBaselineMs: baselineMs,
-              healthStatusTrendsMs: Math.max(sharedMs, trendsMs),
+              healthStatusTrendsMs: Math.max(sharedMs, trendsMs) + 13,
+              healthStatusTrendsSourceMs: trendsMs,
+              healthStatusTrendsQueryMs: 13,
+              ...(hasRead ? { healthStatusTrendsPostgresRead: read } : {}),
               healthStatusProcessingMs: 7,
               bodyMs: 0,
               strengthMs: 150,
@@ -938,6 +899,44 @@ describe("loadInsightsFindings", () => {
         ],
       ]);
     });
+
+    it.each([
+      {
+        checkoutMs: 17,
+        heldMs: 29,
+        expected: { climbingAttemptsCheckoutMs: 17, climbingAttemptsHeldMs: 29 },
+      },
+      { checkoutMs: 0, heldMs: undefined, expected: { climbingAttemptsCheckoutMs: 0 } },
+      { checkoutMs: undefined, heldMs: 0, expected: { climbingAttemptsHeldMs: 0 } },
+    ])(
+      "logs only defined climbing attempt pool timings: $expected",
+      async ({ checkoutMs, heldMs, expected }) => {
+        mocks.getAttemptIncrease.mockImplementation(() => {
+          activePostgresReadTiming.getStore()?.postgresReads.push({
+            dispatchOffsetMs: 3,
+            ...(checkoutMs === undefined ? {} : { checkoutMs }),
+            ...(heldMs === undefined ? {} : { heldMs }),
+            idleCount: 4,
+            waitingCount: 2,
+          });
+          return Promise.resolve({ status: "below_threshold" });
+        });
+
+        await loadInsightsFindings(baseInput({ category: "climbing" }));
+
+        expect(vi.mocked(logger.info).mock.calls).toStrictEqual([
+          [
+            "insights.findings.timing",
+            {
+              climbingMs: expect.any(Number),
+              climbingVolumeMs: 0,
+              climbingAttemptsMs: 0,
+              ...expected,
+            },
+          ],
+        ]);
+      },
+    );
 
     it("records nonzero health-status processing and omits skipped phases", async () => {
       mocks.processingDelayMs = 7;

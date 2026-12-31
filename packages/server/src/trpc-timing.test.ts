@@ -1,4 +1,5 @@
 import http from "node:http";
+import { Socket } from "node:net";
 import { text } from "node:stream/consumers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { logger } from "./logger.ts";
@@ -9,7 +10,12 @@ import {
   makeSensorStore,
 } from "./repositories/activity-calendar-test-helpers.ts";
 import { ClimbingActivityLogEntryRepository } from "./repositories/climbing-activity-log-entry-repository.ts";
-import { activeProcedure, type ProcedureTiming, TrpcTiming } from "./trpc-timing.ts";
+import {
+  activeProcedure,
+  observeRawTrpcResponse,
+  type ProcedureTiming,
+  TrpcTiming,
+} from "./trpc-timing.ts";
 
 vi.mock("./logger.ts", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -20,6 +26,42 @@ describe("TrpcTiming", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.clearAllMocks();
+  });
+
+  it.each([
+    ["streamed", "application/jsonl", "first", true],
+    ["buffered", null, "last", false],
+  ] as const)("records mixed Overview %s results", (mode, accept, order, closes) => {
+    vi.spyOn(Date, "now").mockReturnValue(1030);
+    const timing = new TrpcTiming(undefined, { isBatchCall: true, accept });
+    const [providers, overview, sibling] = [
+      {
+        path: "sync.providers",
+        startedAt: 1010,
+        isQuery: true,
+        syncProvidersTiming: { readsMs: 4 },
+      },
+      { path: "dailyMetrics.trends", startedAt: 1015, isQuery: true },
+      { path: "sync.syncStatus", startedAt: 1018, isQuery: true },
+    ] as const;
+    for (const state of [providers, overview, sibling]) timing.procedureStarted(state);
+    const completionOrder =
+      order === "first" ? [providers, sibling] : [overview, sibling, providers];
+    for (const state of completionOrder) timing.recordProcedure(state, true);
+    timing.finish(1000, 130, closes);
+
+    const record = vi.mocked(logger.info).mock.calls[0]?.[1];
+    expect(record).toMatchObject({ transportMode: mode });
+    expect(JSON.parse(String(record?.procedures))).toContainEqual(
+      expect.objectContaining({
+        procedure: "sync.providers",
+        syncProvidersTiming: { readsMs: 4 },
+      }),
+    );
+    if (closes)
+      expect(JSON.parse(String(record?.pendingProcedures))).toEqual([
+        { procedure: "dailyMetrics.trends", offsetMs: 15 },
+      ]);
   });
 
   it.each(["training", "activity-detail", "hidden", "other"] as const)(
@@ -74,56 +116,6 @@ describe("TrpcTiming", () => {
       expect(JSON.stringify(record)).not.toContain("unrecognized-string");
     },
   );
-
-  it("serializes named activity metric timings without inputs or unrelated path data", () => {
-    const timing = new TrpcTiming();
-    const privateSentinel = "synthetic-private-activity-id";
-    const suppliedActivityTiming = {
-      identityResolutionMs: 11,
-      sensorWindowMs: 22,
-      joinedWindow: true as const,
-      hardwareMs: 33,
-      ancestryMs: 44,
-      logSessionsMs: 55,
-      sourceTreeMs: 66,
-      privateActivityId: privateSentinel,
-    };
-    const state: ProcedureTiming = {
-      path: "activity.metricSources",
-      startedAt: Date.now(),
-      isQuery: true,
-      timing,
-      clickhouseReads: [{ offsetMs: 3, waitMs: 5, postAdmissionMs: 7 }],
-      activityMetricSources: suppliedActivityTiming,
-    };
-    const unrelated: ProcedureTiming = {
-      path: "activity.stream",
-      startedAt: state.startedAt,
-      isQuery: true,
-      timing,
-      activityMetricSources: { identityResolutionMs: 9 },
-    };
-    timing.procedureStarted(state);
-    timing.recordProcedure(state, true);
-    timing.procedureStarted(unrelated);
-    timing.recordProcedure(unrelated, true);
-    timing.finish(state.startedAt, 1000);
-
-    const record = vi.mocked(logger.info).mock.calls[0]?.[1];
-    const procedures = JSON.parse(String(record?.procedures));
-    expect(procedures[0].activityMetricSources).toEqual({
-      identityResolutionMs: 11,
-      sensorWindowMs: 22,
-      joinedWindow: true,
-      hardwareMs: 33,
-      ancestryMs: 44,
-      logSessionsMs: 55,
-      sourceTreeMs: 66,
-    });
-    expect(procedures[0].clickhouseReads).toEqual([{ offsetMs: 3, waitMs: 5, postAdmissionMs: 7 }]);
-    expect(procedures[1]).not.toHaveProperty("activityMetricSources");
-    expect(JSON.stringify(record)).not.toContain(privateSentinel);
-  });
 
   it("serializes numeric weekListV2 timing for a slow real calendar page", async () => {
     vi.useFakeTimers();
@@ -218,39 +210,24 @@ describe("TrpcTiming", () => {
     expect(siblingState.weekListV2).toBeUndefined();
   });
 
-  it("serializes only numeric activity route identity and sensor window waits", () => {
-    let now = 1000;
-    vi.spyOn(Date, "now").mockImplementation(() => now);
-    const timing = new TrpcTiming();
-    timing.finishContext();
-    const state: ProcedureTiming = {
-      path: "activity.route",
-      startedAt: 1000,
-      isQuery: true,
-      timing,
-      activityRoute: { identityResolutionMs: 23, sensorWindowMs: 41 },
-    };
-    timing.recordProcedure(state, true);
-    now = 1150;
-    timing.finish(1000, 150);
-
-    expect(JSON.parse(String(vi.mocked(logger.info).mock.calls[0]?.[1].procedures))).toEqual([
-      {
-        procedure: "activity.route",
-        offsetMs: 0,
-        durationMs: 0,
-        outcome: "ok",
-        activityRoute: { identityResolutionMs: 23, sensorWindowMs: 41 },
-      },
-    ]);
-  });
-
   it("serializes active sync queue and progress timings as numeric fields only", () => {
     let now = 1000;
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const timing = new TrpcTiming();
     timing.finishContext();
-    const activeSyncs = { queueMs: 12, progressMs: 34, privateValue: "synthetic-secret" };
+    const activeSyncs = {
+      queueMs: 12,
+      progressMs: 34,
+      dispatchMs: 3,
+      queueCount: 4,
+      jobCount: 7,
+      medianGetJobsMs: 2,
+      maxEmptyGetJobsMs: 1,
+      maxNonemptyGetJobsMs: 5,
+      eventLoopActiveMs: 8,
+      maxTickLatenessMs: 0,
+      privateValue: "synthetic-secret",
+    };
     const state: ProcedureTiming = {
       path: "sync.activeSyncs",
       startedAt: 1000,
@@ -275,7 +252,18 @@ describe("TrpcTiming", () => {
         offsetMs: 0,
         durationMs: 150,
         outcome: "ok",
-        activeSyncs: { queueMs: 12, progressMs: 34 },
+        activeSyncs: {
+          queueMs: 12,
+          progressMs: 34,
+          dispatchMs: 3,
+          queueCount: 4,
+          jobCount: 7,
+          medianGetJobsMs: 2,
+          maxEmptyGetJobsMs: 1,
+          maxNonemptyGetJobsMs: 5,
+          eventLoopActiveMs: 8,
+          maxTickLatenessMs: 0,
+        },
       },
       {
         procedure: "sync.syncStatus",
@@ -337,43 +325,6 @@ describe("TrpcTiming", () => {
         durationMs: 0,
         outcome: "ok",
       },
-    ]);
-  });
-
-  it("omits skipped activity route phases and keeps joined window waits separate", () => {
-    let now = 2000;
-    vi.spyOn(Date, "now").mockImplementation(() => now);
-    const timing = new TrpcTiming();
-    timing.finishContext();
-    const joined: ProcedureTiming = {
-      path: "activity.route",
-      startedAt: 2000,
-      isQuery: true,
-      timing,
-      activityRoute: { sensorWindowMs: 37, joinedWindow: true },
-    };
-    const otherRoute: ProcedureTiming = {
-      path: "activity.detail",
-      startedAt: 2000,
-      isQuery: true,
-      timing,
-      activityRoute: { identityResolutionMs: 9, sensorWindowMs: 12 },
-    };
-    timing.recordProcedure(joined, true);
-    timing.recordProcedure(otherRoute, false);
-    now = 2150;
-    timing.finish(2000, 150);
-
-    const procedures = JSON.parse(String(vi.mocked(logger.info).mock.calls[0]?.[1].procedures));
-    expect(procedures).toEqual([
-      {
-        procedure: "activity.route",
-        offsetMs: 0,
-        durationMs: 0,
-        outcome: "ok",
-        activityRoute: { sensorWindowMs: 37, joinedWindow: true },
-      },
-      { procedure: "activity.detail", offsetMs: 0, durationMs: 0, outcome: "error" },
     ]);
   });
 
@@ -645,17 +596,34 @@ describe("TrpcTiming", () => {
     let now = 1000;
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const timing = new TrpcTiming();
+    const suppliedCalendarRead = {
+      checkoutMs: 10,
+      queryDriverMs: 20,
+      rowProcessingMs: 15,
+      privateMarker: "synthetic-private-marker",
+    };
+    const unrelatedCalendarRead = {
+      checkoutMs: 99,
+      privateMarker: "synthetic-unrelated-marker",
+    };
     now = 1010;
     timing.finishContext();
     now = 1040;
-    const calendarState = {
+    const calendarState: ProcedureTiming = {
       path: "calendar.calendarData",
       startedAt: 1015,
       isQuery: true,
-      calendarReadMs: 12,
+      calendarReadMs: 45,
+      calendarRead: suppliedCalendarRead,
+    };
+    const unrelatedState: ProcedureTiming = {
+      path: "calendar.weekList",
+      startedAt: 1016,
+      isQuery: true,
+      calendarRead: unrelatedCalendarRead,
     };
     timing.recordProcedure(calendarState, true);
-    timing.recordProcedure({ path: "calendar.weekList", startedAt: 1016, isQuery: true }, true);
+    timing.recordProcedure(unrelatedState, true);
 
     timing.finish(1000, 200);
 
@@ -673,12 +641,51 @@ describe("TrpcTiming", () => {
             offsetMs: 15,
             durationMs: 25,
             outcome: "ok",
-            calendarReadMs: 12,
+            calendarReadMs: 45,
+            calendarRead: { checkoutMs: 10, queryDriverMs: 20, rowProcessingMs: 15 },
           },
           { procedure: "calendar.weekList", offsetMs: 16, durationMs: 24, outcome: "ok" },
         ]),
       },
     ]);
+  });
+
+  it("serializes only climbing volume timing on its matching procedure", () => {
+    const timing = new TrpcTiming();
+    const stages = { repositorySetupMs: 12, weeklyReadMs: 34, extra: "private" };
+    const climbing: ProcedureTiming = {
+      path: "climbing.volumeOverTime",
+      startedAt: 1000,
+      isQuery: true,
+      climbingVolumeOverTime: stages,
+    };
+    const other: ProcedureTiming = {
+      path: "climbing.volumeByGrade",
+      startedAt: 1001,
+      isQuery: true,
+      climbingVolumeOverTime: { repositorySetupMs: 56 },
+    };
+    const noWork: ProcedureTiming = {
+      path: "climbing.volumeOverTime",
+      startedAt: 1002,
+      isQuery: true,
+    };
+    timing.recordProcedure(climbing, true);
+    timing.recordProcedure(other, true);
+    timing.recordProcedure(noWork, true);
+    timing.finish(1000, 200);
+    const record = vi.mocked(logger.info).mock.calls[0]?.[1];
+    const procedures = JSON.parse(String(record?.procedures));
+    expect(procedures[0]).toMatchObject({
+      procedure: "climbing.volumeOverTime",
+      outcome: "ok",
+    });
+    expect(procedures[0].climbingVolumeOverTime).toEqual({
+      repositorySetupMs: 12,
+      weeklyReadMs: 34,
+    });
+    expect(procedures[1]).not.toHaveProperty("climbingVolumeOverTime");
+    expect(procedures[2]).not.toHaveProperty("climbingVolumeOverTime");
   });
 
   it("omits unset syncStatus fields from the serialized summary", () => {
@@ -858,6 +865,42 @@ describe("TrpcTiming", () => {
     expect(vi.mocked(logger.info)).toHaveBeenCalledTimes(1);
   });
 
+  it.each([true, false])("records raw drain duration when drained=$0", (drained) => {
+    let now = 1020;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timing = new TrpcTiming();
+    const response = new http.ServerResponse(new http.IncomingMessage(new Socket()));
+    vi.spyOn(response, "write").mockReturnValue(false);
+    observeRawTrpcResponse(response, () => timing);
+    const rawEnd = response.end;
+    response.end = function (this: http.ServerResponse, ...args: unknown[]) {
+      now = 1080;
+      return Reflect.apply(rawEnd, this, args);
+    };
+    timing.observeResponse(response);
+    response.writeHead(200);
+    now = 1030;
+    expect([response.write("synthetic"), response.listenerCount("drain")]).toEqual([false, 1]);
+    expect([response.write("synthetic"), response.listenerCount("drain")]).toEqual([false, 1]);
+    now = 1054;
+    if (drained) {
+      response.emit("drain");
+      expect(response.listenerCount("drain")).toBe(0);
+      now = 1055;
+      expect([response.write("synthetic"), response.listenerCount("drain")]).toEqual([false, 1]);
+    }
+    now = 1060;
+    response.end();
+    timing.finish(1000, 160);
+    expect(vi.mocked(logger.info).mock.calls[0]?.[1]).toMatchObject({
+      writeHeadToApplicationEndMs: 40,
+      applicationEndToRawEndMs: 20,
+      rawEndToFinishMs: 80,
+      applicationBackpressure: true,
+      rawBackpressure: true,
+      rawBackpressureMs: drained ? 129 : 130,
+    });
+  });
   it.each([
     { name: "before tail", firstAt: 1059, expected: undefined },
     { name: "at last completion", firstAt: 1060, expected: [0, 100] },
@@ -869,20 +912,12 @@ describe("TrpcTiming", () => {
     let now = 1000;
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const timing = new TrpcTiming();
-    timing.finishContext();
-    if (firstAt < 1060) {
-      now = firstAt;
-      timing.recordWriteHead();
-    }
     now = 1060;
     timing.recordProcedure({ path: "work", startedAt: 1010, isQuery: true }, true);
-    if (firstAt >= 1060) {
-      now = firstAt;
-      timing.recordWriteHead();
-    }
+    now = firstAt;
+    timing.recordWriteHead();
     now = Math.max(firstAt, 1100) + 1;
     timing.recordWriteHead();
-
     timing.finish(1000, 160, earlyClose);
 
     const attributes = vi.mocked(logger.info).mock.calls[0]?.[1];
@@ -908,13 +943,12 @@ describe("TrpcTiming", () => {
     async ({ kind, firstWriteAt, beforeMs, afterMs, status }) => {
       let elapsed = 0;
       vi.spyOn(Date, "now").mockImplementation(() => elapsed);
-      const timing = new TrpcTiming();
-      timing.finishContext();
+      const timing = new TrpcTiming(undefined, { isBatchCall: true, accept: null });
       let returnedResponse = false;
       const server = http.createServer((_request, response) => {
         timing.observeResponse(response);
         elapsed = 73;
-        timing.recordProcedure({ path: "synthetic", startedAt: 0, isQuery: true }, true);
+        timing.recordProcedure({ path: "billing.status", startedAt: 0, isQuery: true }, true);
         elapsed = firstWriteAt;
         if (kind === "explicit") {
           returnedResponse =
@@ -938,16 +972,20 @@ describe("TrpcTiming", () => {
             .get({ hostname: "127.0.0.1", port: address.port, path: "/" }, resolve)
             .on("error", reject);
         });
-        const body = await text(response);
         expect(response.statusCode).toBe(status);
+        expect(await text(response)).toBe("private-body-sentinel");
         expect(response.headers["x-private-sentinel"]).toBe("private-header-sentinel");
-        expect(body).toBe("private-body-sentinel");
-        expect(vi.mocked(logger.info).mock.calls[0]?.[1]).toMatchObject({
+        expect(response.headers["x-dofek-billing-batch"]).toBe("solo");
+        const attributes = vi.mocked(logger.info).mock.calls[0]?.[1];
+        expect(attributes).toMatchObject({
           totalMs: 144,
           tailMs: 71,
           beforeWriteHeadMs: beforeMs,
           writeHeadToFinishMs: afterMs,
+          eventLoopActiveMs: expect.any(Number),
         });
+        expect(attributes).not.toHaveProperty("applicationEndToRawEndMs");
+        expect(attributes).not.toHaveProperty("rawEndToFinishMs");
         const logs = JSON.stringify(vi.mocked(logger.info).mock.calls);
         expect(logs).not.toContain("private-header-sentinel");
         expect(logs).not.toContain("private-body-sentinel");

@@ -34,3 +34,9 @@ export const ValidationError: Story = {
 };
 
 export const Submitting: Story = { args: { isSubmitting: true } };
+
+export const ActivityUploads: Story = {
+  play: async ({ canvasElement, userEvent }) => {
+    await userEvent.click(within(canvasElement).getByRole("radio", { name: "Upload activities" }));
+  },
+};

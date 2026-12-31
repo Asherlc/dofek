@@ -75,12 +75,12 @@ gh run view <RUN_ID> --json jobs -q '.jobs[] | select(.conclusion == "failure") 
 
 ### Partial Codecov coverage while integration shards run
 
-The [test workflow](../.github/workflows/test.yml) uploads five coverage reports:
-one unit report and four integration shards. Codecov [merges these uploads](https://docs.codecov.com/docs/merging-reports)
-for the commit. Check all five upload steps before diagnosing a project-coverage
+The [test workflow](../.github/workflows/check-server.yml) uploads seven coverage reports:
+one unit report and six integration shards. Codecov [merges these uploads](https://docs.codecov.com/docs/merging-reports)
+for the commit. Check all seven upload steps before diagnosing a project-coverage
 regression; an early partial report can fall below the target even when the
 complete report passes. The [repository configuration](../codecov.yml) uses
-Codecov's [`after_n_builds: 5`](https://docs.codecov.com/docs/notifications#preventing-notifications-until-after-n-builds)
+Codecov's [`after_n_builds: 7`](https://docs.codecov.com/docs/notifications#preventing-notifications-until-after-n-builds)
 to wait for those reports before sending status notifications. Keep this count
 aligned with the workflow's coverage uploads when changing the shard matrix.
 Both upload steps enable [`fail_ci_if_error`](https://github.com/codecov/codecov-action/blob/303a32d7a59b442fa8d48b6a1cc6825c09c847a5/action.yml#L51-L54)

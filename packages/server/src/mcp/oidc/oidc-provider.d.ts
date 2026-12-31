@@ -107,7 +107,7 @@ declare module "oidc-provider" {
       ctx?: unknown,
       options?: { cimd: boolean },
     ) => { clientAuthMethod: string }) & {
-      find(id: string): Promise<{ clientAuthMethod: string } | undefined>;
+      find(id: string): Promise<{ clientAuthMethod: string; clientName?: string } | undefined>;
     };
     proxy: boolean;
     callback(): (request: Request, response: Response, next?: () => void) => void;

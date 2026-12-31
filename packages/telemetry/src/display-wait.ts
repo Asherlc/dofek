@@ -31,12 +31,15 @@ const SHORT_WAIT_SURFACES = [
   "training-weekly-volume",
   "nutrition",
   "climbing-strengths",
+  "correlation-result",
+  "correlation-observations",
 ] as const;
 
 type ShortWaitSurface = (typeof SHORT_WAIT_SURFACES)[number];
 
 /** Report only visible waits over 100 ms on these screens. */
 const VISIBLE_WAIT_SURFACES = [
+  "settings-billing",
   "data-sources-processing",
   "provider-processing",
   "overview",
@@ -57,6 +60,7 @@ const VISIBLE_WAIT_SURFACES = [
   "sleep-trend",
   "sleep-stages",
   "processing-alerts",
+  "landing-sources",
 ] as const;
 
 type VisibleWaitSurface = (typeof VISIBLE_WAIT_SURFACES)[number];

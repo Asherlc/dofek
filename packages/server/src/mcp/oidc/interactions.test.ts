@@ -58,6 +58,57 @@ describe("MCP OIDC interaction handler", () => {
     baseUrl = `http://localhost:${(address satisfies AddressInfo).port}`;
   }
 
+  it("names the activity app, upload scope and destination without exposing callback parameters", async () => {
+    const provider = new Provider(issuer, { features: { devInteractions: { enabled: false } } });
+    const client = new provider.Client({
+      client_id: "ext_runner",
+      client_name: "Run & Ride",
+      redirect_uris: ["https://runner.test/callback?private=value"],
+      token_endpoint_auth_method: "none",
+    });
+    vi.spyOn(provider.Client, "find").mockResolvedValue(client);
+    vi.spyOn(provider, "interactionDetails").mockResolvedValue({
+      uid: "consent",
+      prompt: { name: "consent", details: {} },
+      session: { accountId: sessionMocks.session?.userId },
+      params: {
+        client_id: "ext_runner",
+        scope: "activity:write",
+        redirect_uri: "https://runner.test/callback?private=value",
+      },
+    });
+    await mount(provider);
+    const response = await fetch(`${baseUrl}/interaction/consent`);
+    const html = await response.text();
+    expect(html).toContain("Run &amp; Ride");
+    expect(html).toContain("Upload activities to your account");
+    expect(html).toContain("https://runner.test");
+    expect(html).not.toContain("private=value");
+  });
+
+  it("denies an approval if the signed-in user changed", async () => {
+    const provider = new Provider(issuer, { features: { devInteractions: { enabled: false } } });
+    vi.spyOn(provider, "interactionDetails").mockResolvedValue({
+      uid: "consent",
+      prompt: { name: "consent", details: {} },
+      session: { accountId: "different-user" },
+      params: { client_id: "ext_runner", scope: "activity:write" },
+    });
+    const finish = vi
+      .spyOn(provider, "interactionFinished")
+      .mockImplementation(async (_req, res) => res.end());
+    await mount(provider);
+    await fetch(`${baseUrl}/interaction/consent`, {
+      method: "POST",
+      body: new URLSearchParams({ approval: "approve" }),
+    });
+    expect(finish).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ error: "access_denied" }),
+    );
+  });
+
   it("shows offline access on the consent page", async () => {
     const provider = new Provider(issuer, { features: { devInteractions: { enabled: false } } });
     vi.spyOn(provider, "interactionDetails").mockResolvedValue({

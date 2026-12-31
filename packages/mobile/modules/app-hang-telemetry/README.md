@@ -36,13 +36,15 @@ as the file path declares them, for example `"activity/[id]"`.
 Each update is written as an `app_hang` breadcrumb with a per-process
 random `launch_id`, the stable `event`, monotonic `elapsed_ms` since
 `didFinishLaunchingWithOptions`, and for routes the `route` template.
-Receipt and enqueue happen under one short lock so queue order matches
-receipt order. The receipt instant is taken under that lock, but timeline
-and Sentry writes run later on the serial queue outside the lock, so a
-capture that happens before a queued write drains can miss the newest
-boundary. Sentry writes run outside the lock and the scope context
-is published first. The update also retains a bounded context snapshot
-(at most 22 keys) on the shared Sentry scope under `app_hang_timeline`:
+Receipt instants and queue enqueues happen under one short lock so queue
+order matches receipt order. Most timeline mutations and all Sentry writes run
+later on the serial queue outside the lock, so a capture before a queued write
+drains can miss the newest boundary. The probe timer is the exception: it
+records its small submission snapshot and enqueues its main callback under the
+lock that protects the synchronous JavaScript-start receipt. This closes the
+cutoff race; Sentry writes still run after unlocking, with the scope context
+published first. The update also retains a bounded context snapshot
+(at most 32 keys) on the shared Sentry scope under `app_hang_timeline`:
 
 - `launch_id`
 - `will_enter_foreground_ms`, `did_become_active_ms`,
@@ -52,10 +54,18 @@ is published first. The update also retains a bounded context snapshot
   `first_main_queue_after_become_active_ms`,
   `first_window_became_visible_ms`, `first_content_did_appear_ms`
   (first receipt each; later repeats are ignored)
+- `launch_probe_2s_submitted_ms`, `launch_probe_2s_delivered_ms`,
+  `launch_probe_2s_app_state`, `launch_probe_4s_submitted_ms`,
+  `launch_probe_4s_delivered_ms`, `launch_probe_4s_app_state`
+  (actual submission and main-queue receipt offsets, plus the fixed state
+  sampled at receipt; each slot is first-only)
 - `current_route`, `route_changed_ms`
 - `last_accessibility_notification`, `last_accessibility_notification_ms`
 - `<phase>_start_ms`, `<phase>_end_ms` for each JavaScript phase below
   (latest boundary only; a repeat start clears the stale end)
+- `splash_hide_main_after_end_ms`, `splash_hide_frame_after_end_ms`,
+  `foreground_focus_main_after_end_ms`, and
+  `foreground_focus_frame_after_end_ms` for the latest eligible phase end
 
 ## Startup milestones
 
@@ -80,6 +90,34 @@ end. Compare the first-activation marker only with receipts from the same
 launch and activation. Missing keys mean no receipt was recorded by that
 snapshot. Observation starts with the subscriber, so earlier windows are not
 reconstructed.
+
+## Launch responsiveness probes
+
+The subscriber schedules one fixed probe after 2 seconds and one after 4
+seconds on the utility telemetry queue using
+[`DispatchQueue.asyncAfter`](https://developer.apple.com/documentation/dispatch/dispatchqueue/asyncafter(deadline:qos:flags:execute:)).
+At each actual submission, the runtime records the launch-clock offset and
+immediately dispatches a callback to the main queue. The callback samples
+[`UIApplication.applicationState`](https://developer.apple.com/documentation/uikit/uiapplication/applicationstate)
+there and records the delivery offset plus one of `active`, `inactive`,
+`background`, or `unknown`. Each slot is first-only. Submissions after the
+JavaScript phase-start marker are omitted; a callback already submitted still
+records its main-queue receipt.
+
+Compare the submission and delivery offsets with
+`will_enter_foreground_ms` and `javascript_start_ms` in the next same-process
+native Sentry event. A prompt submission whose callback arrives much later
+indicates a main-queue delay; a late submission followed by a prompt receipt
+shows the utility callback itself ran late. A prompt `inactive` receipt means
+the main queue responded while the app was inactive at that instant. An
+`active` receipt before `javascript_start_ms` means the native queue responded
+while the JavaScript milestone was still pending.
+These probes are sparse samples: they do not measure continuous responsiveness,
+may be delayed or omitted during process suspension, and the JavaScript marker
+is not the start of JavaScript execution. Their state is the value observed
+when the main callback runs, not a history of intervening transitions. Native
+changes require a new iOS build; validate delivery on a physical device because
+simulator lifecycle timing does not establish device behavior.
 
 ## JavaScript phases
 
@@ -112,6 +150,18 @@ kebab-case name; context keys normalize dashes to underscores:
   [`mobile-query-lifecycle.ts`](../../lib/mobile-query-lifecycle.ts),
   bracketed with `try`/`finally` so the end is recorded even if focus
   processing throws.
+
+After `splash-hide` and `foreground-focus` end, native schedules one
+[`DispatchQueue.main.async`](https://developer.apple.com/documentation/dispatch/dispatchqueue/async(execute:))
+receipt and JavaScript schedules one
+[`requestAnimationFrame`](https://reactnative.dev/docs/next/global-requestAnimationFrame)
+receipt. Both carry the same native generation for that phase end. A later
+start or end supersedes callbacks from an earlier interval. These are receipt
+offsets on the launch clock: a main-queue receipt indicates that the queued
+callback ran, while an animation-frame callback indicates that JavaScript
+received a frame callback. Neither proves that a frame was presented or
+identifies the cause of a delay. Missing keys mean no matching callback was
+recorded by the captured snapshot.
 
 Duplicate consecutive routes and empty strings emit nothing. `"/"` is a
 valid root route. Setting one context key at a time via

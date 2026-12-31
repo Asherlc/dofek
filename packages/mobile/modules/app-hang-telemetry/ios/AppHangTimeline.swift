@@ -39,6 +39,28 @@ enum AppHangStartupMilestone: String {
     var contextKey: String { "\(rawValue)_ms" }
 }
 
+/// One fixed launch-time responsiveness probe slot.
+enum AppHangLaunchProbe: String, CaseIterable {
+    case twoSeconds = "2s"
+    case fourSeconds = "4s"
+
+    var delay: DispatchTimeInterval {
+        self == .twoSeconds ? .seconds(2) : .seconds(4)
+    }
+
+    var submittedContextKey: String { "launch_probe_\(rawValue)_submitted_ms" }
+    var deliveredContextKey: String { "launch_probe_\(rawValue)_delivered_ms" }
+    var stateContextKey: String { "launch_probe_\(rawValue)_app_state" }
+}
+
+/// Fixed UIApplication lifecycle states; no arbitrary values are retained.
+enum AppHangApplicationState: String {
+    case active
+    case inactive
+    case background
+    case unknown
+}
+
 /// JavaScript startup/foreground phases reported by the JS bridge. The raw
 /// value is the stable kebab-case phase name carried by the breadcrumb;
 /// the scope context keys normalize dashes to underscores and append
@@ -56,26 +78,43 @@ enum AppHangJavaScriptPhase: String {
 
     var startContextKey: String { "\(contextPrefix)_start_ms" }
     var endContextKey: String { "\(contextPrefix)_end_ms" }
+    var mainAfterEndContextKey: String { "\(contextPrefix)_main_after_end_ms" }
+    var frameAfterEndContextKey: String { "\(contextPrefix)_frame_after_end_ms" }
+    var recordsPostEndReceipts: Bool { self == .splashHide || self == .foregroundFocus }
+}
+
+enum AppHangPostPhaseReceipt: String, CaseIterable {
+    case mainQueue = "main_queue"
+    case animationFrame = "animation_frame"
 }
 
 private struct PhaseOffsets {
     var startMs: Int?
     var endMs: Int?
+    var generation: Int?
+    var mainAfterEndMs: Int?
+    var frameAfterEndMs: Int?
+
+    mutating func resetPostEndReceipts() {
+        mainAfterEndMs = nil
+        frameAfterEndMs = nil
+    }
 }
 
 /// Foundation-only timeline for the current app launch.
 ///
-/// Callers serialize every write (the runtime uses one serial queue), so
-/// this type carries no synchronization of its own. Every update carries
+/// Callers serialize timeline writes through one runtime queue. The runtime's
+/// receipt lock also protects the synchronous JavaScript-start latch and its
+/// probe-submission check; no Sentry work runs under that lock. Every update carries
 /// the same per-process `launchId` and a monotonic `elapsed_ms` measured
 /// from timeline creation with `ContinuousClock`, which keeps counting
-/// across system sleep. The context snapshot is bounded to 22 keys: the
+/// across system sleep. The context snapshot is bounded to 32 keys: the
 /// launch ID, the three most recent lifecycle timestamps after launch
 /// completion, the four first-only startup milestone timestamps, the
 /// current file-template route and its change time, the last
-/// accessibility notification type and time, and the latest start/end
-/// offsets for each JavaScript phase. Launch completion is measured
-/// from the app-delegate baseline and is therefore near zero, so it is
+/// accessibility notification type and time, two launch probe slots, and
+/// the latest start/end offsets for each JavaScript phase. Launch completion
+/// is measured from the app-delegate baseline and is therefore near zero, so it is
 /// carried only by its breadcrumb. The specific event is carried by
 /// the breadcrumb payload, not duplicated into the context.
 final class AppHangTimeline {
@@ -89,6 +128,8 @@ final class AppHangTimeline {
     private var lastAccessibilityNotification: String?
     private var lastAccessibilityNotificationMs: Int?
     private var phaseOffsets: [AppHangJavaScriptPhase: PhaseOffsets] = [:]
+    private var probeStates: [AppHangLaunchProbe: AppHangApplicationState] = [:]
+    private var javascriptStartReceived = false
 
     init(baseline: ContinuousClock.Instant) {
         self.baseline = baseline
@@ -123,6 +164,45 @@ final class AppHangTimeline {
         let elapsed = elapsedMilliseconds(at: receipt)
         nativeMilliseconds[milestone.contextKey] = elapsed
         return makeUpdate(event: milestone.rawValue, elapsedMilliseconds: elapsed)
+    }
+
+    func receivePhase(_ phase: AppHangJavaScriptPhase, started: Bool) {
+        if phase == .javascript && started {
+            javascriptStartReceived = true
+        }
+    }
+
+    func recordLaunchProbeSubmission(
+        _ probe: AppHangLaunchProbe,
+        at submission: ContinuousClock.Instant
+    ) -> AppHangTimelineUpdate? {
+        guard !javascriptStartReceived,
+              nativeMilliseconds[probe.submittedContextKey] == nil else { return nil }
+
+        let elapsed = elapsedMilliseconds(at: submission)
+        nativeMilliseconds[probe.submittedContextKey] = elapsed
+        return makeUpdate(
+            event: "launch_probe_\(probe.rawValue)_submitted",
+            elapsedMilliseconds: elapsed
+        )
+    }
+
+    func recordLaunchProbeDelivery(
+        _ probe: AppHangLaunchProbe,
+        applicationState: AppHangApplicationState,
+        at receipt: ContinuousClock.Instant
+    ) -> AppHangTimelineUpdate? {
+        guard nativeMilliseconds[probe.submittedContextKey] != nil,
+              nativeMilliseconds[probe.deliveredContextKey] == nil else { return nil }
+
+        let elapsed = elapsedMilliseconds(at: receipt)
+        nativeMilliseconds[probe.deliveredContextKey] = elapsed
+        probeStates[probe] = applicationState
+        return makeUpdate(
+            event: "launch_probe_\(probe.rawValue)_delivered",
+            elapsedMilliseconds: elapsed,
+            extraBreadcrumbData: ["app_state": applicationState.rawValue]
+        )
     }
 
     /// Records an Expo Router file-template route. Returns `nil` for an
@@ -164,6 +244,7 @@ final class AppHangTimeline {
     func recordPhase(
         _ phase: AppHangJavaScriptPhase,
         started: Bool,
+        generation: Int? = nil,
         at receipt: ContinuousClock.Instant
     ) -> AppHangTimelineUpdate {
         let elapsed = elapsedMilliseconds(at: receipt)
@@ -171,13 +252,39 @@ final class AppHangTimeline {
         if started {
             offsets.startMs = elapsed
             offsets.endMs = nil
+            offsets.generation = nil
+            offsets.resetPostEndReceipts()
         } else {
             offsets.endMs = elapsed
+            offsets.resetPostEndReceipts()
+            offsets.generation = phase.recordsPostEndReceipts ? generation : nil
         }
         phaseOffsets[phase] = offsets
 
         return makeUpdate(
             event: started ? "javascript_phase_started" : "javascript_phase_finished",
+            elapsedMilliseconds: elapsed,
+            extraBreadcrumbData: ["phase": phase.rawValue]
+        )
+    }
+
+    func recordPostPhaseReceipt(
+        _ phase: AppHangJavaScriptPhase,
+        source: AppHangPostPhaseReceipt,
+        generation: Int,
+        at receipt: ContinuousClock.Instant
+    ) -> AppHangTimelineUpdate? {
+        guard phase.recordsPostEndReceipts,
+              var offsets = phaseOffsets[phase],
+              offsets.generation == generation else { return nil }
+        let elapsed = elapsedMilliseconds(at: receipt)
+        switch source {
+        case .mainQueue: offsets.mainAfterEndMs = elapsed
+        case .animationFrame: offsets.frameAfterEndMs = elapsed
+        }
+        phaseOffsets[phase] = offsets
+        return makeUpdate(
+            event: "javascript_phase_post_end_\(source.rawValue)",
             elapsedMilliseconds: elapsed,
             extraBreadcrumbData: ["phase": phase.rawValue]
         )
@@ -216,6 +323,9 @@ final class AppHangTimeline {
         for (key, value) in nativeMilliseconds {
             context[key] = value
         }
+        for (probe, state) in probeStates {
+            context[probe.stateContextKey] = state.rawValue
+        }
         if let currentRoute {
             context["current_route"] = currentRoute
         }
@@ -234,6 +344,12 @@ final class AppHangTimeline {
             }
             if let endMs = offsets.endMs {
                 context[phase.endContextKey] = endMs
+            }
+            if let mainAfterEndMs = offsets.mainAfterEndMs {
+                context[phase.mainAfterEndContextKey] = mainAfterEndMs
+            }
+            if let frameAfterEndMs = offsets.frameAfterEndMs {
+                context[phase.frameAfterEndContextKey] = frameAfterEndMs
             }
         }
         return context

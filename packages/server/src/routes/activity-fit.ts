@@ -74,10 +74,20 @@ export function createActivityFitRouter(deps: {
         res.status(500).json({ error: "Failed to validate Dofek token." });
       }
     },
+    ...fitUploadHandlers(deps.db, (res) => ({ userId: authenticatedFitOwner(res) })),
+  );
+  return router;
+}
+
+export function fitUploadHandlers(
+  db: Pick<Database, "transaction">,
+  owner: (res: Response) => { userId: string; source?: { providerId: string; name: string } },
+) {
+  return [
     rateLimit({
       windowMs: 60_000,
       limit: 30,
-      keyGenerator: (_request, response) => authenticatedFitOwner(response),
+      keyGenerator: (_request, response) => owner(response).userId,
       standardHeaders: "draft-7",
       legacyHeaders: false,
       message: { error: "Too many uploads; try again shortly." },
@@ -92,9 +102,9 @@ export function createActivityFitRouter(deps: {
         res.status(400).json({ error: "Expected one complete FIT file." });
         return;
       }
-      const userId = authenticatedFitOwner(res);
+      const { userId, source } = owner(res);
       try {
-        const result = await queueActivityFit(deps.db, userId, req.body);
+        const result = await queueActivityFit(db, userId, req.body, source);
         if (result === "invalid") {
           res.status(400).json({ error: "Expected a valid FIT activity." });
           return;
@@ -116,6 +126,5 @@ export function createActivityFitRouter(deps: {
       }
     },
     bodyErrorHandler,
-  );
-  return router;
+  ];
 }

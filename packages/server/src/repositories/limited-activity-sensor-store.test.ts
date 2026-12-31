@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { activityChartReadTiming } from "./activity-chart-read-timing.ts";
 import type {
   ActivitySensorQueryOptions,
   ActivitySensorStore,
@@ -33,7 +34,7 @@ vi.mock("../logger.ts", () => ({
   },
 }));
 
-import { activeProcedure, TrpcTiming } from "../trpc-timing.ts";
+import { activeProcedure, type ProcedureTiming, TrpcTiming } from "../trpc-timing.ts";
 import { LimitedActivitySensorStore } from "./limited-activity-sensor-store.ts";
 
 function deferred<T>() {
@@ -75,6 +76,154 @@ function makeDelegate(overrides: Partial<ActivitySensorStore>): ActivitySensorSt
 
 describe("LimitedActivitySensorStore", () => {
   beforeEach(() => mockLoggerInfo.mockClear());
+
+  it("correlates only the owning daily trends duration read and skips its coalesced caller", async () => {
+    const query = vi.fn().mockResolvedValue([{ value: 1 }]);
+    const store = new LimitedActivitySensorStore(makeDelegate({ query }), 1);
+    const timing = new TrpcTiming();
+    const queryTiming = {};
+    const state: ProcedureTiming = {
+      path: "dailyMetrics.trends",
+      timing,
+      startedAt: Date.now(),
+      isQuery: true,
+      dailyMetricsTrends: { sleepDurationRead: queryTiming },
+    };
+    const schema = z.object({ value: z.number() });
+    const sql = "SELECT 1 AS value";
+
+    await activeProcedure.run(state, () =>
+      activityChartReadTiming.run({ queryTiming }, async () => {
+        await Promise.all([store.query(schema, sql), store.query(schema, sql)]);
+      }),
+    );
+    await activeProcedure.run(state, () =>
+      activityChartReadTiming.run({ queryTiming: {} }, () => store.query(schema, sql)),
+    );
+    await activeProcedure.run(state, () => store.query(schema, "SELECT 2 AS value"));
+
+    expect(query).toHaveBeenCalledTimes(3);
+    const coalescedReadId = query.mock.calls[0]?.[3]?.queryId;
+    expect(z.uuid({ version: "v4" }).safeParse(coalescedReadId).success).toBe(true);
+    expect(query.mock.calls[1]?.[3]).toEqual({});
+    expect(state.clickhouseReads?.map((read) => read.queryId)).toEqual([
+      coalescedReadId,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it.each([
+    "recovery.sleepAnalytics",
+    "recovery.sleepConsistency",
+    "sleep.stagesByDate",
+    "mobileDashboard.dashboardV2",
+    "sleep.lateWorkouts",
+  ])(
+    "correlates coalesced and subsequent reads for %s without exposing inputs or results",
+    async (path) => {
+      const firstRows = deferred<Array<{ value: string; queryId: string }>>();
+      const firstStarted = deferred<void>();
+      const query = vi
+        .fn()
+        .mockImplementationOnce(() => {
+          firstStarted.resolve();
+          return firstRows.promise;
+        })
+        .mockResolvedValue([{ value: "synthetic response", queryId: "response-supplied-id" }]);
+      const delegate = makeDelegate({ query });
+      const store = new LimitedActivitySensorStore(delegate, 1);
+      const timing = new TrpcTiming();
+      const state: ProcedureTiming = { path, timing, startedAt: Date.now(), isQuery: true };
+      const schema = z.object({ value: z.string() });
+      const sql = "SELECT {sqlSentinel:String} AS value";
+      const params = { sqlSentinel: "synthetic parameter", queryId: "caller-supplied-id" };
+      const options = { readStage: "types" as const, queryId: "caller-supplied-id" };
+
+      await activeProcedure.run(state, async () => {
+        const first = store.query(schema, sql, params, options);
+        const coalesced = store.query(schema, sql, params, options);
+        await firstStarted.promise;
+        firstRows.resolve([{ value: "synthetic response", queryId: "response-supplied-id" }]);
+        await Promise.all([first, coalesced]);
+        await store.query(schema, sql, params, options);
+      });
+      timing.recordProcedure(state, true);
+      timing.finish(state.startedAt, 150);
+
+      const readIds = state.clickhouseReads?.map((read) => read.queryId) ?? [];
+      expect(readIds).toHaveLength(2);
+      for (const [index, readId] of readIds.entries()) {
+        expect(z.uuid({ version: "v4" }).safeParse(readId).success).toBe(true);
+        expect(query).toHaveBeenNthCalledWith(index + 1, schema, sql, params, {
+          ...options,
+          queryId: readId,
+        });
+        expect(state.clickhouseReads?.[index]).toEqual({
+          offsetMs: expect.any(Number),
+          waitMs: expect.any(Number),
+          postAdmissionMs: expect.any(Number),
+          queryId: readId,
+        });
+      }
+      expect(readIds[0]).not.toBe(readIds[1]);
+      expect(readIds).not.toContain("caller-supplied-id");
+      expect(query).toHaveBeenCalledTimes(2);
+      const slowRequest = mockLoggerInfo.mock.calls.find(
+        ([event]) => event === "trpc.slow_request",
+      );
+      const serializedProcedures = slowRequest?.[1]?.procedures;
+      if (typeof serializedProcedures !== "string")
+        throw new Error("Expected slow request procedures");
+      expect(JSON.parse(serializedProcedures)).toMatchObject([
+        { procedure: path, clickhouseReads: state.clickhouseReads },
+      ]);
+      const logged = JSON.stringify(mockLoggerInfo.mock.calls);
+      for (const forbidden of [
+        sql,
+        "synthetic parameter",
+        "synthetic response",
+        "caller-supplied-id",
+        "response-supplied-id",
+      ]) {
+        expect(logged).not.toContain(forbidden);
+      }
+    },
+  );
+
+  it("does not add or forward a query ID for an allowlisted read without procedure timing", async () => {
+    const delegate = makeDelegate({ query: vi.fn().mockResolvedValue([{ value: 1 }]) });
+    const store = new LimitedActivitySensorStore(delegate, 1);
+    const state: ProcedureTiming = {
+      path: "sleep.stagesByDate",
+      startedAt: Date.now(),
+      isQuery: true,
+    };
+    const schema = z.object({ value: z.number() });
+
+    await activeProcedure.run(state, () =>
+      store.query(
+        schema,
+        "SELECT 1 AS value",
+        {},
+        {
+          readStage: "totals",
+          queryId: "caller-supplied-id",
+        },
+      ),
+    );
+
+    expect(delegate.query).toHaveBeenCalledExactlyOnceWith(
+      schema,
+      "SELECT 1 AS value",
+      {},
+      {
+        readStage: "totals",
+      },
+    );
+    expect(state.clickhouseReads).toBeUndefined();
+    expect(JSON.stringify(mockLoggerInfo.mock.calls)).not.toContain("caller-supplied-id");
+  });
 
   it.each(["getHeartRateCurveRows", "getPaceCurveRows"] as const)(
     "preserves the billing window when forwarding %s",

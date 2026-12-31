@@ -1,5 +1,6 @@
 export interface LocalImportJobData {
   filePath: string;
+  source?: { providerId: string; name: string };
   since: string;
   userId: string;
   importType:

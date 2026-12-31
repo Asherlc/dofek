@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import type { PostgresPoolRead } from "dofek/db/pool-read-timing";
 import { TEST_USER_ID } from "dofek/db/schema/core";
 import { sql } from "drizzle-orm";
+import type { PoolClient } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { createClickHouseClientFromEnv } from "../../../../src/db/clickhouse.ts";
@@ -58,7 +60,24 @@ describe("DailyMetricsRepository resting heart rate baseline", () => {
   });
 
   it("includes six-day-old warmup readings and excludes seven-day-old readings on the first requested day", async () => {
-    const rows = await repository.getHrvBaseline(
+    const userId = randomUUID();
+    const providerId = `hrv-warmup-${userId}`;
+    await testContext.db.execute(sql`INSERT INTO fitness.user_profile (id, name)
+      VALUES (${userId}::uuid, 'HRV baseline warmup fixture')`);
+    await testContext.db.execute(sql`INSERT INTO fitness.provider (id, name, user_id)
+      VALUES (${providerId}, 'HRV baseline warmup fixture', ${userId}::uuid)`);
+    await testContext.db.execute(sql`INSERT INTO fitness.daily_metrics (date, provider_id, user_id, hrv) VALUES
+      ('2026-08-12', ${providerId}, ${userId}::uuid, 40),
+      ('2026-10-04', ${providerId}, ${userId}::uuid, 60),
+      ('2026-10-05', ${providerId}, ${userId}::uuid, 60),
+      ('2026-10-06', ${providerId}, ${userId}::uuid, 60),
+      ('2026-10-07', ${providerId}, ${userId}::uuid, 60),
+      ('2026-10-08', ${providerId}, ${userId}::uuid, 60),
+      ('2026-10-09', ${providerId}, ${userId}::uuid, 60),
+      ('2026-10-10', ${providerId}, ${userId}::uuid, 80)`);
+    const rows = await new DailyMetricsRepository(testContext.db, userId, "UTC", {
+      query: async () => [],
+    }).getHrvBaseline(
       1,
       "2026-10-10",
       restingHeartRateValuesCte([
@@ -72,6 +91,9 @@ describe("DailyMetricsRepository resting heart rate baseline", () => {
     expect(rows).toEqual([
       expect.objectContaining({
         date: "2026-10-10",
+        hrv: 80,
+        mean_60d: 60,
+        mean_7d: 440 / 7,
         resting_hr: 48,
         resting_hr_mean_7d: 54,
       }),
@@ -147,6 +169,167 @@ describe("DailyMetricsRepository resting heart rate baseline", () => {
       { date: "2026-10-10", resting_hr: 48, resting_hr_mean_7d: 54 },
       { date: "2026-10-17", resting_hr: null, resting_hr_mean_7d: null },
     ]);
+  });
+
+  it("uses the longest matching device recovery priority when providers compete", async () => {
+    const userId = randomUUID();
+    const providerA = `baseline-priority-a-${userId}`;
+    const providerB = `baseline-priority-b-${userId}`;
+    const providerC = `baseline-priority-c-${userId}`;
+    await testContext.db.execute(sql`INSERT INTO fitness.user_profile (id, name)
+      VALUES (${userId}::uuid, 'Baseline priority fixture')`);
+    await testContext.db.execute(sql`INSERT INTO fitness.provider (id, name, user_id) VALUES
+      (${providerA}, 'Baseline priority A', ${userId}::uuid),
+      (${providerB}, 'Baseline priority B', ${userId}::uuid),
+      (${providerC}, 'Baseline priority C', ${userId}::uuid)`);
+    await testContext.db.execute(sql`INSERT INTO fitness.provider_priority (provider_id, recovery_priority)
+      VALUES (${providerA}, 10), (${providerB}, 20), (${providerC}, 0)`);
+    await testContext.db.execute(sql`INSERT INTO fitness.device_priority (provider_id, source_name_pattern, recovery_priority)
+      VALUES (${providerB}, 'Baseline Watch%', 30), (${providerB}, 'Baseline Watch Special%', 1)`);
+    await testContext.db.execute(sql`INSERT INTO fitness.daily_metrics (date, provider_id, user_id, source_name, hrv)
+      VALUES
+        ('2026-10-10', ${providerA}, ${userId}::uuid, 'Provider A', 60),
+        ('2026-10-10', ${providerB}, ${userId}::uuid, 'Baseline Watch Special Edition', 72),
+        ('2026-10-10', ${providerC}, ${userId}::uuid, 'Higher priority null HRV', NULL)`);
+
+    const rows = await new DailyMetricsRepository(testContext.db, userId, "UTC", {
+      query: async () => [],
+    }).getHrvBaseline(1, "2026-10-10");
+    expect(rows).toMatchObject([{ date: "2026-10-10", hrv: 72 }]);
+  });
+
+  it("keeps other-metric dates, drops null-only and catalog-only dates", async () => {
+    const userId = randomUUID();
+    const providerId = `baseline-date-kinds-${userId}`;
+    const metricTypeId = `baseline-catalog-only-${userId}`;
+    await testContext.db.execute(sql`INSERT INTO fitness.user_profile (id, name)
+      VALUES (${userId}::uuid, 'Baseline date fixture')`);
+    await testContext.db.execute(sql`INSERT INTO fitness.provider (id, name, user_id)
+      VALUES (${providerId}, 'Baseline date fixture', ${userId}::uuid)`);
+    await testContext.db.execute(sql`INSERT INTO fitness.daily_metric_type (id, display_name, category)
+      VALUES (${metricTypeId}, 'Baseline catalog fixture', 'activity')`);
+    await testContext.db.execute(sql`INSERT INTO fitness.daily_metrics (date, provider_id, user_id, steps)
+      VALUES ('2026-10-08', ${providerId}, ${userId}::uuid, 5000)`);
+    await testContext.db.execute(sql`INSERT INTO fitness.daily_metrics (date, provider_id, user_id)
+      VALUES ('2026-10-09', ${providerId}, ${userId}::uuid),
+             ('2026-10-07', ${providerId}, ${userId}::uuid)`);
+    await testContext.db.execute(sql`INSERT INTO fitness.daily_metric_value (daily_metrics_id, metric_type_id, value)
+      SELECT id, ${metricTypeId}, 1 FROM fitness.daily_metrics
+      WHERE user_id = ${userId}::uuid AND date = '2026-10-07'`);
+
+    const rows = await new DailyMetricsRepository(testContext.db, userId, "UTC", {
+      query: async () => [],
+    }).getHrvBaseline(10, "2026-10-10");
+    expect(rows.map(({ date, hrv }) => ({ date, hrv }))).toEqual([
+      { date: "2026-10-08", hrv: null },
+    ]);
+  });
+
+  it("isolates users and applies endDate for finite and all-time baselines", async () => {
+    const userId = randomUUID();
+    const otherUserId = randomUUID();
+    const providerId = `baseline-range-${userId}`;
+    const otherProviderId = `baseline-range-other-${otherUserId}`;
+    await testContext.db.execute(sql`INSERT INTO fitness.user_profile (id, name) VALUES
+      (${userId}::uuid, 'Baseline range fixture'),
+      (${otherUserId}::uuid, 'Baseline range other fixture')`);
+    await testContext.db.execute(sql`INSERT INTO fitness.provider (id, name, user_id) VALUES
+      (${providerId}, 'Baseline range fixture', ${userId}::uuid),
+      (${otherProviderId}, 'Baseline range other fixture', ${otherUserId}::uuid)`);
+    await testContext.db.execute(sql`INSERT INTO fitness.daily_metrics (date, provider_id, user_id, hrv) VALUES
+      ('2026-10-08', ${providerId}, ${userId}::uuid, 48),
+      ('2026-10-10', ${providerId}, ${userId}::uuid, 56),
+      ('2026-10-11', ${providerId}, ${userId}::uuid, 99),
+      ('2026-10-10', ${otherProviderId}, ${otherUserId}::uuid, 12)`);
+    const repositoryForUser = new DailyMetricsRepository(testContext.db, userId, "UTC", {
+      query: async () => [],
+    });
+
+    await expect(repositoryForUser.getHrvBaseline(1, "2026-10-10")).resolves.toMatchObject([
+      { date: "2026-10-10", hrv: 56 },
+    ]);
+    await expect(repositoryForUser.getHrvBaseline(null, "2026-10-10")).resolves.toMatchObject([
+      { date: "2026-10-08", hrv: 48 },
+      { date: "2026-10-10", hrv: 56 },
+    ]);
+  });
+
+  it("reports the final trends PostgreSQL read for warm and queued calls", async () => {
+    const userId = randomUUID();
+    const providerId = `trends-timing-${userId}`;
+    const endDate = "2026-12-29";
+    await testContext.db.execute(
+      sql`INSERT INTO fitness.user_profile (id, name) VALUES (${userId}, 'Trends timing fixture')`,
+    );
+    await testContext.db.execute(
+      sql`INSERT INTO fitness.provider (id, name, user_id)
+          VALUES (${providerId}, 'Trends timing fixture', ${userId})`,
+    );
+    await testContext.db.execute(sql`
+      INSERT INTO fitness.daily_metrics (user_id, provider_id, date, hrv, spo2_avg, steps, skin_temp_c)
+      SELECT ${userId}, ${providerId}, ${endDate}::date - day_offset, 40 + day_offset, 95, 5000 + day_offset, 32
+      FROM generate_series(0, 89) AS days(day_offset)
+    `);
+    const trendsRepository = new DailyMetricsRepository(
+      testContext.db,
+      userId,
+      "UTC",
+      { query: async () => [] },
+      {
+        kind: "limited",
+        paid: false,
+        reason: "free_recent_week",
+        startDate: "2026-10-02",
+        endDateExclusive: "2026-12-30",
+      },
+    );
+
+    const run = async () => {
+      let read: PostgresPoolRead | undefined;
+      const result = await trendsRepository.getTrends(
+        90,
+        endDate,
+        undefined,
+        (_sourceMs, _queryMs, postgresRead) => {
+          read = postgresRead;
+        },
+      );
+      return { read, result };
+    };
+
+    const warm = await run();
+    expect(warm.result).toMatchObject({ sample_count_hrv: 89, latest_hrv: 40 });
+
+    const leases: PoolClient[] = [];
+    let queued: ReturnType<typeof run> | undefined;
+    let afterQueue: Awaited<ReturnType<typeof run>> | undefined;
+    try {
+      for (let index = 0; index < testContext.db.$client.options.max; index += 1) {
+        leases.push(await testContext.db.$client.connect());
+      }
+      queued = run();
+      await expect.poll(() => testContext.db.$client.waitingCount).toBe(1);
+    } finally {
+      for (const lease of leases) lease.release();
+      if (queued) afterQueue = await queued;
+    }
+
+    if (!afterQueue) throw new Error("Queued trends query was not started");
+    expect(afterQueue.result).toEqual(warm.result);
+    expect(warm.read).toMatchObject({
+      dispatchOffsetMs: expect.any(Number),
+      checkoutMs: expect.any(Number),
+      heldMs: expect.any(Number),
+      idleCount: expect.any(Number),
+      waitingCount: expect.any(Number),
+    });
+    expect(afterQueue.read).toMatchObject({
+      dispatchOffsetMs: expect.any(Number),
+      checkoutMs: expect.any(Number),
+      heldMs: expect.any(Number),
+      idleCount: 0,
+      waitingCount: 0,
+    });
   });
 });
 

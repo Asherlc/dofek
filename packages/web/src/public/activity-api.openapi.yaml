@@ -1,0 +1,136 @@
+openapi: 3.1.0
+info:
+  title: Dofek Activity API
+  version: 1.0.0
+  description: |
+    Create activity summaries or upload FIT files. Use authorization code with S256 PKCE.
+    Include resource=https://dofek.fit/api/v1 in authorization, token and refresh requests.
+    Request offline_access with prompt=consent for background updates.
+  contact:
+    name: Dofek Developer Integrations
+    url: https://dofek.fit/developer-integrations
+externalDocs:
+  url: https://dofek.fit/activity-api.html
+servers:
+  - url: https://dofek.fit/api/v1
+security:
+  - dofek: ['activity:write']
+paths:
+  /activities:
+    post:
+      operationId: createActivity
+      summary: Submit a completed activity
+      description: Reuse the same external_id and body when retrying. IDs are scoped to the app and athlete.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Activity' }
+            example:
+              external_id: run-42
+              name: Morning run
+              sport: running
+              started_at: '2026-08-14T08:00:00Z'
+              duration_seconds: 1800
+              distance_meters: 5200
+      responses:
+        '201': { $ref: '#/components/responses/Activity' }
+        '200': { $ref: '#/components/responses/Activity' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { description: External ID already used for a different submission or account deletion in progress }
+        '422': { description: Invalid activity fields }
+        '429': { $ref: '#/components/responses/RateLimit' }
+        default: { $ref: '#/components/responses/Error' }
+  /uploads:
+    post:
+      operationId: uploadFit
+      summary: Queue a FIT activity file
+      description: Send one uncompressed FIT activity up to 16 MiB. Retry with identical bytes.
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        '202': { $ref: '#/components/responses/Upload' }
+        '200': { $ref: '#/components/responses/Upload' }
+        '400': { description: Invalid FIT activity }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { description: Previous import failed or account deletion in progress }
+        '413': { description: File exceeds 16 MiB }
+        '415': { description: Unsupported content type or encoding }
+        '429': { $ref: '#/components/responses/RateLimit' }
+        default: { $ref: '#/components/responses/Error' }
+  /uploads/{id}:
+    get:
+      operationId: getUpload
+      summary: Check an upload from the same app and athlete
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { $ref: '#/components/responses/Upload' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Upload unknown or unavailable to this app and athlete }
+        '429': { $ref: '#/components/responses/RateLimit' }
+        default: { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    dofek:
+      type: oauth2
+      flows:
+        authorizationCode:
+          authorizationUrl: https://dofek.fit/authorize
+          tokenUrl: https://dofek.fit/token
+          refreshUrl: https://dofek.fit/token
+          scopes:
+            activity:write: Upload activities and check processing status
+            offline_access: Continue uploading after sign-in
+  schemas:
+    Activity:
+      type: object
+      additionalProperties: false
+      required: [external_id, name, sport, started_at, duration_seconds]
+      properties:
+        external_id: { type: string, minLength: 1, maxLength: 256 }
+        name: { type: string, minLength: 1, maxLength: 256 }
+        sport:
+          type: string
+          enum: [cycling, running, swimming, walking, hiking, strength, yoga, pilates, tai_chi, mind_and_body, meditation, breathwork, stretching, barre, elliptical, rowing, cardio, hiit, stair_climbing, step_training, jump_rope, fitness_gaming, cross_training, bootcamp, circuit_training, core, boxing, kickboxing, martial_arts, group_exercise, skiing, snowboarding, snow_sports, snowshoeing, skating, surfing, kayaking, sailing, paddling, water_fitness, water_polo, water_sports, diving, snorkeling, tennis, table_tennis, squash, racquetball, badminton, pickleball, padel, basketball, soccer, american_football, australian_football, gaelic_football, rugby, hockey, lacrosse, baseball, softball, volleyball, cricket, handball, golf, disc_golf, climbing, hangboard, dance, triathlon, multisport, disc_sports, equestrian, fencing, fishing, hunting, gymnastics, archery, bowling, curling, wrestling, track_and_field, play, navigation, geocaching, skydiving, paragliding, preparation_and_recovery, transition, other]
+        started_at: { type: string, format: date-time }
+        duration_seconds: { type: integer, minimum: 1, maximum: 2147483647 }
+        distance_meters: { type: number, minimum: 0 }
+  responses:
+    Activity:
+      description: Activity created (201) or identical retry (200)
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [activityId]
+            properties:
+              activityId: { type: string, format: uuid }
+    Upload:
+      description: Current processing status
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [uploadId, state]
+            properties:
+              uploadId: { type: string, format: uuid }
+              state: { type: string, enum: [queued, processing, completed, failed] }
+    RateLimit:
+      description: Too many requests. Slow down before trying again.
+    Unauthorized:
+      description: Missing, invalid, expired or revoked activity token
+    Error:
+      description: Request failed
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error: { type: string }

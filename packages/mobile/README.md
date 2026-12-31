@@ -740,6 +740,36 @@ The 5 MiB cap measures `TextEncoder` UTF-8 output, matching the
 
 ## Mobile Telemetry
 
+The Settings Billing category emits the existing visible cold display wait as
+`settings-billing`. Its ready event may include `billing_batch` with one of
+`solo`, `no-significant-lag`, or `other-procedure-lag` when a complete buffered
+response contains exactly one `billing.status` operation and that operation
+succeeds.
+Failed sibling procedures still count when classifying late sibling completion.
+If Billing opens while a request started on another visible Settings category
+is pending, the same ready wait may include `billing_already_pending: true`.
+That marks a partial observation and does not mean sibling lag was visible for
+the full wait. Hidden categories, cached data, background waits, and placeholder
+data do not produce this wait. The sibling-lag label requires another completed
+procedure to finish more than 100 ms after billing. Exactly 100 ms counts as no
+significant lag. The label is read from the response metadata carried by the
+existing tRPC batch link. Query batching stays the same.
+See the [Settings timing lifecycle](lib/settings-billing-display-timing.ts),
+[server batch classifier](../server/src/billing-batch-timing.ts), and
+[tRPC batch link](lib/trpc-links.ts), plus the
+[display wait projection](lib/display-wait-attributes.ts).
+
+For a cold Overview load, `client_display_wait` may include the coarse
+`fetch_duration` and `post_fetch_duration` buckets for `overview` and
+`overview-findings`. `fetch_duration` measures the individual tRPC `fetch` call
+through response availability. It combines client transport and server response
+time. `post_fetch_duration` covers response reading and scheduling through the
+committed ready query state. A `ready` outcome marks usable query data as
+settled. It does not mark finished screen painting. These fields are emitted
+only for one successful fetch during the focused cold wait. See
+[`useDisplayWait`](lib/useDisplayWait.ts),
+[`trpc-links`](lib/trpc-links.ts), and [`telemetry`](lib/telemetry.ts).
+
 For an apple-health-sync-log alert, check syncLogOutcome to see which
 result the app tried to save (success, degraded or error). The observer
 path sets origin to unknown. The [Expo patch](../../patches/expo@58.1.0.patch)

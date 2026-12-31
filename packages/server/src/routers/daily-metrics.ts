@@ -8,6 +8,7 @@ import {
   selectedChartDateRangeInput,
   selectedDateRangeInput,
 } from "../lib/date-window.ts";
+import { activityChartReadTiming } from "../repositories/activity-chart-read-timing.ts";
 import type { ActivitySensorStore } from "../repositories/activity-repository.ts";
 import {
   DailyMetricsRecordedRepository,
@@ -34,6 +35,7 @@ import {
 } from "../services/health-status.ts";
 import { getSleepDurationReading } from "../services/sleep-duration-status.ts";
 import { CacheTTL, cachedProtectedQuery, router } from "../trpc.ts";
+import { activeProcedure, type ProcedureTiming, type SensorQueryTiming } from "../trpc-timing.ts";
 
 export type { HrvBaselineRow } from "../repositories/daily-metrics-repository.ts";
 
@@ -49,6 +51,11 @@ function requireSensorStore(
   }
   return sensorStore;
 }
+
+type DailyMetricsTrendsStage = Exclude<
+  keyof NonNullable<ProcedureTiming["dailyMetricsTrends"]>,
+  "dispatchOffsetMs" | "sleepDurationRead" | "trendsPostgresRead"
+>;
 
 export const dailyMetricsRouter = router({
   list: selectedChartDateRangeQuery(
@@ -134,15 +141,35 @@ export const dailyMetricsRouter = router({
       );
       const processingRepository = new ProcessingRepository(ctx.db, ctx.userId);
       const includeSleepDuration = input.includeSleepDuration === true;
-      const [restingHeartRateCte, baselineRelative, processingSnapshot, sleepDuration] =
-        await Promise.all([
-          fetchRestingHeartRateValuesCte({
-            sensorStore,
-            userId: ctx.userId,
-            timezone: ctx.timezone,
-            endDate: input.endDate,
-            days: range.days,
-          }),
+      const procedureTiming = activeProcedure.getStore();
+      let trendsTiming: ProcedureTiming["dailyMetricsTrends"];
+      if (procedureTiming?.path === "dailyMetrics.trends") {
+        trendsTiming = { dispatchOffsetMs: Date.now() - procedureTiming.startedAt };
+        procedureTiming.dailyMetricsTrends = trendsTiming;
+      }
+      const measure = async <T>(
+        field: DailyMetricsTrendsStage,
+        read: () => Promise<T>,
+      ): Promise<T> => {
+        if (!trendsTiming) return read();
+        const startedAt = performance.now();
+        try {
+          return await read();
+        } finally {
+          trendsTiming[field] = Math.round(performance.now() - startedAt);
+        }
+      };
+      const restingHeartRateCte = measure("restingHeartRateMs", () =>
+        fetchRestingHeartRateValuesCte({
+          sensorStore,
+          userId: ctx.userId,
+          timezone: ctx.timezone,
+          endDate: input.endDate,
+          days: range.days,
+        }),
+      );
+      const [baselineRelative, processingSnapshot, sleepDuration, trends] = await Promise.all([
+        measure("baselineMs", () =>
           range.days === null
             ? baselineRepository.latestMetrics(input.endDate, { priority: "dashboard" })
             : baselineRepository
@@ -152,20 +179,42 @@ export const dailyMetricsRouter = router({
                   { priority: "dashboard" },
                 )
                 .then(latestRecoveryBaselineMetrics),
+        ),
+        measure("processingStatusMs", () =>
           processingRepository.status({
             datasets: includeSleepDuration ? ["recovery", "sleep"] : ["recovery"],
           }),
-          includeSleepDuration
-            ? getSleepDurationReading({
-                sensorStore,
-                userId: ctx.userId,
-                timezone: ctx.timezone,
-                accessWindow: ctx.accessWindow,
-                endDate: input.endDate,
-              })
-            : Promise.resolve(null),
-        ]);
-      const trends = await repo.getTrends(range.days, input.endDate, restingHeartRateCte);
+        ),
+        includeSleepDuration
+          ? measure("sleepDurationMs", () => {
+              const read = () =>
+                getSleepDurationReading({
+                  sensorStore,
+                  userId: ctx.userId,
+                  timezone: ctx.timezone,
+                  accessWindow: ctx.accessWindow,
+                  endDate: input.endDate,
+                });
+              if (!trendsTiming) return read();
+              const queryTiming: SensorQueryTiming = {};
+              trendsTiming.sleepDurationRead = queryTiming;
+              return activityChartReadTiming.run({ queryTiming }, read);
+            })
+          : Promise.resolve(null),
+        measure("trendsMs", () =>
+          repo.getTrends(
+            range.days,
+            input.endDate,
+            restingHeartRateCte,
+            (sourceMs, queryMs, read) => {
+              if (!trendsTiming) return;
+              trendsTiming.trendsSourceMs = sourceMs;
+              trendsTiming.trendsQueryMs = queryMs;
+              trendsTiming.trendsPostgresRead = read;
+            },
+          ),
+        ),
+      ]);
       if (!trends) return null;
 
       const processingStatus = baselineProcessingStatus(processingSnapshot, "recovery");
