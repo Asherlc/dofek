@@ -46408,6 +46408,29 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
   attribution](../packages/mobile/lib/trpc-links.ts), and [Settings wait
   lifecycle](../packages/mobile/lib/settings-billing-display-timing.ts).
 
+## 2026-12-30 (UTC) — App Store version creation response timed out
+
+- **Evidence and impact.** In CI run
+  [52622410321](https://github.com/Asherlc/dofek/actions/runs/52622410321),
+  [job 162903247927](https://github.com/Asherlc/dofek/actions/runs/52622410321/job/162903247927)
+  failed at 00:03:11 UTC with `versions create: request failed: Post:
+  context deadline exceeded`. Apple had created iOS version `1.2.3624` at
+  00:02:48 UTC, leaving the publisher without its version identifier. Run
+  [52835223916](https://github.com/Asherlc/dofek/actions/runs/52835223916),
+  [job 163563779991](https://github.com/Asherlc/dofek/actions/runs/52835223916/job/163563779991),
+  later blocked version `1.2.3659` because `1.2.3624` was
+  `PREPARE_FOR_SUBMISSION`.
+- **Cause and fix.** The create request's response deadline expired after the
+  remote create succeeded. For this exact create-specific POST deadline only,
+  the publisher now performs one paginated iOS version listing and resumes
+  only from one unambiguous matching editable draft with no conflicting active
+  version or superseding live version. It carries the recovered identifier
+  through the existing submission checks; it does not repeat the create.
+- **Validation and remaining risk.** The focused fake-ASC regression verifies
+  one create, one recovery listing, and subsequent checks by the recovered ID.
+  Other create failures and unsafe listings stop for operator inspection.
+  Verify the outcome of the next natural automatic release attempt.
+
 ## 2026-12-30 (UTC) — Daily database backup missed release freshness gate
 
 - **Evidence and impact.** After the stack was applied, production run
