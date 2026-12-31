@@ -90,7 +90,8 @@ jobs:
     needs: [check]
     if: needs.check.outputs.should_deploy == 'true'
     runs-on: xcode-27
-    timeout-minutes: 30
+    # Covers the 12m20s cold setup, 25m archive, then signed verification and upload.
+    timeout-minutes: 40
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       DERIVED_DATA_PATH: ${{ github.workspace }}/DerivedData
@@ -148,11 +149,8 @@ jobs:
         # Install pods once, in the explicit step below.
         working-directory: packages/mobile
         run: pnpm expo prebuild --clean --platform ios --no-install
-      - name: Restore CocoaPods cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: packages/mobile/ios/Pods
-          key: pods-v11-xcode-27.2-${{ hashFiles('packages/mobile/app.json', 'packages/mobile/app.config.js', 'packages/mobile/plugins/*.podspec', 'pnpm-lock.yaml') }}
+      - name: Cache Sentry CocoaPod
+        uses: ./.github/actions/cache-sentry-pod
       - name: Install CocoaPods dependencies
         run: cd packages/mobile/ios && pod install
       - name: Set archive version
@@ -184,6 +182,7 @@ jobs:
         with:
           cache-key-prefix: ccache-ios
       - name: Archive (Release, signed)
+        timeout-minutes: 25
         id: archive
         env:
           MARKETING_VERSION: ${{ steps.version.outputs.marketing_version }}
