@@ -1,13 +1,14 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { z } from "zod";
 
 const app = ["--app", "6760842046"];
 const ios = ["--platform", "IOS"];
 const appStoreVersion = z.object({
-  id: z.string().min(1),
+  id: z.string().trim().min(1),
   attributes: z.object({
     versionString: z.string().regex(/^\d+(\.\d+){1,2}$/),
+    platform: z.string().nullish(),
     appVersionState: z.string().nullish(),
     appStoreState: z.string().nullish(),
     releaseType: z.string().nullish(),
@@ -17,7 +18,7 @@ const appStoreVersion = z.object({
 const buildList = z.object({
   data: z.array(
     z.object({
-      id: z.string().min(1),
+      id: z.string().trim().min(1),
       attributes: z.object({ version: z.string(), processingState: z.string() }),
     }),
   ),
@@ -77,6 +78,93 @@ function asc(args: string[]): unknown {
   );
 }
 
+function listVersions() {
+  return z
+    .object({ data: z.array(appStoreVersion) })
+    .parse(asc(["versions", "list", ...app, ...ios, "--paginate"]))
+    .data.map(({ id, attributes }) => ({
+      id,
+      version: attributes.versionString,
+      platform: attributes.platform,
+      appVersionState: attributes.appVersionState,
+      appStoreState: attributes.appStoreState,
+      state: attributes.appVersionState ?? attributes.appStoreState ?? "UNKNOWN",
+      copyright: attributes.copyright,
+    }));
+}
+
+function createOrRecoverVersion(version: string, copyright: string | null | undefined) {
+  const create = spawnSync(
+    "asc",
+    [
+      "versions",
+      "create",
+      ...app,
+      ...ios,
+      "--version",
+      version,
+      "--release-type",
+      "AFTER_APPROVAL",
+      ...(copyright ? ["--copyright", copyright] : []),
+      "--output",
+      "json",
+    ],
+    { encoding: "utf8" },
+  );
+  const diagnostic = create.stderr?.trim().replace(/^Error: /, "") ?? "";
+  const timedOut =
+    create.status === 1 &&
+    /^versions create: request failed: Post "[^"]*appStoreVersions": context deadline exceeded$/.test(
+      diagnostic,
+    );
+  if (create.status === 0) {
+    return z
+      .object({
+        id: z.string().trim().min(1),
+        versionString: z.literal(version),
+        platform: z.literal("IOS"),
+      })
+      .parse(JSON.parse(create.stdout)).id;
+  }
+  if (!timedOut) {
+    const failure =
+      create.error && "code" in create.error
+        ? `spawn error ${String(create.error.code)}`
+        : create.status === null
+          ? `signal ${create.signal ?? "unknown"}`
+          : `exit code ${create.status}`;
+    throw new Error(`App Store version creation failed for iOS ${version} (${failure}).`);
+  }
+  const versions = listVersions();
+  const candidates = versions.filter((item) => item.version === version);
+  const [draft] = candidates;
+  const statesAgree =
+    !draft?.appVersionState ||
+    !draft.appStoreState ||
+    draft.appVersionState === draft.appStoreState;
+  const conflict = versions.some(
+    (item) => item !== draft && (item.id === draft?.id || !historicalStates.has(item.state)),
+  );
+  const superseded = versions.some(
+    (item) => liveStates.has(item.state) && compareVersions(item.version, version) >= 0,
+  );
+  if (
+    candidates.length !== 1 ||
+    !draft ||
+    draft.platform !== "IOS" ||
+    !statesAgree ||
+    !editableStates.has(draft.state) ||
+    conflict ||
+    superseded
+  ) {
+    throw new Error(
+      `Cannot safely recover timed-out App Store version creation for iOS ${version}. Inspect App Store Connect before retrying.`,
+    );
+  }
+  console.error(`Recovered iOS App Store version ${version} after create timeout.`);
+  return draft.id;
+}
+
 function publishAppStore(version: string, buildNumber: string, confirm: boolean) {
   z.string()
     .regex(/^\d+\.\d+\.\d+$/)
@@ -84,15 +172,7 @@ function publishAppStore(version: string, buildNumber: string, confirm: boolean)
   z.string()
     .regex(/^[1-9]\d*$/)
     .parse(buildNumber);
-  const { data } = z
-    .object({ data: z.array(appStoreVersion) })
-    .parse(asc(["versions", "list", ...app, ...ios, "--paginate"]));
-  const versions = data.map(({ id, attributes }) => ({
-    id,
-    version: attributes.versionString,
-    state: attributes.appVersionState ?? attributes.appStoreState ?? "UNKNOWN",
-    copyright: attributes.copyright,
-  }));
+  const versions = listVersions();
   const label = `iOS ${version} (build ${buildNumber})`;
   const target = versions.find((item) => item.version === version);
   if (target && historicalStates.has(target.state)) {
@@ -169,27 +249,7 @@ function publishAppStore(version: string, buildNumber: string, confirm: boolean)
   if (!confirm || !target) asc([...stage, "--dry-run"]);
   if (!confirm) return { outcome: "preview", message: `Validated the staging plan for ${label}.` };
 
-  const versionId =
-    target?.id ??
-    z
-      .object({
-        id: z.string().min(1),
-        versionString: z.literal(version),
-        platform: z.literal("IOS"),
-      })
-      .parse(
-        asc([
-          "versions",
-          "create",
-          ...app,
-          ...ios,
-          "--version",
-          version,
-          "--release-type",
-          "AFTER_APPROVAL",
-          ...(live.copyright ? ["--copyright", live.copyright] : []),
-        ]),
-      ).id;
+  const versionId = target?.id ?? createOrRecoverVersion(version, live.copyright);
   const english = localizations
     .parse(asc(["localizations", "list", "--version", versionId, "--paginate"]))
     .data.find((item) => item.attributes.locale === "en-US");

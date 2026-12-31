@@ -15,6 +15,76 @@ const live = {
     copyright: "2026 Dofek",
   },
 };
+const draft = {
+  id: "new-version",
+  attributes: {
+    versionString: version,
+    platform: "IOS",
+    appVersionState: "PREPARE_FOR_SUBMISSION",
+  },
+};
+const timeoutCreateFailure = {
+  status: 1,
+  stderr:
+    'Error: versions create: request failed: Post "https://api.appstoreconnect.apple.com/v1/appStoreVersions": context deadline exceeded',
+};
+const safeRecoveryVersions = [
+  { ...live, attributes: { ...live.attributes, platform: "IOS" } },
+  draft,
+];
+const recoveryCases: [string, unknown[]][] = [
+  ["missing match", [{ ...live, attributes: { ...live.attributes, platform: "IOS" } }]],
+  ["missing platform", [{ ...draft, attributes: { ...draft.attributes, platform: undefined } }]],
+  ["wrong platform", [{ ...draft, attributes: { ...draft.attributes, platform: "MAC_OS" } }]],
+  [
+    "noneditable state",
+    [{ ...draft, attributes: { ...draft.attributes, appVersionState: "IN_REVIEW" } }],
+  ],
+  [
+    "conflicting state fields",
+    [{ ...draft, attributes: { ...draft.attributes, appStoreState: "IN_REVIEW" } }],
+  ],
+  [
+    "different version",
+    [{ ...draft, attributes: { ...draft.attributes, versionString: "1.2.3313" } }],
+  ],
+  [
+    "conflicting draft",
+    [
+      ...safeRecoveryVersions,
+      {
+        id: "other",
+        attributes: {
+          versionString: "1.2.3313",
+          platform: "IOS",
+          appVersionState: "PREPARE_FOR_SUBMISSION",
+        },
+      },
+    ],
+  ],
+  [
+    "same ID for another version",
+    [
+      ...safeRecoveryVersions,
+      { ...draft, attributes: { ...draft.attributes, versionString: "1.2.3313" } },
+    ],
+  ],
+  [
+    "superseding live version",
+    [
+      ...safeRecoveryVersions,
+      {
+        id: "later",
+        attributes: {
+          versionString: "1.2.3313",
+          platform: "IOS",
+          appVersionState: "READY_FOR_SALE",
+        },
+      },
+    ],
+  ],
+  ["duplicate match", [...safeRecoveryVersions, { ...draft, id: "duplicate" }]],
+];
 
 function appStore({
   versions = [live],
@@ -24,6 +94,9 @@ function appStore({
   hasEnglishListing = true,
   confirm = true,
   unattachedDraft = false,
+  createFailure,
+  createSuccess,
+  recoveryVersions,
   reviewItems = [{ type: "appStoreVersions", id: "new-version", named: true }],
 }: {
   versions?: (typeof live)[];
@@ -33,6 +106,9 @@ function appStore({
   hasEnglishListing?: boolean;
   confirm?: boolean;
   unattachedDraft?: boolean;
+  createFailure?: { status: number; stderr: string };
+  createSuccess?: unknown;
+  recoveryVersions?: unknown[];
   reviewItems?: { type: string; id: string; named: boolean }[];
 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "dofek-app-store-"));
@@ -40,7 +116,13 @@ function appStore({
   const outputFile = join(directory, "output");
   const replies = {
     "versions list": { data: versions },
-    "versions create": { id: "new-version", versionString: version, platform: "IOS" },
+    "versions list after create": recoveryVersions,
+    "versions create failure": createFailure,
+    "versions create": createSuccess ?? {
+      id: "new-version",
+      versionString: version,
+      platform: "IOS",
+    },
     "versions view": {
       data: { id: "new-version", attributes: { versionString: version, releaseType } },
     },
@@ -64,12 +146,22 @@ function appStore({
       join(directory, "asc"),
       `#!/usr/bin/env node
 const { appendFileSync } = require("node:fs");
+const { readFileSync } = require("node:fs");
 const args = process.argv.slice(2);
 const outputArgs = args.splice(-2);
 if (outputArgs.join(" ") !== "--output json") process.exit(2);
 appendFileSync(process.env.ASC_TEST_CALLS, JSON.stringify(args) + "\\n");
-const replies = JSON.parse(process.env.ASC_TEST_REPLIES);
 const command = args.slice(0, 2).join(" ");
+const replies = JSON.parse(process.env.ASC_TEST_REPLIES);
+if (command === "versions create" && replies["versions create failure"]) {
+  console.error(replies["versions create failure"].stderr);
+  process.exit(replies["versions create failure"].status);
+}
+if (command === "versions list" && replies["versions list after create"] &&
+    readFileSync(process.env.ASC_TEST_CALLS, "utf8").split("\\n").filter(Boolean).length > 1) {
+  console.log(JSON.stringify({ data: replies["versions list after create"] }));
+  process.exit(0);
+}
 if (process.env.ASC_TEST_UNATTACHED_DRAFT === "true" && command === "release stage" && args.includes("--dry-run")) {
   console.error("build.required.missing");
   process.exit(1);
@@ -303,5 +395,115 @@ describe("App Store publisher CLI", () => {
     expect(run.output).toBe("outcome=submitted");
     const stageCalls = run.calls.filter((args) => args.slice(0, 2).join(" ") === "release stage");
     expect(stageCalls.map((args) => args.at(-1))).toEqual(["--confirm"]);
+  });
+
+  it("recovers one exact iOS draft after the create request times out", () => {
+    const run = appStore({
+      createFailure: timeoutCreateFailure,
+      recoveryVersions: safeRecoveryVersions,
+    });
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.output).toBe("outcome=submitted");
+    expect(
+      run.calls.filter((args) => args.slice(0, 2).join(" ") === "versions create"),
+    ).toHaveLength(1);
+    expect(run.calls.filter((args) => args.slice(0, 2).join(" ") === "versions list")).toHaveLength(
+      2,
+    );
+    expect(run.calls).toContainEqual([
+      "localizations",
+      "list",
+      "--version",
+      "new-version",
+      "--paginate",
+    ]);
+    expect(
+      run.calls.some((args) => args.includes("--version-id") && args.includes("new-version")),
+    ).toBe(true);
+    expect(run.calls).toContainEqual(["validate", "iap", "--app", "6760842046", "--strict"]);
+    expect(run.calls).toContainEqual([
+      "validate",
+      "subscriptions",
+      "--app",
+      "6760842046",
+      "--strict",
+    ]);
+    expect(run.calls).toContainEqual([
+      "review",
+      "submit",
+      "--app",
+      "6760842046",
+      "--version-id",
+      "new-version",
+      "--build-id",
+      "build",
+      "--confirm",
+    ]);
+  });
+
+  it.each(recoveryCases)(
+    "stops after a timed-out create when recovery listing has %s",
+    (_caseName, recoveryVersions) => {
+      const run = appStore({
+        createFailure: timeoutCreateFailure,
+        recoveryVersions,
+      });
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain("Cannot safely recover");
+      expect(
+        run.calls.filter((args) => args.slice(0, 2).join(" ") === "versions create"),
+      ).toHaveLength(1);
+      expect(
+        run.calls.filter((args) => args.slice(0, 2).join(" ") === "versions list"),
+      ).toHaveLength(2);
+      expect(run.calls.some((args) => args[0] === "localizations" || args[0] === "review")).toBe(
+        false,
+      );
+    },
+  );
+  it("keeps review confirmation guarded after recovering the draft", () => {
+    const run = appStore({
+      createFailure: timeoutCreateFailure,
+      recoveryVersions: safeRecoveryVersions,
+      reviewItems: [{ type: "subscriptionVersions", id: "unrelated", named: true }],
+    });
+    expect(run.status).toBe(1);
+    expect(run.calls.some((args) => args[0] === "review" && args.includes("--dry-run"))).toBe(true);
+    expect(run.calls.some((args) => args[0] === "review" && args.includes("--confirm"))).toBe(
+      false,
+    );
+  });
+  it("reports definitive create failures without echoing raw stderr", () => {
+    const run = appStore({
+      createFailure: {
+        status: 1,
+        stderr: `fatal rejection secret-token-value\n${timeoutCreateFailure.stderr}`,
+      },
+    });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("exit code 1");
+    expect(run.stderr).not.toContain("secret-token-value");
+    expect(run.calls.filter((args) => args.slice(0, 2).join(" ") === "versions list")).toHaveLength(
+      1,
+    );
+  });
+  it("rejects a successful create response for a different version without further calls", () => {
+    const run = appStore({
+      createSuccess: { id: "wrong-version", versionString: "1.2.9999", platform: "IOS" },
+    });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("ZodError");
+    expect(
+      run.calls.filter((args) => args.slice(0, 2).join(" ") === "versions create"),
+    ).toHaveLength(1);
+    expect(run.calls.filter((args) => args.slice(0, 2).join(" ") === "versions list")).toHaveLength(
+      1,
+    );
+    expect(run.calls.some((args) => args[0] === "localizations" || args[0] === "review")).toBe(
+      false,
+    );
+    expect(run.calls.some((args) => args[0] === "release" && args.includes("--confirm"))).toBe(
+      false,
+    );
   });
 });

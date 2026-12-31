@@ -782,6 +782,15 @@ conflicting draft or a rejected version, review it in App Store Connect before
 retrying.
 [Apple's app and submission statuses](https://developer.apple.com/help/app-store-connect/reference/app-information/app-and-submission-statuses/).
 
+If the version-create request fails with the specific POST deadline diagnostic,
+the publisher performs one paginated iOS version listing. It continues only
+when that listing contains exactly one matching version with an explicit iOS
+platform, usable identifier, and one consistent editable state, with no other
+active draft or in-flight version and no live version that supersedes it. The
+remaining submission checks use that recovered identifier. Other create errors,
+malformed success responses, and ambiguous listings fail without another write.
+Do not manually create or retry a version until the failed attempt is reconciled.
+
 ### Recovering a TestFlight upload
 
 If upload succeeds but finalizing its receipt fails, rerun only **Record
