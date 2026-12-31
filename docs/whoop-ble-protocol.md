@@ -68,7 +68,18 @@ events preserve an observed percentage. Charging remains unknown until reported.
 Malformed packets cannot introduce new values. The connection manager clears
 both facts and event fragments on disconnect or peripheral replacement, and
 optional battery channels do not participate in required sensor readiness.
-No battery history, battery-pack estimate, command polling, or upload is added.
+The iPhone includes available `batteryPercentage`, `isCharging`,
+`fullHistoryRecordingEnabled`, and `fullHistoryRecordingStatus` values in
+`capture_snapshot` logs. Missing values stay absent. The recording preference
+and the strap’s response are separate, so enabling the setting alone does
+not establish that recording started.
+
+During an active sync session, `device_status_changed` logs the first known
+reading and changes to those four fields, along with the current connection
+state. Buffer updates alone do not trigger a log. The app exports these events
+through existing telemetry without additional Bluetooth polling or settings
+changes. Readings reflect what the phone observed and cannot reconstruct
+battery levels while the strap was out of range.
 
 ## Frame Format
 
