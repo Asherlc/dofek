@@ -85,10 +85,16 @@ or increase the 24-hour threshold.
   roughly doubled before pruning. Check that pruning works and preserve the
   21-day R2 lifecycle and deploy-time sweep, along with
   [account-erasure boundaries](account-erasure-runbook.md#backup-and-restore-behavior).
-- After the change, verify distinct backup starts in both UTC slots. Run the
-  existing [freshness check](#freshness-check) after each completion and before
-  the next scheduled start. If the scheduled job does not cover a slot, an
-  authorized operator can run that read-only check in the same window.
+- After the change, verify distinct backup starts in both UTC slots. After
+  each completion and before the next scheduled start, compare the existing
+  [freshness check](#freshness-check)'s reported UTC start with that backup's
+  actual start in Databasus. If the scheduled job does not cover a slot, an
+  authorized operator can run the same read-only check in that window. An
+  older passing snapshot pair does not prove the slot. A missing matching pair
+  is an incident. If a newer snapshot has overtaken the intended start, perform
+  a separate read-only R2 verification that the intended snapshot has a
+  nonempty payload and matching nonempty metadata under the recovery contract.
+  Keep object keys private.
 - Verify a restore in isolation using
   [Prove the Backup Can Restore](#prove-the-backup-can-restore). An incomplete
   newest snapshot, including any snapshot tied for the newest start, remains a

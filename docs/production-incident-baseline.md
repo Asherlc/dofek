@@ -46429,8 +46429,20 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
   Databasus schedule, confirming UTC. Only the interval changed. The active
   [backup runbook](database-backup-recovery-runbook.md) describes the durable
   operator procedure.
-- **Validation and remaining risk.** Distinct starts at 06:00 and 18:00 UTC
-  and an isolated restore remain pending. The operator confirmed Databasus
-  retention remains `WEEK`, distinct from the 21-day managed R2 lifecycle and
-  deploy-time sweep.
-  Preserve the private encrypted backup and erasure boundaries.
+- **Restore verification and remaining risk.** At 16:32 UTC on Dec 31, the
+  encrypted Dec 31 06:00:41 UTC snapshot, with object and metadata modified at
+  06:03:12 and 06:03:13 UTC, passed a full isolated sequential restore from an
+  authenticated Databasus download using `pg_restore --no-owner --no-acl
+  --exit-on-error`. The isolated target used PostgreSQL 18.3 and TimescaleDB
+  2.26.4 with pre/post functions. An earlier attempt stopped at a constraint
+  with insufficient safe detail to determine the cause. A fresh isolated
+  database using the same backup passed unchanged with better error capture.
+  Read-only comparisons with production matched object counts (108 fitness
+  tables, 25 views and 303 indexes), migration count and hash, extensions and
+  representative snapshot-aware checks. No invalid fitness indexes or
+  unvalidated constraints were found.
+  No networking or exposed ports were used. Both scratch targets and volumes
+  were removed. The 18:00 UTC backup and proof of both distinct starts under
+  the new schedule remain pending. Databasus retention remains `WEEK`, distinct
+  from the 21-day managed R2 lifecycle and deploy-time sweep. Preserve the
+  private encrypted backup and erasure boundaries.
