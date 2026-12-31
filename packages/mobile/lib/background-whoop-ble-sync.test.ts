@@ -12,7 +12,7 @@ import {
 } from "./background-whoop-ble-sync";
 import * as telemetry from "./telemetry";
 import type { WhoopBleSyncDeps } from "./whoop-ble-sync-types";
-import { makeWhoopCaptureStats } from "./whoop-ble-test-helpers";
+import { makeWhoopCaptureStats, makeWhoopDeviceSummary } from "./whoop-ble-test-helpers";
 import {
   configureWhoopUploads,
   disableWhoopUploads,
@@ -44,6 +44,7 @@ function deps() {
     configureUpload: vi.fn().mockResolvedValue("configured"),
     flushUploads: vi.fn().mockResolvedValue(undefined),
     getDataPathStats: vi.fn().mockImplementation(async () => makeWhoopCaptureStats()),
+    getDeviceSummary: vi.fn().mockResolvedValue(makeWhoopDeviceSummary()),
     findWhoop: vi.fn().mockResolvedValue({ id: "strap", name: "WHOOP" }),
     connect: vi.fn().mockResolvedValue(true),
     startImuStreaming: vi.fn().mockResolvedValue(true),
@@ -53,6 +54,7 @@ function deps() {
       .fn<WhoopBleSyncDeps["addConnectionStateListener"]>()
       .mockReturnValue({ remove: vi.fn() }),
     retryConnection: vi.fn().mockResolvedValue(true),
+    addDeviceStateListener: vi.fn().mockReturnValue({ remove: vi.fn() }),
   };
 }
 function deferred<T>() {
@@ -570,5 +572,117 @@ describe("native WHOOP lifecycle", () => {
     expect(Alert.alert).not.toHaveBeenCalled();
     await stateChanged("active");
     expect(native.connect).toHaveBeenCalledTimes(2);
+  });
+  it("emits device_status_changed on first reading and changes only", async () => {
+    const info = vi.spyOn(telemetry.logger, "info");
+    const native = deps();
+    await initBackgroundWhoopBleSync(context, native);
+    const listener = native.addDeviceStateListener.mock.calls[0]?.[0];
+    assert.isDefined(listener);
+    const makeSummary = (battery: { percentage: number | null; isCharging: boolean | null }) => ({
+      id: "whoop-123",
+      name: "WHOOP 4.0",
+      connectionState: "connected",
+      imuBufferedSamples: 0,
+      realtimeBufferedSamples: 0,
+      battery,
+      fullHistoryRecordingEnabled: true,
+      fullHistoryRecordingStatus: "accepted",
+    });
+    listener(makeSummary({ percentage: 42, isCharging: true }));
+    listener(makeSummary({ percentage: 42, isCharging: true }));
+    listener(makeSummary({ percentage: 41, isCharging: true }));
+    const statusEvents = info.mock.calls.filter(
+      ([category, event]) => category === "whoop-ble" && event === "device_status_changed",
+    );
+    expect(statusEvents).toHaveLength(2);
+    expect(statusEvents[0]?.[2]).toEqual(
+      expect.objectContaining({
+        event: "device_status_changed",
+        batteryPercentage: 42,
+        isCharging: true,
+        fullHistoryRecordingEnabled: true,
+        fullHistoryRecordingStatus: "accepted",
+      }),
+    );
+    expect(statusEvents[1]?.[2]).toEqual(
+      expect.objectContaining({
+        event: "device_status_changed",
+        batteryPercentage: 41,
+        isCharging: true,
+        fullHistoryRecordingEnabled: true,
+        fullHistoryRecordingStatus: "accepted",
+      }),
+    );
+  });
+  it("removes the device state listener on teardown", async () => {
+    const native = deps();
+    await initBackgroundWhoopBleSync(context, native);
+    const remove = native.addDeviceStateListener.mock.results[0]?.value.remove;
+    teardownBackgroundWhoopBleSync();
+    expect(remove).toHaveBeenCalledOnce();
+  });
+  it("includes battery and full history status in capture_snapshot", async () => {
+    const info = vi.spyOn(telemetry.logger, "info");
+    const native = deps();
+    native.getDataPathStats.mockResolvedValue({
+      ...makeWhoopCaptureStats(),
+      lastKnownDeviceId: "whoop-123",
+    });
+    await initBackgroundWhoopBleSync(context, native);
+    expect(info).toHaveBeenCalledWith(
+      "whoop-ble",
+      "capture_snapshot",
+      expect.objectContaining({
+        batteryPercentage: 42,
+        isCharging: false,
+        fullHistoryRecordingEnabled: true,
+        fullHistoryRecordingStatus: "accepted",
+      }),
+    );
+  });
+  it("does not attach device summary from a mismatched strap", async () => {
+    const info = vi.spyOn(telemetry.logger, "info");
+    const native = deps();
+    native.getDataPathStats.mockResolvedValue({
+      ...makeWhoopCaptureStats(),
+      lastKnownDeviceId: "other-strap",
+    });
+    await initBackgroundWhoopBleSync(context, native);
+    expect(info).toHaveBeenCalledWith(
+      "whoop-ble",
+      "capture_snapshot",
+      expect.not.objectContaining({ batteryPercentage: expect.anything() }),
+    );
+  });
+  it("captures snapshot without device status when device summary fails", async () => {
+    const info = vi.spyOn(telemetry.logger, "info");
+    const native = deps();
+    const stats = makeWhoopCaptureStats();
+    native.getDataPathStats.mockResolvedValue(stats);
+    const failure = new Error("summary unavailable");
+    native.getDeviceSummary.mockRejectedValueOnce(failure);
+    await initBackgroundWhoopBleSync(context, native);
+    expect(telemetry.captureException).toHaveBeenCalledWith(failure, {
+      source: "whoop-ble-device-summary",
+      trigger: "initial",
+    });
+    const snapshot = info.mock.calls.find(
+      ([category, event]) => category === "whoop-ble" && event === "capture_snapshot",
+    );
+    assert.isDefined(snapshot);
+    expect(snapshot[2]).toEqual(
+      expect.objectContaining({
+        trigger: "initial",
+        lastKnownDeviceId: stats.lastKnownDeviceId,
+        connectionState: stats.connectionState,
+        totalFramesParsed: stats.totalFramesParsed,
+        receiver: stats.receiver,
+      }),
+    );
+    expect(snapshot[2]).not.toHaveProperty("batteryPercentage");
+    expect(snapshot[2]).not.toHaveProperty("isCharging");
+    expect(snapshot[2]).not.toHaveProperty("fullHistoryRecordingEnabled");
+    expect(snapshot[2]).not.toHaveProperty("fullHistoryRecordingStatus");
   });
 });

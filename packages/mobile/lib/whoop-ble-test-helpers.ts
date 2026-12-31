@@ -1,6 +1,20 @@
 import { vi } from "vitest";
 import type { WhoopCaptureStats } from "./whoop-ble-diagnostics";
-import type { WhoopBleSyncDeps } from "./whoop-ble-sync-types";
+import type { WhoopBleSyncDeps, WhoopDeviceSummary } from "./whoop-ble-sync-types";
+
+export function makeWhoopDeviceSummary(): WhoopDeviceSummary {
+  return {
+    id: "whoop-123",
+    name: "WHOOP 4.0",
+    connectionState: "connected",
+    imuBufferedSamples: 0,
+    realtimeBufferedSamples: 0,
+    battery: { percentage: 42, isCharging: false },
+    managedHistoryEnabled: true,
+    fullHistoryRecordingEnabled: true,
+    fullHistoryRecordingStatus: "accepted",
+  };
+}
 
 export function makeWhoopCaptureStats(): WhoopCaptureStats {
   const stream = {
@@ -58,6 +72,8 @@ export function makeMockDeps(): WhoopBleSyncDeps {
     disconnect: vi.fn(),
     addConnectionStateListener: vi.fn().mockReturnValue({ remove: vi.fn() }),
     getDataPathStats: vi.fn().mockImplementation(async () => makeWhoopCaptureStats()),
+    getDeviceSummary: vi.fn().mockResolvedValue(makeWhoopDeviceSummary()),
     retryConnection: vi.fn().mockResolvedValue(true),
+    addDeviceStateListener: vi.fn().mockReturnValue({ remove: vi.fn() }),
   };
 }

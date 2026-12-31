@@ -827,6 +827,18 @@ vi.mock("./modules/whoop-ble", () => ({
   disconnect: vi.fn(),
   purgeAccountState: vi.fn(),
   retryConnection: vi.fn(() => Promise.resolve(false)),
+  getDeviceSummary: vi.fn().mockResolvedValue({
+    id: "whoop-123",
+    name: "WHOOP 4.0",
+    connectionState: "connected",
+    imuBufferedSamples: 0,
+    realtimeBufferedSamples: 0,
+    battery: { percentage: 42, isCharging: false },
+    managedHistoryEnabled: true,
+    fullHistoryRecordingEnabled: true,
+    fullHistoryRecordingStatus: "accepted",
+  }),
+  addDeviceStateListener: vi.fn(() => ({ remove: vi.fn() })),
 }));
 
 // ── BLE heart-rate native module mock ──────────────────────────────

@@ -1,11 +1,56 @@
 import * as Sentry from "@sentry/react-native";
 import { Alert, AppState } from "react-native";
 import { captureException, logger } from "./telemetry";
-import { WhoopBleDiagnostics, type WhoopSyncTrigger } from "./whoop-ble-diagnostics";
+import {
+  WhoopBleDiagnostics,
+  type WhoopDeviceStatusValues,
+  type WhoopSyncTrigger,
+} from "./whoop-ble-diagnostics";
 import { isExpectedWhoopConnectError } from "./whoop-ble-errors";
-import type { WhoopBleSyncDeps, WhoopUploadContext } from "./whoop-ble-sync-types";
+import type {
+  WhoopBleSyncDeps,
+  WhoopDeviceSummary,
+  WhoopUploadContext,
+} from "./whoop-ble-sync-types";
 
 const LOG_CATEGORY = "whoop-ble";
+
+/** Extract flattened device status values, respecting mismatched strap IDs. */
+function deviceStatusValues(
+  summary: WhoopDeviceSummary | null,
+  lastKnownDeviceId: string | null,
+): WhoopDeviceStatusValues {
+  if (!summary) return {};
+  // Never attach mismatched strap to stats (different peripheral IDs)
+  if (summary.id && lastKnownDeviceId && summary.id !== lastKnownDeviceId) {
+    return {};
+  }
+  const values: WhoopDeviceStatusValues = {};
+  const batteryPercentage = summary.battery?.percentage ?? undefined;
+  if (batteryPercentage !== undefined) values.batteryPercentage = batteryPercentage;
+  const isCharging = summary.battery?.isCharging ?? undefined;
+  if (isCharging !== undefined) values.isCharging = isCharging;
+  if (summary.fullHistoryRecordingEnabled !== undefined) {
+    values.fullHistoryRecordingEnabled = summary.fullHistoryRecordingEnabled;
+  }
+  if (summary.fullHistoryRecordingStatus !== undefined) {
+    values.fullHistoryRecordingStatus = summary.fullHistoryRecordingStatus;
+  }
+  return values;
+}
+
+function sameDeviceStatus(
+  previousStatus: WhoopDeviceStatusValues,
+  currentStatus: WhoopDeviceStatusValues,
+): boolean {
+  return (
+    previousStatus.batteryPercentage === currentStatus.batteryPercentage &&
+    previousStatus.isCharging === currentStatus.isCharging &&
+    previousStatus.fullHistoryRecordingEnabled === currentStatus.fullHistoryRecordingEnabled &&
+    previousStatus.fullHistoryRecordingStatus === currentStatus.fullHistoryRecordingStatus
+  );
+}
+
 interface WhoopBleSyncSession {
   deps: WhoopBleSyncDeps;
   diagnostics: WhoopBleDiagnostics;
@@ -17,6 +62,7 @@ interface WhoopBleSyncSession {
   captureErrorSubscription?: { remove(): void };
   appStateSubscription?: { remove(): void };
   connectionStateSubscription?: { remove(): void };
+  deviceStateSubscription?: { remove(): void };
 }
 let currentSession: WhoopBleSyncSession | null = null;
 
@@ -29,7 +75,19 @@ async function captureSnapshot(
   try {
     const stats = await session.deps.getDataPathStats();
     if (!session.active) return;
-    session.diagnostics.snapshot(stats, trigger, appState);
+    let summary: WhoopDeviceSummary | null = null;
+    try {
+      summary = await session.deps.getDeviceSummary();
+    } catch (error: unknown) {
+      captureException(error, {
+        source: "whoop-ble-device-summary",
+        trigger,
+        ...(session.active ? {} : { retiredLifetime: true }),
+      });
+    }
+    if (!session.active) return;
+    const deviceStatus = deviceStatusValues(summary, stats.lastKnownDeviceId);
+    session.diagnostics.snapshot(stats, trigger, appState, deviceStatus);
   } catch (error: unknown) {
     captureException(error, {
       source: "whoop-ble-capture-diagnostics",
@@ -66,6 +124,30 @@ export async function initBackgroundWhoopBleSync(
       if (!session.active) return;
       captureException(new Error(message), { source: "whoop-ble-native-capture" });
       Alert.alert("WHOOP capture stopped", message);
+    });
+    let previous: { id: string | null; values: WhoopDeviceStatusValues } | undefined;
+    session.deviceStateSubscription = deps.addDeviceStateListener((summary: WhoopDeviceSummary) => {
+      if (!session.active) return;
+      const deviceId = summary.id;
+      const current = deviceStatusValues(summary, null);
+      if (Object.keys(current).length === 0) {
+        // Cleared reading: re-arm so the next useful reading is reported.
+        previous = undefined;
+        return;
+      }
+      if (
+        previous !== undefined &&
+        previous.id === deviceId &&
+        sameDeviceStatus(previous.values, current)
+      ) {
+        return;
+      }
+      previous = { id: deviceId, values: current };
+      logger.info("whoop-ble", "device_status_changed", {
+        event: "device_status_changed",
+        ...current,
+        connectionState: summary.connectionState,
+      });
     });
     void captureSnapshot(session, "initial");
     session.connectionStateSubscription = deps.addConnectionStateListener((event) => {
@@ -218,6 +300,7 @@ export function teardownBackgroundWhoopBleSync(): void {
   session.captureErrorSubscription?.remove();
   session.appStateSubscription?.remove();
   session.connectionStateSubscription?.remove();
+  session.deviceStateSubscription?.remove();
   if (session.connected) {
     try {
       session.deps.stopImuStreaming().catch((error: unknown) => {
