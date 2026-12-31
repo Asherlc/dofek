@@ -46407,3 +46407,30 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
   [server timing](../packages/server/src/trpc-timing.ts), [mobile batching and
   attribution](../packages/mobile/lib/trpc-links.ts), and [Settings wait
   lifecycle](../packages/mobile/lib/settings-billing-display-timing.ts).
+
+## 2026-12-30 (UTC) — Daily database backup missed release freshness gate
+
+- **Evidence and impact.** After the stack was applied, production run
+  [52672025836, job 163054109817](https://github.com/Asherlc/dofek/actions/runs/52672025836/job/163054109817)
+  failed step **Verify database backup freshness** in
+  `scripts/check-database-backup-freshness.ts` at 06:02:37 UTC with
+  `Error: Newest database backup snapshot is stale: 24.03 hours old; required age is under 24 hours`.
+  Maintenance runs [Dec 29](https://github.com/Asherlc/dofek/actions/runs/52601661684),
+  [Dec 30](https://github.com/Asherlc/dofek/actions/runs/52694488784) and
+  [Dec 31](https://github.com/Asherlc/dofek/actions/runs/52915014666) each
+  reported a backup start at 06:00:41 UTC. Databasus logged completion at
+  06:03:10, 06:03:15 and 06:03:13 UTC, respectively. The Dec 30 check found
+  the Dec 29 backup start stale before its replacement completed.
+  The pending publication blocked later server releases, including
+  [run 52835223916](https://github.com/Asherlc/dofek/actions/runs/52835223916).
+- **Cause and action status.** The observed daily backup cadence left no
+  margin against the strict under-24-hour release gate. On Dec 31 at about
+  16:24 UTC, the operator saved and read back `0 6,18 * * *` in the existing
+  Databasus schedule, confirming UTC. Only the interval changed. The active
+  [backup runbook](database-backup-recovery-runbook.md) describes the durable
+  operator procedure.
+- **Validation and remaining risk.** Distinct starts at 06:00 and 18:00 UTC
+  and an isolated restore remain pending. The operator confirmed Databasus
+  retention remains `WEEK`, distinct from the 21-day managed R2 lifecycle and
+  deploy-time sweep.
+  Preserve the private encrypted backup and erasure boundaries.

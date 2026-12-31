@@ -23,10 +23,11 @@ restore verification that restores the latest backup into a throwaway database
 and compares it with the source:
 <https://databasus.com/restore-verification>.
 
-The `Database Backup Freshness` GitHub Actions workflow checks R2 every six
-hours. GitHub notes that scheduled workflows run from the default branch and
-can be delayed during periods of high Actions load, so the production deploy
-workflow runs the same check after every successful full-stack rollout:
+Maintenance / Backup freshness is scheduled every six hours, but actual runs
+may be less frequent. GitHub notes that scheduled workflows run from the
+default branch and can be delayed during periods of high Actions load, so the
+production deploy workflow runs the same check after every successful
+full-stack rollout:
 <https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule>.
 
 The [scheduled job](../.github/workflows/database-backup-freshness.yml) uses
@@ -70,6 +71,28 @@ is required even when the bucket is currently small:
 
 Any non-zero result is an incident. Do not convert it to a warning, add retries,
 or increase the 24-hour threshold.
+
+## Scheduled Backup Frequency
+
+- Have an authorized operator verify the existing Databasus Cron schedule
+  ([deployment ownership](../deploy/README.md), [v3.32.1 backup editor](https://github.com/databasus/databasus/blob/v3.32.1/frontend/src/features/backups/ui/EditBackupConfigComponent.tsx#L358-L408),
+  [schedule interpretation](https://github.com/databasus/databasus/blob/v3.32.1/backend/internal/features/intervals/model.go#L256-L274)),
+  correct it only if needed, then reopen it to confirm the saved value.
+  The target is `0 6,18 * * *`, for starts at 06:00 and 18:00 UTC. Databasus
+  shows “Next run” in local time, so convert it to UTC before confirming.
+- Keep Databasus retention at `WEEK`. Before changing frequency, check added
+  database load and R2 storage costs. At equal snapshot sizes, storage is
+  roughly doubled before pruning. Check that pruning works and preserve the
+  21-day R2 lifecycle and deploy-time sweep, along with
+  [account-erasure boundaries](account-erasure-runbook.md#backup-and-restore-behavior).
+- After the change, verify distinct backup starts in both UTC slots. Run the
+  existing [freshness check](#freshness-check) after each completion and before
+  the next scheduled start. If the scheduled job does not cover a slot, an
+  authorized operator can run that read-only check in the same window.
+- Verify a restore in isolation using
+  [Prove the Backup Can Restore](#prove-the-backup-can-restore). An incomplete
+  newest snapshot, including any snapshot tied for the newest start, remains a
+  failure.
 
 ## Triage a Stale or Missing Backup
 
