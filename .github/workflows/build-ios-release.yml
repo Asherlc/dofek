@@ -150,6 +150,8 @@ jobs:
         working-directory: packages/mobile
         run: pnpm expo prebuild --clean --platform ios --no-install
       - name: Cache Sentry CocoaPod
+        # Older manual image_tag builds can check out a revision without this local action.
+        if: github.event_name != 'workflow_dispatch' || hashFiles('.github/actions/cache-sentry-pod/action.yml') != ''
         uses: ./.github/actions/cache-sentry-pod
       - name: Install CocoaPods dependencies
         run: cd packages/mobile/ios && pod install

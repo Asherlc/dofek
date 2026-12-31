@@ -89,6 +89,7 @@ key. CocoaPods stores downloaded pod sources under its
 [Pods cache directory](https://github.com/CocoaPods/CocoaPods/blob/1.16.2/lib/cocoapods/downloader/cache.rb)
 and resolves cached requests through its
 [downloader request cache](https://github.com/CocoaPods/CocoaPods/blob/1.16.2/lib/cocoapods/downloader/request.rb).
+Manual builds of older revisions skip only this cache step when its local action is absent.
 
 Matching workspace `DerivedData` paths in the [signed](build-ios-release.yml)
 and [unsigned](build-mobile.yml) archives let ccache reuse matching compiler
