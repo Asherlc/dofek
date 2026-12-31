@@ -57,6 +57,41 @@
 - **Follow-up.** Compare automatic main timing summaries, ccache counts, signing
   duration, archive completion, and publishing separately.
 
+## 2026-12-31 (UTC) — Signed iOS archive exceeded its deadline
+
+- **Evidence and impact.** In main run `52997044919`, the
+  [Archive (Release, signed) job](https://github.com/Asherlc/dofek/actions/runs/52997044919/job/164093920337)
+  started at 16:11:45 UTC. The `xcodebuild archive` step ran from 16:24:05 to
+  16:41:58 and was canceled. Its first fatal output was `The operation was
+  canceled.` GitHub annotated that the job exceeded its maximum execution time
+  of 30 minutes. No signed artifact was produced. CocoaPods installation took
+  9:03, including 379 seconds between installing Sentry and the next pod. The
+  compiler cache had 0 hits and 533 misses. The same-commit unsigned
+  [native job](https://github.com/Asherlc/dofek/actions/runs/52997044919/job/164094299772)
+  had a 359-second Sentry interval, used a DerivedData fallback, and completed
+  its archive in 19:45 with time remaining. The prior signed job
+  [163534459016](https://github.com/Asherlc/dofek/actions/runs/52829156518/job/163534459016)
+  had compiler-cache hits, installed pods in 148 seconds, and archived in 684
+  seconds.
+- **Cause evidence.** Recomputed both historical `pods-v11` `hashFiles` values
+  in workflow order from their Git blobs. Only `pnpm-lock.yaml` differed after
+  PR #3984 updated the `ws` and `js-yaml` overrides. An isolated local `pod
+  install` used the pinned podspec and only the three proposed CocoaPods cache
+  paths, with Git network access disabled. It installed Sentry 9.34.0 in 0.76
+  seconds and produced a byte-identical XCFramework. Local Xcode was 27.3 and
+  CI used 27.2, so this verifies cache correctness without establishing an
+  aggregate speedup. The exact compiler entry remains unavailable, and cache
+  eviction was not established as a cause.
+- **Correction and follow-up.** Both iOS jobs now share an exact-key cache for
+  Sentry's three CocoaPods source and metadata paths. The key binds the
+  selected Xcode build, CocoaPods version, runner architecture, and exact
+  Sentry podspec contents. `pod install`, diagnostics, signed validation,
+  ccache, and fresh signed build products remain in place. The signed job
+  deadline is 40 minutes with a 25-minute archive step, budgeting the observed
+  cold 12-minute-20-second setup plus archive verification and upload. Confirm
+  cache behavior on the next main run. [Workflow](../.github/workflows/build-ios-release.yml)
+  · [Shared cache action](../.github/actions/cache-sentry-pod/action.yml)
+
 ## 2026-12-29 (UTC) — Session lookup wait attribution incomplete
 
 **Symptoms and evidence:** A mobile Overview wait coincided with a 1,492 ms
