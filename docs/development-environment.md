@@ -324,6 +324,22 @@ isolation mechanisms in
 and the
 [`--project-directory` option](https://docs.docker.com/reference/cli/docker/compose/).
 
+### Local ClickHouse diagnostics
+
+The development Compose service mounts
+[`z-local-logging.xml`](../deploy/clickhouse/config.d/z-local-logging.xml).
+It retains query history, query-processor profiles, and warning/error
+diagnostics while disabling persisted periodic metrics and trace logs.
+Query-plan integration checks use the processor profiles. The override applies
+only to the local Compose service; production keeps its existing configuration. ClickHouse documents
+[configuration merging](https://clickhouse.com/docs/operations/configuration-files)
+and the [background merge overhead of verbose text logging](https://clickhouse.com/docs/knowledgebase/why_default_logging_verbose).
+
+Changing log collection does not clear existing log tables. For a diagnosed
+local log-merge backlog, preserve a diagnostic sample before explicitly clearing
+the affected `system` log tables. [Truncation deletes their history](https://clickhouse.com/docs/managing-data/truncate);
+never clear application tables as part of diagnostic cleanup.
+
 ## Platform Boundaries
 
 | Environment | Supported scope |

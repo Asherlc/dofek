@@ -136,6 +136,7 @@ describe("activity_sensor_summary_rows historical dirty keys", () => {
       query: `INSERT INTO ${targetSchema}.activity_sensor_summary_rows
 ${renderActivitySensorSummaryRowsSelectSql(targetSchema)}`,
       query_id: queryId,
+      clickhouse_settings: { log_processors_profiles: 1 },
     });
 
     const result = await activeClient.query({
@@ -171,10 +172,12 @@ ${renderActivitySensorSummaryRowsSelectSql(targetSchema)}`,
 
     await activeClient.command({ query: "SYSTEM FLUSH LOGS" });
     const scanCountResult = await activeClient.query({
-      query: `SELECT countIf(startsWith(message, 'Filtering marks')) AS scan_count
-        FROM system.text_log
+      query: `SELECT toUInt32(uniqExact(plan_step)) AS scan_count
+        FROM system.processors_profile_log
         WHERE query_id = {queryId:String}
-          AND startsWith(logger_name, {tableName:String})`,
+          AND plan_step_name = 'ReadFromMergeTree'
+          AND plan_step_description = {tableName:String}
+          AND startsWith(name, 'MergeTreeSelect')`,
       query_params: {
         queryId,
         tableName: `${targetSchema}.activity_sensor_sample`,
