@@ -937,13 +937,22 @@ instead of constructing SQL `VALUES` expressions for every sample. This follows
 the production metric-stream sink's bulk-insert path and avoids parsing large
 SQL expressions during fixture setup.
 
-The local [ClickHouse memory profile](../deploy/clickhouse/config.d/memory-limits.xml)
+The local [logging override](../deploy/clickhouse/config.d/z-local-logging.xml)
+disables new metric-log collection. Fresh local databases therefore do not have
+`system.metric_log`. The procedure below applies only to retained metric-log
+tables in existing volumes, or environments where metrics logging is enabled;
+first inspect which tables exist, and skip it when none remain.
+
+The shared [ClickHouse memory profile](../deploy/clickhouse/config.d/memory-limits.xml)
 allows vertical merges for small `system.metric_log` parts. This table has
 thousands of columns; merging them together can exhaust the local ceiling even
 when the test query itself is small. Vertical merges trade throughput for lower
 memory use; see ClickHouse's
 [`vertical_merge_algorithm_min_rows_to_activate` setting](https://clickhouse.com/docs/reference/settings/merge-tree-settings/vertical-merge#vertical_merge_algorithm_min_rows_to_activate).
-The profile retains metrics logging and the existing memory ceiling.
+The memory profile preserves the existing memory ceiling; the local logging
+override separately controls metric-log collection. Query-plan integration
+checks use processor profiles rather than debug text messages, so normal local
+text logging can remain at warning level.
 
 For an existing local volume, apply the table setting **before restarting**
 ClickHouse with the new profile:

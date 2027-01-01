@@ -10,5 +10,5 @@
   <asynchronous_metric_log remove="1" />
   <query_metric_log remove="1" />
   <trace_log remove="1" />
-  <!-- Keep on-demand processor profiles for query-plan integration checks. -->
+  <!-- Keep processor profiles for query-plan integration checks. -->
 </clickhouse>

@@ -328,7 +328,7 @@ and the
 
 The development Compose service mounts
 [`z-local-logging.xml`](../deploy/clickhouse/config.d/z-local-logging.xml).
-It retains query history, on-demand query-processor profiles, and warning/error
+It retains query history, query-processor profiles, and warning/error
 diagnostics while disabling persisted periodic metrics and trace logs.
 Query-plan integration checks use the processor profiles. The override applies
 only to the local Compose service; production keeps its existing configuration. ClickHouse documents
