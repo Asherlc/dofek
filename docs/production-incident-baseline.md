@@ -1,5 +1,22 @@
 # Production Incident Baseline
 
+## 2027-01-01 (UTC) — streamed Overview request visibility
+
+- **Evidence and impact.** One streamed tRPC batch took 1,034 ms at 08:00:02 UTC.
+  To verify the observation, follow the [Axiom query guidance](axiom-observability-runbook.md#queries)
+  for the sanitized `dofek-logs` `trpc.slow_request` record at 2027-01-01
+  08:00:02.130 UTC with `totalMs` 1034 and one match.
+  The cause is unresolved. Date rollover is one possibility. User impact is
+  unknown. Similar delays may recur. A visible tab alone cannot establish a wait.
+- **Measurement.** The change adds a fixed `overviewScreen` label to the existing
+  slow request record for complete streamed Overview batches when the client has
+  not opted out of PostHog capture. `overview`, `hidden`, and `other` describe
+  the route and visibility at dispatch. A missing or invalid label is unknown.
+  The label does not establish focus, blocking, or a speed change. No latency
+  mitigation was applied.
+- **Follow-up.** After both the web client and server changes ship, inspect
+  `overviewScreen` on the next matching slow request from the updated client.
+
 ## 2026-12-29 (UTC) — account-erasure integration coverage shard timeout
 
 - **Evidence and impact.** [GitHub Actions run 52616962088, job 162823277235](https://github.com/Asherlc/dofek/actions/runs/52616962088/job/162823277235)
