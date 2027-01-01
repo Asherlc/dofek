@@ -8,13 +8,14 @@
   08:00:02.130 UTC with `totalMs` 1034 and one match.
   The cause is unresolved. Date rollover is one possibility. User impact is
   unknown. Similar delays may recur. A visible tab alone cannot establish a wait.
-- **Measurement.** Existing slow-request timing now adds a fixed `overviewScreen`
-  label for complete streamed Overview batches when the client has not opted out
-  of PostHog capture. `overview`, `hidden`, and `other` describe the route and
-  visibility at dispatch. A missing or invalid label is unknown. The label does
-  not establish focus, blocking, or a speed change. No latency mitigation was
-  applied.
-- **Follow-up.** Inspect `overviewScreen` on the next matching slow request.
+- **Measurement.** The change adds a fixed `overviewScreen` label to the existing
+  slow request record for complete streamed Overview batches when the client has
+  not opted out of PostHog capture. `overview`, `hidden`, and `other` describe
+  the route and visibility at dispatch. A missing or invalid label is unknown.
+  The label does not establish focus, blocking, or a speed change. No latency
+  mitigation was applied.
+- **Follow-up.** After both the web client and server changes ship, inspect
+  `overviewScreen` on the next matching slow request from the updated client.
 
 ## 2026-12-29 (UTC) — account-erasure integration coverage shard timeout
 
