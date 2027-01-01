@@ -68,6 +68,7 @@ extension WhoopBleModuleTests {
             "sentry.replay_id": .init(string: "active-replay"),
             "custom.account": .init(string: "account-B"),
             "sentry.release": .init(string: "test-release"),
+            "app_logical_write_bytes": .init(double: 456),
             "stage": .init(string: "stage_samples")
         ])
         let activeTrace = SentryId()
@@ -81,7 +82,7 @@ extension WhoopBleModuleTests {
 
         let filtered = try XCTUnwrap(options.beforeSendLog?(summary))
         XCTAssertTrue(filtered === replacement)
-        XCTAssertEqual(Set(filtered.attributes.keys), ["operation", "sentry.release", "stage"])
+        XCTAssertEqual(Set(filtered.attributes.keys), ["operation", "sentry.release", "app_logical_write_bytes", "stage"])
         XCTAssertEqual(filtered.attributes["stage"]?.value as? String, "stage_samples")
         XCTAssertNotEqual(filtered.traceId, activeTrace)
         XCTAssertNotEqual(filtered.traceId, .empty)
@@ -102,13 +103,15 @@ extension WhoopBleModuleTests {
             "reason": .init(string: "missing_writes"),
             "stage": .init(string: "stage_samples"),
             "period_start": .init(string: "2026-12-26T08:00:00Z"),
-            "period_end": .init(string: "2026-12-27T08:00:00Z")
+            "period_end": .init(string: "2026-12-27T08:00:00Z"),
+            "app_logical_write_bytes": .init(double: 456)
         ])
         let replacement = SentryLog(level: .info, body: input.body, attributes: [
             "operation": .init(string: "whoop_queue_write_unavailable"),
             "reason": .init(string: "missing_writes"),
             "stage": .init(string: "stage_samples"),
             "logical_write_bytes": .init(double: 99),
+            "app_logical_write_bytes": .init(double: 456),
             "user.id": .init(string: "account-B")
         ])
         let activeTrace = SentryId()
@@ -135,6 +138,7 @@ extension WhoopBleModuleTests {
             "stage": .init(string: "stage_samples"),
             "report_build": .init(string: "test-build"),
             "logical_write_bytes": .init(double: 99),
+            "app_logical_write_bytes": .init(double: 456),
             "signpost_count": .init(integer: 3)
         ])
         options.beforeSendLog = { _ in mixedReplacement }

@@ -176,7 +176,8 @@ private enum WhoopQueueWriteMetrics {
     static let operation = "whoop_queue_write_summary"
     static let unavailableOperation = "whoop_queue_write_unavailable"
     static let summaryLogAttributes: Set<String> = [
-        "operation", "stage", "logical_write_bytes", "signpost_count", "period_start", "period_end", "report_build",
+        "operation", "stage", "logical_write_bytes", "signpost_count", "app_logical_write_bytes",
+        "period_start", "period_end", "report_build",
         "sentry.release", "sentry.environment", "sentry.sdk.name", "sentry.sdk.version"
     ]
     static let unavailableLogAttributes: Set<String> = [
@@ -225,7 +226,10 @@ private final class WhoopQueueWriteDailySubscriber: NSObject, MXMetricManagerSub
                let reportBuild = payload.metaData?.applicationBuildVersion, !reportBuild.isEmpty {
                 sharedAttributes["report_build"] = .init(string: reportBuild)
             }
-            var report = WhoopQueueWriteReport(mixedVersions: payload.includesMultipleApplicationVersions)
+            var report = WhoopQueueWriteReport(
+                mixedVersions: payload.includesMultipleApplicationVersions,
+                appLogicalWriteBytes: payload.diskIOMetrics?.cumulativeLogicalWrites.converted(to: .bytes).value
+            )
             if !payload.includesMultipleApplicationVersions {
                 for metric in payload.signpostMetrics ?? [] {
                     let bytes = metric.signpostIntervalData?.cumulativeLogicalWrites?.converted(to: .bytes).value
@@ -236,6 +240,9 @@ private final class WhoopQueueWriteDailySubscriber: NSObject, MXMetricManagerSub
                     attributes["stage"] = .init(string: metric.signpostName)
                     attributes["logical_write_bytes"] = .init(double: bytes)
                     attributes["signpost_count"] = .init(integer: Int(metric.totalCount))
+                    if let appLogicalWriteBytes = report.appLogicalWriteBytes {
+                        attributes["app_logical_write_bytes"] = .init(double: appLogicalWriteBytes)
+                    }
                     SentrySDK.logger.info("WHOOP queue write summary", attributes: attributes)
                 }
             }

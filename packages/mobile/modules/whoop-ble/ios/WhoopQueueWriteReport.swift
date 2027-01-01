@@ -13,10 +13,16 @@ struct WhoopQueueWriteReport {
     static let category = "WhoopQueueWrites"
     private static let stages = Set(WhoopQueueWriteStage.allCases.map(\.name))
     private let mixedVersions: Bool
+    let appLogicalWriteBytes: Double?
     private(set) var unavailableReasons: Set<WhoopQueueWriteUnavailable>
 
-    init(mixedVersions: Bool = false) {
+    init(mixedVersions: Bool = false, appLogicalWriteBytes: Double? = nil) {
         self.mixedVersions = mixedVersions
+        if !mixedVersions, let appLogicalWriteBytes, appLogicalWriteBytes.isFinite, appLogicalWriteBytes >= 0 {
+            self.appLogicalWriteBytes = appLogicalWriteBytes
+        } else {
+            self.appLogicalWriteBytes = nil
+        }
         unavailableReasons = [
             .init(reason: mixedVersions ? .mixedVersions : .noMatchingStage, stage: nil)
         ]
