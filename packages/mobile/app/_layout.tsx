@@ -78,9 +78,11 @@ import {
 import {
   addCaptureErrorListener,
   addConnectionStateListener as addWhoopConnectionStateListener,
+  addDeviceStateListener as addWhoopDeviceStateListener,
   findWhoop,
   flushUploads,
   getDataPathStats as getWhoopDataPathStats,
+  getDeviceSummary as getWhoopDeviceSummary,
   retryConnection as retryWhoopConnection,
   startImuStreaming,
   stopImuStreaming,
@@ -125,6 +127,8 @@ const whoopDeps = {
   addConnectionStateListener: addWhoopConnectionStateListener,
   disconnect: whoopDisconnect,
   retryConnection: retryWhoopConnection,
+  getDeviceSummary: getWhoopDeviceSummary,
+  addDeviceStateListener: addWhoopDeviceStateListener,
 };
 
 function WhoopBleSyncManager({

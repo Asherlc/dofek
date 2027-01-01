@@ -2,8 +2,17 @@ import type {
   WhoopBufferStreamDiagnostics,
   WhoopCaptureKindSummary,
   WhoopDataPathStats,
+  WhoopDeviceSummary,
 } from "../modules/whoop-ble";
 import { logger } from "./telemetry";
+
+/** Flattened device status fields logged alongside capture_snapshot and device_status_changed. */
+export interface WhoopDeviceStatusValues {
+  batteryPercentage?: number;
+  isCharging?: boolean;
+  fullHistoryRecordingEnabled?: boolean;
+  fullHistoryRecordingStatus?: WhoopDeviceSummary["fullHistoryRecordingStatus"];
+}
 
 export type WhoopCaptureStats = Pick<
   WhoopDataPathStats,
@@ -81,7 +90,12 @@ function bufferAttributes(prefix: string, buffer: WhoopBufferStreamDiagnostics) 
 export class WhoopBleDiagnostics {
   #reportedConnectionEvents = new Set<string>();
 
-  snapshot(stats: WhoopCaptureStats, trigger: WhoopSyncTrigger, appState: string): void {
+  snapshot(
+    stats: WhoopCaptureStats,
+    trigger: WhoopSyncTrigger,
+    appState: string,
+    deviceStatus: WhoopDeviceStatusValues = {},
+  ): void {
     const { buffers } = stats;
     const { longestImuUploadTiming } = buffers;
     const retainedEventIds = new Set<string>();
@@ -183,6 +197,7 @@ export class WhoopBleDiagnostics {
       lastKnownDeviceId: stats.lastKnownDeviceId,
       receiver: stats.receiver,
       ...captureKindLogFields(stats),
+      ...deviceStatus,
     };
     logger.info("whoop-ble", "capture_snapshot", {
       event: "capture_snapshot",

@@ -57,6 +57,41 @@
 - **Follow-up.** Compare automatic main timing summaries, ccache counts, signing
   duration, archive completion, and publishing separately.
 
+## 2026-12-31 (UTC) — Signed iOS archive exceeded its deadline
+
+- **Evidence and impact.** In main run `52997044919`, the
+  [Archive (Release, signed) job](https://github.com/Asherlc/dofek/actions/runs/52997044919/job/164093920337)
+  started at 16:11:45 UTC. The `xcodebuild archive` step ran from 16:24:05 to
+  16:41:58 and was canceled. Its first fatal output was `The operation was
+  canceled.` GitHub annotated that the job exceeded its maximum execution time
+  of 30 minutes. No signed artifact was produced. CocoaPods installation took
+  9:03, including 379 seconds between installing Sentry and the next pod. The
+  compiler cache had 0 hits and 533 misses. The same-commit unsigned
+  [native job](https://github.com/Asherlc/dofek/actions/runs/52997044919/job/164094299772)
+  had a 359-second Sentry interval, used a DerivedData fallback, and completed
+  its archive in 19:45 with time remaining. The prior signed job
+  [163534459016](https://github.com/Asherlc/dofek/actions/runs/52829156518/job/163534459016)
+  had compiler-cache hits, installed pods in 148 seconds, and archived in 684
+  seconds.
+- **Cause evidence.** Recomputed both historical `pods-v11` `hashFiles` values
+  in workflow order from their Git blobs. Only `pnpm-lock.yaml` differed after
+  PR #3984 updated the `ws` and `js-yaml` overrides. An isolated local `pod
+  install` used the pinned podspec and only the three proposed CocoaPods cache
+  paths, with Git network access disabled. It installed Sentry 9.34.0 in 0.76
+  seconds and produced a byte-identical XCFramework. Local Xcode was 27.3 and
+  CI used 27.2, so this verifies cache correctness without establishing an
+  aggregate speedup. The exact compiler entry remains unavailable, and cache
+  eviction was not established as a cause.
+- **Correction and follow-up.** Both iOS jobs now share an exact-key cache for
+  Sentry's three CocoaPods source and metadata paths. The key binds the
+  selected Xcode build, CocoaPods version, runner architecture, and exact
+  Sentry podspec contents. `pod install`, diagnostics, signed validation,
+  ccache, and fresh signed build products remain in place. The signed job
+  deadline is 40 minutes with a 25-minute archive step, budgeting the observed
+  cold 12-minute-20-second setup plus archive verification and upload. Confirm
+  cache behavior on the next main run. [Workflow](../.github/workflows/build-ios-release.yml)
+  · [Shared cache action](../.github/actions/cache-sentry-pod/action.yml)
+
 ## 2026-12-29 (UTC) — Session lookup wait attribution incomplete
 
 **Symptoms and evidence:** A mobile Overview wait coincided with a 1,492 ms
@@ -46407,6 +46442,68 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
   [server timing](../packages/server/src/trpc-timing.ts), [mobile batching and
   attribution](../packages/mobile/lib/trpc-links.ts), and [Settings wait
   lifecycle](../packages/mobile/lib/settings-billing-display-timing.ts).
+
+## 2026-12-30 (UTC) — App Store version creation response timed out
+
+- **Evidence and impact.** In CI run
+  [52622410321](https://github.com/Asherlc/dofek/actions/runs/52622410321),
+  [job 162903247927](https://github.com/Asherlc/dofek/actions/runs/52622410321/job/162903247927)
+  failed at 00:03:11 UTC with `versions create: request failed: Post:
+  context deadline exceeded`. Apple had created iOS version `1.2.3624` at
+  00:02:48 UTC, leaving the publisher without its version identifier. Run
+  [52835223916](https://github.com/Asherlc/dofek/actions/runs/52835223916),
+  [job 163563779991](https://github.com/Asherlc/dofek/actions/runs/52835223916/job/163563779991),
+  later blocked version `1.2.3659` because `1.2.3624` was
+  `PREPARE_FOR_SUBMISSION`.
+- **Cause and fix.** The create request's response deadline expired after the
+  remote create succeeded. For this exact create-specific POST deadline only,
+  the publisher now performs one paginated iOS version listing and resumes
+  only from one unambiguous matching editable draft with no conflicting active
+  version or superseding live version. It carries the recovered identifier
+  through the existing submission checks; it does not repeat the create.
+- **Validation and remaining risk.** The focused fake-ASC regression verifies
+  one create, one recovery listing, and subsequent checks by the recovered ID.
+  Other create failures and unsafe listings stop for operator inspection.
+  Verify the outcome of the next natural automatic release attempt.
+
+## 2026-12-30 (UTC) — Daily database backup missed release freshness gate
+
+- **Evidence and impact.** After the stack was applied, production run
+  [52672025836, job 163054109817](https://github.com/Asherlc/dofek/actions/runs/52672025836/job/163054109817)
+  failed step **Verify database backup freshness** in
+  `scripts/check-database-backup-freshness.ts` at 06:02:37 UTC with
+  `Error: Newest database backup snapshot is stale: 24.03 hours old; required age is under 24 hours`.
+  Maintenance runs [Dec 29](https://github.com/Asherlc/dofek/actions/runs/52601661684),
+  [Dec 30](https://github.com/Asherlc/dofek/actions/runs/52694488784) and
+  [Dec 31](https://github.com/Asherlc/dofek/actions/runs/52915014666) each
+  reported a backup start at 06:00:41 UTC. Databasus logged completion at
+  06:03:10, 06:03:15 and 06:03:13 UTC, respectively. The Dec 30 check found
+  the Dec 29 backup start stale before its replacement completed.
+  The pending publication blocked later server releases, including
+  [run 52835223916](https://github.com/Asherlc/dofek/actions/runs/52835223916).
+- **Cause and action status.** The observed daily backup cadence left no
+  margin against the strict under-24-hour release gate. On Dec 31 at about
+  16:24 UTC, the operator saved and read back `0 6,18 * * *` in the existing
+  Databasus schedule, confirming UTC. Only the interval changed. The active
+  [backup runbook](database-backup-recovery-runbook.md) describes the durable
+  operator procedure.
+- **Restore verification and remaining risk.** At 16:32 UTC on Dec 31, the
+  encrypted Dec 31 06:00:41 UTC snapshot, with object and metadata modified at
+  06:03:12 and 06:03:13 UTC, passed a full isolated sequential restore from an
+  authenticated Databasus download using `pg_restore --no-owner --no-acl
+  --exit-on-error`. The isolated target used PostgreSQL 18.3 and TimescaleDB
+  2.26.4 with pre/post functions. An earlier attempt stopped at a constraint
+  with insufficient safe detail to determine the cause. A fresh isolated
+  database using the same backup passed unchanged with better error capture.
+  Read-only comparisons with production matched object counts (108 fitness
+  tables, 25 views and 303 indexes), migration count and hash, extensions and
+  representative snapshot-aware checks. No invalid fitness indexes or
+  unvalidated constraints were found.
+  No networking or exposed ports were used. Both scratch targets and volumes
+  were removed. The 18:00 UTC backup and proof of both distinct starts under
+  the new schedule remain pending. Databasus retention remains `WEEK`, distinct
+  from the 21-day managed R2 lifecycle and deploy-time sweep. Preserve the
+  private encrypted backup and erasure boundaries.
 
 ## 2026-12-31 (UTC) — Local ClickHouse diagnostic-log merge loop
 

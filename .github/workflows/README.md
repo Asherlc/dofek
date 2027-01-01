@@ -76,12 +76,20 @@ Xcode 27.2 on GitHub's `xcode-27` runner. Update their pins together when
 upgrading the release toolchain. See the [runner software inventory](https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md#xcode)
 and [App Store submission requirements](https://developer.apple.com/app-store/submitting/).
 
-The signed iOS archive restores the CocoaPods cache published by unsigned CI
-using the same dependency key and directory. The key ties restored Pod
-settings and scripts to the selected app configuration and lockfile. The job
-runs `pod install` on every build, fetching dependencies when the cache is
-missing.
-[GitHub Actions cache matching](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#cache-key-matching).
+The unsigned and signed iOS archives share a small CocoaPods cache for Sentry's
+locally built framework and source metadata. CocoaPods runs the podspec's
+preparation command to build `Sentry.xcframework` from its pinned source tree.
+Its exact key includes the selected
+Xcode build, CocoaPods version, runner architecture, and the contents of
+`packages/mobile/plugins/Sentry.podspec`. Unrelated JavaScript lockfile changes
+do not invalidate it. The signed archive still runs `pod install` every time.
+The cache uses the exact-key behavior of
+[`actions/cache`](https://github.com/actions/cache#inputs) without a fallback
+key. CocoaPods stores downloaded pod sources under its
+[Pods cache directory](https://github.com/CocoaPods/CocoaPods/blob/1.16.2/lib/cocoapods/downloader/cache.rb)
+and resolves cached requests through its
+[downloader request cache](https://github.com/CocoaPods/CocoaPods/blob/1.16.2/lib/cocoapods/downloader/request.rb).
+Manual builds of older revisions skip only this cache step when its local action is absent.
 
 Matching workspace `DerivedData` paths in the [signed](build-ios-release.yml)
 and [unsigned](build-mobile.yml) archives let ccache reuse matching compiler

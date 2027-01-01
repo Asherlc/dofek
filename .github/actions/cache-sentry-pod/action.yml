@@ -1,0 +1,22 @@
+name: Cache Sentry CocoaPod
+description: Cache only the Sentry pod download, version, and source metadata
+runs:
+  using: composite
+  steps:
+    - id: key
+      shell: bash
+      run: |
+        set -euo pipefail
+        XCODE_VERSION="$(xcodebuild -version)"
+        POD_VERSION="$(pod --version)"
+        ARCHITECTURE="$(uname -m)"
+        PODSPEC_HASH="$(shasum -a 256 packages/mobile/plugins/Sentry.podspec | awk '{print $1}')"
+        CACHE_KEY="$(printf '%s\n' "$XCODE_VERSION" "$POD_VERSION" "$ARCHITECTURE" "$PODSPEC_HASH" | shasum -a 256 | awk '{print $1}')"
+        echo "cache-key=sentry-pod-v1-$CACHE_KEY" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/Library/Caches/CocoaPods/Pods/VERSION
+          ~/Library/Caches/CocoaPods/Pods/External/Sentry
+          ~/Library/Caches/CocoaPods/Pods/Specs/External/Sentry
+        key: ${{ steps.key.outputs.cache-key }}

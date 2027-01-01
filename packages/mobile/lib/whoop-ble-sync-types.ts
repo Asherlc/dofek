@@ -1,8 +1,8 @@
 import type { WhoopCaptureStats } from "./whoop-ble-diagnostics";
 
-export type { WhoopUploadContext } from "../modules/whoop-ble";
+export type { WhoopDeviceSummary, WhoopUploadContext } from "../modules/whoop-ble";
 
-import type { WhoopUploadContext } from "../modules/whoop-ble";
+import type { WhoopDeviceSummary, WhoopUploadContext } from "../modules/whoop-ble";
 
 /** Native capture and durable delivery boundary. */
 export interface WhoopBleSyncDeps {
@@ -19,4 +19,6 @@ export interface WhoopBleSyncDeps {
   ): { remove(): void };
   disconnect(): void;
   retryConnection(): Promise<boolean>;
+  getDeviceSummary(): Promise<WhoopDeviceSummary>;
+  addDeviceStateListener(callback: (summary: WhoopDeviceSummary) => void): { remove(): void };
 }
