@@ -562,15 +562,22 @@ lifetime.
 [Apple MetricKit signpost measurements](https://developer.apple.com/documentation/metrickit/mxsignpostintervaldata/cumulativelogicalwrites)
 
 The daily anonymous `whoop_queue_write_summary` log is emitted for recognized
-stages with finite, nonnegative logical-write bytes; zero is valid. The
-`whoop_queue_write_unavailable` log uses one of `mixed_versions`,
+stages with finite, nonnegative logical-write bytes; zero is valid. A summary
+also includes `app_logical_write_bytes` when [the same report’s app-wide
+logical writes](https://developer.apple.com/documentation/metrickit/mxdiskiometric/cumulativelogicalwrites)
+are finite and nonnegative.
+The app total repeats on each valid stage summary from that payload. Do not
+sum repeated values or treat them as per-stage or per-commit shares, and do not
+infer physical device writes from logical-write measurements.
+The `whoop_queue_write_unavailable` log uses one of `mixed_versions`,
 `no_matching_stage`, `missing_writes`, or `invalid_writes`. The latter two
 include the recognized `stage`; every unavailable log includes
 `period_start`/`period_end` and, for single-version reports, a nonempty
 `report_build` when MetricKit supplies one. Unavailable logs never include
 bytes or counts, and there is at most one unavailable entry per recognized
 stage/reason per report. Mixed-version logs omit stage and build. After a
-native release, compare aggregate counts by operation and reason over complete
+native release, compare a stage with a positive app total on the same summary
+record only. Compare aggregate counts by operation and reason over complete
 MetricKit periods. If neither operation appears, there is no observation for
 that period. A report can produce multiple log records, so count records by
 operation, stage, and reason over complete periods, not distinct reports or
