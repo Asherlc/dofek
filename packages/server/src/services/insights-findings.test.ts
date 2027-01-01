@@ -221,6 +221,34 @@ describe("loadInsightsFindings", () => {
     expect(mocks.getStrengthProgression).not.toHaveBeenCalled();
   });
 
+  it("keeps each overnight change tied to its measurement date without recovery rows", async () => {
+    const evidence = {
+      sourceProviders: ["watch"],
+      observedDays: 20,
+      recentMean: null,
+      baselineMean: null,
+    };
+    mocks.getTrends.mockResolvedValue({
+      ...baseTrends(endDate),
+      latest_spo2: 96,
+      latest_skin_temp: 37.5,
+      metric_evidence: {
+        hrv: null,
+        steps: null,
+        spo2: { ...evidence, latestDate: "2026-11-17" },
+        skin_temperature: { ...evidence, latestDate: "2026-11-24" },
+      },
+    });
+    const { findings } = await loadInsightsFindings(baseInput({ category: "recovery" }));
+    expect(findings.find((item) => item.id === "baseline_deviation:spo2")?.evidence).toMatchObject({
+      observedOn: "2026-11-17",
+      delta: -2,
+    });
+    expect(
+      findings.find((item) => item.id === "baseline_deviation:skin_temperature")?.evidence,
+    ).toMatchObject({ observedOn: "2026-11-24", delta: 1 });
+  });
+
   it("normalizes the resting-heart-rate anomaly metric and id", async () => {
     mocks.getTrends.mockResolvedValue({ ...baseTrends(endDate), latest_steps: 8000 });
     mocks.checkAnomalies.mockResolvedValue({
@@ -241,6 +269,7 @@ describe("loadInsightsFindings", () => {
           value: 75,
           baselineMean: 60,
           baselineStddev: 5,
+          delta: 15,
           zScore: 3.004,
         },
       }),

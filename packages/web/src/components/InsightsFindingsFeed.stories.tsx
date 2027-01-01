@@ -1,6 +1,7 @@
 import {
   bodyTrendFinding,
   dashboardFindingsFixture,
+  mixedDashboard,
 } from "@dofek/format/insights-findings-fixtures";
 import { UnitConverter } from "@dofek/format/units";
 import type { Meta, StoryObj } from "@storybook/react-vite";
@@ -44,6 +45,7 @@ const meta = {
   title: "Dashboard/InsightsFindingsFeed",
   component: InsightsFindingsFeed,
   tags: ["autodocs"],
+  parameters: { layout: "padded" },
   args: { locale: "en-US", units: new UnitConverter("metric") },
   decorators: [withRouter],
 } satisfies Meta<typeof InsightsFindingsFeed>;
@@ -85,4 +87,8 @@ export const SharedMetricCard: Story = {
 
 export const Empty: Story = {
   args: { findings: [], emptyLabel: "Nothing to show right now." },
+};
+
+export const CombinedDashboard: Story = {
+  args: { ...mixedDashboard, locale: "en-US", units: new UnitConverter("imperial") },
 };

@@ -1,6 +1,6 @@
 import { formatDateShort, formatDateYmdInTimeZone } from "@dofek/format/format";
 import {
-  formatFindingCard,
+  dashboardFindingCard,
   formatFindingDetail,
   formatFindingTitle,
   groupInsightFindings,
@@ -9,6 +9,7 @@ import {
 import type { UnitConverter } from "@dofek/format/units";
 import { useState } from "react";
 import { StyleSheet, Text, TouchableOpacity, useWindowDimensions, View } from "react-native";
+import Svg, { Path } from "react-native-svg";
 import { strengthEvidenceSummary, strengthHeadline } from "../lib/training-progression";
 import { colors } from "../theme";
 import type { InsightFinding } from "./insights-findings-fixture";
@@ -22,34 +23,47 @@ function methodLabel(finding: InsightFinding): string {
 }
 
 function HighlightedFinding({
-  title,
   card,
   stackPeriods,
 }: {
-  title: string;
-  card: NonNullable<ReturnType<typeof formatFindingCard>>;
+  card: NonNullable<ReturnType<typeof dashboardFindingCard>>;
   stackPeriods: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const { title, icon, position } = card;
   const overnightDirection = !card.periods && card.direction;
   return (
     <View style={styles.highlighted}>
-      <View style={styles.highlightHeading}>
-        {card.direction ? (
-          <Text
-            aria-hidden
-            accessible={false}
-            accessibilityElementsHidden
-            importantForAccessibility="no"
-            style={styles.indicator}
-          >
-            {card.direction === "up" ? "↑" : "↓"}
+      <View style={styles.rowTop}>
+        <View accessible={false} style={styles.icon}>
+          <Svg width={19} height={19} viewBox="0 0 24 24" aria-hidden>
+            <Path
+              d={icon.path}
+              fill="none"
+              stroke={colors[icon.tone]}
+              strokeWidth={1.7}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </Svg>
+        </View>
+        {card.delta ? (
+          <Text accessibilityLabel={card.changeLabel} style={styles.deltaPill}>
+            {card.delta.direction === "up" ? "↑ " : card.delta.direction === "down" ? "↓ " : null}
+            {card.delta.value} {card.delta.unit}
           </Text>
         ) : null}
-        <Text accessibilityRole="header" style={styles.groupTitle}>
+        {card.periods ? (
+          <Text accessibilityRole="header" style={styles.groupTitle}>
+            {title}
+          </Text>
+        ) : null}
+      </View>
+      {!card.periods ? (
+        <Text accessibilityRole="header" style={[styles.groupTitle, styles.metricName]}>
           {title}
         </Text>
-      </View>
+      ) : null}
       <Text
         accessibilityLabel={
           overnightDirection
@@ -62,42 +76,52 @@ function HighlightedFinding({
         <Text style={styles.readingUnit}> {card.unit}</Text>
       </Text>
       <Text style={styles.detail}>{card.context}</Text>
-      {card.periods ? (
-        <View style={styles.comparison}>
-          <TouchableOpacity
-            accessibilityRole="button"
-            accessibilityLabel={`View comparison for ${title}`}
-            accessibilityState={{ expanded }}
-            onPress={() => setExpanded((previous) => !previous)}
-            style={styles.comparisonTrigger}
-          >
-            <Text style={styles.comparisonLabel}>View comparison</Text>
-            <Text
-              aria-hidden
-              accessible={false}
-              accessibilityElementsHidden
-              importantForAccessibility="no"
-              style={styles.link}
-            >
-              {expanded ? "⌃" : "⌄"}
-            </Text>
-          </TouchableOpacity>
-          {expanded ? (
-            <View style={stackPeriods ? styles.stackedEvidence : styles.evidence}>
-              {card.periods.map((period) => (
-                <View
-                  key={period.range}
-                  style={[styles.period, stackPeriods && styles.stackedPeriod]}
-                >
-                  <Text style={styles.periodCaption}>{period.range}</Text>
-                  <Text style={styles.periodValue}>{period.value}</Text>
-                  <Text style={styles.periodCaption}>{period.count}</Text>
-                </View>
-              ))}
-            </View>
-          ) : null}
+      {position != null ? (
+        <View aria-hidden style={styles.rail}>
+          <View
+            style={[
+              styles.segment,
+              { left: `${Math.min(50, position)}%`, width: `${Math.abs(position - 50)}%` },
+            ]}
+          />
+          <View style={styles.tick} />
+          <View style={[styles.dot, { left: `${position}%` }]} />
         </View>
       ) : null}
+      <View style={styles.comparison}>
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel={card.label}
+          accessibilityState={{ expanded }}
+          onPress={() => setExpanded((previous) => !previous)}
+          style={styles.comparisonTrigger}
+        >
+          <Text style={styles.comparisonLabel}>{card.action}</Text>
+          <Text
+            aria-hidden
+            accessible={false}
+            accessibilityElementsHidden
+            importantForAccessibility="no"
+            style={styles.link}
+          >
+            {expanded ? "⌃" : "⌄"}
+          </Text>
+        </TouchableOpacity>
+        {expanded ? (
+          <View style={stackPeriods ? styles.stackedEvidence : styles.evidence}>
+            {card.evidence.map((period) => (
+              <View
+                key={period.range}
+                style={[styles.period, stackPeriods && styles.stackedPeriod]}
+              >
+                <Text style={styles.periodCaption}>{period.range}</Text>
+                <Text style={styles.periodValue}>{period.value}</Text>
+                <Text style={styles.periodCaption}>{period.count}</Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
+      </View>
     </View>
   );
 }
@@ -149,13 +173,20 @@ export function InsightsFindingsFeed({
         ) : null}
       </View>
       {sectionInsightFindings(groups, Boolean(evaluation)).map((section) => {
-        const twoColumns = section.title === "Overnight" && width >= 380 && fontScale <= 1.2;
+        const twoColumns = section.title === "Overnight" && width >= 375 && fontScale <= 1.2;
         return (
           <View key={section.key} style={styles.feed}>
             {section.title ? (
-              <Text accessibilityRole="header" style={styles.sectionTitle}>
-                {section.title}
-              </Text>
+              <View style={styles.feedHeader}>
+                <Text accessibilityRole="header" style={styles.sectionTitle}>
+                  {section.title}
+                </Text>
+                {section.title === "Overnight" ? (
+                  <Text style={styles.detail}>
+                    <Text style={{ color: colors.warning }}>● </Text>Reading │ Typical
+                  </Text>
+                ) : null}
+              </View>
             ) : null}
             <View style={twoColumns ? styles.grid : styles.feed}>
               {section.groups.map((group) => {
@@ -187,18 +218,15 @@ export function InsightsFindingsFeed({
                     />
                   );
                 }
-                const onlyFinding = group.findings.length === 1 ? group.findings[0] : undefined;
-                const card =
-                  evaluation && onlyFinding
-                    ? formatFindingCard(onlyFinding, units, locale, evaluationDate)
-                    : null;
+                const card = evaluation
+                  ? dashboardFindingCard(group, units, locale, evaluationDate)
+                  : null;
                 if (card) {
                   return (
                     <View key={group.key} style={twoColumns ? styles.gridCell : undefined}>
                       <HighlightedFinding
-                        title={group.title}
                         card={card}
-                        stackPeriods={width < 360 || fontScale > 1.2}
+                        stackPeriods={twoColumns || width < 360 || fontScale > 1.2}
                       />
                     </View>
                   );
@@ -256,15 +284,50 @@ const styles = StyleSheet.create({
     padding: 12,
     gap: 6,
   },
-  highlightHeading: { flexDirection: "row", alignItems: "center", gap: 7, minHeight: 30 },
-  indicator: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
-    overflow: "hidden",
-    color: colors.accent,
-    backgroundColor: colors.accentSubtle,
-    fontSize: 16,
+  rowTop: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 },
+  icon: {
+    backgroundColor: colors.surfaceSecondary,
+    width: 30,
+    height: 30,
+    borderRadius: 10,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  metricName: { fontSize: 13, color: colors.textSecondary, minHeight: 34, marginTop: 4 },
+  rail: {
+    marginHorizontal: 5,
+    marginVertical: 12,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: colors.border,
+    justifyContent: "center",
+  },
+  segment: { position: "absolute", height: 4, backgroundColor: colors.warning, opacity: 0.5 },
+  tick: {
+    position: "absolute",
+    height: 14,
+    left: "50%",
+    width: 2,
+    backgroundColor: colors.textSecondary,
+  },
+  dot: {
+    position: "absolute",
+    height: 10,
+    width: 10,
+    marginLeft: -5,
+    backgroundColor: colors.warning,
+    borderRadius: 5,
+  },
+  deltaPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+    marginLeft: "auto",
+    backgroundColor: colors.warningSubtle,
+    color: colors.text,
+    fontSize: 12,
+    fontWeight: "600",
+    fontVariant: ["tabular-nums"],
   },
   reading: { color: colors.text, fontSize: 28, fontWeight: "700", fontVariant: ["tabular-nums"] },
   readingUnit: { color: colors.textSecondary, fontSize: 13, fontWeight: "500" },
@@ -276,7 +339,7 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 8,
   },
-  comparisonLabel: { color: colors.text, fontSize: 14, fontWeight: "600", flexShrink: 1 },
+  comparisonLabel: { color: colors.accent, fontSize: 12, fontWeight: "600", flexShrink: 1 },
   evidence: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   stackedEvidence: { gap: 8 },
   period: {

@@ -50,6 +50,8 @@ recommendations have been retired as described in the
   Selecting a chart range affects chart data. Each current finding uses its
   own comparison window. [Findings API](../server/README.md#current-insights-findings) ·
   [Disclosure pattern](https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/)
+
+  **Overnight** shows the reading beside its typical value. When two checks flag the same metric, the card uses Health status and opens to show both comparisons. **Recent changes** shows sleep and body trends. Select **View comparison** for dates and observation counts. [Findings cards](src/components/InsightsFindingsFeed.tsx) · [Shared formatter](../format/src/insights-findings.ts)
 - **Unit System**: A global `UnitProvider` handles conversion between metric and imperial units across the application.
 - **Charts**: Custom visualization components (e.g., `TimeSeriesChart`, `PmcChart`, `Hypnogram`) built on top of ECharts and `react-native-svg` (shared patterns).
 - **Route comparison**: The hiking page's [route picker](src/components/ActivityComparisonChart.tsx) shows one GPS-matched route at a time, with dated pace dots and faster pace higher on the axis. Route choices include distance, the server's attempt count, and dates to distinguish repeated generic names. The attempts disclosure includes start times, exact formatted metrics, unavailable values, and activity links. Route IDs, timestamps, counts, and nullable pace come from the [shared server-computed contract](../training/src/route-comparison.ts); the chart uses an ECharts [time axis](https://echarts.apache.org/handbook/en/concepts/axis/).

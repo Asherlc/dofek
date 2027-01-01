@@ -97,6 +97,8 @@ function baselineDeviationFinding(
   category: "sleep" | "recovery" | "body",
   measuredOn: string | null = null,
 ): InsightFinding {
+  const delta =
+    status.value != null && status.baseline != null ? status.value - status.baseline : undefined;
   return insightFindingSchema.parse({
     id: `baseline_deviation:${status.metric}`,
     category,
@@ -108,6 +110,7 @@ function baselineDeviationFinding(
       baselineMean: status.baseline,
       baselineStddev: status.sampleDeviation,
       deviation: status.deviation,
+      ...(delta != null ? { delta } : {}),
       statusToken: status.statusToken,
       intent: status.intent,
       comparison: status.comparison,
@@ -421,6 +424,7 @@ async function loadAnomalyFindings(input: AnomalyFindingsInput): Promise<Insight
             baselineMean: anomaly.baselineMean,
             baselineStddev: anomaly.baselineStddev,
             zScore: anomaly.rawZScore,
+            delta: anomaly.value - anomaly.baselineMean,
           },
         });
       }),

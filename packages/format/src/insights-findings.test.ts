@@ -47,12 +47,84 @@ describe("insights findings formatting", () => {
       evidence: { ...hrvAnomalyFinding.evidence, value: 42.4, baselineMean: 59.8 },
     };
     expect(formatFindingCard(finding, metricUnits, "en-US", "2026-04-19")).toMatchObject({
-      value: "42",
+      value: "42.4",
       unit: "ms",
-      context: "Usually 60 ms · Apr 18",
+      context: "Typical 59.8 ms · Apr 18",
       direction: "down",
       periods: null,
     });
+  });
+
+  it("includes delta only when server provides it for daily anomaly", () => {
+    assert(hrvAnomalyFinding.kind === "daily_anomaly");
+    const finding = {
+      ...hrvAnomalyFinding,
+      evidence: {
+        ...hrvAnomalyFinding.evidence,
+        value: 42.4,
+        baselineMean: 59.8,
+        zScore: -2.9,
+      },
+    };
+    const card = formatFindingCard(finding, metricUnits, "en-US", "2026-04-19");
+    expect(card).not.toBeNull();
+    if (card) {
+      expect(card.delta).toBeUndefined();
+    }
+  });
+
+  it("includes delta only when server provides it for baseline deviation", () => {
+    const deviation = {
+      ...respiratoryRateFinding,
+      evidence: {
+        ...respiratoryRateFinding.evidence,
+        value: 14.6,
+        baselineMean: 13.2,
+        deviation: 1.4,
+      },
+    };
+    const card = formatFindingCard(deviation, metricUnits, "en-US");
+    expect(card).not.toBeNull();
+    if (card) {
+      expect(card.delta).toBeUndefined();
+    }
+  });
+
+  it("formats server-provided delta for daily anomaly", () => {
+    assert(hrvAnomalyFinding.kind === "daily_anomaly");
+    const finding = {
+      ...hrvAnomalyFinding,
+      evidence: {
+        ...hrvAnomalyFinding.evidence,
+        value: 42.4,
+        baselineMean: 59.8,
+        zScore: -2.9,
+        delta: -17.4,
+      },
+    };
+    const card = formatFindingCard(finding, metricUnits, "en-US", "2026-04-19");
+    expect(card).not.toBeNull();
+    if (card) {
+      expect(card.delta).toEqual({ value: "17.4", unit: "ms", direction: "down" });
+    }
+  });
+
+  it("formats server-provided delta for baseline deviation", () => {
+    const deviation = {
+      ...respiratoryRateFinding,
+      evidence: {
+        ...respiratoryRateFinding.evidence,
+        value: 14.6,
+        baselineMean: 13.2,
+        deviation: 1.4,
+        delta: 1.4,
+      },
+    };
+    const card = formatFindingCard(deviation, metricUnits, "en-US");
+    expect(card).not.toBeNull();
+    if (card) {
+      expect(card.delta).toEqual({ value: "1.4", unit: "breaths/min", direction: "up" });
+    }
   });
 
   it("formats the signed change and both trend periods in the preferred units", () => {
@@ -243,7 +315,7 @@ describe("insights findings formatting", () => {
     expect(formatFindingDetail(temperature, "en-US", imperial)).toContain("96.8°F");
   });
 
-  it("keeps each dashboard section at its first finding and preserves card order", () => {
+  it("puts overnight before recent changes, preserving the order inside each section", () => {
     const [, restingHeartRate, weight, bodyFat] = dashboardFindingsFixture.findings;
     const groups = groupInsightFindings<InsightFindingLike>([
       sleepDurationFinding,
@@ -260,9 +332,12 @@ describe("insights findings formatting", () => {
         groups.map((group) => group.title),
       ]),
     ).toEqual([
-      ["finding:sleep_duration", null, ["Sleep duration changed"]],
       ["Overnight", "Overnight", ["Respiratory rate", "Resting heart rate"]],
-      ["Body trends", "Body trends", ["Trend weight", "Body fat percentage"]],
+      [
+        "Recent changes",
+        "Recent changes",
+        ["Sleep duration changed", "Trend weight", "Body fat percentage"],
+      ],
       ["finding:climbing_volume", null, ["Climbing volume increased"]],
     ]);
     expect(sectionInsightFindings(groups, false)).toEqual(
@@ -310,8 +385,10 @@ describe("insights findings formatting", () => {
     expect(formatFindingCard(respiratoryRateFinding, metricUnits, "en-US", "2026-04-18")).toEqual({
       value: "14.6",
       unit: "breaths/min",
-      context: "Usually 13.2 breaths/min",
+      context: "Typical 13.2 breaths/min",
       direction: "up",
+      delta: undefined,
+      position: 80,
       periods: null,
     });
   });
@@ -324,7 +401,7 @@ describe("insights findings formatting", () => {
         evidence: { ...respiratoryRateFinding.evidence, observedOn: null, deviation },
       };
       expect(formatFindingCard(finding, metricUnits, "en-US")).toMatchObject({
-        context: "Usually 13.2 breaths/min",
+        context: "Typical 13.2 breaths/min",
         direction: null,
       });
     },
@@ -338,12 +415,15 @@ describe("insights findings formatting", () => {
     expect(formatFindingCard(finding, metricUnits)).toBeNull();
   });
 
-  it("leaves ordinary findings and legacy body readings to the detail formatter", () => {
+  it("supports sleep changes and leaves legacy body readings to the detail formatter", () => {
     const legacyWeight = {
       ...bodyTrendFinding,
       evidence: { ...bodyTrendFinding.evidence, trend: undefined },
     };
-    expect(formatFindingCard(sleepDurationFinding, metricUnits)).toBeNull();
+    expect(formatFindingCard(sleepDurationFinding, metricUnits)).toMatchObject({
+      value: "60",
+      unit: "min longer",
+    });
     expect(formatFindingCard(legacyWeight, metricUnits)).toBeNull();
     expect(formatFindingDetail(legacyWeight, "en-US", metricUnits)).toBe(
       "Trend weight: 84.0 kg; typical 80.0 kg, outside your usual range.",

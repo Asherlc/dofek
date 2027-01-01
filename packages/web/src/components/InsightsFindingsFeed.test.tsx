@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { bodyTrendFinding } from "@dofek/format/insights-findings-fixtures";
+import { bodyTrendFinding, mixedDashboard } from "@dofek/format/insights-findings-fixtures";
 import { UnitConverter } from "@dofek/format/units";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -38,7 +38,7 @@ describe("InsightsFindingsFeed", () => {
     expect(screen.getByRole("heading", { name: "Current findings" })).toBeTruthy();
     expect(screen.getByText("As of Nov 29")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Overnight" })).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Body trends" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Recent changes" })).toBeTruthy();
     const card = screen.getByRole("article", { name: "Trend weight" });
     expect(within(card).getByText("+4.0")).toBeTruthy();
     const trigger = within(card).getByText("View comparison");
@@ -107,5 +107,33 @@ describe("InsightsFindingsFeed", () => {
     unmount();
     render(<InsightsFindingsFeed findings={[]} units={units} showEmpty={false} />);
     expect(screen.queryByRole("region", { name: "Current findings" })).toBeNull();
+  });
+
+  it("shows one HRV card, both sources on demand, and the sleep comparison across midnight", () => {
+    render(
+      <InsightsFindingsFeed
+        {...mixedDashboard}
+        units={new UnitConverter("imperial")}
+        locale="en-US"
+      />,
+    );
+    expect(screen.getAllByText("Heart rate variability")).toHaveLength(1);
+    expect(screen.getByText("Typical 68 ms")).toBeTruthy();
+    expect(screen.getByText("1.8°F above typical")).toBeTruthy();
+    expect(screen.getByText(/8 pts/)).toBeTruthy();
+    expect(screen.getByText(/11:45 PM → 12:15 AM/)).toBeTruthy();
+    const toggle = screen.getByLabelText("View comparisons for Heart rate variability");
+    expect(toggle).toHaveTextContent("2 comparisons");
+    fireEvent.click(toggle);
+    expect(toggle.closest("details")).toHaveAttribute("open");
+    expect(screen.getByText("Daily check")).toBeTruthy();
+    expect(
+      within(screen.getByRole("article", { name: "Heart rate variability" })).getByText(
+        "Health status",
+      ),
+    ).toBeVisible();
+    expect(screen.getByText(/typical 63 ms/i)).toBeTruthy();
+    fireEvent.click(toggle);
+    expect(toggle.closest("details")).not.toHaveAttribute("open");
   });
 });

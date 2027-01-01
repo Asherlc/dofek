@@ -1,6 +1,7 @@
 import {
   bodyTrendFinding,
   dashboardFindingsFixture,
+  mixedDashboard,
 } from "@dofek/format/insights-findings-fixtures";
 import { UnitConverter } from "@dofek/format/units";
 import type { Meta, StoryObj } from "@storybook/react-native";
@@ -33,4 +34,8 @@ export const OverlappingSignals: Story = {
 };
 export const QualifiedStrength: Story = {
   args: { findings: [readyStrengthFinding], onOpenStrength: () => {} },
+};
+
+export const CombinedDashboard: Story = {
+  args: { ...mixedDashboard, locale: "en-US", units: new UnitConverter("imperial") },
 };
