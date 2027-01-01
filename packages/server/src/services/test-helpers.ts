@@ -14,6 +14,57 @@ import type {
 import type { BodyDecisionContext } from "./body-decision-context.ts";
 import type { loadMobileRecoveryTab } from "./mobile-recovery-tab.ts";
 
+export type BodyWeightRow = { date: string; weight_kg: number; body_fat_pct: number | null };
+export type BodyCompRow = {
+  date: string;
+  recorded_at: string;
+  weight_kg: number | null;
+  body_fat_pct: number | null;
+};
+
+export function dateDaysBefore(days: number): string {
+  const date = new Date("2026-11-29T00:00:00.000Z");
+  date.setUTCDate(date.getUTCDate() - days);
+  return date.toISOString().slice(0, 10);
+}
+
+export const BODY_TREND_OFFSETS = Array.from({ length: 35 }, (_, index) => index * 2);
+
+export function bodySeries(valueFor: (daysAgo: number) => number) {
+  return BODY_TREND_OFFSETS.map((daysAgo) => ({ daysAgo, value: valueFor(daysAgo) }));
+}
+
+export function overnightMetricEvidence(latestDate: string) {
+  return {
+    sourceProviders: ["watch"],
+    observedDays: 20,
+    recentMean: null,
+    baselineMean: null,
+    latestDate,
+  };
+}
+
+export function setBodyObservations(
+  mocks: { weightBodyRows: BodyWeightRow[]; bodyCompRows: BodyCompRow[] },
+  weight: ReadonlyArray<{ daysAgo: number; value: number }>,
+  bodyFat: ReadonlyArray<{ daysAgo: number; value: number }>,
+) {
+  mocks.weightBodyRows = weight.map(({ daysAgo, value }) => ({
+    date: dateDaysBefore(daysAgo),
+    weight_kg: value,
+    body_fat_pct: null,
+  }));
+  mocks.bodyCompRows = bodyFat.map(({ daysAgo, value }) => {
+    const date = dateDaysBefore(daysAgo);
+    return {
+      date,
+      recorded_at: `${date}T00:00:00.000Z`,
+      weight_kg: null,
+      body_fat_pct: value,
+    };
+  });
+}
+
 export function delayed<Value>(value: Value, milliseconds: number): Promise<Value> {
   return new Promise<Value>((resolve) => {
     setTimeout(() => resolve(value), milliseconds);
@@ -65,6 +116,36 @@ export function anomaly(metric: string, date: string) {
     severity: "warning" as const,
   };
 }
+
+export function anomalyEvidence(metric: string, observedOn: string, markerPosition = 100) {
+  return {
+    metric,
+    observedOn,
+    value: 75,
+    baselineMean: 60,
+    baselineStddev: 5,
+    delta: 15,
+    zScore: 3.004,
+    markerPosition,
+  };
+}
+
+export const now = new Date("2026-11-29T08:00:00.000Z");
+export const endDate = "2026-11-29";
+export const fullAccess = { kind: "full" as const, paid: true, reason: "paid_grant" as const };
+
+export function baseInput(overrides: Record<string, unknown> = {}) {
+  return {
+    db: { execute: vi.fn(), transaction: vi.fn() },
+    sensorStore: { query: vi.fn() },
+    userId: "user-1",
+    timezone: "UTC",
+    accessWindow: fullAccess,
+    now,
+    ...overrides,
+  };
+}
+
 export function baseTrends(endDate: string) {
   return {
     avg_hrv: 60,

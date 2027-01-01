@@ -105,6 +105,9 @@ describe("InsightsFindingsFeed", () => {
     expect(screen.getByText(/1\.8°F/)).toBeTruthy();
     expect(screen.getByText(/8 pts/)).toBeTruthy();
     expect(screen.getByText(/11:45 PM → 12:15 AM/)).toBeTruthy();
+    // Both method labels are absent before opening
+    expect(screen.queryByText("Daily check")).toBeNull();
+    expect(screen.queryByText("Health status")).toBeNull();
     const toggle = screen.getByRole("button", {
       name: "View comparisons for Heart rate variability",
     });
@@ -114,5 +117,8 @@ describe("InsightsFindingsFeed", () => {
     expect(screen.getByText(/typical 63 ms/i)).toBeTruthy();
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    // Both method labels are absent again after closing
+    expect(screen.queryByText("Daily check")).toBeNull();
+    expect(screen.queryByText("Health status")).toBeNull();
   });
 });

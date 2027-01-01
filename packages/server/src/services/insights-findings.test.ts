@@ -1,16 +1,8 @@
 import { activePostgresReadTiming } from "dofek/db/pool-read-timing";
 import { sql } from "drizzle-orm";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 vi.mock("../logger.ts", () => ({ logger: { info: vi.fn() } }));
-
-type BodyWeightRow = { date: string; weight_kg: number; body_fat_pct: number | null };
-type BodyCompRow = {
-  date: string;
-  recorded_at: string;
-  weight_kg: number | null;
-  body_fat_pct: number | null;
-};
 
 const mocks = vi.hoisted(() => ({
   loadSleepChangeFindings: vi.fn(),
@@ -113,59 +105,29 @@ vi.mock("../repositories/strength-progression-repository.ts", () => ({
 vi.mock("./body-status.ts", () => ({ lookupGoalWeightKg: mocks.lookupGoalWeightKg }));
 
 import { logger } from "../logger.ts";
+import * as healthStatus from "./health-status.ts";
 import { loadInsightsFindings } from "./insights-findings.ts";
-import { anomaly, baselineMetric, baselineRow, baseTrends, delayed } from "./test-helpers.ts";
+import type { BodyCompRow, BodyWeightRow } from "./test-helpers.ts";
+import {
+  anomaly,
+  anomalyEvidence,
+  baseInput as baseFindingsInput,
+  baselineMetric,
+  baselineRow,
+  baseTrends,
+  bodySeries,
+  dateDaysBefore,
+  delayed,
+  endDate,
+  fullAccess,
+  now,
+  overnightMetricEvidence,
+  setBodyObservations as populateBodyObservations,
+} from "./test-helpers.ts";
 
-const now = new Date("2026-11-29T08:00:00.000Z");
-const endDate = "2026-11-29";
-const fullAccess = { kind: "full" as const, paid: true, reason: "paid_grant" as const };
 const dummyCte = sql`resting_heart_rate AS (SELECT NULL::date AS date WHERE false)`;
-
-function dateDaysBefore(days: number): string {
-  const date = new Date(`${endDate}T00:00:00.000Z`);
-  date.setUTCDate(date.getUTCDate() - days);
-  return date.toISOString().slice(0, 10);
-}
-
-// Every other local date, so each seven-day half of a 14-day window has
-// at least three actual measurements.
-const BODY_TREND_OFFSETS = Array.from({ length: 35 }, (_, index) => index * 2);
-
-function bodySeries(valueFor: (daysAgo: number) => number) {
-  return BODY_TREND_OFFSETS.map((daysAgo) => ({ daysAgo, value: valueFor(daysAgo) }));
-}
-
-function setBodyObservations(
-  weight: ReadonlyArray<{ daysAgo: number; value: number }>,
-  bodyFat: ReadonlyArray<{ daysAgo: number; value: number }>,
-) {
-  mocks.weightBodyRows = weight.map(({ daysAgo, value }) => ({
-    date: dateDaysBefore(daysAgo),
-    weight_kg: value,
-    body_fat_pct: null,
-  }));
-  mocks.bodyCompRows = bodyFat.map(({ daysAgo, value }) => {
-    const date = dateDaysBefore(daysAgo);
-    return {
-      date,
-      recorded_at: `${date}T00:00:00.000Z`,
-      weight_kg: null,
-      body_fat_pct: value,
-    };
-  });
-}
-
-function baseInput(overrides: Record<string, unknown> = {}) {
-  return {
-    db: { execute: vi.fn(), transaction: vi.fn() },
-    sensorStore: { query: vi.fn() },
-    userId: "user-1",
-    timezone: "UTC",
-    accessWindow: fullAccess,
-    now,
-    ...overrides,
-  };
-}
+const setBodyObservations = populateBodyObservations.bind(null, mocks);
+const baseInput = (overrides: Record<string, unknown> = {}) => baseFindingsInput({ ...overrides });
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -180,14 +142,8 @@ beforeEach(() => {
   mocks.listRange.mockResolvedValue([]);
   // The weight-keyed reader excludes body-fat rows whose weight is null.
   mocks.fetchBodyWeightRows.mockImplementation(
-    async (
-      _store: unknown,
-      _userId: string,
-      _timezone: string,
-      _endDate: string,
-      _days: number,
-      options: { requireBodyFat?: boolean } = {},
-    ) => (options.requireBodyFat ? [] : mocks.weightBodyRows),
+    async (...args: [unknown, unknown, string, string, number, { requireBodyFat?: boolean }?]) =>
+      args[5]?.requireBodyFat ? [] : mocks.weightBodyRows,
   );
   mocks.fetchBodyCompRows.mockImplementation(async () => mocks.bodyCompRows);
   mocks.weightBodyRows = Array.of<BodyWeightRow>();
@@ -222,12 +178,6 @@ describe("loadInsightsFindings", () => {
   });
 
   it("keeps each overnight change tied to its measurement date without recovery rows", async () => {
-    const evidence = {
-      sourceProviders: ["watch"],
-      observedDays: 20,
-      recentMean: null,
-      baselineMean: null,
-    };
     mocks.getTrends.mockResolvedValue({
       ...baseTrends(endDate),
       latest_spo2: 96,
@@ -235,8 +185,8 @@ describe("loadInsightsFindings", () => {
       metric_evidence: {
         hrv: null,
         steps: null,
-        spo2: { ...evidence, latestDate: "2026-11-17" },
-        skin_temperature: { ...evidence, latestDate: "2026-11-24" },
+        spo2: overnightMetricEvidence("2026-11-17"),
+        skin_temperature: overnightMetricEvidence("2026-11-24"),
       },
     });
     const { findings } = await loadInsightsFindings(baseInput({ category: "recovery" }));
@@ -263,15 +213,7 @@ describe("loadInsightsFindings", () => {
         id: "daily_anomaly:resting_heart_rate",
         category: "recovery",
         kind: "daily_anomaly",
-        evidence: {
-          metric: "resting_heart_rate",
-          observedOn: endDate,
-          value: 75,
-          baselineMean: 60,
-          baselineStddev: 5,
-          delta: 15,
-          zScore: 3.004,
-        },
+        evidence: anomalyEvidence("resting_heart_rate", endDate),
       }),
     ]);
     expect(mocks.checkAnomalies).toHaveBeenCalledWith(
@@ -289,6 +231,41 @@ describe("loadInsightsFindings", () => {
     expect(mocks.fetchRhrRows).toHaveBeenCalledTimes(1);
     const callback = expect.any(Function);
     expect(mocks.getTrends).toHaveBeenCalledWith(90, endDate, expect.any(Promise), callback);
+  });
+  it.each(["baseline", "value", "deviation"] as const)(
+    "omits reading comparison when baseline deviation %s is missing",
+    async (field) => {
+      const status = healthStatus.buildHealthStatusFromBaselineMetric(
+        baselineMetric("hrv", 40, 60, 5),
+      );
+      const spy = vi
+        .spyOn(healthStatus, "buildDailyMetricHealthStatuses")
+        .mockReturnValueOnce([{ ...status, [field]: null }]);
+      onTestFinished(() => spy.mockRestore());
+
+      const { findings } = await loadInsightsFindings(baseInput({ category: "recovery" }));
+
+      const finding = findings.find((item) => item.id === "baseline_deviation:hrv");
+      expect(finding).toBeDefined();
+      expect(finding?.evidence).not.toHaveProperty("markerPosition");
+      expect(finding?.evidence).not.toHaveProperty("delta");
+    },
+  );
+
+  it.each([
+    [-3.2, 44, 0, -16],
+    [-1.5, 52.5, 25, -7.5],
+  ])("positions HRV at z-score %s", async (rawZScore, value, markerPosition, delta) => {
+    mocks.getTrends.mockResolvedValue({ ...baseTrends(endDate), latest_steps: 8000 });
+    mocks.checkAnomalies.mockResolvedValue({
+      anomalies: [
+        { ...anomaly("Heart Rate Variability", endDate), rawZScore, value, baselineMean: 60 },
+      ],
+      checkedMetrics: ["hrv"],
+    });
+    const { findings } = await loadInsightsFindings(baseInput({ category: "recovery" }));
+    const hrv = findings.find((f) => f.id === "daily_anomaly:hrv");
+    expect(hrv?.evidence).toMatchObject({ markerPosition, delta });
   });
 
   it("bounds anomaly RHR to 35 dates while Health Status keeps the 90-day fallback", async () => {
@@ -392,6 +369,8 @@ describe("loadInsightsFindings", () => {
           baselineMean: 85,
           baselineStddev: 4,
           deviation: -3.25,
+          delta: -13,
+          markerPosition: 0,
           statusToken: "far_from_baseline",
           intent: "higher",
           comparison: expect.objectContaining({ recentDays: 7, baselineDays: 28 }),

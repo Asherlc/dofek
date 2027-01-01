@@ -10,8 +10,10 @@ import {
   formatDateYmdInTimeZone,
   formatDurationMinutes,
   formatHour,
+  formatHRVMeasurement,
   formatNumber,
   formatSigned,
+  formatSpO2Measurement,
 } from "./format.ts";
 import type { UnitConverter } from "./units.ts";
 
@@ -66,6 +68,7 @@ interface DailyAnomalyFindingLike {
     baselineStddev: number;
     zScore: number;
     delta?: number;
+    markerPosition?: number;
   };
 }
 
@@ -93,6 +96,7 @@ interface BaselineDeviationFindingLike {
     baselineStddev: number | null;
     deviation: number | null;
     delta?: number;
+    markerPosition?: number;
     statusToken: "notable_deviation" | "far_from_baseline";
     intent: string;
     comparison: unknown;
@@ -273,10 +277,12 @@ export function formatFindingCard(
   if (!overnightMetrics.has(metric) || value == null || baselineMean == null) return null;
   const temperature = metric === "skin_temperature";
   const unit = temperature ? units.temperatureLabel : METRIC_UNITS[metric];
-  const reading = (amount: number) =>
-    temperature
-      ? formatNumber(units.convertTemperature(amount))
-      : formatNumber(amount, Number.isInteger(amount) ? 0 : 1);
+  const reading = (amount: number) => {
+    if (temperature) return formatNumber(units.convertTemperature(amount));
+    if (metric === "hrv") return formatHRVMeasurement(amount).text.replace(/ ms$/, "");
+    if (metric === "spo2") return formatSpO2Measurement(amount).text.replace(/%$/, "");
+    return formatNumber(amount, Number.isInteger(amount) ? 0 : 1);
+  };
   const dateLabel =
     observedOn && observedOn !== evaluationDate
       ? ` · ${formatDateShort(observedOn, { locale, timeZone: "UTC" })}`
@@ -290,8 +296,7 @@ export function formatFindingCard(
     unit,
     context: `Typical ${reading(baselineMean)}${temperature || unit === "%" ? "" : " "}${unit}${dateLabel}`,
     direction: offset == null || offset === 0 ? null : offset > 0 ? "up" : "down",
-    // The midpoint is typical. Keep the dot inside the rail at ±3 standard deviations.
-    position: offset == null ? null : 50 + 50 * Math.max(-1, Math.min(1, offset / 3)),
+    position: finding.evidence.markerPosition ?? null,
     delta:
       difference == null
         ? undefined
@@ -453,7 +458,14 @@ export function dashboardFindingCard(
   evaluationDate?: string,
 ) {
   const primary =
-    group.findings.find((item) => item.kind === "baseline_deviation") ?? group.findings[0];
+    group.findings.find(
+      (item) =>
+        item.kind === "baseline_deviation" &&
+        item.evidence.value != null &&
+        item.evidence.baselineMean != null,
+    ) ??
+    group.findings.find((item) => item.kind === "daily_anomaly") ??
+    group.findings[0];
   if (!primary) return null;
   const card = formatFindingCard(primary, units, locale, evaluationDate);
   if (!card) return null;

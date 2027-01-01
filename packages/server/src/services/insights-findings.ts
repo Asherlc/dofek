@@ -92,13 +92,19 @@ export interface LoadInsightsFindingsInput {
   category?: FindingsCategory;
 }
 
+function readingComparison(value: number | null, baseline: number | null, offset: number | null) {
+  if (value === null || baseline === null || offset === null) return {};
+  return {
+    delta: value - baseline,
+    markerPosition: 50 + 50 * Math.max(-1, Math.min(1, offset / 3)),
+  };
+}
+
 function baselineDeviationFinding(
   status: HealthStatusMetric,
   category: "sleep" | "recovery" | "body",
   measuredOn: string | null = null,
 ): InsightFinding {
-  const delta =
-    status.value != null && status.baseline != null ? status.value - status.baseline : undefined;
   return insightFindingSchema.parse({
     id: `baseline_deviation:${status.metric}`,
     category,
@@ -110,7 +116,7 @@ function baselineDeviationFinding(
       baselineMean: status.baseline,
       baselineStddev: status.sampleDeviation,
       deviation: status.deviation,
-      ...(delta != null ? { delta } : {}),
+      ...readingComparison(status.value, status.baseline, status.deviation),
       statusToken: status.statusToken,
       intent: status.intent,
       comparison: status.comparison,
@@ -424,7 +430,7 @@ async function loadAnomalyFindings(input: AnomalyFindingsInput): Promise<Insight
             baselineMean: anomaly.baselineMean,
             baselineStddev: anomaly.baselineStddev,
             zScore: anomaly.rawZScore,
-            delta: anomaly.value - anomaly.baselineMean,
+            ...readingComparison(anomaly.value, anomaly.baselineMean, anomaly.rawZScore),
           },
         });
       }),

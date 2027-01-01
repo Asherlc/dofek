@@ -178,6 +178,7 @@ const overnight = (
   delta: number,
   baselineStddev: number,
   deviation: number,
+  markerPosition: number,
 ) =>
   ({
     id: `baseline_deviation:${metric}`,
@@ -189,6 +190,7 @@ const overnight = (
       value,
       baselineMean,
       delta,
+      markerPosition,
       baselineStddev,
       deviation,
       statusToken: "notable_deviation",
@@ -212,12 +214,16 @@ export const mixedDashboard = {
     },
     {
       ...dashboardFindingsFixture.findings[0],
-      evidence: { ...dashboardFindingsFixture.findings[0].evidence, delta: -15 },
+      evidence: {
+        ...dashboardFindingsFixture.findings[0].evidence,
+        delta: -15,
+        markerPosition: 8.333333333333332,
+      },
     },
-    overnight("hrv", 48, 68, -20, 10, -2),
-    overnight("sleep_efficiency", 83.2, 91.2, -8, 4, -2),
-    overnight("spo2", 94.5, 96, -1.5, 1, -1.5),
-    overnight("skin_temperature", 36.5, 35.5, 1, 0.4, 2.5),
+    overnight("hrv", 48, 68, -20, 10, -2, 16.666666666666664),
+    overnight("sleep_efficiency", 83.2, 91.2, -8, 4, -2, 16.666666666666664),
+    overnight("spo2", 94.5, 96, -1.5, 1, -1.5, 25),
+    overnight("skin_temperature", 36.5, 35.5, 1, 0.4, 2.5, 91.66666666666667),
     bodyTrendFinding,
   ],
 } as const;
