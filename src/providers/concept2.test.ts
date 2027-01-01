@@ -40,7 +40,7 @@ vi.mock("../db/tokens.ts", () => ({
   loadTokens: vi.fn(async () => ({
     accessToken: "valid-access-token",
     refreshToken: "valid-refresh-token",
-    expiresAt: new Date("2027-01-01T00:00:00Z"),
+    expiresAt: new Date(Date.now() + 3_600_000),
     scopes: "user:read results:read",
   })),
   saveTokens: vi.fn(async () => {}),

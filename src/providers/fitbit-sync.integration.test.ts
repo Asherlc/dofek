@@ -197,7 +197,7 @@ describe("FitbitProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "fitbit", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "activity heartrate sleep weight",
     });
 
@@ -299,7 +299,7 @@ describe("FitbitProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "fitbit", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "activity heartrate sleep weight",
     });
 
@@ -339,7 +339,7 @@ describe("FitbitProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "fitbit", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "activity heartrate sleep weight",
     });
 
@@ -880,7 +880,7 @@ describe("FitbitProvider.sync() — weight error paths (integration)", () => {
     await saveTokens(ctx.db, "fitbit", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "activity heartrate sleep weight",
     });
 

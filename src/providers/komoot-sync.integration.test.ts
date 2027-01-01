@@ -119,7 +119,7 @@ describe("KomootProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "komoot", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "profile",
     });
 
@@ -160,7 +160,7 @@ describe("KomootProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "komoot", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "profile",
     });
 
@@ -199,7 +199,7 @@ describe("KomootProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "komoot", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "profile",
     });
 
@@ -241,7 +241,7 @@ describe("KomootProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "komoot", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "profile",
     });
 
@@ -272,7 +272,7 @@ describe("KomootProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "komoot", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "profile",
     });
 
@@ -305,7 +305,7 @@ describe("KomootProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "komoot", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "profile",
     });
     const userId = "00000000-0000-0000-0000-000000000001";
@@ -351,7 +351,7 @@ describe("KomootProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "komoot", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "profile",
     });
 
@@ -380,7 +380,7 @@ describe("KomootProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "komoot", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "profile",
     });
 
@@ -455,7 +455,7 @@ describe("KomootProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "komoot", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "profile",
     });
 
@@ -502,7 +502,7 @@ describe("KomootProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "komoot", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "profile",
     });
 
@@ -532,7 +532,7 @@ describe("KomootProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "komoot", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "profile",
     });
 
