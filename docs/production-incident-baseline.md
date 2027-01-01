@@ -1,5 +1,22 @@
 # Production Incident Baseline
 
+## 2027-01-01 (UTC) — streamed Overview request visibility
+
+- **Evidence and impact.** One streamed tRPC batch took 1,034 ms at 08:00:02 UTC.
+  To verify the observation, follow the [Axiom query guidance](axiom-observability-runbook.md#queries)
+  for the sanitized `dofek-logs` `trpc.slow_request` record at 2027-01-01
+  08:00:02.130 UTC with `totalMs` 1034 and one match.
+  The cause is unresolved. Date rollover is one possibility. User impact is
+  unknown. Similar delays may recur. A visible tab alone cannot establish a wait.
+- **Measurement.** The change adds a fixed `overviewScreen` label to the existing
+  slow request record for complete streamed Overview batches when the client has
+  not opted out of PostHog capture. `overview`, `hidden`, and `other` describe
+  the route and visibility at dispatch. A missing or invalid label is unknown.
+  The label does not establish focus, blocking, or a speed change. No latency
+  mitigation was applied.
+- **Follow-up.** After both the web client and server changes ship, inspect
+  `overviewScreen` on the next matching slow request from the updated client.
+
 ## 2026-12-29 (UTC) — account-erasure integration coverage shard timeout
 
 - **Evidence and impact.** [GitHub Actions run 52616962088, job 162823277235](https://github.com/Asherlc/dofek/actions/runs/52616962088/job/162823277235)
@@ -46504,3 +46521,44 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
   the new schedule remain pending. Databasus retention remains `WEEK`, distinct
   from the 21-day managed R2 lifecycle and deploy-time sweep. Preserve the
   private encrypted backup and erasure boundaries.
+
+## 2027-01-01 (UTC) — DOFEK-MOBILE-2Q WHOOP write attribution
+
+- **Evidence and impact.** A Dec 31 23:23 UTC diagnostic attachment identified
+  build `1798736817`, source `a07591f21`, after #3979 and #3947. That source
+  checked 512-byte SQLite pages before append; build `007ade60a` used 1,024-byte
+  pages. The attachment's MetricKit interval had identical begin and end
+  timestamps, so it does not bound a complete accumulation period. Its
+  archived dSYM UUID matched. The attachment contained 417 root stack samples.
+  Exclusive paths classified 140 samples in incoming WAL commits, 24 in
+  checkpoints during appends, 74 in reservation WAL writes, 13 in reservation
+  checkpoints, 70 in acknowledgment WAL writes, 10 in acknowledgment
+  checkpoints, 52 in upload body writes, and 34 in other paths. These are
+  stack-sample counts, not counts of actual commits or writes and not byte
+  shares. No user impact or cause is known.
+- **Additional measurements.** The daily MetricKit period ending Jan 1 at
+  08:00 UTC reported 14,685,000 logical-write bytes across 728 `stage_samples`
+  signposts, 8,400,000 reserve bytes, 6,141,000 acknowledgment bytes, and
+  3,980,000 upload-body bytes. A separate unavailable period and 23 anonymous
+  cumulative Axiom windows cannot be joined or summed. A synthetic macOS WAL
+  experiment used 120 notifications with 100 IMU, one realtime, and one sensor
+  record each, with WAL autocheckpoint disabled and `synchronous=FULL`. It
+  measured 919,808 append WAL bytes, 716,632 reserve WAL bytes, 307,128
+  acknowledgment WAL bytes, and 119,103 actual upload-file bytes across 33
+  uploads. All 12,240 samples were acknowledged and queued counts ended at
+  zero. This is synthetic evidence, not a physical-device measurement.
+- **Change and validation.** Each valid daily stage summary now carries the
+  finite, nonnegative app-level cumulative logical-write total from the same
+  MetricKit payload, when available. Mixed-version and unavailable reports do
+  not carry it. Focused `WhoopQueueWriteReportTests` failed before the property
+  was implemented, reporting the missing initializer argument and property.
+  After implementation, all 10 tests in that focused SwiftPM suite passed.
+  No extra signpost events or per-save MetricKit reads were added.
+- **Interpretation and follow-up.** The app-level total is repeated on each
+  valid stage summary from one payload; do not sum those repeated totals or
+  infer stage or per-commit shares from them. Signpost logical writes are not
+  physical device writes. After a matching native release reaches devices,
+  compare a stage with a positive app total on the same summary record only,
+  and review matched complete periods. The existing signpost count evidence and
+  attachment do not establish warning causality, full-period accumulation
+  bounds, physical writes, or user impact.

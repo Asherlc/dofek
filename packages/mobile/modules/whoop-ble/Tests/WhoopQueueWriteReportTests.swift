@@ -15,6 +15,23 @@ final class WhoopQueueWriteReportTests: XCTestCase {
         XCTAssertTrue(report.unavailableReasons.isEmpty)
     }
 
+    func testAppLogicalWriteBytesAcceptsFiniteNonnegativeValuesIncludingZero() {
+        XCTAssertEqual(WhoopQueueWriteReport(appLogicalWriteBytes: 12).appLogicalWriteBytes, 12)
+        XCTAssertEqual(WhoopQueueWriteReport(appLogicalWriteBytes: 0).appLogicalWriteBytes, 0)
+    }
+
+    func testAppLogicalWriteBytesDefaultsToAbsentAndRejectsInvalidValues() {
+        XCTAssertNil(WhoopQueueWriteReport().appLogicalWriteBytes)
+        XCTAssertNil(WhoopQueueWriteReport(appLogicalWriteBytes: -1).appLogicalWriteBytes)
+        XCTAssertNil(WhoopQueueWriteReport(appLogicalWriteBytes: .infinity).appLogicalWriteBytes)
+        XCTAssertNil(WhoopQueueWriteReport(appLogicalWriteBytes: -.infinity).appLogicalWriteBytes)
+        XCTAssertNil(WhoopQueueWriteReport(appLogicalWriteBytes: .nan).appLogicalWriteBytes)
+    }
+
+    func testAppLogicalWriteBytesAreAbsentForMixedVersions() {
+        XCTAssertNil(WhoopQueueWriteReport(mixedVersions: true, appLogicalWriteBytes: 12).appLogicalWriteBytes)
+    }
+
     func testUnknownStageIsNotAcceptedAndIsClassified() {
         var report = WhoopQueueWriteReport()
         XCTAssertFalse(report.accept(category: category, stage: "unknown", bytes: 2))

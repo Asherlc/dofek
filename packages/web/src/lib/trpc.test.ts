@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const posthogOptedOut = vi.hoisted(() => vi.fn(() => false));
+vi.mock("posthog-js", () => ({ default: { has_opted_out_capturing: posthogOptedOut } }));
+
 const httpBatchStreamLinkMock = vi.fn((options: unknown) => ({
   type: "stream",
   options,
@@ -57,6 +60,7 @@ vi.mock("@trpc/react-query", async (importOriginal) => {
 describe("createTRPCClient", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    posthogOptedOut.mockReturnValue(false);
   });
   beforeEach(() => {
     httpBatchStreamLinkMock.mockClear();
@@ -212,6 +216,38 @@ describe("createTRPCClient", () => {
     } finally {
       timeZone.mockRestore();
     }
+  });
+
+  it("classifies Overview batches at dispatch and respects opt-out", async () => {
+    vi.stubGlobal("window", { location: { pathname: "/dashboard/" } });
+    vi.stubGlobal("document", { visibilityState: "visible" });
+    const { createTRPCClient } = await import("./trpc.ts");
+    createTRPCClient();
+    const headers = readObjectProperty(httpBatchStreamLinkMock.mock.calls[0]?.[0], "headers");
+    if (!isFunction(headers)) throw new Error("Expected stream headers function");
+    const opList = [
+      "insights.compute",
+      "dailyMetrics.hrvBaseline",
+      "extra",
+      "dailyMetrics.trends",
+    ].map((path) => ({ path }));
+    expect(headers({ opList })).toHaveProperty("x-overview-screen", "overview");
+    vi.stubGlobal("window", { location: { pathname: "/dashboard" } });
+    expect(headers({ opList })).toHaveProperty("x-overview-screen", "overview");
+    vi.stubGlobal("document", { visibilityState: "hidden" });
+    expect(headers({ opList })).toHaveProperty("x-overview-screen", "hidden");
+    vi.stubGlobal("document", { visibilityState: "visible" });
+    vi.stubGlobal("window", { location: { pathname: "/training" } });
+    expect(headers({ opList })).toHaveProperty("x-overview-screen", "other");
+    vi.stubGlobal("document", { visibilityState: "prerender" });
+    expect(headers({ opList })).not.toHaveProperty("x-overview-screen");
+    vi.stubGlobal("document", { visibilityState: undefined });
+    expect(headers({ opList })).not.toHaveProperty("x-overview-screen");
+    vi.stubGlobal("document", { visibilityState: "visible" });
+    vi.stubGlobal("window", { location: { pathname: "/dashboard" } });
+    expect(headers({ opList: opList.slice(1) })).not.toHaveProperty("x-overview-screen");
+    posthogOptedOut.mockReturnValueOnce(true);
+    expect(headers({ opList })).not.toHaveProperty("x-overview-screen");
   });
 
   it("adds only a fixed training screen hint to mixed stream batches", async () => {
