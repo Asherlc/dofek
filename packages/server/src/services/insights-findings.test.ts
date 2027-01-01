@@ -111,7 +111,7 @@ import type { BodyCompRow, BodyWeightRow } from "./test-helpers.ts";
 import {
   anomaly,
   anomalyEvidence,
-  baseInput as baseFindingsInput,
+  baseInput,
   baselineMetric,
   baselineRow,
   baseTrends,
@@ -127,7 +127,6 @@ import {
 
 const dummyCte = sql`resting_heart_rate AS (SELECT NULL::date AS date WHERE false)`;
 const setBodyObservations = populateBodyObservations.bind(null, mocks);
-const baseInput = (overrides: Record<string, unknown> = {}) => baseFindingsInput({ ...overrides });
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -264,8 +263,8 @@ describe("loadInsightsFindings", () => {
       checkedMetrics: ["hrv"],
     });
     const { findings } = await loadInsightsFindings(baseInput({ category: "recovery" }));
-    const hrv = findings.find((f) => f.id === "daily_anomaly:hrv");
-    expect(hrv?.evidence).toMatchObject({ markerPosition, delta });
+    const heartRateFinding = findings.find((finding) => finding.id === "daily_anomaly:hrv");
+    expect(heartRateFinding?.evidence).toMatchObject({ markerPosition, delta });
   });
 
   it("bounds anomaly RHR to 35 dates while Health Status keeps the 90-day fallback", async () => {

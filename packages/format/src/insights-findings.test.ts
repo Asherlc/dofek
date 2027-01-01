@@ -400,7 +400,7 @@ describe("insights findings formatting", () => {
 
   it("formats spo2 with the same rounding as formatSpO2Measurement and carries server marker position", () => {
     const spo2 = mixedDashboard.findings.find(
-      (f) => "metric" in f.evidence && f.evidence.metric === "spo2",
+      (finding) => "metric" in finding.evidence && finding.evidence.metric === "spo2",
     );
     assert(spo2);
     const card = formatFindingCard(spo2, metricUnits, "en-US", "2026-11-29");
@@ -448,13 +448,15 @@ describe("insights findings formatting", () => {
     );
   });
 
-  // --- New tests for mixedDashboard and dashboardFindingCard ---
   it("groups HRV daily anomaly and health status with exact evidence rows and rail position", () => {
     const groups = groupInsightFindings(mixedDashboard.findings);
-    const hrvGroup = groups.find((g) => g.key === "metric:hrv");
+    const hrvGroup = groups.find((group) => group.key === "metric:hrv");
     assert(hrvGroup);
-    expect(hrvGroup.findings.map((f) => f.kind)).toEqual(["daily_anomaly", "baseline_deviation"]);
-    expect(hrvGroup.findings.map((f) => f.id)).toEqual([
+    expect(hrvGroup.findings.map((finding) => finding.kind)).toEqual([
+      "daily_anomaly",
+      "baseline_deviation",
+    ]);
+    expect(hrvGroup.findings.map((finding) => finding.id)).toEqual([
       "daily_anomaly:hrv",
       "baseline_deviation:hrv",
     ]);
@@ -464,25 +466,18 @@ describe("insights findings formatting", () => {
       : "2026-11-29";
     const card = dashboardFindingCard(hrvGroup, imperialUnits, "en-US", evaluationDate);
     assert(card);
-    // Primary is baseline_deviation (Health status)
     expect(card.title).toBe("Heart rate variability");
     expect(card.icon.tone).toBe("danger");
-    // 2 findings, no periods on primary -> action = "2 comparisons"
     expect(card.action).toBe("2 comparisons");
     expect(card.label).toBe("View comparisons for Heart rate variability");
-    // primary delta is -20 (from baseline_deviation overnight delta param)
     expect(card.changeLabel).toBe("20 ms below typical");
-    // primary deviation = -2, offset = -2, position = 50 + 50 * (-2/3) = 16.67
     expect(card.position).toBeCloseTo(16.67, 1);
-    // Exact BOTH evidence rows
     expect(card.evidence).toHaveLength(2);
-    // Daily check (first finding: daily_anomaly)
     expect(card.evidence[0]).toMatchObject({
       range: "Daily check",
       value: expect.stringContaining("48 ms · Typical 63 ms"),
       count: null,
     });
-    // Health status (second finding: baseline_deviation)
     expect(card.evidence[1]).toMatchObject({
       range: "Health status",
       value: expect.stringContaining("48 ms · Typical 68 ms"),
@@ -492,23 +487,19 @@ describe("insights findings formatting", () => {
 
   it("renders exact temperature delta in both imperial and metric with correct sign and unit", () => {
     const tempFinding = mixedDashboard.findings.find(
-      (f) => "metric" in f.evidence && f.evidence.metric === "skin_temperature",
+      (finding) => "metric" in finding.evidence && finding.evidence.metric === "skin_temperature",
     );
     assert(tempFinding);
     const evaluationDate = "2026-11-29";
 
-    // Metric: value 36.5°C, baselineMean 35.5°C, delta = 1
     const metricCard = formatFindingCard(tempFinding, metricUnits, "en-US", evaluationDate);
     assert(metricCard);
     expect(metricCard.value).toBe("36.5");
     expect(metricCard.unit).toBe("°C");
     expect(metricCard.direction).toBe("up");
-    // formatTemperatureDelta(1) returns "1.0°C" with unit null
     expect(metricCard.delta).toEqual({ value: "1.0°C", unit: null, direction: "up" });
-    // deviation = 2.5, offset = 2.5, position = 50 + 50 * (2.5/3) = 91.67
     expect(metricCard.position).toBeCloseTo(91.67, 1);
 
-    // Imperial: value 97.7°F, delta = 1°C = 1.8°F
     const imperialCard = formatFindingCard(tempFinding, imperialUnits, "en-US", evaluationDate);
     assert(imperialCard);
     expect(imperialCard.value).toBe("97.7");
@@ -519,7 +510,7 @@ describe("insights findings formatting", () => {
 
   it("formats trend weight with signed change and two dated periods", () => {
     const trendWeight = mixedDashboard.findings.find(
-      (f) => "metric" in f.evidence && f.evidence.metric === "trend_weight",
+      (finding) => "metric" in finding.evidence && finding.evidence.metric === "trend_weight",
     );
     assert(trendWeight);
     const evaluationDate = "2026-11-29";
@@ -533,7 +524,6 @@ describe("insights findings formatting", () => {
       { range: "Nov 16–Nov 29", value: "84.0 kg", count: "7 measurements" },
       { range: "Sep 21–Nov 15", value: "80.0 kg", count: "28 measurements" },
     ]);
-    // For trend_weight, card.delta is undefined (no delta in trend path)
     expect(metricCard.delta).toBeUndefined();
 
     const imperialCard = formatFindingCard(trendWeight, imperialUnits, "en-US", evaluationDate);
@@ -548,7 +538,7 @@ describe("insights findings formatting", () => {
   });
 
   it("formats sleep onset crossing midnight as 30 minutes later", () => {
-    const sleepOnset = mixedDashboard.findings.find((f) => f.kind === "sleep_onset");
+    const sleepOnset = mixedDashboard.findings.find((finding) => finding.kind === "sleep_onset");
     assert(sleepOnset);
     const card = formatFindingCard(sleepOnset, metricUnits, "en-US", "2026-11-29");
     assert(card);
@@ -628,7 +618,6 @@ describe("insights findings formatting", () => {
   });
 
   it("handles missing deviation, zero deviation, and null deviation position", () => {
-    // Missing deviation
     const missingDev = {
       ...respiratoryRateFinding,
       evidence: { ...respiratoryRateFinding.evidence, deviation: null },
@@ -638,7 +627,6 @@ describe("insights findings formatting", () => {
     expect(card.direction).toBeNull();
     expect(card.position).toBeNull();
 
-    // Zero deviation
     const zeroDev = {
       ...respiratoryRateFinding,
       evidence: { ...respiratoryRateFinding.evidence, deviation: 0 },
@@ -648,7 +636,6 @@ describe("insights findings formatting", () => {
     expect(card.direction).toBeNull();
     expect(card.position).toBeNull();
 
-    // Null value/baseline -> null card
     const nullValue = {
       ...respiratoryRateFinding,
       evidence: { ...respiratoryRateFinding.evidence, value: null },
@@ -715,7 +702,6 @@ describe("insights findings formatting", () => {
   });
 
   it("handles integer delta and default null climbing with section ordering", () => {
-    // Integer delta for respiratory rate
     const integerDelta = {
       ...respiratoryRateFinding,
       evidence: { ...respiratoryRateFinding.evidence, delta: 2 },
@@ -724,7 +710,6 @@ describe("insights findings formatting", () => {
     assert(card);
     expect(card.delta).toEqual({ value: "2", unit: "breaths/min", direction: "up" });
 
-    // Default null climbing (climbing_volume) -> no card
     const groups = groupInsightFindings([climbingVolumeFinding]);
     const group = groups[0];
     assert(group);
@@ -736,15 +721,14 @@ describe("insights findings formatting", () => {
   it("orders sections: Overnight first, Recent changes second", () => {
     const groups = groupInsightFindings(mixedDashboard.findings);
     const sections = sectionInsightFindings(groups, true);
-    expect(sections.map((s) => s.key)).toEqual(["Overnight", "Recent changes"]);
-    expect(sections[0]?.groups.map((g) => g.title)).toEqual([
+    expect(sections.map((section) => section.key)).toEqual(["Overnight", "Recent changes"]);
+    expect(sections[0]?.groups.map((group) => group.title)).toEqual([
       "Heart rate variability",
       "Sleep efficiency",
       "Oxygen saturation",
       "Skin temperature",
     ]);
-    // Recent changes includes Trend weight and Sleep onset
-    expect(sections[1]?.groups.map((g) => g.title)).toEqual([
+    expect(sections[1]?.groups.map((group) => group.title)).toEqual([
       "Sleep onset changed",
       "Trend weight",
     ]);
