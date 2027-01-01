@@ -13,6 +13,7 @@ import {
   formatHRVMeasurement,
   formatNumber,
   formatSigned,
+  formatSpO2Measurement,
 } from "./format.ts";
 import type { UnitConverter } from "./units.ts";
 
@@ -35,6 +36,7 @@ interface DateWindow {
 
 interface SleepFindingLike {
   id: string;
+  category: "sleep";
   kind: "sleep_duration" | "sleep_onset" | "sleep_wake_time";
   evidence: {
     recent: FindingWindow;
@@ -65,6 +67,8 @@ interface DailyAnomalyFindingLike {
     baselineMean: number;
     baselineStddev: number;
     zScore: number;
+    delta?: number;
+    markerPosition?: number;
   };
 }
 
@@ -91,6 +95,8 @@ interface BaselineDeviationFindingLike {
     baselineMean: number | null;
     baselineStddev: number | null;
     deviation: number | null;
+    delta?: number;
+    markerPosition?: number;
     statusToken: "notable_deviation" | "far_from_baseline";
     intent: string;
     comparison: unknown;
@@ -136,6 +142,7 @@ const METRIC_UNITS: Record<string, string> = {
   hrv: "ms",
   resting_heart_rate: "bpm",
   respiratory_rate: "breaths/min",
+  sleep_duration: "min",
   sleep_efficiency: "%",
   spo2: "%",
   body_fat_percentage: "%",
@@ -184,10 +191,18 @@ function formatMetricValue(
   return unit ? `${formatNumber(value)} ${unit}` : formatNumber(value);
 }
 
-const overnightMetrics = new Set(["hrv", "resting_heart_rate", "respiratory_rate"]);
+const overnightMetrics = new Set([
+  "hrv",
+  "resting_heart_rate",
+  "respiratory_rate",
+  "sleep_efficiency",
+  "spo2",
+  "skin_temperature",
+  "sleep_duration",
+]);
 const bodyTrendMetrics = new Set(["trend_weight", "body_fat_percentage"]);
 
-function formatPeriodRange(period: TrendPeriodLike, locale?: string): string {
+function formatPeriodRange(period: DateWindow, locale?: string): string {
   const options = { locale, timeZone: "UTC" };
   return `${formatDateShort(period.startDate, options)}–${formatDateShort(period.endDate, options)}`;
 }
@@ -198,6 +213,35 @@ export function formatFindingCard(
   locale?: string,
   evaluationDate?: string,
 ) {
+  if (
+    finding.kind === "sleep_onset" ||
+    finding.kind === "sleep_wake_time" ||
+    finding.kind === "sleep_duration"
+  ) {
+    const { changeMinutes, recent, baseline } = finding.evidence;
+    const duration = finding.kind === "sleep_duration";
+    const period = (window: FindingWindow) => ({
+      range: formatPeriodRange(window, locale),
+      value: duration ? formatDurationMinutes(window.value) : formatHour(window.value / 60, locale),
+      count: `${window.nights} nights`,
+    });
+    const current = period(recent);
+    const previous = period(baseline);
+    const change = duration
+      ? changeMinutes > 0
+        ? "longer"
+        : "shorter"
+      : changeMinutes > 0
+        ? "later"
+        : "earlier";
+    return {
+      value: formatNumber(Math.abs(changeMinutes), 0),
+      unit: `min ${change}`,
+      context: `${previous.value} → ${current.value}`,
+      periods: [current, previous],
+      direction: null,
+    };
+  }
   if (finding.kind !== "daily_anomaly" && finding.kind !== "baseline_deviation") return null;
   const { metric, value, baselineMean, observedOn } = finding.evidence;
   if (
@@ -231,22 +275,38 @@ export function formatFindingCard(
     };
   }
   if (!overnightMetrics.has(metric) || value == null || baselineMean == null) return null;
-  const unit = METRIC_UNITS[metric];
-  const formatReading = (reading: number) =>
-    metric === "hrv"
-      ? formatHRVMeasurement(reading).text.replace(/ ms$/, "")
-      : formatNumber(reading, Number.isInteger(reading) ? 0 : 1);
+  const temperature = metric === "skin_temperature";
+  const unit = temperature ? units.temperatureLabel : METRIC_UNITS[metric];
+  const reading = (amount: number) => {
+    if (temperature) return formatNumber(units.convertTemperature(amount));
+    if (metric === "hrv") return formatHRVMeasurement(amount).text.replace(/ ms$/, "");
+    if (metric === "spo2") return formatSpO2Measurement(amount).text.replace(/%$/, "");
+    return formatNumber(amount, Number.isInteger(amount) ? 0 : 1);
+  };
   const dateLabel =
     observedOn && observedOn !== evaluationDate
       ? ` · ${formatDateShort(observedOn, { locale, timeZone: "UTC" })}`
       : "";
-  const direction =
+  const offset =
     finding.kind === "daily_anomaly" ? finding.evidence.zScore : finding.evidence.deviation;
+  const { delta } = finding.evidence;
+  const difference = delta == null ? null : Math.abs(delta);
   return {
-    value: formatReading(value),
+    value: reading(value),
     unit,
-    context: `Usually ${formatReading(baselineMean)} ${unit}${dateLabel}`,
-    direction: direction == null || direction === 0 ? null : direction > 0 ? "up" : "down",
+    context: `Typical ${reading(baselineMean)}${temperature || unit === "%" ? "" : " "}${unit}${dateLabel}`,
+    direction: offset == null || offset === 0 ? null : offset > 0 ? "up" : "down",
+    position: finding.evidence.markerPosition ?? null,
+    delta:
+      difference == null
+        ? undefined
+        : {
+            value: temperature
+              ? units.formatTemperatureDelta(difference).text
+              : formatNumber(difference, Number.isInteger(difference) ? 0 : 1),
+            unit: temperature ? null : unit === "%" ? "pts" : unit,
+            direction: delta == null || delta === 0 ? null : delta > 0 ? "up" : "down",
+          },
     periods: null,
   };
 }
@@ -353,6 +413,106 @@ export function groupInsightFindings<T extends InsightFindingLike>(
   return [...groups.values()];
 }
 
+// Use the same small line icons on the web and native cards.
+const heart = {
+  tone: "danger",
+  path: "M20 5a5 5 0 0 0-8 1 5 5 0 0 0-8 8l8 7 8-7a6 6 0 0 0 0-9ZM3 12h5l2-3 3 6 2-3h6",
+} as const;
+const moon = {
+  tone: "purple",
+  path: "M21 13A9 9 0 0 1 11 3 9 9 0 1 0 21 13ZM17 3v4m-2-2h4",
+} as const;
+const scale = {
+  tone: "accent",
+  path: "M6 3h12q3 0 3 3v12q0 3-3 3H6q-3 0-3-3V6q0-3 3-3ZM7 9q5-4 10 0m-5 3 2-4",
+} as const;
+function findingIcon(metric: string) {
+  switch (metric) {
+    case "hrv":
+    case "resting_heart_rate":
+      return heart;
+    case "skin_temperature":
+      return {
+        tone: "orange",
+        path: "M15 13.5V5a3 3 0 0 0-6 0v8.5a5 5 0 1 0 6 0ZM12 9v8",
+      } as const;
+    case "spo2":
+    case "respiratory_rate":
+      return {
+        tone: "blue",
+        path: "M12 2C9 7 5 11 5 15a7 7 0 0 0 14 0c0-4-4-8-7-13ZM9 15a3 3 0 0 0 3 3",
+      } as const;
+    case "trend_weight":
+    case "body_fat_percentage":
+      return scale;
+    default:
+      return moon;
+  }
+}
+
+/** One primary reading and its own baseline, with all methods kept in the disclosure. */
+export function dashboardFindingCard(
+  group: FindingGroup<InsightFindingLike>,
+  units: UnitConverter,
+  locale?: string,
+  evaluationDate?: string,
+) {
+  const primary =
+    group.findings.find(
+      (item) =>
+        item.kind === "baseline_deviation" &&
+        item.evidence.value != null &&
+        item.evidence.baselineMean != null,
+    ) ??
+    group.findings.find((item) => item.kind === "daily_anomaly") ??
+    group.findings[0];
+  if (!primary) return null;
+  const card = formatFindingCard(primary, units, locale, evaluationDate);
+  if (!card) return null;
+  const metric =
+    primary.kind === "daily_anomaly" || primary.kind === "baseline_deviation"
+      ? primary.evidence.metric
+      : primary.kind;
+  const title =
+    primary.kind === "sleep_onset"
+      ? "Sleep onset"
+      : primary.kind === "sleep_wake_time"
+        ? "Wake time"
+        : primary.kind === "sleep_duration"
+          ? "Sleep duration"
+          : group.title;
+  const multiple = group.findings.length > 1;
+  const action = card.periods
+    ? "View comparison"
+    : multiple
+      ? `${group.findings.length} comparisons`
+      : "View details";
+  const evidence =
+    card.periods ??
+    group.findings.map((item) => {
+      const reading =
+        item === primary ? card : formatFindingCard(item, units, locale, evaluationDate);
+      return {
+        range: item.kind === "daily_anomaly" ? "Daily check" : "Health status",
+        value: reading
+          ? `${reading.value}${reading.unit === "%" || reading.unit?.startsWith("°") ? "" : " "}${reading.unit} · ${reading.context}`
+          : formatFindingDetail(item, locale, units),
+        count: item.kind === "baseline_deviation" ? "Outside your usual range" : null,
+      };
+    });
+  return {
+    ...card,
+    icon: findingIcon(metric),
+    changeLabel: card.delta
+      ? `${card.delta.value}${card.delta.unit === "pts" ? " percentage points" : card.delta.unit ? ` ${card.delta.unit}` : ""} ${card.delta.direction === "up" ? "above" : card.delta.direction === "down" ? "below" : "at"} typical`
+      : undefined,
+    title,
+    evidence,
+    action,
+    label: `${multiple ? "View comparisons" : action} for ${title}`,
+  };
+}
+
 export function sectionInsightFindings<T extends InsightFindingLike>(
   groups: FindingGroup<T>[],
   dashboard: boolean,
@@ -366,6 +526,13 @@ export function sectionInsightFindings<T extends InsightFindingLike>(
     let title = null;
     if (
       dashboard &&
+      (finding?.kind === "sleep_duration" ||
+        finding?.kind === "sleep_onset" ||
+        finding?.kind === "sleep_wake_time")
+    )
+      title = "Recent changes";
+    if (
+      dashboard &&
       (finding?.kind === "daily_anomaly" || finding?.kind === "baseline_deviation")
     ) {
       if (
@@ -373,7 +540,7 @@ export function sectionInsightFindings<T extends InsightFindingLike>(
         finding.evidence.trend &&
         bodyTrendMetrics.has(finding.evidence.metric)
       )
-        title = "Body trends";
+        title = "Recent changes";
       else if (overnightMetrics.has(finding.evidence.metric)) title = "Overnight";
     }
     const key = title ?? group.key;
@@ -381,7 +548,8 @@ export function sectionInsightFindings<T extends InsightFindingLike>(
     if (section) section.groups.push(group);
     else sections.set(key, { key, title, groups: [group] });
   }
-  return [...sections.values()];
+  const order = (key: string) => (key === "Overnight" ? 0 : key === "Recent changes" ? 1 : 2);
+  return [...sections.values()].sort((left, right) => order(left.key) - order(right.key));
 }
 
 /**

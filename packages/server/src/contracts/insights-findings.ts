@@ -58,6 +58,8 @@ export const dailyAnomalyFindingSchema = z.object({
     baselineMean: z.number(),
     baselineStddev: z.number(),
     zScore: z.number(),
+    delta: z.number().optional(),
+    markerPosition: z.number().min(0).max(100).optional(),
   }),
 });
 
@@ -95,6 +97,8 @@ export const baselineDeviationFindingSchema = z.object({
     baselineMean: z.number().nullable(),
     baselineStddev: z.number().nullable(),
     deviation: z.number().nullable(),
+    delta: z.number().optional(),
+    markerPosition: z.number().min(0).max(100).optional(),
     statusToken: z.enum(["notable_deviation", "far_from_baseline"]),
     intent: healthMetricIntentSchema,
     comparison: healthMetricComparisonSchema.nullable(),

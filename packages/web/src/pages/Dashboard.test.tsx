@@ -209,7 +209,7 @@ describe("Dashboard", () => {
     const feed = screen.getByRole("region", { name: "Current findings" });
     expect(within(feed).getByRole("heading", { name: "Current findings" })).toBeTruthy();
     expect(within(feed).getByText("As of May 27")).toBeTruthy();
-    expect(within(feed).getByRole("heading", { name: "Sleep duration changed" })).toBeTruthy();
+    expect(within(feed).getByRole("heading", { name: "Sleep duration" })).toBeTruthy();
     expect(within(feed).getByRole("article", { name: "Heart rate variability" })).toBeTruthy();
     expect(within(feed).getByRole("region", { name: "Training progression status" })).toBeTruthy();
     expect(mockTrainingProgressionStrengthQuery).not.toHaveBeenCalled();

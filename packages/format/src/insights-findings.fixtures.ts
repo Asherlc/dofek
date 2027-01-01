@@ -9,6 +9,7 @@ const window = (startDate: string, endDate: string, value: number, nights: numbe
 
 export const sleepDurationFinding: InsightFindingLike = {
   id: "sleep_duration",
+  category: "sleep",
   kind: "sleep_duration",
   evidence: {
     recent: window("2026-04-12", "2026-04-18", 480, 7),
@@ -19,6 +20,7 @@ export const sleepDurationFinding: InsightFindingLike = {
 
 export const sleepOnsetFinding: InsightFindingLike = {
   id: "sleep_onset",
+  category: "sleep",
   kind: "sleep_onset",
   evidence: {
     recent: window("2026-04-12", "2026-04-18", 1410, 7),
@@ -168,3 +170,60 @@ export const strengthFinding: InsightFindingLike = {
     latestEvidenceDate: "2026-04-18",
   },
 };
+
+const overnight = (
+  metric: "hrv" | "spo2" | "sleep_efficiency" | "skin_temperature",
+  value: number,
+  baselineMean: number,
+  delta: number,
+  baselineStddev: number,
+  deviation: number,
+  markerPosition: number,
+) =>
+  ({
+    id: `baseline_deviation:${metric}`,
+    kind: "baseline_deviation",
+    category: metric === "sleep_efficiency" ? "sleep" : "recovery",
+    evidence: {
+      metric,
+      observedOn: "2026-11-29",
+      value,
+      baselineMean,
+      delta,
+      markerPosition,
+      baselineStddev,
+      deviation,
+      statusToken: "notable_deviation",
+      intent: metric === "skin_temperature" ? "maintain" : "higher",
+      comparison: null,
+    },
+  }) as const;
+
+export const mixedDashboard = {
+  evaluation: dashboardFindingsFixture.evaluation,
+  findings: [
+    {
+      id: "sleep_onset",
+      category: "sleep",
+      kind: "sleep_onset",
+      evidence: {
+        recent: window("2026-11-23", "2026-11-29", 15, 7),
+        baseline: window("2026-10-26", "2026-11-22", 1425, 26),
+        changeMinutes: 30,
+      },
+    },
+    {
+      ...dashboardFindingsFixture.findings[0],
+      evidence: {
+        ...dashboardFindingsFixture.findings[0].evidence,
+        delta: -15,
+        markerPosition: 8.333333333333332,
+      },
+    },
+    overnight("hrv", 48, 68, -20, 10, -2, 16.666666666666664),
+    overnight("sleep_efficiency", 83.2, 91.2, -8, 4, -2, 16.666666666666664),
+    overnight("spo2", 94.5, 96, -1.5, 1, -1.5, 25),
+    overnight("skin_temperature", 36.5, 35.5, 1, 0.4, 2.5, 91.66666666666667),
+    bodyTrendFinding,
+  ],
+} as const;

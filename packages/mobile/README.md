@@ -63,6 +63,8 @@ Overview highlights overnight readings and body-trend changes. Tap **View
 comparison** to see the two body-trend periods and measurement counts.
 [Findings API](../server/README.md#current-insights-findings)
 
+  **Overnight** shows the reading beside its typical value. When two checks flag the same metric, the card uses Health status and opens to show both comparisons. **Recent changes** shows sleep and body trends. Select **View comparison** for dates and observation counts. [Findings cards](components/InsightsFindingsFeed.tsx) · [Shared formatter](../format/src/insights-findings.ts)
+
 - **Exercise order** uses the same selected range and searchable exercise selector as web. It renders the Crimpd order evidence and recorded-unit set table from `strength.exerciseHistory`. The disclosure links the ACSM position stand. [Exercise order component](components/StrengthExerciseOrder.tsx) · [Server contract](../server/src/contracts/strength-exercise-history.ts) · [Crimpd set export](https://crimpd.com/docs/data-export/#setscsv) · [ACSM position stand](https://pmc.ncbi.nlm.nih.gov/articles/PMC12965823/#T6).
 
 ## Manual HealthKit Sync

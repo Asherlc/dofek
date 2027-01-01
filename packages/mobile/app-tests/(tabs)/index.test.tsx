@@ -298,7 +298,7 @@ describe("TodayScreen independent loading states", () => {
     const { default: OverviewScreen } = await import("../../app/(tabs)/index");
     render(<OverviewScreen />);
     expect(screen.getByText("As of Nov 29")).toBeTruthy();
-    expect(screen.getByText("Sleep duration changed")).toBeTruthy();
+    expect(screen.getByText("Sleep duration")).toBeTruthy();
     expect(screen.getByLabelText("Training status: Ready to progress")).toBeTruthy();
     expect(
       screen.getByLabelText("Training progression status: Bench press · Barbell"),
@@ -1012,8 +1012,8 @@ describe("TodayScreen independent loading states", () => {
     const { default: TodayScreen } = await import("../../app/(tabs)/index");
     render(<TodayScreen />);
 
-    expect(screen.getByText("Sleep duration changed")).toBeTruthy();
-    expect(screen.getByText(/Typically/)).toBeTruthy();
+    expect(screen.getByText("Sleep duration")).toBeTruthy();
+    expect(screen.getByText("min shorter")).toBeTruthy();
     expect(screen.queryByText(/baseline 60/)).toBeNull();
   });
 

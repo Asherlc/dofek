@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { bodyTrendFinding } from "@dofek/format/insights-findings-fixtures";
+import { bodyTrendFinding, mixedDashboard } from "@dofek/format/insights-findings-fixtures";
 import { UnitConverter } from "@dofek/format/units";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -27,7 +27,7 @@ describe("InsightsFindingsFeed", () => {
     );
     expect(screen.getByText("As of Nov 29")).toBeTruthy();
     expect(screen.getByText("Overnight")).toBeTruthy();
-    expect(screen.getByText("Body trends")).toBeTruthy();
+    expect(screen.getByText("Recent changes")).toBeTruthy();
     expect(screen.getByText("Heart rate variability").getAttribute("role")).toBe("header");
     expect(screen.getByText("Trend weight").getAttribute("role")).toBe("header");
     expect(screen.getByLabelText("42 ms, lower than usual")).toBeTruthy();
@@ -90,5 +90,35 @@ describe("InsightsFindingsFeed", () => {
     expect(screen.getByText("No current findings.")).toBeTruthy();
     rerender(<InsightsFindingsFeed findings={[]} units={units} showEmpty={false} />);
     expect(screen.queryByText("No current findings.")).toBeNull();
+  });
+
+  it("shows one HRV card, both sources on demand, and the sleep comparison across midnight", () => {
+    render(
+      <InsightsFindingsFeed
+        {...mixedDashboard}
+        units={new UnitConverter("imperial")}
+        locale="en-US"
+      />,
+    );
+    expect(screen.getAllByText("Heart rate variability")).toHaveLength(1);
+    expect(screen.getByText(/Typical 68 ms/)).toBeTruthy();
+    expect(screen.getByText(/1\.8°F/)).toBeTruthy();
+    expect(screen.getByText(/8 pts/)).toBeTruthy();
+    expect(screen.getByText(/11:45 PM → 12:15 AM/)).toBeTruthy();
+    // Both method labels are absent before opening
+    expect(screen.queryByText("Daily check")).toBeNull();
+    expect(screen.queryByText("Health status")).toBeNull();
+    const toggle = screen.getByRole("button", {
+      name: "View comparisons for Heart rate variability",
+    });
+    fireEvent.click(toggle);
+    expect(screen.getByText("Daily check")).toBeTruthy();
+    expect(screen.getByText("Health status")).toBeTruthy();
+    expect(screen.getByText(/typical 63 ms/i)).toBeTruthy();
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    // Both method labels are absent again after closing
+    expect(screen.queryByText("Daily check")).toBeNull();
+    expect(screen.queryByText("Health status")).toBeNull();
   });
 });
