@@ -120,7 +120,7 @@ describe("CyclingAnalyticsProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "cycling_analytics", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: null,
     });
 
@@ -164,7 +164,7 @@ describe("CyclingAnalyticsProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "cycling_analytics", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: null,
     });
 
@@ -205,7 +205,7 @@ describe("CyclingAnalyticsProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "cycling_analytics", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: null,
     });
 
@@ -235,7 +235,7 @@ describe("CyclingAnalyticsProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "cycling_analytics", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: null,
     });
 
