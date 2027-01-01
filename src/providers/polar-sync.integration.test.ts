@@ -186,7 +186,7 @@ describe("PolarProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "polar", {
       accessToken: "valid-polar-token",
       refreshToken: "valid-polar-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "accesslink.read_all",
     });
 
@@ -277,7 +277,7 @@ describe("PolarProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "polar", {
       accessToken: "valid-polar-token",
       refreshToken: "valid-polar-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "accesslink.read_all",
     });
 
@@ -324,7 +324,7 @@ describe("PolarProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "polar", {
       accessToken: "valid-polar-token",
       refreshToken: "valid-polar-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "accesslink.read_all",
     });
 
@@ -347,7 +347,7 @@ describe("PolarProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "polar", {
       accessToken: "valid-polar-token",
       refreshToken: "valid-polar-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "accesslink.read_all",
     });
 
@@ -389,7 +389,7 @@ describe("PolarProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "polar", {
       accessToken: "valid-polar-token",
       refreshToken: "valid-polar-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "accesslink.read_all",
     });
 
@@ -433,7 +433,7 @@ describe("PolarProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "polar", {
       accessToken: "valid-polar-token",
       refreshToken: "valid-polar-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "accesslink.read_all",
     });
 
@@ -579,7 +579,7 @@ describe("PolarProvider.sync() — daily_activity error paths (integration)", ()
     await saveTokens(ctx.db, "polar", {
       accessToken: "valid-polar-token",
       refreshToken: "valid-polar-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "accesslink.read_all",
     });
 
@@ -604,7 +604,7 @@ describe("PolarProvider.sync() — daily_activity error paths (integration)", ()
     await saveTokens(ctx.db, "polar", {
       accessToken: "valid-polar-token",
       refreshToken: "valid-polar-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "accesslink.read_all",
     });
 

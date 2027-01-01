@@ -127,7 +127,7 @@ describe("WgerProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "wger", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "read",
     });
 
@@ -188,7 +188,7 @@ describe("WgerProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "wger", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "read",
     });
 
@@ -266,7 +266,7 @@ describe("WgerProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "wger", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "read",
     });
 
@@ -314,7 +314,7 @@ describe("WgerProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "wger", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "read",
     });
 
@@ -355,7 +355,7 @@ describe("WgerProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "wger", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "read",
     });
     await ctx.db.delete(activity).where(eq(activity.providerId, "wger"));
@@ -395,7 +395,7 @@ describe("WgerProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "wger", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "read",
     });
 
@@ -430,7 +430,7 @@ describe("WgerProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "wger", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "read",
     });
 
@@ -482,7 +482,7 @@ describe("WgerProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "wger", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "read",
     });
 

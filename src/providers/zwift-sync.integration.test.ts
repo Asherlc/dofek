@@ -256,7 +256,7 @@ describe("ZwiftProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "zwift", {
       accessToken: FAKE_ACCESS_TOKEN,
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "athleteId:42",
     });
 
@@ -330,7 +330,7 @@ describe("ZwiftProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "zwift", {
       accessToken: FAKE_ACCESS_TOKEN,
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "athleteId:42",
     });
 
@@ -439,7 +439,7 @@ describe("ZwiftProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "zwift", {
       accessToken: FAKE_ACCESS_TOKEN,
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "", // missing athleteId — will be self-healed from JWT
     });
 
@@ -493,7 +493,7 @@ describe("ZwiftProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "zwift", {
       accessToken: FAKE_ACCESS_TOKEN,
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "athleteId:42",
     });
 
@@ -541,7 +541,7 @@ describe("ZwiftProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "zwift", {
       accessToken: FAKE_ACCESS_TOKEN,
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "athleteId:42",
     });
 
@@ -592,7 +592,7 @@ describe("ZwiftProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "zwift", {
       accessToken: FAKE_ACCESS_TOKEN,
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "athleteId:42",
     });
 
@@ -631,7 +631,7 @@ describe("ZwiftProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "zwift", {
       accessToken: FAKE_ACCESS_TOKEN,
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "athleteId:42",
     });
 
@@ -673,7 +673,7 @@ describe("ZwiftProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "zwift", {
       accessToken: FAKE_ACCESS_TOKEN,
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "athleteId:42",
     });
 

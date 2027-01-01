@@ -114,7 +114,7 @@ describe("PelotonProvider.sync() extended paths (integration)", () => {
     await saveTokens(ctx.db, "peloton", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "offline_access openid peloton-api.members:default",
     });
 
@@ -198,7 +198,7 @@ describe("PelotonProvider.sync() extended paths (integration)", () => {
     await saveTokens(ctx.db, "peloton", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "offline_access openid peloton-api.members:default",
     });
 
@@ -251,7 +251,7 @@ describe("PelotonProvider.sync() extended paths (integration)", () => {
     await saveTokens(ctx.db, "peloton", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "offline_access openid peloton-api.members:default",
     });
 
@@ -325,7 +325,7 @@ describe("PelotonProvider.sync() extended paths (integration)", () => {
     await saveTokens(ctx.db, "peloton", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "offline_access openid peloton-api.members:default",
     });
 
@@ -414,7 +414,7 @@ describe("PelotonProvider.sync() extended paths (integration)", () => {
     await saveTokens(ctx.db, "peloton", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "offline_access openid peloton-api.members:default",
     });
 
@@ -495,7 +495,7 @@ describe("PelotonProvider.sync() extended paths (integration)", () => {
     await saveTokens(ctx.db, "peloton", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "offline_access openid peloton-api.members:default",
     });
 

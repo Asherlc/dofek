@@ -102,7 +102,7 @@ describe("TrainerRoadProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "trainerroad", {
       accessToken: "valid-cookie",
       refreshToken: null,
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "username:testuser",
     });
 
@@ -155,7 +155,7 @@ describe("TrainerRoadProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "trainerroad", {
       accessToken: "valid-cookie",
       refreshToken: null,
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "username:testuser",
     });
 
@@ -252,7 +252,7 @@ describe("TrainerRoadProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "trainerroad", {
       accessToken: "valid-cookie",
       refreshToken: null,
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "username:testuser",
     });
 
@@ -300,7 +300,7 @@ describe("TrainerRoadProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "trainerroad", {
       accessToken: "valid-cookie",
       refreshToken: null,
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "username:testuser",
     });
 

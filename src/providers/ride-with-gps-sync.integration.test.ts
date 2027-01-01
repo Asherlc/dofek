@@ -173,7 +173,7 @@ describe("RideWithGpsProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "ride-with-gps", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "user",
     });
 
@@ -243,7 +243,7 @@ describe("RideWithGpsProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "ride-with-gps", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "user",
     });
 
@@ -277,7 +277,7 @@ describe("RideWithGpsProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "ride-with-gps", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "user",
     });
 
@@ -343,7 +343,7 @@ describe("RideWithGpsProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "ride-with-gps", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "user",
     });
 
@@ -396,7 +396,7 @@ describe("RideWithGpsProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "ride-with-gps", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "user",
     });
 
@@ -443,7 +443,7 @@ describe("RideWithGpsProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "ride-with-gps", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "user",
     });
 
@@ -514,7 +514,7 @@ describe("RideWithGpsProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "ride-with-gps", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "user",
     });
 
@@ -558,7 +558,7 @@ describe("RideWithGpsProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "ride-with-gps", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "user",
     });
 
@@ -597,7 +597,7 @@ describe("RideWithGpsProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "ride-with-gps", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "user",
     });
 
@@ -641,7 +641,7 @@ describe("RideWithGpsProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "ride-with-gps", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "user",
     });
 
@@ -683,7 +683,7 @@ describe("RideWithGpsProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "ride-with-gps", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "user",
     });
 
@@ -736,7 +736,7 @@ describe("RideWithGpsProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "ride-with-gps", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "user",
     });
 
@@ -765,7 +765,7 @@ describe("RideWithGpsProvider.sync() (integration)", () => {
       {
         accessToken: "valid-token",
         refreshToken: "valid-refresh",
-        expiresAt: new Date("2027-01-01T00:00:00Z"),
+        expiresAt: new Date(Date.now() + 3_600_000),
         scopes: "user",
       },
       TEST_USER_ID,
@@ -818,7 +818,7 @@ describe("RideWithGpsProvider.sync() (integration)", () => {
       {
         accessToken: "valid-token",
         refreshToken: "valid-refresh",
-        expiresAt: new Date("2027-01-01T00:00:00Z"),
+        expiresAt: new Date(Date.now() + 3_600_000),
         scopes: "user",
       },
       TEST_USER_ID,
@@ -850,7 +850,7 @@ describe("RideWithGpsProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "ride-with-gps", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "user",
     });
 
@@ -878,7 +878,7 @@ describe("RideWithGpsProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "ride-with-gps", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "user",
     });
 
@@ -1011,7 +1011,7 @@ describe("RideWithGpsProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "ride-with-gps", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "user",
     });
 

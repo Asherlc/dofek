@@ -175,7 +175,7 @@ describe("StravaProvider.sync() (integration)", () => {
         await saveTokens(isolated.db, "strava", {
           accessToken: "valid-token",
           refreshToken: "valid-refresh",
-          expiresAt: new Date("2027-01-01T00:00:00Z"),
+          expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
           scopes: "read,activity:read_all",
         });
         const activities = Array.from({ length: 31 }, (_, index) =>
@@ -319,7 +319,7 @@ describe("StravaProvider.sync() (integration)", () => {
         await saveTokens(db, "strava", {
           accessToken: "valid-token",
           refreshToken: "valid-refresh",
-          expiresAt: new Date("2027-01-01T00:00:00Z"),
+          expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
           scopes: "read,activity:read_all",
         });
         const summary = fakeActivity({ id: 8000, start_date: "2026-06-01T10:00:00Z" });
@@ -372,7 +372,7 @@ describe("StravaProvider.sync() (integration)", () => {
       await saveTokens(isolated.db, "strava", {
         accessToken: "valid-token",
         refreshToken: "valid-refresh",
-        expiresAt: new Date("2027-01-01T00:00:00Z"),
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
         scopes: "read,activity:read_all",
       });
       const summary = fakeActivity({ id: 9000, start_date: "2026-06-01T10:00:00Z" });
@@ -431,7 +431,7 @@ describe("StravaProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "strava", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
       scopes: "read,activity:read_all",
     });
 
@@ -490,7 +490,7 @@ describe("StravaProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "strava", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
       scopes: "read,activity:read_all",
     });
 
@@ -547,7 +547,7 @@ describe("StravaProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "strava", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
       scopes: "read,activity:read_all",
     });
 
@@ -598,7 +598,7 @@ describe("StravaProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "strava", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
       scopes: "read,activity:read_all",
     });
 

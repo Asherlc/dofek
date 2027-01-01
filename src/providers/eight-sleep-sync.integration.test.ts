@@ -112,7 +112,7 @@ async function saveValidEightSleepTokens(ctx: TestContext) {
   await saveTokens(ctx.db, "eight-sleep", {
     accessToken: "valid-token",
     refreshToken: null,
-    expiresAt: new Date("2027-01-01T00:00:00Z"),
+    expiresAt: new Date(Date.now() + 3_600_000),
     scopes: "userId:user-123",
   });
 }
@@ -143,7 +143,7 @@ describe("EightSleepProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "eight-sleep", {
       accessToken: "valid-token",
       refreshToken: null,
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "userId:user-123",
     });
 
@@ -229,7 +229,7 @@ describe("EightSleepProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "eight-sleep", {
       accessToken: "valid-token",
       refreshToken: null,
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "userId:user-123",
     });
 
@@ -331,7 +331,7 @@ describe("EightSleepProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "eight-sleep", {
       accessToken: "valid-token",
       refreshToken: null,
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "userId:user-123",
     });
 
@@ -570,7 +570,7 @@ describe("EightSleepProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "eight-sleep", {
       accessToken: "valid-token",
       refreshToken: null,
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "userId:user-123",
     });
 

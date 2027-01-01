@@ -209,7 +209,7 @@ describe("OuraProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "oura", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "daily heartrate personal session spo2 workout tag",
     });
 
@@ -297,7 +297,7 @@ describe("OuraProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "oura", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "daily heartrate personal session spo2 workout tag",
     });
 
@@ -476,7 +476,7 @@ describe("OuraProvider.sync() — error paths (integration)", () => {
     await saveTokens(ctx.db, "oura", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "daily heartrate personal session spo2",
     });
 

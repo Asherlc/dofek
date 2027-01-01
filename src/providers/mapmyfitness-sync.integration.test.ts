@@ -133,7 +133,7 @@ describe("MapMyFitnessProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "mapmyfitness", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "user_id:12345",
     });
 
@@ -182,7 +182,7 @@ describe("MapMyFitnessProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "mapmyfitness", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "user_id:12345",
     });
 
@@ -223,7 +223,7 @@ describe("MapMyFitnessProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "mapmyfitness", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "user_id:12345",
     });
 
@@ -260,7 +260,7 @@ describe("MapMyFitnessProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "mapmyfitness", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "user_id:12345",
     });
 
@@ -292,7 +292,7 @@ describe("MapMyFitnessProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "mapmyfitness", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "user_id:12345",
     });
 
@@ -315,7 +315,7 @@ describe("MapMyFitnessProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "mapmyfitness", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "user_id:12345",
     });
     await ctx.db.insert(activity).values({
@@ -366,7 +366,7 @@ describe("MapMyFitnessProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "mapmyfitness", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "user_id:12345",
     });
     const userId = "00000000-0000-0000-0000-000000000001";
@@ -427,7 +427,7 @@ describe("MapMyFitnessProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "mapmyfitness", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "user_id:12345",
     });
 
@@ -479,7 +479,7 @@ describe("MapMyFitnessProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "mapmyfitness", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "user_id:12345",
     });
 
@@ -523,7 +523,7 @@ describe("MapMyFitnessProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "mapmyfitness", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "user_id:12345",
     });
 
@@ -622,7 +622,7 @@ describe("MapMyFitnessProvider.sync() (integration)", () => {
     await saveTokens(ctx.db, "mapmyfitness", {
       accessToken: "valid-token",
       refreshToken: "valid-refresh",
-      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      expiresAt: new Date(Date.now() + 3_600_000),
       scopes: "user_id:12345",
     });
 
