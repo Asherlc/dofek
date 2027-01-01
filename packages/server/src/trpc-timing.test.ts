@@ -33,7 +33,7 @@ describe("TrpcTiming", () => {
     ["buffered", null, "last", false],
   ] as const)("records mixed Overview %s results", (mode, accept, order, closes) => {
     vi.spyOn(Date, "now").mockReturnValue(1030);
-    const timing = new TrpcTiming(undefined, { isBatchCall: true, accept });
+    const timing = new TrpcTiming(undefined, { isBatchCall: true, accept, calls: [] });
     const [providers, overview, sibling] = [
       {
         path: "sync.providers",
@@ -117,6 +117,36 @@ describe("TrpcTiming", () => {
     },
   );
 
+  const streamed = "application/jsonl",
+    duplicateScreen = ["overview", "hidden"];
+  const overviewPaths = ["dailyMetrics.trends", "dailyMetrics.hrvBaseline", "insights.compute"];
+  const noInsights = overviewPaths.slice(0, 2);
+  const noHrvBaseline = overviewPaths.filter((path) => path !== "dailyMetrics.hrvBaseline");
+  const siblings = Array.from({ length: 32 }, (_, index) => `sibling.${index}`);
+  it.each([
+    ["overview", streamed, [...siblings, ...overviewPaths], "overview"],
+    ["hidden", streamed, overviewPaths, "hidden"],
+    ["other", streamed, overviewPaths, "other"],
+    ["overview", null, overviewPaths, undefined],
+    ["overview", streamed, overviewPaths.slice(1), undefined],
+    ["overview", streamed, noInsights, undefined],
+    ["overview", streamed, noHrvBaseline, undefined],
+    ["untrusted-overview-value", streamed, overviewPaths, undefined],
+    ["overview,hidden", streamed, overviewPaths, undefined],
+    [duplicateScreen, streamed, overviewPaths, undefined],
+    [undefined, streamed, overviewPaths, undefined],
+  ] as const)("logs Overview screen %s for case %#", (screen, accept, paths, expected) => {
+    const calls = paths.map((path) => ({ path }));
+    const timing = new TrpcTiming(undefined, { isBatchCall: true, accept, calls }, screen);
+    timing.finishContext();
+    for (const path of paths)
+      timing.recordProcedure({ path, startedAt: timing.contextStartedAt, isQuery: true }, true);
+    timing.finish(timing.contextStartedAt, 200);
+    const [event, record] = vi.mocked(logger.info).mock.calls[0] ?? [];
+    expect(event).toBe("trpc.slow_request");
+    expect(record?.overviewScreen).toBe(expected);
+    if (screen === "untrusted-overview-value") expect(JSON.stringify(record)).not.toContain(screen);
+  });
   it("serializes numeric weekListV2 timing for a slow real calendar page", async () => {
     vi.useFakeTimers();
     const database = makeDatabase();
@@ -360,42 +390,47 @@ describe("TrpcTiming", () => {
     ]);
   });
 
-  it("counts reads on an omitted 33rd query procedure at 101ms", () => {
-    let now = 1000;
-    vi.spyOn(Date, "now").mockImplementation(() => now);
-    const timing = new TrpcTiming();
-    timing.finishContext();
-    for (let position = 1; position <= 32; position += 1) {
-      now = 1000 + position;
-      timing.recordProcedure({ path: `p${position}`, startedAt: now - 1, isQuery: false }, true);
-    }
-    const queryState = { path: "query", startedAt: 1096, isQuery: true };
-    timing.readStarted();
-    timing.recordRead(queryState, { offsetMs: 0, waitMs: 0, postAdmissionMs: 5 });
-    now = 1101;
-    timing.recordProcedure(queryState, true);
+  it.each(["before", "after"] as const)(
+    "counts an omitted 33rd query read finished %s procedure",
+    (order) => {
+      let now = 1000;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const timing = new TrpcTiming();
+      timing.finishContext();
+      for (let position = 1; position <= 32; position += 1) {
+        now = 1000 + position;
+        timing.recordProcedure({ path: `p${position}`, startedAt: now - 1, isQuery: false }, true);
+      }
+      const queryState = { path: "query", startedAt: 1096, isQuery: true };
+      const read = { offsetMs: 0, waitMs: 0, postAdmissionMs: 5 };
+      timing.readStarted();
+      if (order === "before") timing.recordRead(queryState, read);
+      now = 1101;
+      timing.recordProcedure(queryState, true);
+      if (order === "after") timing.recordRead(queryState, read);
 
-    timing.finish(1000, 101);
+      timing.finish(1000, 101);
 
-    const expectedProcedures = Array.from({ length: 32 }, (_, position) => ({
-      procedure: `p${position + 1}`,
-      offsetMs: position,
-      durationMs: 1,
-      outcome: "ok",
-    }));
-    expect(vi.mocked(logger.info).mock.calls[0]).toEqual([
-      "trpc.slow_request",
-      {
-        totalMs: 101,
-        contextMs: 0,
-        sessionMs: 0,
-        tailMs: 0,
-        omittedCount: 1,
-        omittedReadCount: 1,
-        procedures: JSON.stringify(expectedProcedures),
-      },
-    ]);
-  });
+      const expectedProcedures = Array.from({ length: 32 }, (_, position) => ({
+        procedure: `p${position + 1}`,
+        offsetMs: position,
+        durationMs: 1,
+        outcome: "ok",
+      }));
+      expect(vi.mocked(logger.info).mock.calls[0]).toEqual([
+        "trpc.slow_request",
+        {
+          totalMs: 101,
+          contextMs: 0,
+          sessionMs: 0,
+          tailMs: 0,
+          omittedCount: 1,
+          omittedReadCount: 1,
+          procedures: JSON.stringify(expectedProcedures),
+        },
+      ]);
+    },
+  );
 
   it("caps reads across distinct same-name invocations at 32 retained intervals", () => {
     let now = 1000;
@@ -488,43 +523,6 @@ describe("TrpcTiming", () => {
             clickhouseReads: [{ offsetMs: 0, waitMs: 5, postAdmissionMs: 45 }],
           },
         ]),
-      },
-    ]);
-  });
-
-  it("counts a late read on a dropped procedure as omitted", () => {
-    let now = 1000;
-    vi.spyOn(Date, "now").mockImplementation(() => now);
-    const timing = new TrpcTiming();
-    timing.finishContext();
-    for (let position = 1; position <= 32; position += 1) {
-      now = 1000 + position;
-      timing.recordProcedure({ path: `p${position}`, startedAt: now - 1, isQuery: false }, true);
-    }
-    const droppedState = { path: "dropped", startedAt: 1096, isQuery: true };
-    timing.readStarted();
-    now = 1101;
-    timing.recordProcedure(droppedState, true);
-    timing.recordRead(droppedState, { offsetMs: 0, waitMs: 0, postAdmissionMs: 5 });
-
-    timing.finish(1000, 101);
-
-    const expectedProcedures = Array.from({ length: 32 }, (_, position) => ({
-      procedure: `p${position + 1}`,
-      offsetMs: position,
-      durationMs: 1,
-      outcome: "ok",
-    }));
-    expect(vi.mocked(logger.info).mock.calls[0]).toEqual([
-      "trpc.slow_request",
-      {
-        totalMs: 101,
-        contextMs: 0,
-        sessionMs: 0,
-        tailMs: 0,
-        omittedCount: 1,
-        omittedReadCount: 1,
-        procedures: JSON.stringify(expectedProcedures),
       },
     ]);
   });
@@ -943,7 +941,7 @@ describe("TrpcTiming", () => {
     async ({ kind, firstWriteAt, beforeMs, afterMs, status }) => {
       let elapsed = 0;
       vi.spyOn(Date, "now").mockImplementation(() => elapsed);
-      const timing = new TrpcTiming(undefined, { isBatchCall: true, accept: null });
+      const timing = new TrpcTiming(undefined, { isBatchCall: true, accept: null, calls: [] });
       let returnedResponse = false;
       const server = http.createServer((_request, response) => {
         timing.observeResponse(response);

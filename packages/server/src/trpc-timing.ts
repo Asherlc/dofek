@@ -89,6 +89,7 @@ interface ClimbingVolumeOverTimeTiming {
 
 const trainingScreenSchema = z.enum(["training", "activity-detail", "hidden", "other"]).optional();
 const overviewScreenSchema = z.enum(["overview", "hidden", "other"]).optional();
+const overviewProcedures = ["dailyMetrics.trends", "dailyMetrics.hrvBaseline", "insights.compute"];
 
 export interface CorrelationTiming {
   sharedLoad?: true;
@@ -230,12 +231,18 @@ export class TrpcTiming {
 
   constructor(
     trainingScreen?: string,
-    requestInfo?: OverviewProviderRequestInfo,
+    requestInfo?: OverviewProviderRequestInfo & { calls: readonly { path: string }[] },
     overviewScreen?: string | string[],
   ) {
     this.#trainingScreen = trainingScreenSchema.safeParse(trainingScreen).data;
-    this.#overviewScreen = overviewScreenSchema.safeParse(overviewScreen).data;
     this.#transportMode = projectOverviewProviderTransportMode(requestInfo);
+    const screen = overviewScreenSchema.safeParse(overviewScreen).data;
+    this.#overviewScreen =
+      screen &&
+      this.#transportMode === "streamed" &&
+      overviewProcedures.every((path) => requestInfo?.calls.some((call) => call.path === path))
+        ? screen
+        : undefined;
   }
 
   finishContext(): void {
@@ -496,13 +503,7 @@ export class TrpcTiming {
       ...(this.#pendingReadCount > 0 ? { pendingReadCount: this.#pendingReadCount } : {}),
       procedures: this.#serializedProcedures(startedAt),
       ...(this.#trainingScreen ? { trainingScreen: this.#trainingScreen } : {}),
-      ...(this.#overviewScreen &&
-      this.#transportMode === "streamed" &&
-      ["dailyMetrics.trends", "dailyMetrics.hrvBaseline", "insights.compute"].every((path) =>
-        procedurePaths.includes(path),
-      )
-        ? { overviewScreen: this.#overviewScreen }
-        : {}),
+      ...(this.#overviewScreen ? { overviewScreen: this.#overviewScreen } : {}),
       ...(transportMode ? { transportMode } : {}),
     });
   }
