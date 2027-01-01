@@ -396,7 +396,7 @@ procedures. Several HTTP requests can share one trace. On a normal finish, a
 request at 150 ms or more writes a record. A request that finishes in the
 101–149 ms range writes one only when it contained at least one query
 procedure. That query flag is a proxy for interactive work and includes
-polling queries, and the record carries no visibility signal. A
+polling queries, and that query flag alone carries no visibility signal. A
 mutation-only request under 150 ms writes no record on a normal finish.
 Read these fields in `attributes.custom` when tracing skipped the request.
 See [request-local timing](../packages/server/src/trpc-timing.ts).
@@ -539,6 +539,17 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   [web tRPC client](../packages/web/src/lib/trpc.ts),
   [Training route](../packages/web/src/routes/training/index.tsx), and
   [Training insights panel](../packages/web/src/components/TrainingInsightsPanel.tsx).
+- An `overviewScreen` field is added to an existing slow request only when a
+  streamed batch includes `dailyMetrics.trends`, `dailyMetrics.hrvBaseline`, and
+  `insights.compute`, and the web client has not opted out of PostHog capture.
+  `overview` means visible at `/dashboard` or `/dashboard/`. `hidden` means the
+  document was hidden. `other` means another visible route. Missing or invalid
+  values are unknown. This request field carries no URL, parameters, or
+  identifiers and does not prove focus or a visible wait. Anonymous aggregate
+  display waits remain a separate signal. See the
+  [web tRPC client](../packages/web/src/lib/trpc.ts),
+  [dashboard route](../packages/web/src/routes/dashboard.tsx), and
+  [server timing](../packages/server/src/trpc-timing.ts).
 - `activity.route` may include numeric `activityRoute.identityResolutionMs`
   and `activityRoute.sensorWindowMs`, plus
   `activityRoute.joinedWindow: true` when it joined an existing shared window

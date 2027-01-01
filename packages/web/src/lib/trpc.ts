@@ -3,6 +3,7 @@ import { httpBatchLink, httpBatchStreamLink, httpLink, splitLink } from "@trpc/c
 import type { CreateTRPCReact } from "@trpc/react-query";
 import { createTRPCReact } from "@trpc/react-query";
 import type { AppRouter } from "dofek-server/router";
+import posthog from "posthog-js";
 
 export const trpc: CreateTRPCReact<AppRouter, unknown> = createTRPCReact<AppRouter>();
 
@@ -49,6 +50,25 @@ export function createTRPCClient() {
             ? "activity-detail"
             : "other";
       headers["x-training-screen"] = screen;
+    }
+    const hasOverviewBatch = [
+      "dailyMetrics.trends",
+      "dailyMetrics.hrvBaseline",
+      "insights.compute",
+    ].every((path) => opList.some((operation) => operation.path === path));
+    if (hasOverviewBatch && posthog.has_opted_out_capturing() === false) {
+      const visibilityState =
+        typeof document === "undefined" ? undefined : document.visibilityState;
+      if (visibilityState === "hidden") {
+        headers["x-overview-screen"] = "hidden";
+      } else if (visibilityState === "visible") {
+        const pathname = typeof window === "undefined" ? undefined : window.location.pathname;
+        if (pathname === "/dashboard" || pathname === "/dashboard/") {
+          headers["x-overview-screen"] = "overview";
+        } else if (pathname) {
+          headers["x-overview-screen"] = "other";
+        }
+      }
     }
     return headers;
   };

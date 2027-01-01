@@ -1,5 +1,16 @@
 # Production Incident Baseline
 
+## 2027-01-01 (UTC) — streamed Overview request visibility
+
+- **Evidence and impact.** One streamed tRPC batch took 1,034 ms at 08:00:02 UTC.
+  The event may reflect date rollover. User impact is unknown.
+- **Measurement.** Existing slow-request timing now adds a fixed `overviewScreen`
+  label for complete streamed Overview batches when the client has not opted out
+  of PostHog capture. `overview`, `hidden`, and `other` describe the route and
+  visibility at dispatch. A missing or invalid label is unknown. The label does
+  not establish focus, blocking, or a speed change.
+- **Follow-up.** Inspect `overviewScreen` on the next matching slow request.
+
 ## 2026-12-29 (UTC) — account-erasure integration coverage shard timeout
 
 - **Evidence and impact.** [GitHub Actions run 52616962088, job 162823277235](https://github.com/Asherlc/dofek/actions/runs/52616962088/job/162823277235)

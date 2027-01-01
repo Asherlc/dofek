@@ -43,6 +43,60 @@ describe("Overview provider timing", () => {
     expect(mixedOverviewProviderTransportMode(mode, ["sync.providers", overview])).toBe(expected);
   });
 
+  const overviewPaths = ["dailyMetrics.trends", "dailyMetrics.hrvBaseline", "insights.compute"];
+  const duplicateScreen = ["overview", "hidden"];
+  it.each([
+    [
+      "overview",
+      "application/jsonl",
+      [...overviewPaths, "sibling", "dailyMetrics.trends"],
+      "overview",
+    ],
+    ["hidden", "application/jsonl", overviewPaths, "hidden"],
+    ["other", "application/jsonl", overviewPaths, "other"],
+    ["overview", null, overviewPaths, undefined],
+    [
+      "overview",
+      "application/jsonl",
+      overviewPaths.filter((path) => path !== "dailyMetrics.trends"),
+      undefined,
+    ],
+    [
+      "overview",
+      "application/jsonl",
+      overviewPaths.filter((path) => path !== "dailyMetrics.hrvBaseline"),
+      undefined,
+    ],
+    [
+      "overview",
+      "application/jsonl",
+      overviewPaths.filter((path) => path !== "insights.compute"),
+      undefined,
+    ],
+    ["untrusted-overview-value", "application/jsonl", overviewPaths, undefined],
+    ["overview,hidden", "application/jsonl", overviewPaths, undefined],
+    [duplicateScreen, "application/jsonl", overviewPaths, undefined],
+    [undefined, "application/jsonl", overviewPaths, undefined],
+  ] as const)(
+    "logs Overview screen %s for procedure case %#",
+    (screen, accept, paths, expected) => {
+      const info = vi.spyOn(logger, "info").mockImplementation(() => {});
+      const timing = new TrpcTiming(undefined, { isBatchCall: true, accept }, screen);
+      timing.finishContext();
+      for (const path of paths) {
+        timing.recordProcedure({ path, startedAt: timing.contextStartedAt, isQuery: true }, true);
+      }
+      timing.finish(timing.contextStartedAt, 200);
+
+      const record = info.mock.calls.find(([event]) => event === "trpc.slow_request")?.[1];
+      expect(record).toBeDefined();
+      expect(record?.overviewScreen).toBe(expected);
+      if (screen === "untrusted-overview-value") {
+        expect(JSON.stringify(record)).not.toContain(screen);
+      }
+    },
+  );
+
   it("does not project transport for a single request", () => {
     expect(
       projectOverviewProviderTransportMode({ isBatchCall: false, accept: "application/jsonl" }),

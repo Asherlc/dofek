@@ -88,6 +88,7 @@ interface ClimbingVolumeOverTimeTiming {
 }
 
 const trainingScreenSchema = z.enum(["training", "activity-detail", "hidden", "other"]).optional();
+const overviewScreenSchema = z.enum(["overview", "hidden", "other"]).optional();
 
 export interface CorrelationTiming {
   sharedLoad?: true;
@@ -224,10 +225,16 @@ export class TrpcTiming {
   #pendingReadCount = 0;
   #emitted = false;
   readonly #trainingScreen: z.infer<typeof trainingScreenSchema>;
+  readonly #overviewScreen: z.infer<typeof overviewScreenSchema>;
   readonly #transportMode: OverviewProviderTransportMode | undefined;
 
-  constructor(trainingScreen?: string, requestInfo?: OverviewProviderRequestInfo) {
+  constructor(
+    trainingScreen?: string,
+    requestInfo?: OverviewProviderRequestInfo,
+    overviewScreen?: string | string[],
+  ) {
     this.#trainingScreen = trainingScreenSchema.safeParse(trainingScreen).data;
+    this.#overviewScreen = overviewScreenSchema.safeParse(overviewScreen).data;
     this.#transportMode = projectOverviewProviderTransportMode(requestInfo);
   }
 
@@ -489,6 +496,13 @@ export class TrpcTiming {
       ...(this.#pendingReadCount > 0 ? { pendingReadCount: this.#pendingReadCount } : {}),
       procedures: this.#serializedProcedures(startedAt),
       ...(this.#trainingScreen ? { trainingScreen: this.#trainingScreen } : {}),
+      ...(this.#overviewScreen &&
+      this.#transportMode === "streamed" &&
+      ["dailyMetrics.trends", "dailyMetrics.hrvBaseline", "insights.compute"].every((path) =>
+        procedurePaths.includes(path),
+      )
+        ? { overviewScreen: this.#overviewScreen }
+        : {}),
       ...(transportMode ? { transportMode } : {}),
     });
   }
