@@ -461,7 +461,7 @@ describe("App Store publisher CLI", () => {
     },
     {
       name: "wrong phase",
-      expected: "exit code 1",
+      expected: "App Store Connect request failure, exit code 1",
       list: false,
       submit: {
         status: 1,
@@ -471,7 +471,7 @@ describe("App Store publisher CLI", () => {
     },
     {
       name: "wrong endpoint",
-      expected: "exit code 1",
+      expected: "App Store Connect request failure, exit code 1",
       list: false,
       submit: {
         status: 1,
@@ -481,15 +481,39 @@ describe("App Store publisher CLI", () => {
     },
     {
       name: "extra text",
-      expected: "exit code 1",
+      expected: "App Store Connect request failure, exit code 1",
       list: false,
       submit: { status: 1, stderr: `${timeoutReviewSubmitFailure.stderr}\nextra diagnostic` },
     },
     {
       name: "non-1 status",
-      expected: "exit code 2",
+      expected: "App Store Connect request failure, exit code 2",
       list: false,
       submit: { status: 2, stderr: timeoutReviewSubmitFailure.stderr },
+    },
+    {
+      name: "authentication failure",
+      expected: "authentication or authorization failure, exit code 1",
+      list: false,
+      submit: { status: 1, stderr: "Error: unauthorized private-auth-marker" },
+    },
+    {
+      name: "validation failure",
+      expected: "request validation failure, exit code 1",
+      list: false,
+      submit: { status: 1, stderr: "Error: validation failed private-validation-marker" },
+    },
+    {
+      name: "request failure",
+      expected: "App Store Connect request failure, exit code 1",
+      list: false,
+      submit: { status: 1, stderr: "Error: request failed private-request-marker" },
+    },
+    {
+      name: "unknown failure",
+      expected: "exit code 1",
+      list: false,
+      submit: { status: 1, stderr: "Error: private-unknown-marker" },
     },
   ])(
     "classifies $name after review submission timeout",

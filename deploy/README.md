@@ -774,9 +774,19 @@ and [release options](https://developer.apple.com/help/app-store-connect/manage-
 
 If another version is in review or awaiting distribution, the job reports a
 deferral. The build stays uploaded and the next green main merge attempts
-submission with its own version. When the job fails after a successful upload,
-open the job linked in the release summary, then use **Re-run all jobs** on that
-Release / Production attempt. This rechecks whether the original source has
+submission with its own version.
+
+If review-submission creation fails with a request timeout, do not rerun until
+an operator verifies the exact version and build association and actual
+submission state in App Store Connect. The publisher makes one read-only page
+check of review drafts and queued or in-review records linked to a version. It
+cannot verify the exact build. Preserve existing conflicts and stop if the
+state or association is uncertain. Apple distinguishes preparing a submission
+from submitting it to review in its
+[submission guidance](https://developer.apple.com/help/app-store-connect/manage-submissions-to-app-review/submit-an-app).
+
+For other failures after a successful upload, open the job linked in the release summary,
+then use **Re-run all jobs** on that Release / Production attempt. This rechecks whether the original source has
 been superseded before reusing its processed build. If the summary reports a
 conflicting draft or a rejected version, review it in App Store Connect before
 retrying.

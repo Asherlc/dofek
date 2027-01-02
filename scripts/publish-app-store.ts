@@ -92,6 +92,27 @@ function spawnFailure(result: SpawnSyncReturns<string>): string {
   return `exit code ${result.status}`;
 }
 
+function reviewFailureCategory(diagnostic: string): string {
+  if (
+    /unauthorized|unauthenticated|authentication failed|authorization failed|invalid credentials/i.test(
+      diagnostic,
+    )
+  ) {
+    return "authentication or authorization failure";
+  }
+  if (
+    /validation failed|unprocessable entity|invalid request|invalid attribute/i.test(diagnostic)
+  ) {
+    return "request validation failure";
+  }
+  if (
+    /request failed|service unavailable|connection refused|http(?: status)? 5\d\d/i.test(diagnostic)
+  ) {
+    return "App Store Connect request failure";
+  }
+  return "submission failure";
+}
+
 function asc(args: string[]): unknown {
   return JSON.parse(
     execFileSync("asc", [...args, "--output", "json"], {
@@ -119,7 +140,7 @@ const reviewSubmissionList = z.object({
   links: z.object({ next: z.string().nullish() }).optional(),
 });
 
-function reviewTimeoutClassification(versionId: string): string {
+function describeActiveReviews(versionId: string): string {
   const result = spawnSync(
     "asc",
     [
@@ -145,6 +166,7 @@ function reviewTimeoutClassification(versionId: string): string {
   if (!parsed.success || parsed.data.links?.next) return "review submission readback ambiguous";
   const records = parsed.data.data;
   if (records.length === 0) return "no review submission found";
+  // The version relationship alone cannot verify the selected build.
   const matches = records.filter(
     (record) => record.relationships.appStoreVersionForReview.data.id === versionId,
   );
@@ -176,12 +198,14 @@ function submitForReview(review: string[], label: string, versionId: string): st
       diagnostic,
     )
   ) {
-    const classification = reviewTimeoutClassification(versionId);
+    const classification = describeActiveReviews(versionId);
     throw new Error(
       `Review submission timed out for ${label}. Exact build submission is unverified (${classification}). Inspect App Store Connect before retrying.`,
     );
   }
-  throw new Error(`App Review submission failed for ${label} (${spawnFailure(result)})`);
+  throw new Error(
+    `App Review submission failed for ${label} (${reviewFailureCategory(diagnostic)}, ${spawnFailure(result)})`,
+  );
 }
 
 function listVersions() {
