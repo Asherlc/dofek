@@ -34,7 +34,11 @@ export function createTRPCClient() {
     fetch: fetchWithCredentials,
   });
 
-  const streamHeaders = ({ opList }: { opList: ReadonlyArray<{ path: string }> }) => {
+  const streamHeaders = ({
+    opList,
+  }: {
+    opList: ReadonlyArray<{ path: string; context?: Record<string, unknown> }>;
+  }) => {
     const headers: Record<string, string> = timezoneHeaders();
     const hasActivity = opList.some(({ path }) => path === "activity.byId");
     const hasTrainingChart = opList.some(
@@ -67,6 +71,21 @@ export function createTRPCClient() {
           headers["x-overview-screen"] = "overview";
         } else if (pathname) {
           headers["x-overview-screen"] = "other";
+        }
+      }
+    }
+    if (
+      opList.length === 1 &&
+      opList[0]?.path === "processing.status" &&
+      typeof document !== "undefined" &&
+      document.visibilityState === "visible" &&
+      posthog.has_opted_out_capturing() === false
+    ) {
+      const getProcessingDemand = opList[0].context?.getProcessingDemand;
+      if (typeof getProcessingDemand === "function") {
+        const demand: unknown = getProcessingDemand();
+        if (demand === "waiting" || demand === "refresh") {
+          headers["x-processing-demand"] = demand;
         }
       }
     }

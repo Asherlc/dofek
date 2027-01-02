@@ -89,6 +89,7 @@ interface ClimbingVolumeOverTimeTiming {
 
 const trainingScreenSchema = z.enum(["training", "activity-detail", "hidden", "other"]).optional();
 const overviewScreenSchema = z.enum(["overview", "hidden", "other"]).optional();
+const processingDemandSchema = z.enum(["waiting", "refresh"]).optional();
 const overviewProcedures = ["dailyMetrics.trends", "dailyMetrics.hrvBaseline", "insights.compute"];
 
 export interface CorrelationTiming {
@@ -228,11 +229,13 @@ export class TrpcTiming {
   readonly #trainingScreen: z.infer<typeof trainingScreenSchema>;
   readonly #overviewScreen: z.infer<typeof overviewScreenSchema>;
   readonly #transportMode: OverviewProviderTransportMode | undefined;
+  readonly #processingDemand: z.infer<typeof processingDemandSchema>;
 
   constructor(
     trainingScreen?: string,
     requestInfo?: OverviewProviderRequestInfo & { calls: readonly { path: string }[] },
     overviewScreen?: string | string[],
+    processingDemand?: string | string[],
   ) {
     this.#trainingScreen = trainingScreenSchema.safeParse(trainingScreen).data;
     this.#transportMode = projectOverviewProviderTransportMode(requestInfo);
@@ -242,6 +245,10 @@ export class TrpcTiming {
       this.#transportMode === "streamed" &&
       overviewProcedures.every((path) => requestInfo?.calls.some((call) => call.path === path))
         ? screen
+        : undefined;
+    this.#processingDemand =
+      requestInfo?.calls.length === 1 && requestInfo.calls[0]?.path === "processing.status"
+        ? processingDemandSchema.safeParse(processingDemand).data
         : undefined;
   }
 
@@ -504,6 +511,7 @@ export class TrpcTiming {
       procedures: this.#serializedProcedures(startedAt),
       ...(this.#trainingScreen ? { trainingScreen: this.#trainingScreen } : {}),
       ...(this.#overviewScreen ? { overviewScreen: this.#overviewScreen } : {}),
+      ...(this.#processingDemand ? { processingDemand: this.#processingDemand } : {}),
       ...(transportMode ? { transportMode } : {}),
     });
   }

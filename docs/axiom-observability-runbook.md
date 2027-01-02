@@ -550,6 +550,18 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   [web tRPC client](../packages/web/src/lib/trpc.ts),
   [dashboard route](../packages/web/src/routes/dashboard.tsx), and
   [server timing](../packages/server/src/trpc-timing.ts).
+- A `processingDemand` field is added only when one standalone
+  `processing.status` call carries a valid client hint. `waiting` means the
+  displayed query had no usable status and was loading at dispatch; `refresh`
+  means it had usable cached status, including an interval poll. The web client
+  sends the hint only for a visible document when PostHog capture is enabled.
+  Missing or invalid values, hidden documents, opted-out capture, mixed batches,
+  and unrelated procedures omit the field. Omission means the request had no
+  accepted demand hint; it does not establish that no user waited. The field is
+  present only on an existing slow-request record and does not establish user
+  impact or a latency cause. See the [web tRPC client](../packages/web/src/lib/trpc.ts),
+  [processing-status hook](../packages/web/src/hooks/useProcessingStatus.ts),
+  and [server timing](../packages/server/src/trpc-timing.ts).
 - `activity.route` may include numeric `activityRoute.identityResolutionMs`
   and `activityRoute.sensorWindowMs`, plus
   `activityRoute.joinedWindow: true` when it joined an existing shared window

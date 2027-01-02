@@ -57,7 +57,6 @@ export function ProviderDetailPage() {
   const providers = trpc.sync.providers.useQuery();
   useDisplayWait("provider-detail", providers, providers.data != null);
   const stats = trpc.sync.providerStats.useQuery();
-  const processingStatus = useProcessingStatus({ providerId });
   const trpcUtils = trpc.useUtils();
 
   const provider = (providers.data ?? []).find((p) => p.id === providerId);
@@ -68,6 +67,7 @@ export function ProviderDetailPage() {
     !(providers.isLoading && providers.data === undefined) &&
     !(providers.error && providers.data === undefined) &&
     (provider !== undefined || hasFileImportConfig);
+  const processingStatus = useProcessingStatus({ providerId }, canDisplayProviderDetails);
   const visibleStats = canDisplayProviderDetails ? stats : undefined;
   useDisplayWait("provider-stats", visibleStats, visibleStats?.data != null);
   const visibleProcessingStatus = canDisplayProviderDetails ? processingStatus : undefined;

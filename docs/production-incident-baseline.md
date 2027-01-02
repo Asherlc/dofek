@@ -17,6 +17,32 @@
 - **Follow-up.** After both the web client and server changes ship, inspect
   `overviewScreen` on the next matching slow request from the updated client.
 
+## 2027-01-02 (UTC) — daily processing status demand remains unknown
+
+- **Evidence and impact.** A 265 ms request observation was noted at Jan 1
+  22:26:26 UTC. Separately, the sanitized Axiom `trpc.slow_request` record
+  reported `totalMs` 264 and a 226 ms `processing.status` procedure. Its first
+  database connection was held for 194 ms with no checkout wait, followed by a
+  6 ms hold. No processing-demand hint was present in that server record. These
+  timings do not establish that a user was waiting, and the display impact and
+  latency cause remain unknown.
+- **Measurement.** The client now sends a fixed `waiting` or `refresh` hint only
+  for a visible, consented, standalone status request. The server accepts it
+  only for exactly one `processing.status` procedure and records it only on the
+  existing slow-request event. Missing, invalid, hidden, opted-out, mixed, and
+  unrelated requests omit the field. Omission means demand was not classified;
+  it is not evidence that no user waited. This change does not alter query,
+  batching, or polling behavior and makes no speed claim.
+- **Follow-up and limits.** After the updated web client and server are
+  available, inspect the next matching slow request for `processingDemand`
+  beside the existing procedure timing. Use it to distinguish an initial
+  displayed wait from a cached refresh when the hint is present. A missing
+  field remains unknown; neither request duration nor the hint establishes
+  user impact or a latency cause. See the [Axiom slow tRPC guidance](axiom-observability-runbook.md#slow-trpc-requests),
+  [web hook](../packages/web/src/hooks/useProcessingStatus.ts),
+  [web client](../packages/web/src/lib/trpc.ts), and
+  [server timing](../packages/server/src/trpc-timing.ts).
+
 ## 2026-12-29 (UTC) — account-erasure integration coverage shard timeout
 
 - **Evidence and impact.** [GitHub Actions run 52616962088, job 162823277235](https://github.com/Asherlc/dofek/actions/runs/52616962088/job/162823277235)
