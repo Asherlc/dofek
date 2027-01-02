@@ -16,6 +16,7 @@ import {
   type SyncProvidersCacheTiming,
   type SyncProvidersTiming,
 } from "./overview-provider-timing.ts";
+import { processingDemandForRequest } from "./processing-demand.ts";
 import type { PoolQueryTiming } from "./repositories/strength-progression-query-timing.ts";
 import { type SensorReadTiming, sensorReadTimingFields } from "./sensor-read-timing.ts";
 
@@ -89,7 +90,6 @@ interface ClimbingVolumeOverTimeTiming {
 
 const trainingScreenSchema = z.enum(["training", "activity-detail", "hidden", "other"]).optional();
 const overviewScreenSchema = z.enum(["overview", "hidden", "other"]).optional();
-const processingDemandSchema = z.enum(["waiting", "cached"]).optional();
 const overviewProcedures = ["dailyMetrics.trends", "dailyMetrics.hrvBaseline", "insights.compute"];
 
 export interface CorrelationTiming {
@@ -229,7 +229,7 @@ export class TrpcTiming {
   readonly #trainingScreen: z.infer<typeof trainingScreenSchema>;
   readonly #overviewScreen: z.infer<typeof overviewScreenSchema>;
   readonly #transportMode: OverviewProviderTransportMode | undefined;
-  readonly #processingDemand: z.infer<typeof processingDemandSchema>;
+  readonly #processingDemand: ReturnType<typeof processingDemandForRequest>;
 
   constructor(
     trainingScreen?: string,
@@ -246,10 +246,7 @@ export class TrpcTiming {
       overviewProcedures.every((path) => requestInfo?.calls.some((call) => call.path === path))
         ? screen
         : undefined;
-    this.#processingDemand =
-      requestInfo?.calls.length === 1 && requestInfo.calls[0]?.path === "processing.status"
-        ? processingDemandSchema.safeParse(processingDemand).data
-        : undefined;
+    this.#processingDemand = processingDemandForRequest(requestInfo?.calls, processingDemand);
   }
 
   finishContext(): void {
