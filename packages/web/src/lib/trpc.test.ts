@@ -300,6 +300,54 @@ describe("createTRPCClient", () => {
     expect(optedOutHeaders).not.toHaveProperty("x-overview-demand");
   });
 
+  it("sends processing demand for visible standalone requests with capture enabled", async () => {
+    vi.stubGlobal("document", { visibilityState: "visible", hidden: false });
+    const { createTRPCClient } = await import("./trpc.ts");
+    createTRPCClient();
+    const headers = readObjectProperty(httpBatchStreamLinkMock.mock.calls[0]?.[0], "headers");
+    if (!isFunction(headers)) throw new Error("Expected stream headers function");
+    const demand = vi.fn(() => "waiting");
+    const onlyStatus = [{ path: "processing.status", context: { getProcessingDemand: demand } }];
+    expect(headers({ opList: onlyStatus })).toHaveProperty("x-processing-demand", "waiting");
+
+    demand.mockReturnValueOnce("unknown-private-sentinel");
+    const invalidHeaders = headers({ opList: onlyStatus });
+    expect(invalidHeaders).not.toHaveProperty("x-processing-demand");
+    expect(JSON.stringify(invalidHeaders)).not.toContain("unknown-private-sentinel");
+    demand.mockReturnValue("cached");
+    expect(headers({ opList: onlyStatus })).toHaveProperty("x-processing-demand", "cached");
+    expect(headers({ opList: [{ path: "processing.status" }] })).not.toHaveProperty(
+      "x-processing-demand",
+    );
+    expect(
+      headers({
+        opList: [{ path: "processing.status", context: { getProcessingDemand: "waiting" } }],
+      }),
+    ).not.toHaveProperty("x-processing-demand");
+    expect(
+      headers({
+        opList: [
+          ...onlyStatus,
+          { path: "sync.providers", context: { getProcessingDemand: demand } },
+        ],
+      }),
+    ).not.toHaveProperty("x-processing-demand");
+    expect(
+      headers({ opList: [{ path: "sync.providers", context: { getProcessingDemand: demand } }] }),
+    ).not.toHaveProperty("x-processing-demand");
+    demand.mockClear();
+    vi.stubGlobal("document", { visibilityState: "prerender", hidden: false });
+    expect(headers({ opList: onlyStatus })).not.toHaveProperty("x-processing-demand");
+    expect(demand).not.toHaveBeenCalled();
+    vi.stubGlobal("document", { visibilityState: "hidden", hidden: true });
+    expect(headers({ opList: onlyStatus })).not.toHaveProperty("x-processing-demand");
+    expect(demand).not.toHaveBeenCalled();
+    vi.stubGlobal("document", { visibilityState: "visible", hidden: false });
+    posthogOptedOut.mockReturnValue(true);
+    expect(headers({ opList: onlyStatus })).not.toHaveProperty("x-processing-demand");
+    expect(demand).not.toHaveBeenCalled();
+  });
+
   it("adds only a fixed training screen hint to mixed stream batches", async () => {
     const { createTRPCClient } = await import("./trpc.ts");
     createTRPCClient();

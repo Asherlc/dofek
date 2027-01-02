@@ -27,6 +27,24 @@ describe("TrpcTiming", () => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
   });
+  it.each(["waiting", "cached", "private-value"] as const)(
+    "logs processing demand for %s",
+    (header) => {
+      new TrpcTiming(
+        undefined,
+        { isBatchCall: true, accept: "application/jsonl", calls: [{ path: "processing.status" }] },
+        undefined,
+        header,
+      ).finish(0, 200);
+      const [event, record] = vi.mocked(logger.info).mock.calls[0] ?? [];
+      expect(event).toBe("trpc.slow_request");
+      expect(record?.processingDemand).toBe(header === "private-value" ? undefined : header);
+      if (header === "private-value") {
+        expect(record).not.toHaveProperty("processingDemand");
+        expect(JSON.stringify(record)).not.toContain(header);
+      }
+    },
+  );
 
   it.each([
     ["streamed", "application/jsonl", "first", true],
@@ -64,11 +82,11 @@ describe("TrpcTiming", () => {
       ]);
   });
 
-  it.each(["training", "activity-detail", "hidden", "other"] as const)(
-    "serializes PMC chart timing with the accepted screen hint %s",
+  const screens = ["training", "activity-detail", "hidden", "other"];
+  it.each([...screens, undefined, "unrecognized-string"])(
+    "PMC chart timing with screen %s",
     async (trainingScreen) => {
-      vi.resetModules();
-      // Re-import to execute the module-level header allowlist for every mutation case.
+      vi.resetModules(); // Re-import to execute the module-level header allowlist for each mutation case.
       const { TrpcTiming: RequestTiming } = await import("./trpc-timing.ts");
       const timing = new RequestTiming(trainingScreen);
       const state: ProcedureTiming = {
@@ -89,31 +107,13 @@ describe("TrpcTiming", () => {
       timing.procedureStarted(state);
       timing.recordProcedure(state, true);
       timing.finish(state.startedAt, 1000);
-
       const requestRecord = vi.mocked(logger.info).mock.calls[0]?.[1];
-      expect(requestRecord).toMatchObject({ trainingScreen });
-      const procedures = JSON.parse(String(requestRecord?.procedures));
-      expect(procedures[0].pmcChart).toEqual(state.pmcChart);
-    },
-  );
-
-  it.each([undefined, "unrecognized-string"] as const)(
-    "omits a missing or invalid training screen hint %s",
-    (trainingScreen) => {
-      const timing = new TrpcTiming(trainingScreen);
-      const state: ProcedureTiming = {
-        path: "pmc.chart",
-        startedAt: Date.now(),
-        isQuery: true,
-        timing,
-      };
-      timing.procedureStarted(state);
-      timing.recordProcedure(state, true);
-      timing.finish(state.startedAt, 1000);
-
-      const record = vi.mocked(logger.info).mock.calls[0]?.[1];
-      expect(record).not.toHaveProperty("trainingScreen");
-      expect(JSON.stringify(record)).not.toContain("unrecognized-string");
+      if (trainingScreen && trainingScreen !== "unrecognized-string")
+        expect(requestRecord).toHaveProperty("trainingScreen", trainingScreen);
+      else expect(requestRecord).not.toHaveProperty("trainingScreen");
+      if (trainingScreen === "unrecognized-string")
+        expect(JSON.stringify(requestRecord)).not.toContain(trainingScreen);
+      expect(JSON.parse(String(requestRecord?.procedures))[0].pmcChart).toEqual(state.pmcChart);
     },
   );
 

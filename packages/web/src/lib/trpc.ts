@@ -82,6 +82,21 @@ export function createTRPCClient() {
         }
       }
     }
+    if (
+      opList.length === 1 &&
+      opList[0]?.path === "processing.status" &&
+      typeof document !== "undefined" &&
+      document.visibilityState === "visible" &&
+      posthog.has_opted_out_capturing() === false
+    ) {
+      const getProcessingDemand = opList[0].context?.getProcessingDemand;
+      if (typeof getProcessingDemand === "function") {
+        const demand: unknown = getProcessingDemand();
+        if (demand === "waiting" || demand === "cached") {
+          headers["x-processing-demand"] = demand;
+        }
+      }
+    }
     return headers;
   };
 

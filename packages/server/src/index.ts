@@ -488,6 +488,7 @@ function setupRoutes(
           getSingleHeaderValue(req.headers["x-training-screen"]),
           info,
           req.headers,
+          req.headers["x-processing-demand"],
         );
         res.locals.trpcTiming = trpcTiming;
         trpcTiming.observeResponse(res);

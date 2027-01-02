@@ -17,6 +17,7 @@ import {
   type SyncProvidersTiming,
 } from "./overview-provider-timing.ts";
 import { parseOverviewRequest } from "./overview-request.ts";
+import { processingDemandForRequest } from "./processing-demand.ts";
 import type { PoolQueryTiming } from "./repositories/strength-progression-query-timing.ts";
 import { type SensorReadTiming, sensorReadTimingFields } from "./sensor-read-timing.ts";
 
@@ -227,11 +228,13 @@ export class TrpcTiming {
   readonly #trainingScreen: z.infer<typeof trainingScreenSchema>;
   readonly #overviewRequest: ReturnType<typeof parseOverviewRequest>;
   readonly #transportMode: OverviewProviderTransportMode | undefined;
+  readonly #processingDemand: ReturnType<typeof processingDemandForRequest>;
 
   constructor(
     trainingScreen?: string,
     requestInfo?: OverviewProviderRequestInfo & { calls: readonly { path: string }[] },
     overviewHeaders?: IncomingHttpHeaders,
+    processingDemand?: string | string[],
   ) {
     this.#trainingScreen = trainingScreenSchema.safeParse(trainingScreen).data;
     this.#transportMode = projectOverviewProviderTransportMode(requestInfo);
@@ -244,6 +247,7 @@ export class TrpcTiming {
             this.#transportMode === "streamed",
             requestInfo?.calls.map((call) => call.path) ?? [],
           );
+    this.#processingDemand = processingDemandForRequest(requestInfo?.calls, processingDemand);
   }
 
   finishContext(): void {
@@ -507,6 +511,7 @@ export class TrpcTiming {
       procedures: this.#serializedProcedures(startedAt),
       ...(this.#trainingScreen ? { trainingScreen: this.#trainingScreen } : {}),
       ...(this.#overviewRequest.screen ? { overviewScreen: this.#overviewRequest.screen } : {}),
+      ...(this.#processingDemand ? { processingDemand: this.#processingDemand } : {}),
       ...(transportMode ? { transportMode } : {}),
     });
   }
