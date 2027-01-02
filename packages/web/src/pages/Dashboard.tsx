@@ -18,6 +18,7 @@ import { QueryStatePanel } from "../components/QueryStatePanel.tsx";
 import { useDisplayWait } from "../hooks/useDisplayWait.ts";
 import { useProcessingStatus } from "../hooks/useProcessingStatus.ts";
 import { useTodayQueryDate } from "../hooks/useTodayQueryDate.ts";
+import { useOverviewDemandContext } from "../lib/overview-demand.ts";
 import { usePageLoadDomSection } from "../lib/page-load-context.tsx";
 import { trpc } from "../lib/trpc.ts";
 import { useUnitConverter } from "../lib/unitContext.ts";
@@ -64,24 +65,37 @@ export function Dashboard() {
   const units = useUnitConverter();
   const overviewDays = 90;
   const endDate = useTodayQueryDate();
-  const trends = trpc.dailyMetrics.trends.useQuery({
-    days: overviewDays,
-    endDate,
-    includeSleepDuration: true,
-  });
-  const heartRateBaseline = trpc.dailyMetrics.hrvBaseline.useQuery({
-    days: overviewDays,
-    endDate,
-  });
-  const insightsQuery = trpc.insights.compute.useQuery(
-    { days: overviewDays, endDate },
-    { refetchOnWindowFocus: true },
+  const overviewQuery = useMemo(
+    () => ({
+      input: { days: overviewDays, endDate },
+      trends: {},
+      baseline: {},
+      compute: {},
+    }),
+    [endDate],
   );
+  const findingsContext = useMemo(() => ({}), []);
+  const trends = trpc.dailyMetrics.trends.useQuery(
+    { ...overviewQuery.input, includeSleepDuration: true },
+    { trpc: { context: overviewQuery.trends } },
+  );
+  const heartRateBaseline = trpc.dailyMetrics.hrvBaseline.useQuery(overviewQuery.input, {
+    trpc: { context: overviewQuery.baseline },
+  });
+  const insightsQuery = trpc.insights.compute.useQuery(overviewQuery.input, {
+    refetchOnWindowFocus: true,
+    trpc: { context: overviewQuery.compute },
+  });
   const findingsQuery = trpc.insights.findings.useQuery(undefined, {
     placeholderData: (previous) => previous,
     refetchOnWindowFocus: true,
     refetchInterval: (query) => nextFindingsRefreshMs(query.state.data?.timezone),
+    trpc: { context: findingsContext },
   });
+  useOverviewDemandContext(overviewQuery.trends, trends.data !== undefined);
+  useOverviewDemandContext(overviewQuery.baseline, heartRateBaseline.data != null);
+  useOverviewDemandContext(overviewQuery.compute, insightsQuery.data != null);
+  useOverviewDemandContext(findingsContext, findingsQuery.data != null);
   const processingStatus = useProcessingStatus({
     datasets: ["activity", "sleep", "recovery", "training", "body"],
   });

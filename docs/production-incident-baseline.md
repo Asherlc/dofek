@@ -1,5 +1,22 @@
 # Production Incident Baseline
 
+## 2027-01-02 (UTC) — Web Overview wait classification remains unknown
+
+- **Symptoms and impact.** Jan 1 UTC samples show a findings plus compute
+  batch at 1,137 ms at 16:34:10 and a full Overview batch at 500 ms at 20:29:30.
+  User-visible blocking and impact were not established.
+- **Evidence and cause.** Neither sample carried an Overview screen
+  classification. The timings do not identify whether initial content waited,
+  which request was on the critical path, or what caused the elapsed time.
+- **Change and validation.** Added consent-gated client observer demand hints
+  and per-procedure slow-request attribution. Jan 2 telemetry is for
+  correlation only; no performance improvement is claimed.
+- **Follow-up and limits.** Compare multiple slow events with each procedure's
+  duration, demand state, resolver stages, and response tail. The dispatch
+  snapshot can show waiting or refresh state but cannot prove content blocking
+  or causality. See the [Axiom runbook](axiom-observability-runbook.md#slow-trpc-requests)
+  for signal semantics and next checks.
+
 ## 2027-01-01 (UTC) — streamed Overview request visibility
 
 - **Evidence and impact.** One streamed tRPC batch took 1,034 ms at 08:00:02 UTC.

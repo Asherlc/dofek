@@ -24,6 +24,7 @@ import { useDisplayWait } from "../hooks/useDisplayWait.ts";
 import { useProcessingStatus } from "../hooks/useProcessingStatus.ts";
 import { useTimeRangePreference } from "../hooks/useTimeRangePreference.ts";
 import { useTodayQueryDate } from "../hooks/useTodayQueryDate.ts";
+import { useOverviewDemandContext } from "../lib/overview-demand.ts";
 import { minimumSelectedRangeQueryInput, selectedRangeQueryInput } from "../lib/timeRange.ts";
 import { trpc } from "../lib/trpc.ts";
 import { useUnitConverter } from "../lib/unitContext.ts";
@@ -77,6 +78,11 @@ export function SleepPage() {
   const { days, setDays } = useTimeRangePreference("sleep");
   const endDate = useTodayQueryDate();
   const [selectedDate, setSelectedDate] = useState<string>();
+  const computeQuery = useMemo(
+    () => ({ input: { ...minimumSelectedRangeQueryInput(days, 90), endDate }, context: {} }),
+    [days, endDate],
+  );
+  const findingsContext = useMemo(() => ({}), []);
 
   const range = { ...selectedRangeQueryInput(days), endDate };
   const sleepData = trpc.sleep.list.useQuery(range);
@@ -95,9 +101,8 @@ export function SleepPage() {
   const stagesByDate = trpc.sleep.stagesByDate.useQuery(
     selectedDate ? { date: selectedDate } : undefined,
   );
-  const insightsQuery = trpc.insights.compute.useQuery({
-    ...minimumSelectedRangeQueryInput(days, 90),
-    endDate,
+  const insightsQuery = trpc.insights.compute.useQuery(computeQuery.input, {
+    trpc: { context: computeQuery.context },
   });
   const findingsQuery = trpc.insights.findings.useQuery(
     { category: "sleep" },
@@ -105,8 +110,11 @@ export function SleepPage() {
       placeholderData: (previous) => previous,
       refetchOnWindowFocus: true,
       refetchInterval: (query) => nextFindingsRefreshMs(query.state.data?.timezone),
+      trpc: { context: findingsContext },
     },
   );
+  useOverviewDemandContext(computeQuery.context, insightsQuery.data != null);
+  useOverviewDemandContext(findingsContext, findingsQuery.data != null);
   const processingStatus = useProcessingStatus({ datasets: ["sleep"] });
 
   const sleepInsights = useMemo(() => {
