@@ -48,7 +48,7 @@ describe("parseOverviewRequest", () => {
 
   it("omits demand for duplicate, missing, unknown, or non-streamed calls", () => {
     expect(
-      parseOverviewRequest("overview", "wrwr", true, [
+      parseOverviewRequest("overview", "w-rw", true, [
         "dailyMetrics.trends",
         "dailyMetrics.trends",
         "dailyMetrics.hrvBaseline",
@@ -58,9 +58,8 @@ describe("parseOverviewRequest", () => {
     ).toEqual({
       screen: "overview",
       demands: new Map([
-        ["dailyMetrics.hrvBaseline", "refresh"],
-        ["insights.compute", "waiting"],
-        ["insights.findings", "refresh"],
+        ["insights.compute", "refresh"],
+        ["insights.findings", "waiting"],
       ]),
     });
     expect(parseOverviewRequest("overview", "wX-w", true, overviewCalls)).toEqual({
