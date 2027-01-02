@@ -487,7 +487,10 @@ function setupRoutes(
         const trpcTiming = new TrpcTiming(
           getSingleHeaderValue(req.headers["x-training-screen"]),
           info,
-          req.headers["x-overview-screen"],
+          {
+            screen: req.headers["x-overview-screen"],
+            demands: req.headers["x-overview-demand"],
+          },
         );
         res.locals.trpcTiming = trpcTiming;
         trpcTiming.observeResponse(res);

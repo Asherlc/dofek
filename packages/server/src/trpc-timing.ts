@@ -16,6 +16,7 @@ import {
   type SyncProvidersCacheTiming,
   type SyncProvidersTiming,
 } from "./overview-provider-timing.ts";
+import { parseOverviewRequest } from "./overview-request.ts";
 import type { PoolQueryTiming } from "./repositories/strength-progression-query-timing.ts";
 import { type SensorReadTiming, sensorReadTimingFields } from "./sensor-read-timing.ts";
 
@@ -88,8 +89,6 @@ interface ClimbingVolumeOverTimeTiming {
 }
 
 const trainingScreenSchema = z.enum(["training", "activity-detail", "hidden", "other"]).optional();
-const overviewScreenSchema = z.enum(["overview", "hidden", "other"]).optional();
-const overviewProcedures = ["dailyMetrics.trends", "dailyMetrics.hrvBaseline", "insights.compute"];
 
 export interface CorrelationTiming {
   sharedLoad?: true;
@@ -226,23 +225,25 @@ export class TrpcTiming {
   #pendingReadCount = 0;
   #emitted = false;
   readonly #trainingScreen: z.infer<typeof trainingScreenSchema>;
-  readonly #overviewScreen: z.infer<typeof overviewScreenSchema>;
+  readonly #overviewRequest: ReturnType<typeof parseOverviewRequest>;
   readonly #transportMode: OverviewProviderTransportMode | undefined;
 
   constructor(
     trainingScreen?: string,
     requestInfo?: OverviewProviderRequestInfo & { calls: readonly { path: string }[] },
-    overviewScreen?: string | string[],
+    overview?: { screen?: unknown; demands?: unknown },
   ) {
     this.#trainingScreen = trainingScreenSchema.safeParse(trainingScreen).data;
     this.#transportMode = projectOverviewProviderTransportMode(requestInfo);
-    const screen = overviewScreenSchema.safeParse(overviewScreen).data;
-    this.#overviewScreen =
-      screen &&
-      this.#transportMode === "streamed" &&
-      overviewProcedures.every((path) => requestInfo?.calls.some((call) => call.path === path))
-        ? screen
-        : undefined;
+    this.#overviewRequest =
+      overview?.screen === undefined
+        ? {}
+        : parseOverviewRequest(
+            overview.screen,
+            overview.demands,
+            this.#transportMode === "streamed",
+            requestInfo?.calls.map((call) => call.path) ?? [],
+          );
   }
 
   finishContext(): void {
@@ -355,6 +356,7 @@ export class TrpcTiming {
         offsetMs: state.startedAt - startedAt,
         durationMs,
         outcome,
+        overviewDemand: this.#overviewRequest.demands?.get(state.path),
         clickhouseReads: state.clickhouseReads,
         calendarReadMs: state.calendarReadMs,
         calendarRead:
@@ -494,6 +496,7 @@ export class TrpcTiming {
               [...this.#pendingProcedures].map((state) => ({
                 procedure: state.path,
                 offsetMs: state.startedAt - startedAt,
+                overviewDemand: this.#overviewRequest.demands?.get(state.path),
               })),
             ),
           }
@@ -503,7 +506,7 @@ export class TrpcTiming {
       ...(this.#pendingReadCount > 0 ? { pendingReadCount: this.#pendingReadCount } : {}),
       procedures: this.#serializedProcedures(startedAt),
       ...(this.#trainingScreen ? { trainingScreen: this.#trainingScreen } : {}),
-      ...(this.#overviewScreen ? { overviewScreen: this.#overviewScreen } : {}),
+      ...(this.#overviewRequest.screen ? { overviewScreen: this.#overviewRequest.screen } : {}),
       ...(transportMode ? { transportMode } : {}),
     });
   }

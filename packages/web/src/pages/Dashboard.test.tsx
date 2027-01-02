@@ -243,6 +243,7 @@ describe("Dashboard", () => {
       expect.objectContaining({
         refetchOnWindowFocus: true,
         refetchInterval: expect.any(Function),
+        trpc: expect.objectContaining({ context: expect.any(Object) }),
       }),
     );
   });
@@ -467,11 +468,18 @@ describe("Dashboard", () => {
     render(<Dashboard />);
 
     const overviewRange = { days: 90, endDate: "2026-05-27" };
-    expect(mockTrendsQuery).toHaveBeenCalledWith({ ...overviewRange, includeSleepDuration: true });
-    expect(mockHeartRateBaselineQuery).toHaveBeenCalledWith(overviewRange);
+    const trpcContext = { trpc: expect.objectContaining({ context: expect.any(Object) }) };
+    expect(mockTrendsQuery).toHaveBeenCalledWith(
+      { ...overviewRange, includeSleepDuration: true },
+      expect.objectContaining(trpcContext),
+    );
+    expect(mockHeartRateBaselineQuery).toHaveBeenCalledWith(
+      overviewRange,
+      expect.objectContaining(trpcContext),
+    );
     expect(mockInsightsQuery).toHaveBeenCalledWith(
       overviewRange,
-      expect.objectContaining({ refetchOnWindowFocus: true }),
+      expect.objectContaining({ refetchOnWindowFocus: true, ...trpcContext }),
     );
     expect(mockDashboardEvidenceOverview).toHaveBeenCalledWith(
       expect.objectContaining({ days: 90, endDate: "2026-05-27" }),
@@ -542,11 +550,14 @@ describe("Dashboard", () => {
 
     render(<Dashboard />);
 
-    expect(mockTrendsQuery).toHaveBeenCalledWith({
-      days: 90,
-      endDate: "2026-05-27",
-      includeSleepDuration: true,
-    });
+    expect(mockTrendsQuery).toHaveBeenCalledWith(
+      {
+        days: 90,
+        endDate: "2026-05-27",
+        includeSleepDuration: true,
+      },
+      expect.objectContaining({ trpc: expect.objectContaining({ context: expect.any(Object) }) }),
+    );
     expect(mockHealthStatusBar).toHaveBeenLastCalledWith(
       expect.objectContaining({ metrics: [sleepDurationStatus] }),
     );

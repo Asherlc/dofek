@@ -539,14 +539,23 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   [web tRPC client](../packages/web/src/lib/trpc.ts),
   [Training route](../packages/web/src/routes/training/index.tsx), and
   [Training insights panel](../packages/web/src/components/TrainingInsightsPanel.tsx).
-- An `overviewScreen` field is added to an existing slow request only when a
-  streamed batch includes `dailyMetrics.trends`, `dailyMetrics.hrvBaseline`, and
-  `insights.compute`, and the web client has not opted out of PostHog capture.
-  `overview` means visible at `/dashboard` or `/dashboard/`. `hidden` means the
-  document was hidden. `other` means another visible route. Missing or invalid
-  values are unknown. This request field carries no URL, parameters, or
-  identifiers and does not prove focus or a visible wait. Anonymous aggregate
-  display waits remain a separate signal. See the
+- `overviewScreen` is attached only to streamed batches containing the three
+  Dashboard trend, baseline, and compute procedures, or the compute and findings
+  pair. It preserves the visible `overview`/`other` and `hidden` classifications;
+  `/sleep` can be classified as `sleep` for the compute and findings pair. The
+  consent-gated `x-overview-demand` request header is a fixed four-character
+  status vector in trends, baseline, compute, findings order. `w` means the
+  query was visible and focused with no usable data at dispatch; `r` means
+  usable data was present, including placeholder data; `-` means absent. The
+  slow-request `procedures[]` entries expose this separately as
+  `overviewDemand: "waiting"`, `"refresh"`, or absent, attached only to the
+  matching unique procedure. It uses only local query operation
+  context, so prefetches or unrelated observers do not supply state. These
+  dispatch snapshots contain no query inputs or identifiers and do not prove
+  that content was blocked. After rollout, compare multiple slow requests with
+  per-procedure durations, resolver timing, and response tails; keep aggregate
+  client display waits separate and do not join them to individual requests.
+  See the
   [web tRPC client](../packages/web/src/lib/trpc.ts),
   [dashboard route](../packages/web/src/routes/dashboard.tsx), and
   [server timing](../packages/server/src/trpc-timing.ts).
