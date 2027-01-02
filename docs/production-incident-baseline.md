@@ -22,9 +22,14 @@
 - **Evidence and impact.** At 18:26:00 UTC, one sanitized successful request
   took 683 ms. Outbound time was 632 ms, TLS was 376 ms, and DNS was 48 ms
   nested within TLS. The longest PostgreSQL span was about 16 ms and the database
-  band was under 100 ms. Service duration was at least 500 ms. Mobile waited for
-  the reply. Existing spans did not expose observed socket reuse or time from
-  request headers being sent through response headers.
+  band was under 100 ms. Service duration was at least 500 ms. The cause of the
+  long external handoff remains unresolved. Mobile login waits during that call.
+  To verify, follow the [Axiom query guidance](axiom-observability-runbook.md#queries)
+  for `dofek-web` in `dofek-traces` at 2027-01-01 18:26:00.559 UTC for the HTTP
+  span and its single Undici child, and `dofek-logs` for
+  `password_reset_service_timing` at 2027-01-01 18:26:01.241 UTC.
+  Existing spans did not expose observed socket reuse or time from request
+  headers being sent through response headers.
 - **Measurement.** Existing Brevo Undici spans now record only whether that
   socket was previously observed and elapsed time from `undici:client:sendHeaders`
   to response headers as `http.request.socket_reused` and

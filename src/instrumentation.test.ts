@@ -182,6 +182,7 @@ describe("instrumentation", () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     if (originalEndpoint === undefined) {
       delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
     } else {
@@ -359,8 +360,6 @@ describe("instrumentation", () => {
     expect(setAttribute).toHaveBeenCalledWith("http.request.socket_reused", false);
     expect(setAttribute).toHaveBeenCalledWith("http.request.write_to_response_headers_ms", 37.25);
     expect(setAttribute).toHaveBeenCalledTimes(2);
-    now.mockRestore();
-    setAttribute.mockRestore();
   });
 
   it("marks reuse only after the same Brevo socket was observed and ignores unrelated requests", async () => {
