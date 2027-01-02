@@ -184,11 +184,12 @@ They do not measure disk or device writes. See the
 [anchor store](ios/HealthKitAnchorStore.swift), [native bridge](ios/HealthKitModule.swift),
 and [metrics wrapper](index.ts).
 
-The summary is anonymous. Telemetry removes route, account, and runtime ID while
-retaining release, build, and version metadata. A missing native method is
-expected for older builds and is silent. Invalid optional values are omitted.
-An unexpected bridge throw emits a fixed anonymous OpenTelemetry error. The raw
-error is not sent to Sentry or PostHog. See [mobile telemetry](../../lib/telemetry.ts).
+When OpenTelemetry logging is configured, the observer summary is anonymous.
+Telemetry removes route, account, and runtime ID while retaining release, build,
+and version metadata. A missing native method is expected for older builds and
+is silent. Invalid optional values are omitted. An unexpected bridge throw emits
+a fixed anonymous OpenTelemetry error when logging is configured. The raw error
+is not sent to Sentry or PostHog. See [mobile telemetry](../../lib/telemetry.ts).
 
 ## HealthKit Prerequisites
 
