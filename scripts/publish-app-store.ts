@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, type SpawnSyncReturns, spawnSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { z } from "zod";
 
@@ -69,12 +69,148 @@ function compareVersions(first: string, second: string): number {
   return 0;
 }
 
+function parseJson(value: string): unknown | undefined {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeDiagnostic(stderr: string | null | undefined): string {
+  return (
+    stderr
+      ?.trim()
+      .replace(/^Error: /, "")
+      .replace(/\nHint: Increase the request timeout \(e\.g\. set `ASC_TIMEOUT=90s`\)\.$/, "") ?? ""
+  );
+}
+
+function spawnFailure(result: SpawnSyncReturns<string>): string {
+  if (result.error && "code" in result.error) return `spawn error ${String(result.error.code)}`;
+  if (result.status === null) return `signal ${result.signal ?? "unknown"}`;
+  return `exit code ${result.status}`;
+}
+
+function reviewFailureCategory(diagnostic: string): string {
+  if (
+    /\b(?:unauthorized|unauthenticated|forbidden|authentication failed|authorization failed|invalid credentials)\b/i.test(
+      diagnostic,
+    ) ||
+    /\bHTTP\s+(?:status\s+)?(?:401|403)\b/i.test(diagnostic)
+  ) {
+    return "authentication or authorization failure";
+  }
+  if (
+    /validation failed|unprocessable entity|invalid request|invalid attribute/i.test(diagnostic)
+  ) {
+    return "request validation failure";
+  }
+  if (
+    /request failed|service unavailable|connection refused|http(?: status)? 5\d\d/i.test(diagnostic)
+  ) {
+    return "App Store Connect request failure";
+  }
+  return "submission failure";
+}
+
 function asc(args: string[]): unknown {
   return JSON.parse(
     execFileSync("asc", [...args, "--output", "json"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "inherit"],
     }),
+  );
+}
+
+const reviewSubmissionList = z.object({
+  data: z.array(
+    z.object({
+      type: z.literal("reviewSubmissions"),
+      attributes: z.object({
+        platform: z.literal("IOS"),
+        state: z.enum(["READY_FOR_REVIEW", "WAITING_FOR_REVIEW", "IN_REVIEW"]),
+      }),
+      relationships: z.object({
+        appStoreVersionForReview: z.object({
+          data: z.object({ type: z.literal("appStoreVersions"), id: z.string().trim().min(1) }),
+        }),
+      }),
+    }),
+  ),
+  links: z.object({ next: z.string().nullish() }).optional(),
+});
+
+function describeActiveReviews(versionId: string): string {
+  const result = spawnSync(
+    "asc",
+    [
+      "review",
+      "submissions-list",
+      ...app,
+      ...ios,
+      "--include",
+      "appStoreVersionForReview",
+      "--state",
+      "READY_FOR_REVIEW,WAITING_FOR_REVIEW,IN_REVIEW",
+      "--limit",
+      "200",
+      "--output",
+      "json",
+    ],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+  );
+  if (result.status !== 0) return "review submission readback unavailable";
+  const value = parseJson(result.stdout);
+  if (value === undefined) return "review submission readback unavailable";
+  const parsed = reviewSubmissionList.safeParse(value);
+  if (!parsed.success || parsed.data.links?.next) return "review submission readback ambiguous";
+  const records = parsed.data.data;
+  if (records.length === 0) return "no review submission found";
+  // The version relationship alone cannot verify the selected build.
+  const matches = records.filter(
+    (record) => record.relationships.appStoreVersionForReview.data.id === versionId,
+  );
+  if (matches.length > 1) return "review submission readback ambiguous";
+  if (matches.length === 1) {
+    return matches[0]?.attributes.state === "READY_FOR_REVIEW"
+      ? "matching draft observed"
+      : "matching review submission observed, build association unverified";
+  }
+  return "only unrelated review submissions observed";
+}
+
+function submitForReview(review: string[], label: string, versionId: string): string {
+  const result = spawnSync("asc", [...review, "--confirm", "--output", "json"], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (result.status === 0) {
+    const response = z
+      .object({ submissionId: z.string().min(1) })
+      .safeParse(parseJson(result.stdout));
+    if (response.success) return response.data.submissionId;
+    throw new Error(`App Review submission failed for ${label} (invalid confirmation response)`);
+  }
+  const diagnostic = normalizeDiagnostic(
+    result.stderr?.replace(
+      /^(?:Skipped stale review submission [A-Za-z0-9-]+ because it is not exclusively usable for version [A-Za-z0-9-]+\. Cancel it explicitly with `asc submit cancel --id [A-Za-z0-9-]+ --confirm` if you intend to replace it\.\n)+/,
+      "",
+    ),
+  );
+  if (
+    result.status === 1 &&
+    /^review submit: submit review: create review submission: request failed: Post "[^"\r\n]*\/reviewSubmissions": context deadline exceeded$/.test(
+      diagnostic,
+    )
+  ) {
+    const classification = describeActiveReviews(versionId);
+    throw new Error(
+      `Review submission timed out for ${label}. Exact build submission is unverified (${classification}). Inspect App Store Connect before retrying.`,
+    );
+  }
+  throw new Error(
+    `App Review submission failed for ${label} (${reviewFailureCategory(diagnostic)}, ${spawnFailure(result)})`,
   );
 }
 
@@ -111,12 +247,7 @@ function createOrRecoverVersion(version: string, copyright: string | null | unde
     ],
     { encoding: "utf8" },
   );
-  const diagnostic =
-    create.stderr
-      ?.trim()
-      .replace(/^Error: /, "")
-      .replace(/\nHint: Increase the request timeout \(e\.g\. set `ASC_TIMEOUT=90s`\)\.$/, "") ??
-    "";
+  const diagnostic = normalizeDiagnostic(create.stderr);
   const timedOut =
     create.status === 1 &&
     /^versions create: request failed: Post "[^"]*appStoreVersions": context deadline exceeded$/.test(
@@ -132,13 +263,9 @@ function createOrRecoverVersion(version: string, copyright: string | null | unde
       .parse(JSON.parse(create.stdout)).id;
   }
   if (!timedOut) {
-    const failure =
-      create.error && "code" in create.error
-        ? `spawn error ${String(create.error.code)}`
-        : create.status === null
-          ? `signal ${create.signal ?? "unknown"}`
-          : `exit code ${create.status}`;
-    throw new Error(`App Store version creation failed for iOS ${version} (${failure}).`);
+    throw new Error(
+      `App Store version creation failed for iOS ${version} (${spawnFailure(create)}).`,
+    );
   }
   const versions = listVersions();
   const candidates = versions.filter((item) => item.version === version);
@@ -309,12 +436,10 @@ function publishAppStore(version: string, buildNumber: string, confirm: boolean)
       `Review preview contains missing or unrelated App Review items for ${label}. Inspect the draft in App Store Connect.`,
     );
   }
-  const submission = z
-    .object({ submissionId: z.string().min(1) })
-    .parse(asc([...review, "--confirm"]));
+  const submissionId = submitForReview(review, label, versionId);
   return {
     outcome: "submitted",
-    message: `Submitted ${label} for App Review (submission ${submission.submissionId}). Apple will publish it after approval.`,
+    message: `Submitted ${label} for App Review (submission ${submissionId}). Apple will publish it after approval.`,
   };
 }
 

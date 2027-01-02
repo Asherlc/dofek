@@ -32,6 +32,28 @@ const timeoutCreateWithHint = {
   ...timeoutCreateFailure,
   stderr: `${timeoutCreateFailure.stderr}\nHint: Increase the request timeout (e.g. set \`ASC_TIMEOUT=90s\`).`,
 };
+const timeoutReviewSubmitFailure = {
+  status: 1,
+  stderr:
+    'Error: review submit: submit review: create review submission: request failed: Post "synthetic/reviewSubmissions": context deadline exceeded\nHint: Increase the request timeout (e.g. set `ASC_TIMEOUT=90s`).',
+};
+function reviewRecord(
+  state: string,
+  versionId: string | null,
+  platform = "IOS",
+  type = "appStoreVersions",
+) {
+  return {
+    type: "reviewSubmissions",
+    id: "synthetic-submission",
+    attributes: { platform, state },
+    relationships: {
+      appStoreVersionForReview: {
+        data: versionId ? { type, id: versionId } : null,
+      },
+    },
+  };
+}
 const safeRecoveryVersions = [
   { ...live, attributes: { ...live.attributes, platform: "IOS" } },
   draft,
@@ -102,6 +124,10 @@ function appStore({
   createSuccess,
   recoveryVersions,
   reviewItems = [{ type: "appStoreVersions", id: "new-version", named: true }],
+  reviewSubmitFailure,
+  reviewSubmissions = { data: [] },
+  reviewSubmissionsFailure,
+  reviewSubmissionsRaw,
 }: {
   versions?: (typeof live)[];
   builds?: { id: string; attributes: { version: string; processingState: string } }[];
@@ -114,6 +140,10 @@ function appStore({
   createSuccess?: unknown;
   recoveryVersions?: unknown[];
   reviewItems?: { type: string; id: string; named: boolean }[];
+  reviewSubmitFailure?: { status: number; stderr: string };
+  reviewSubmissions?: unknown;
+  reviewSubmissionsFailure?: { status: number; stderr: string };
+  reviewSubmissionsRaw?: string;
 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "dofek-app-store-"));
   const callsFile = join(directory, "calls.jsonl");
@@ -135,6 +165,10 @@ function appStore({
       data: hasEnglishListing ? [{ id: "english", attributes: { locale: "en-US", whatsNew } }] : [],
     },
     "review submit": { submissionId: "review-submission" },
+    "review submit failure": reviewSubmitFailure,
+    "review submissions-list": reviewSubmissions,
+    "review submissions-list failure": reviewSubmissionsFailure,
+    "review submissions-list raw": reviewSubmissionsRaw,
     "review submit --dry-run": {
       dryRun: true,
       versionId: "new-version",
@@ -160,6 +194,14 @@ if (command === "versions create" && replies["versions create failure"]) {
   console.error(replies["versions create failure"].stderr);
   process.exit(replies["versions create failure"].status);
 }
+if (command === "review submit" && args.includes("--confirm") && replies["review submit failure"]) {
+  console.error(replies["review submit failure"].stderr);
+  process.exit(replies["review submit failure"].status);
+}
+if (command === "review submissions-list" && replies["review submissions-list failure"]) {
+  console.error(replies["review submissions-list failure"].stderr);
+  process.exit(replies["review submissions-list failure"].status);
+}
 if (command === "versions list" && replies["versions list after create"] &&
     readFileSync(process.env.ASC_TEST_CALLS, "utf8").split("\\n").filter(Boolean).length > 1) {
   console.log(JSON.stringify({ data: replies["versions list after create"] }));
@@ -170,6 +212,10 @@ if (process.env.ASC_TEST_UNATTACHED_DRAFT === "true" && command === "release sta
   process.exit(1);
 }
 const dryRun = args.includes("--dry-run") ? replies[command + " --dry-run"] : undefined;
+if (command === "review submissions-list" && replies["review submissions-list raw"]) {
+  process.stdout.write(replies["review submissions-list raw"]);
+  process.exit(0);
+}
 console.log(JSON.stringify(dryRun ?? replies[command] ?? {}));
 `,
       { mode: 0o755 },
@@ -321,6 +367,238 @@ describe("App Store publisher CLI", () => {
       ],
     ]);
   });
+
+  it.each<{
+    name: string;
+    expected: string;
+    response?: unknown;
+    readFailure?: { status: number; stderr: string };
+    raw?: string;
+    submit?: { status: number; stderr: string };
+    list: boolean;
+  }>([
+    {
+      name: "exact timeout with hint",
+      expected: "no review submission found",
+      response: { data: [] },
+      list: true,
+      submit: timeoutReviewSubmitFailure,
+    },
+    {
+      name: "exact timeout without hint",
+      expected: "no review submission found",
+      response: { data: [] },
+      list: true,
+      submit: { status: 1, stderr: timeoutReviewSubmitFailure.stderr.replace(/\nHint:.*$/, "") },
+    },
+    {
+      name: "allowlisted stale review notice before timeout",
+      expected: "no review submission found",
+      response: { data: [] },
+      list: true,
+      submit: {
+        status: 1,
+        stderr:
+          "Skipped stale review submission synthetic-sub-123 because it is not exclusively usable for version new-version. Cancel it explicitly with `asc submit cancel --id synthetic-sub-123 --confirm` if you intend to replace it.\n" +
+          timeoutReviewSubmitFailure.stderr,
+      },
+    },
+    {
+      name: "arbitrary preceding error before timeout",
+      expected: "App Store Connect request failure, exit code 1",
+      list: false,
+      submit: {
+        status: 1,
+        stderr: `Error: private preceding error\n${timeoutReviewSubmitFailure.stderr}`,
+      },
+    },
+    {
+      name: "near-miss stale review notice before timeout",
+      expected: "App Store Connect request failure, exit code 1",
+      list: false,
+      submit: {
+        status: 1,
+        stderr:
+          "Skipped stale review submission synthetic-sub-123 because it is usable for version new-version. Cancel it explicitly with `asc submit cancel --id synthetic-sub-123 --confirm` if you intend to replace it.\n" +
+          timeoutReviewSubmitFailure.stderr,
+      },
+    },
+    {
+      name: "unrelated READY_FOR_REVIEW",
+      expected: "only unrelated review submissions observed",
+      response: { data: [reviewRecord("READY_FOR_REVIEW", "different-version")] },
+      list: true,
+    },
+    {
+      name: "matching draft",
+      expected: "matching draft observed",
+      response: { data: [reviewRecord("READY_FOR_REVIEW", "new-version")] },
+      list: true,
+    },
+    {
+      name: "matching in review",
+      expected: "matching review submission observed",
+      response: { data: [reviewRecord("IN_REVIEW", "new-version")] },
+      list: true,
+    },
+    {
+      name: "unrelated IN_REVIEW",
+      expected: "only unrelated review submissions observed",
+      response: { data: [reviewRecord("IN_REVIEW", "different-version")] },
+      list: true,
+    },
+    {
+      name: "missing linkage",
+      expected: "ambiguous",
+      response: { data: [reviewRecord("WAITING_FOR_REVIEW", null)] },
+      list: true,
+    },
+    {
+      name: "duplicate matches",
+      expected: "ambiguous",
+      response: {
+        data: [reviewRecord("IN_REVIEW", "new-version"), reviewRecord("IN_REVIEW", "new-version")],
+      },
+      list: true,
+    },
+    {
+      name: "next page",
+      expected: "ambiguous",
+      response: { data: [], links: { next: "synthetic-next" } },
+      list: true,
+    },
+    {
+      name: "wrong platform",
+      expected: "ambiguous",
+      response: { data: [reviewRecord("IN_REVIEW", "new-version", "MAC_OS")] },
+      list: true,
+    },
+    {
+      name: "wrong relationship type",
+      expected: "ambiguous",
+      response: { data: [reviewRecord("IN_REVIEW", "new-version", "IOS", "other")] },
+      list: true,
+    },
+    {
+      name: "read failure",
+      expected: "unavailable",
+      readFailure: { status: 1, stderr: "private synthetic read failure" },
+      list: true,
+    },
+    {
+      name: "malformed payload",
+      expected: "unavailable",
+      raw: "{synthetic-invalid-json",
+      list: true,
+    },
+    {
+      name: "wrong phase",
+      expected: "App Store Connect request failure, exit code 1",
+      list: false,
+      submit: {
+        status: 1,
+        stderr:
+          'Error: review submit: finalize review submission: request failed: Post "synthetic/reviewSubmissions": context deadline exceeded',
+      },
+    },
+    {
+      name: "wrong endpoint",
+      expected: "App Store Connect request failure, exit code 1",
+      list: false,
+      submit: {
+        status: 1,
+        stderr:
+          'Error: review submit: submit review: create review submission: request failed: Post "synthetic/otherreviewSubmissions": context deadline exceeded',
+      },
+    },
+    {
+      name: "extra text",
+      expected: "App Store Connect request failure, exit code 1",
+      list: false,
+      submit: { status: 1, stderr: `${timeoutReviewSubmitFailure.stderr}\nextra diagnostic` },
+    },
+    {
+      name: "non-1 status",
+      expected: "App Store Connect request failure, exit code 2",
+      list: false,
+      submit: { status: 2, stderr: timeoutReviewSubmitFailure.stderr },
+    },
+    {
+      name: "authentication failure",
+      expected: "authentication or authorization failure, exit code 1",
+      list: false,
+      submit: { status: 1, stderr: "Error: unauthorized private-auth-marker" },
+    },
+    {
+      name: "forbidden authentication response",
+      expected: "authentication or authorization failure, exit code 1",
+      list: false,
+      submit: { status: 1, stderr: "Error: forbidden private-forbidden-marker" },
+    },
+    {
+      name: "HTTP 401 response",
+      expected: "authentication or authorization failure, exit code 1",
+      list: false,
+      submit: { status: 1, stderr: "Error: HTTP 401 private-401-marker" },
+    },
+    {
+      name: "HTTP status 403 response",
+      expected: "authentication or authorization failure, exit code 1",
+      list: false,
+      submit: { status: 1, stderr: "Error: HTTP status 403 private-403-marker" },
+    },
+    {
+      name: "validation failure",
+      expected: "request validation failure, exit code 1",
+      list: false,
+      submit: { status: 1, stderr: "Error: validation failed private-validation-marker" },
+    },
+    {
+      name: "request failure",
+      expected: "App Store Connect request failure, exit code 1",
+      list: false,
+      submit: { status: 1, stderr: "Error: request failed private-request-marker" },
+    },
+    {
+      name: "unknown failure",
+      expected: "exit code 1",
+      list: false,
+      submit: { status: 1, stderr: "Error: private-unknown-marker" },
+    },
+  ])(
+    "classifies $name after review submission timeout",
+    ({ expected, response, readFailure, raw, submit, list }) => {
+      const run = appStore({
+        reviewSubmitFailure: submit ?? timeoutReviewSubmitFailure,
+        reviewSubmissions: response,
+        reviewSubmissionsFailure: readFailure,
+        reviewSubmissionsRaw: raw,
+      });
+      expect(run.status).toBe(1);
+      expect(run.output).toBe("");
+      expect(run.stderr).toContain(expected);
+      expect(run.stderr).not.toMatch(/synthetic|ASC_TIMEOUT|private/i);
+      const confirmIndex = run.calls.findIndex(
+        (args) => args[0] === "review" && args.includes("--confirm"),
+      );
+      const confirmCall = run.calls[confirmIndex];
+      const listCall = [
+        "review",
+        "submissions-list",
+        "--app",
+        "6760842046",
+        "--platform",
+        "IOS",
+        "--include",
+        "appStoreVersionForReview",
+        "--state",
+        "READY_FOR_REVIEW,WAITING_FOR_REVIEW,IN_REVIEW",
+        "--limit",
+        "200",
+      ];
+      expect(run.calls.slice(confirmIndex)).toEqual(list ? [confirmCall, listCall] : [confirmCall]);
+    },
+  );
 
   it("preserves release notes already present on a draft", () => {
     const run = appStore({
