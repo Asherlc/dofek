@@ -89,7 +89,7 @@ interface ClimbingVolumeOverTimeTiming {
 
 const trainingScreenSchema = z.enum(["training", "activity-detail", "hidden", "other"]).optional();
 const overviewScreenSchema = z.enum(["overview", "hidden", "other"]).optional();
-const processingDemandSchema = z.enum(["waiting", "refresh"]).optional();
+const processingDemandSchema = z.enum(["waiting", "cached"]).optional();
 const overviewProcedures = ["dailyMetrics.trends", "dailyMetrics.hrvBaseline", "insights.compute"];
 
 export interface CorrelationTiming {

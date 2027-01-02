@@ -264,8 +264,8 @@ describe("createTRPCClient", () => {
     const invalidHeaders = headers({ opList: onlyStatus });
     expect(invalidHeaders).not.toHaveProperty("x-processing-demand");
     expect(JSON.stringify(invalidHeaders)).not.toContain("unknown-private-sentinel");
-    demand.mockReturnValue("refresh");
-    expect(headers({ opList: onlyStatus })).toHaveProperty("x-processing-demand", "refresh");
+    demand.mockReturnValue("cached");
+    expect(headers({ opList: onlyStatus })).toHaveProperty("x-processing-demand", "cached");
     expect(headers({ opList: [{ path: "processing.status" }] })).not.toHaveProperty(
       "x-processing-demand",
     );

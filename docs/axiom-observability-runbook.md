@@ -552,9 +552,11 @@ See [request-local timing](../packages/server/src/trpc-timing.ts).
   [server timing](../packages/server/src/trpc-timing.ts).
 - A `processingDemand` field is added only when one standalone
   `processing.status` call carries a valid client hint. `waiting` means the
-  displayed query had no usable status and was loading at dispatch; `refresh`
-  means it had usable cached status, including an interval poll. The web client
-  sends the hint only for a visible document when PostHog capture is enabled.
+  displayed query had no usable status and was loading at dispatch; `cached`
+  means it had usable cached status, including background interval polls when
+  the ready widget renders nothing. `cached` does not imply visible content or
+  that a timer initiated the request. The web client sends the hint only for a
+  visible document when PostHog capture is enabled.
   Missing or invalid values, hidden documents, opted-out capture, mixed batches,
   and unrelated procedures omit the field. Omission means the request had no
   accepted demand hint; it does not establish that no user waited. The field is

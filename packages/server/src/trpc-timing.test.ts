@@ -40,12 +40,12 @@ describe("TrpcTiming", () => {
       processingDemand: "waiting",
     });
 
-    new TrpcTiming(undefined, singleCall, undefined, "refresh").finish(0, 200);
+    new TrpcTiming(undefined, singleCall, undefined, "cached").finish(0, 200);
     expect(vi.mocked(logger.info).mock.calls.at(-1)?.[1]).toMatchObject({
-      processingDemand: "refresh",
+      processingDemand: "cached",
     });
     new TrpcTiming(undefined, singleCall, undefined, "private-value").finish(0, 200);
-    new TrpcTiming(undefined, singleCall, undefined, ["waiting", "refresh"]).finish(0, 200);
+    new TrpcTiming(undefined, singleCall, undefined, ["waiting", "cached"]).finish(0, 200);
     new TrpcTiming(
       undefined,
       { isBatchCall: true, accept: "application/jsonl", calls: [{ path: "sync.providers" }] },
@@ -60,9 +60,12 @@ describe("TrpcTiming", () => {
         calls: [{ path: "processing.status" }, { path: "sync.providers" }],
       },
       undefined,
-      "refresh",
+      "cached",
     ).finish(0, 200);
-    for (const [, record] of vi.mocked(logger.info).mock.calls.slice(2)) {
+    const records = vi.mocked(logger.info).mock.calls;
+    expect(records).toHaveLength(6);
+    expect(records.every(([event]) => event === "trpc.slow_request")).toBe(true);
+    for (const [, record] of records.slice(2)) {
       expect(record).not.toHaveProperty("processingDemand");
       expect(JSON.stringify(record)).not.toContain("private-value");
     }

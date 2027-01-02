@@ -26,19 +26,22 @@
   6 ms hold. No processing-demand hint was present in that server record. These
   timings do not establish that a user was waiting, and the display impact and
   latency cause remain unknown.
-- **Measurement.** The client now sends a fixed `waiting` or `refresh` hint only
+- **Measurement.** The client now sends a fixed `waiting` or `cached` hint only
   for a visible, consented, standalone status request. The server accepts it
   only for exactly one `processing.status` procedure and records it only on the
   existing slow-request event. Missing, invalid, hidden, opted-out, mixed, and
   unrelated requests omit the field. Omission means demand was not classified;
-  it is not evidence that no user waited. This change does not alter query,
-  batching, or polling behavior and makes no speed claim.
+  it is not evidence that no user waited. `cached` also covers background
+  polling when the ready widget renders nothing; it does not imply visible
+  content or that a timer initiated the request. This change does not alter
+  query, batching, or polling behavior and makes no speed claim.
 - **Follow-up and limits.** After the updated web client and server are
   available, inspect the next matching slow request for `processingDemand`
   beside the existing procedure timing. Use it to distinguish an initial
-  displayed wait from a cached refresh when the hint is present. A missing
-  field remains unknown; neither request duration nor the hint establishes
-  user impact or a latency cause. See the [Axiom slow tRPC guidance](axiom-observability-runbook.md#slow-trpc-requests),
+  displayed wait from a request with cached status when the hint is present. A
+  missing field remains unknown; neither request duration nor the hint
+  establishes user impact or a latency cause. See the
+  [Axiom slow tRPC guidance](axiom-observability-runbook.md#slow-trpc-requests),
   [web hook](../packages/web/src/hooks/useProcessingStatus.ts),
   [web client](../packages/web/src/lib/trpc.ts), and
   [server timing](../packages/server/src/trpc-timing.ts).

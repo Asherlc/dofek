@@ -84,7 +84,7 @@ export function createTRPCClient() {
       const getProcessingDemand = opList[0].context?.getProcessingDemand;
       if (typeof getProcessingDemand === "function") {
         const demand: unknown = getProcessingDemand();
-        if (demand === "waiting" || demand === "refresh") {
+        if (demand === "waiting" || demand === "cached") {
           headers["x-processing-demand"] = demand;
         }
       }

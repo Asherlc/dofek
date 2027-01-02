@@ -19,7 +19,7 @@ export function useProcessingStatus(
   },
   canDisplay = true,
 ) {
-  const demand = useRef<"waiting" | "refresh" | undefined>(undefined);
+  const demand = useRef<"waiting" | "cached" | undefined>(undefined);
   const getProcessingDemand = useCallback(() => demand.current, []);
   const result = trpc.processing.status.useQuery(input, {
     refetchInterval: (query) => processingPollInterval(query.state.data?.overallStatus ?? "ready"),
@@ -29,7 +29,7 @@ export function useProcessingStatus(
   useLayoutEffect(() => {
     demand.current = canDisplay
       ? result.data !== undefined
-        ? "refresh"
+        ? "cached"
         : result.isLoading
           ? "waiting"
           : undefined

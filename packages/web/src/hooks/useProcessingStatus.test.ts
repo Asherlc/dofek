@@ -6,7 +6,7 @@ type QueryData = { overallStatus: "active" | "delayed" | "ready" };
 type QueryResult = { data: QueryData | undefined; isLoading: boolean };
 type QueryOptions = {
   refetchInterval(query: { state: { data?: QueryData } }): number | false;
-  trpc?: { context?: { getProcessingDemand?: () => "waiting" | "refresh" | undefined } };
+  trpc?: { context?: { getProcessingDemand?: () => "waiting" | "cached" | undefined } };
 };
 
 const { useQuery } = vi.hoisted(() => ({
@@ -46,7 +46,7 @@ describe("useProcessingStatus", () => {
     expect(options.refetchInterval({ state: {} })).toBe(15_000);
   });
 
-  it("changes demand from initial waiting to cached refresh and clears it on unmount", () => {
+  it("keeps demand waiting initially and cached for active and ready status, then clears it on unmount", () => {
     const hook = renderHook(() => useProcessingStatus({ providerId: "garmin" }));
     const options = useQuery.mock.calls.at(-1)?.[1];
     const getDemand = options?.trpc?.context?.getProcessingDemand;
@@ -55,7 +55,11 @@ describe("useProcessingStatus", () => {
 
     useQuery.mockReturnValue({ data: { overallStatus: "active" }, isLoading: false });
     act(() => hook.rerender());
-    expect(getDemand?.()).toBe("refresh");
+    expect(getDemand?.()).toBe("cached");
+
+    useQuery.mockReturnValue({ data: { overallStatus: "ready" }, isLoading: false });
+    act(() => hook.rerender());
+    expect(getDemand?.()).toBe("cached");
 
     hook.unmount();
     expect(getDemand?.()).toBeUndefined();
