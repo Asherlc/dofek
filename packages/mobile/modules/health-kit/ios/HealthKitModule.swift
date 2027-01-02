@@ -1017,6 +1017,11 @@ public class HealthKitModule: Module {
             self.setObserverSyncInProgressFromBridge(inProgress: inProgress)
         }
 
+        Function("takeAnchorSaveMetrics") {
+            let metrics = self.anchoredQueryCoordinator.takeSaveMetrics()
+            return ["anchorSaveCount": metrics.saveCount, "anchorDataBytes": metrics.dataBytes]
+        }
+
         Function("completeObserverUpdates") { (updateIds: [String], succeeded: Bool) -> Int in
             if !succeeded {
                 NSLog(

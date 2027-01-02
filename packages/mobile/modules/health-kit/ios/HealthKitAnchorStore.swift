@@ -34,6 +34,9 @@ enum HealthKitAnchoredQueryCoordinatorError: LocalizedError {
 
 final class HealthKitAnchorStore {
     private let userDefaults: UserDefaults
+    private let metricsLock = NSLock()
+    private var saveCount = 0
+    private var dataBytes = 0
 
     init(userDefaults: UserDefaults) {
         self.userDefaults = userDefaults
@@ -80,11 +83,25 @@ final class HealthKitAnchorStore {
                 requiringSecureCoding: true
             )
             userDefaults.set(data, forKey: Self.key(for: typeIdentifier))
+            metricsLock.withLock {
+                saveCount += 1
+                dataBytes += data.count
+            }
         } catch {
             throw HealthKitAnchorStoreError.encodeFailed(
                 typeIdentifier: typeIdentifier,
                 underlyingError: error
             )
+        }
+    }
+
+    func takeSaveMetrics() -> (saveCount: Int, dataBytes: Int) {
+        metricsLock.withLock {
+            defer {
+                saveCount = 0
+                dataBytes = 0
+            }
+            return (saveCount, dataBytes)
         }
     }
 }
@@ -107,6 +124,10 @@ final class HealthKitAnchoredQueryCoordinator {
 
     init(anchorStore: HealthKitAnchorStore) {
         self.anchorStore = anchorStore
+    }
+
+    func takeSaveMetrics() -> (saveCount: Int, dataBytes: Int) {
+        anchorStore.takeSaveMetrics()
     }
 
     func run<Result>(

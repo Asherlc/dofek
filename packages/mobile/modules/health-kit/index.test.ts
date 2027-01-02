@@ -1,6 +1,8 @@
 const mockQueryAnchoredSamples = vi.hoisted(() => vi.fn());
 const mockCompleteAnchoredQuery = vi.hoisted(() => vi.fn());
 const mockQueryCategorySamples = vi.hoisted(() => vi.fn());
+const mockCaptureException = vi.hoisted(() => vi.fn());
+const mockNativeMetricsMethod = vi.hoisted((): { takeAnchorSaveMetrics?: () => unknown } => ({}));
 
 vi.unmock("./index");
 
@@ -9,10 +11,66 @@ vi.mock("./src/HealthKitModule", () => ({
     completeAnchoredQuery: mockCompleteAnchoredQuery,
     queryAnchoredSamples: mockQueryAnchoredSamples,
     queryCategorySamples: mockQueryCategorySamples,
+    get takeAnchorSaveMetrics() {
+      return mockNativeMetricsMethod.takeAnchorSaveMetrics;
+    },
   },
 }));
 
-import { completeAnchoredQuery, queryAnchoredSamples, queryCategorySamples } from "./index";
+vi.mock("../../lib/telemetry", () => ({
+  captureException: (...args: unknown[]) => mockCaptureException(...args),
+}));
+
+import {
+  completeAnchoredQuery,
+  queryAnchoredSamples,
+  queryCategorySamples,
+  takeAnchorSaveMetrics,
+} from "./index";
+
+describe("takeAnchorSaveMetrics", () => {
+  beforeEach(() => mockCaptureException.mockClear());
+
+  it("returns only finite nonnegative native metrics and supports older native modules", () => {
+    mockNativeMetricsMethod.takeAnchorSaveMetrics = () => ({
+      anchorSaveCount: 3,
+      anchorDataBytes: 512,
+      ignored: "value",
+    });
+    expect(takeAnchorSaveMetrics()).toEqual({ anchorSaveCount: 3, anchorDataBytes: 512 });
+
+    mockNativeMetricsMethod.takeAnchorSaveMetrics = () => ({
+      anchorSaveCount: -1,
+      anchorDataBytes: 512,
+    });
+    expect(takeAnchorSaveMetrics()).toBeUndefined();
+
+    mockNativeMetricsMethod.takeAnchorSaveMetrics = () => ({
+      anchorSaveCount: 3,
+      anchorDataBytes: Number.NaN,
+    });
+    expect(takeAnchorSaveMetrics()).toBeUndefined();
+
+    const nativeError = new Error("raw native detail");
+    mockNativeMetricsMethod.takeAnchorSaveMetrics = () => {
+      throw nativeError;
+    };
+    expect(takeAnchorSaveMetrics()).toBeUndefined();
+    expect(mockCaptureException).toHaveBeenCalledExactlyOnceWith(
+      new Error("Optional HealthKit anchor save metrics are unavailable"),
+      { anonymous: true, source: "health-kit-anchor-save-metrics" },
+      { reportToErrorTracking: false },
+    );
+    expect(mockCaptureException).not.toHaveBeenCalledWith(
+      nativeError,
+      expect.anything(),
+      expect.anything(),
+    );
+
+    mockNativeMetricsMethod.takeAnchorSaveMetrics = undefined;
+    expect(takeAnchorSaveMetrics()).toBeUndefined();
+  });
+});
 
 describe("queryCategorySamples", () => {
   it("forwards category queries to the native module", async () => {

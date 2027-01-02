@@ -171,6 +171,19 @@ the new data finishes:
 and
 <https://developer.apple.com/documentation/healthkit/hkhealthstore/enablebackgrounddelivery(for:frequency:withcompletion:)>.
 
+Successful `Observer processing complete` summaries include `anchorSaveCount`
+and `anchorDataBytes` when supported by the installed native module. These are
+the count of completed anchor `UserDefaults` submissions and the sum of their
+encoded `Data.count` values since the last metrics take or module initialization.
+The counters are in memory, atomically taken and reset, and include manual as
+well as observer-driven anchored queries that commit through the shared store.
+They do not measure disk or device writes, split bytes by query or HealthKit
+type, or establish a cause for storage warnings. Older native builds and invalid
+optional results omit both fields. After a matching native release reaches
+devices, inspect these values on successful observer summaries alongside the
+existing app-level MetricKit report; do not join separate anonymous populations
+or infer causal attribution.
+
 ## HealthKit Prerequisites
 
 HealthKit must be configured in `app.json` entitlements:
