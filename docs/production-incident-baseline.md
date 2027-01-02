@@ -1,5 +1,29 @@
 # Production Incident Baseline
 
+## 2027-01-02 (UTC) — App Store review submission create timeout
+
+- **Evidence and impact.** The `Submit exact build for App Review` step failed
+  at 18:06:27 UTC in [run 53335131775, job 165177873180](https://github.com/Asherlc/dofek/actions/runs/53335131775/job/165177873180)
+  and at 18:16:25 UTC in [run 53335796815, job 165182835428](https://github.com/Asherlc/dofek/actions/runs/53335796815/job/165182835428).
+  The first job's sanitized fatal error was `review submit: submit review:
+  create review submission: request failed: Post [redacted]: context deadline
+  exceeded`. The second job failed the existing draft check before submitting
+  that version. Version `1.2.3668` remained `PREPARE_FOR_SUBMISSION`, blocking
+  `1.2.3669`. An unrelated `READY_FOR_REVIEW` record was observed. No evidence
+  establishes acceptance, and remote creation from the single attempted request
+  remains unresolved.
+- **Fix and validation.** After the exact create deadline, the publisher now
+  makes one bounded, read-only listing of active review submissions and reports
+  only a fixed classification. It never treats readback as success, retries, or
+  changes submission state. The focused synthetic publisher suite passed. It
+  covers redaction, malformed/unavailable readback, ambiguous records, and
+  near-miss failures. This does not prove the status of the attempted request.
+  App Store Connect distinguishes preparing a submission from submitting it to
+  App Review ([Apple guidance](https://developer.apple.com/help/app-store-connect/manage-submissions-to-app-review/submit-an-app)).
+- **Operator decision.** Inspect App Store Connect and establish the exact
+  version/build association before deciding whether to retry. The automated
+  readback cannot prove build association or acceptance.
+
 ## 2027-01-02 (UTC) — Web Overview wait classification remains unknown
 
 - **Symptoms and impact.** Jan 1 UTC samples show a findings plus compute
