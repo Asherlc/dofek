@@ -1,9 +1,10 @@
+import { channel } from "node:diagnostics_channel";
 import { IncomingMessage } from "node:http";
 import { createRequire } from "node:module";
 import { Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { AxiomLogExporter } from "@dofek/telemetry";
-import { ROOT_CONTEXT, TraceFlags, trace } from "@opentelemetry/api";
+import { INVALID_SPAN_CONTEXT, ROOT_CONTEXT, TraceFlags, trace } from "@opentelemetry/api";
 import { getNodeAutoInstrumentations } from "@opentelemetry/auto-instrumentations-node";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-proto";
@@ -25,6 +26,29 @@ const mockStart = vi.fn();
 const mockShutdown = vi.fn().mockResolvedValue(undefined);
 const mockAutoInstrumentations = { bundle: "auto" };
 const exportedLogRecords: ReadableLogRecord[][] = [];
+const response = { headers: [], statusCode: 201, statusText: "Created" };
+
+function createUndiciRequest(origin: string, path: string, method = "POST") {
+  return {
+    origin,
+    path,
+    method,
+    headers: [],
+    addHeader: vi.fn(),
+    throwOnError: false,
+    completed: false,
+    aborted: false,
+    idempotent: true,
+    contentLength: null,
+    contentType: null,
+    body: null,
+  };
+}
+
+function createTestSpan() {
+  return trace.wrapSpanContext(INVALID_SPAN_CONTEXT);
+}
+
 const require = createRequire(import.meta.url);
 const instrumentationRequire = createRequire(
   require.resolve("@opentelemetry/auto-instrumentations-node"),
@@ -310,6 +334,81 @@ describe("instrumentation", () => {
       expect(attributes["http.target"]).toBe("/api/webhooks/garmin?token=REDACTED&feed=dailies");
     },
   );
+
+  it("adds only observed socket reuse and write-to-headers timing to Undici spans", async () => {
+    const { startInstrumentation } = await import("./instrumentation.ts");
+    startInstrumentation({
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "https://collector.example/v1/traces",
+    });
+    const config = vi.mocked(getNodeAutoInstrumentations).mock.calls.at(-1)?.[0]?.[
+      "@opentelemetry/instrumentation-undici"
+    ];
+    const responseHook = config?.responseHook;
+    expect(responseHook).toBeTypeOf("function");
+    if (!responseHook) return;
+
+    const request = createUndiciRequest("https://api.brevo.com", "/v3/smtp/email");
+    const socket = new Socket();
+    const now = vi.spyOn(performance, "now").mockReturnValue(100);
+    channel("undici:client:sendHeaders").publish({ request, socket });
+    now.mockReturnValue(137.25);
+    const span = createTestSpan();
+    const setAttribute = vi.spyOn(span, "setAttribute");
+    responseHook(span, { request, response });
+
+    expect(setAttribute).toHaveBeenCalledWith("http.request.socket_reused", false);
+    expect(setAttribute).toHaveBeenCalledWith("http.request.write_to_response_headers_ms", 37.25);
+    expect(setAttribute).toHaveBeenCalledTimes(2);
+    now.mockRestore();
+    setAttribute.mockRestore();
+  });
+
+  it("marks reuse only after the same Brevo socket was observed and ignores unrelated requests", async () => {
+    const { startInstrumentation } = await import("./instrumentation.ts");
+    startInstrumentation({
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "https://collector.example/v1/traces",
+    });
+    const responseHook = vi.mocked(getNodeAutoInstrumentations).mock.calls.at(-1)?.[0]?.[
+      "@opentelemetry/instrumentation-undici"
+    ]?.responseHook;
+    if (!responseHook) throw new Error("Undici responseHook was not configured");
+
+    const diagnosticChannel = channel("undici:client:sendHeaders");
+    const socket = new Socket();
+    const first = createUndiciRequest("https://api.brevo.com", "/v3/smtp/email");
+    const unrelated = createUndiciRequest("https://example.com", "/", "GET");
+    const second = createUndiciRequest("https://api.brevo.com", "/v3/smtp/email");
+    diagnosticChannel.publish(null);
+    diagnosticChannel.publish({});
+    diagnosticChannel.publish({ request: first });
+    diagnosticChannel.publish({ socket });
+    diagnosticChannel.publish({ request: first, socket: null });
+    diagnosticChannel.publish({ request: null, socket });
+    diagnosticChannel.publish({ request: first, socket: "invalid socket" });
+    diagnosticChannel.publish({ request: first, socket });
+    diagnosticChannel.publish({ request: unrelated, socket });
+    diagnosticChannel.publish({ request: second, socket });
+
+    const firstSpan = createTestSpan();
+    const secondSpan = createTestSpan();
+    const firstAttributes = vi.spyOn(firstSpan, "setAttribute");
+    const secondAttributes = vi.spyOn(secondSpan, "setAttribute");
+    responseHook(firstSpan, { request: first, response });
+    responseHook(secondSpan, { request: second, response });
+    responseHook(firstSpan, { request: first, response });
+    expect(firstAttributes).toHaveBeenCalledWith("http.request.socket_reused", false);
+    expect(secondAttributes).toHaveBeenCalledWith("http.request.socket_reused", true);
+    expect(firstAttributes).toHaveBeenCalledTimes(2);
+    expect(secondAttributes).toHaveBeenCalledTimes(2);
+
+    const unrelatedSpan = createTestSpan();
+    const unrelatedAttributes = vi.spyOn(unrelatedSpan, "setAttribute");
+    responseHook(unrelatedSpan, { request: unrelated, response });
+    expect(unrelatedAttributes).not.toHaveBeenCalled();
+    const missingAttributes = vi.spyOn(unrelatedSpan, "setAttribute");
+    responseHook(unrelatedSpan, { request: first, response });
+    expect(missingAttributes).not.toHaveBeenCalled();
+  });
 
   it("redacts outgoing full URLs and legacy HTTP attributes while retaining feed parameters", async () => {
     const { startInstrumentation } = await import("./instrumentation.ts");
