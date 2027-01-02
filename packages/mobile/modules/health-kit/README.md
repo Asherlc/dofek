@@ -172,17 +172,23 @@ and
 <https://developer.apple.com/documentation/healthkit/hkhealthstore/enablebackgrounddelivery(for:frequency:withcompletion:)>.
 
 Successful `Observer processing complete` summaries include `anchorSaveCount`
-and `anchorDataBytes` when supported by the installed native module. These are
-the count of completed anchor `UserDefaults` submissions and the sum of their
-encoded `Data.count` values since the last metrics take or module initialization.
-The counters are in memory, atomically taken and reset, and include manual as
-well as observer-driven anchored queries that commit through the shared store.
-They do not measure disk or device writes, split bytes by query or HealthKit
-type, or establish a cause for storage warnings. Older native builds and invalid
-optional results omit both fields. After a matching native release reaches
-devices, inspect these values on successful observer summaries alongside the
-existing app-level MetricKit report; do not join separate anonymous populations
-or infer causal attribution.
+and `anchorDataBytes` when supported by the native module. The in-memory counters
+are interval totals since module initialization or the previous snapshot. They
+count completed anchor submissions and sum encoded `Data.count` values. Each
+save is recorded after `UserDefaults.set` returns. A concurrent save can fall
+after a snapshot and appear in the next interval. Both counters are taken and
+reset together. Neither includes a type or query identifier, and they are not
+per-sync totals. Manual and observer-driven queries share the counters. Compare
+them across native builds to detect changes in save frequency and archive size.
+They do not measure disk or device writes. See the
+[anchor store](ios/HealthKitAnchorStore.swift), [native bridge](ios/HealthKitModule.swift),
+and [metrics wrapper](index.ts).
+
+The summary is anonymous. Telemetry removes route, account, and runtime ID while
+retaining release, build, and version metadata. A missing native method is
+expected for older builds and is silent. Invalid optional values are omitted.
+An unexpected bridge throw emits a fixed anonymous OpenTelemetry error. The raw
+error is not sent to Sentry or PostHog. See [mobile telemetry](../../lib/telemetry.ts).
 
 ## HealthKit Prerequisites
 

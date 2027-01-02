@@ -68,7 +68,9 @@ describe("takeAnchorSaveMetrics", () => {
     );
 
     mockNativeMetricsMethod.takeAnchorSaveMetrics = undefined;
+    const captureCountBeforeMissingMethod = mockCaptureException.mock.calls.length;
     expect(takeAnchorSaveMetrics()).toBeUndefined();
+    expect(mockCaptureException).toHaveBeenCalledTimes(captureCountBeforeMissingMethod);
   });
 });
 

@@ -46,7 +46,9 @@ final class HealthKitAnchorStoreTests: XCTestCase {
         let queryId = try XCTUnwrap(pending.queryId)
         try coordinator.complete(typeIdentifier: "type", queryId: queryId, succeeded: false)
 
-        XCTAssertEqual(coordinator.takeSaveMetrics().saveCount, 0)
+        let metrics = coordinator.takeSaveMetrics()
+        XCTAssertEqual(metrics.saveCount, 0)
+        XCTAssertEqual(metrics.dataBytes, 0)
     }
 
     func testCommittedQueryAnchorIsUsedByTheNextQuery() async throws {
