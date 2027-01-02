@@ -27,9 +27,10 @@
   timings do not establish that a user was waiting, and the display impact and
   latency cause remain unknown.
 - **Measurement.** The client now sends a fixed `waiting` or `cached` hint only
-  for a visible, consented, standalone status request. The server accepts it
-  only for exactly one `processing.status` procedure and records it only on the
-  existing slow-request event. Missing, invalid, hidden, opted-out, mixed, and
+  from a visible page with PostHog capture enabled for a standalone status
+  request. The server accepts it only for exactly one `processing.status`
+  procedure and records it only on the existing slow-request event. Missing,
+  invalid, hidden, opted-out, mixed, and
   unrelated requests omit the field. Omission means demand was not classified;
   it is not evidence that no user waited. `cached` also covers background
   polling when the ready widget renders nothing; it does not imply visible

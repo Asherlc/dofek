@@ -250,7 +250,7 @@ describe("createTRPCClient", () => {
     expect(headers({ opList })).not.toHaveProperty("x-overview-screen");
   });
 
-  it("sends only visible, consented, standalone processing demand from a fixed allowlist", async () => {
+  it("sends processing demand for visible standalone requests with capture enabled", async () => {
     vi.stubGlobal("document", { visibilityState: "visible", hidden: false });
     const { createTRPCClient } = await import("./trpc.ts");
     createTRPCClient();
