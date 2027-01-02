@@ -4,6 +4,7 @@ import type { CreateTRPCReact } from "@trpc/react-query";
 import { createTRPCReact } from "@trpc/react-query";
 import type { AppRouter } from "dofek-server/router";
 import posthog from "posthog-js";
+import { overviewDemandHeader } from "./overview-demand.ts";
 
 export const trpc: CreateTRPCReact<AppRouter, unknown> = createTRPCReact<AppRouter>();
 
@@ -55,22 +56,29 @@ export function createTRPCClient() {
             : "other";
       headers["x-training-screen"] = screen;
     }
-    const hasOverviewBatch = [
+    const overviewBatch = [
       "dailyMetrics.trends",
       "dailyMetrics.hrvBaseline",
       "insights.compute",
     ].every((path) => opList.some((operation) => operation.path === path));
+    const findingsBatch = ["insights.compute", "insights.findings"].every((path) =>
+      opList.some((operation) => operation.path === path),
+    );
+    const hasOverviewBatch = overviewBatch || findingsBatch;
     if (hasOverviewBatch && posthog.has_opted_out_capturing() === false) {
       const visibilityState =
         typeof document === "undefined" ? undefined : document.visibilityState;
+      const pathname = typeof window === "undefined" ? undefined : window.location.pathname;
+      const onDashboard = pathname === "/dashboard" || pathname === "/dashboard/";
+      const onSleep = pathname === "/sleep" || pathname === "/sleep/";
       if (visibilityState === "hidden") {
         headers["x-overview-screen"] = "hidden";
-      } else if (visibilityState === "visible") {
-        const pathname = typeof window === "undefined" ? undefined : window.location.pathname;
-        if (pathname === "/dashboard" || pathname === "/dashboard/") {
-          headers["x-overview-screen"] = "overview";
-        } else if (pathname) {
-          headers["x-overview-screen"] = "other";
+      } else if (visibilityState === "visible" && pathname) {
+        headers["x-overview-screen"] = onDashboard ? "overview" : onSleep ? "sleep" : "other";
+        const focused = typeof document.hasFocus === "function" && document.hasFocus();
+        if (focused && (onDashboard || onSleep)) {
+          const demand = overviewDemandHeader(opList);
+          if (demand) headers["x-overview-demand"] = demand;
         }
       }
     }

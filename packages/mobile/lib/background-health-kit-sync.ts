@@ -4,6 +4,7 @@ import {
   completeObserverUpdates,
   setObserverSyncInProgress,
   setupBackgroundObservers,
+  takeAnchorSaveMetrics,
   teardownBackgroundObservers,
 } from "../modules/health-kit";
 import { AppleHealthAuthorizationService, AppleHealthSyncService } from "./apple-health-provider";
@@ -208,8 +209,11 @@ async function performHealthKitSync(
       inserted: result.inserted,
     },
   );
+  const anchorMetrics = takeAnchorSaveMetrics();
   logger.info(TAG, "Observer processing complete", {
+    anonymous: true,
     durationMs: performance.now() - startedAt,
+    ...anchorMetrics,
   });
   return true;
 }

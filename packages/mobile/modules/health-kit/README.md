@@ -171,6 +171,26 @@ the new data finishes:
 and
 <https://developer.apple.com/documentation/healthkit/hkhealthstore/enablebackgrounddelivery(for:frequency:withcompletion:)>.
 
+Successful `Observer processing complete` summaries include `anchorSaveCount`
+and `anchorDataBytes` when supported by the native module. The in-memory counters
+are interval totals since module initialization or the previous snapshot. They
+count completed anchor submissions and sum encoded `Data.count` values. Each
+save is recorded after `UserDefaults.set` returns. A concurrent save can fall
+after a snapshot and appear in the next interval. Both counters are taken and
+reset together. Neither includes a type or query identifier, and they are not
+per-sync totals. Manual and observer-driven queries share the counters. Compare
+them across native builds to detect changes in save frequency and archive size.
+They do not measure disk or device writes. See the
+[anchor store](ios/HealthKitAnchorStore.swift), [native bridge](ios/HealthKitModule.swift),
+and [metrics wrapper](index.ts).
+
+When OpenTelemetry logging is configured, the observer summary is anonymous.
+Telemetry removes route, account, and runtime ID while retaining release, build,
+and version metadata. A missing native method is expected for older builds and
+is silent. Invalid optional values are omitted. An unexpected bridge throw emits
+a fixed anonymous OpenTelemetry error when logging is configured. The raw error
+is not sent to Sentry or PostHog. See [mobile telemetry](../../lib/telemetry.ts).
+
 ## HealthKit Prerequisites
 
 HealthKit must be configured in `app.json` entitlements:

@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { ServerResponse } from "node:http";
+import type { IncomingHttpHeaders, ServerResponse } from "node:http";
 import { performance as nodePerformance } from "node:perf_hooks";
 import { z } from "zod";
 import { billingBatchLabel } from "./billing-batch-timing.ts";
@@ -16,6 +16,7 @@ import {
   type SyncProvidersCacheTiming,
   type SyncProvidersTiming,
 } from "./overview-provider-timing.ts";
+import { parseOverviewRequest } from "./overview-request.ts";
 import { processingDemandForRequest } from "./processing-demand.ts";
 import type { PoolQueryTiming } from "./repositories/strength-progression-query-timing.ts";
 import { type SensorReadTiming, sensorReadTimingFields } from "./sensor-read-timing.ts";
@@ -89,8 +90,6 @@ interface ClimbingVolumeOverTimeTiming {
 }
 
 const trainingScreenSchema = z.enum(["training", "activity-detail", "hidden", "other"]).optional();
-const overviewScreenSchema = z.enum(["overview", "hidden", "other"]).optional();
-const overviewProcedures = ["dailyMetrics.trends", "dailyMetrics.hrvBaseline", "insights.compute"];
 
 export interface CorrelationTiming {
   sharedLoad?: true;
@@ -227,25 +226,27 @@ export class TrpcTiming {
   #pendingReadCount = 0;
   #emitted = false;
   readonly #trainingScreen: z.infer<typeof trainingScreenSchema>;
-  readonly #overviewScreen: z.infer<typeof overviewScreenSchema>;
+  readonly #overviewRequest: ReturnType<typeof parseOverviewRequest>;
   readonly #transportMode: OverviewProviderTransportMode | undefined;
   readonly #processingDemand: ReturnType<typeof processingDemandForRequest>;
 
   constructor(
     trainingScreen?: string,
     requestInfo?: OverviewProviderRequestInfo & { calls: readonly { path: string }[] },
-    overviewScreen?: string | string[],
+    overviewHeaders?: IncomingHttpHeaders,
     processingDemand?: string | string[],
   ) {
     this.#trainingScreen = trainingScreenSchema.safeParse(trainingScreen).data;
     this.#transportMode = projectOverviewProviderTransportMode(requestInfo);
-    const screen = overviewScreenSchema.safeParse(overviewScreen).data;
-    this.#overviewScreen =
-      screen &&
-      this.#transportMode === "streamed" &&
-      overviewProcedures.every((path) => requestInfo?.calls.some((call) => call.path === path))
-        ? screen
-        : undefined;
+    this.#overviewRequest =
+      overviewHeaders?.["x-overview-screen"] === undefined
+        ? {}
+        : parseOverviewRequest(
+            overviewHeaders["x-overview-screen"],
+            overviewHeaders["x-overview-demand"],
+            this.#transportMode === "streamed",
+            requestInfo?.calls.map((call) => call.path) ?? [],
+          );
     this.#processingDemand = processingDemandForRequest(requestInfo?.calls, processingDemand);
   }
 
@@ -359,6 +360,7 @@ export class TrpcTiming {
         offsetMs: state.startedAt - startedAt,
         durationMs,
         outcome,
+        overviewDemand: this.#overviewRequest.demands?.get(state.path),
         clickhouseReads: state.clickhouseReads,
         calendarReadMs: state.calendarReadMs,
         calendarRead:
@@ -498,6 +500,7 @@ export class TrpcTiming {
               [...this.#pendingProcedures].map((state) => ({
                 procedure: state.path,
                 offsetMs: state.startedAt - startedAt,
+                overviewDemand: this.#overviewRequest.demands?.get(state.path),
               })),
             ),
           }
@@ -507,7 +510,7 @@ export class TrpcTiming {
       ...(this.#pendingReadCount > 0 ? { pendingReadCount: this.#pendingReadCount } : {}),
       procedures: this.#serializedProcedures(startedAt),
       ...(this.#trainingScreen ? { trainingScreen: this.#trainingScreen } : {}),
-      ...(this.#overviewScreen ? { overviewScreen: this.#overviewScreen } : {}),
+      ...(this.#overviewRequest.screen ? { overviewScreen: this.#overviewRequest.screen } : {}),
       ...(this.#processingDemand ? { processingDemand: this.#processingDemand } : {}),
       ...(transportMode ? { transportMode } : {}),
     });

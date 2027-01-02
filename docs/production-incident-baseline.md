@@ -1,5 +1,22 @@
 # Production Incident Baseline
 
+## 2027-01-02 (UTC) — Web Overview wait classification remains unknown
+
+- **Symptoms and impact.** Jan 1 UTC samples show a findings plus compute
+  batch at 1,137 ms at 16:34:10 and a full Overview batch at 500 ms at 20:29:30.
+  User-visible blocking and impact were not established.
+- **Evidence and cause.** Neither sample carried an Overview screen
+  classification. The timings do not identify whether initial content waited,
+  which request was on the critical path, or what caused the elapsed time.
+- **Change and validation.** Added consent-gated client observer demand hints
+  and per-procedure slow-request attribution. Jan 2 telemetry is for
+  correlation only; no performance improvement is claimed.
+- **Follow-up and limits.** Compare multiple slow events with each procedure's
+  duration, demand state, resolver stages, and response tail. The dispatch
+  snapshot can show waiting or refresh state but cannot prove content blocking
+  or causality. See the [Axiom runbook](axiom-observability-runbook.md#slow-trpc-requests)
+  for signal semantics and next checks.
+
 ## 2027-01-01 (UTC) — streamed Overview request visibility
 
 - **Evidence and impact.** One streamed tRPC batch took 1,034 ms at 08:00:02 UTC.
@@ -46616,3 +46633,40 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
   and review matched complete periods. The existing signpost count evidence and
   attachment do not establish warning causality, full-period accumulation
   bounds, physical writes, or user impact.
+
+## 2027-01-02 (UTC) — DOFEK-MOBILE-2Q HealthKit anchor save measurement
+
+- **Evidence and impact.** Sentry's Jan 1–2 08:00 UTC daily report
+  `1798835515` (`c44f3d95f`) reported 11,421,396,000 logical app bytes,
+  repeated on four summaries from one MetricKit payload. The period started
+  before this build shipped. The repeated total is not four independent totals and
+  does not provide stage shares or causal attribution. A zero-length unavailable
+  period was excluded. The last warning was Dec 31 on build `1798736817`,
+  source `a07591f21`, before #3990; no new recurrence was observed. The cause
+  remains unresolved and user impact is unknown. Aggregate Axiom counts in the
+  same clock window included 3,750 `completeAnchoredQuery`
+  log matches (including start and end records), 292 `Observer processing
+  complete` summaries, and 32 already-instrumented query-cache saves. The
+  counts are aggregate-only and were not joined across records.
+- **Measurement.** The shared HealthKit anchor store now counts completed
+  `UserDefaults` submissions and sums their encoded payload bytes in memory.
+  A native read takes and resets both counters atomically. The existing
+  successful observer completion summary reports these values when the native
+  method is available and the values pass numeric validation. The summary is
+  anonymous, retaining its duration and adding no per-save events or persisted
+  counters. Manual anchored queries share the store and are included. These
+  values are app-level submission counts and encoded payload bytes, not disk
+  writes, type-specific byte shares, or a cause for MetricKit activity.
+- **Validation and follow-up.** Swift regressions cover successful save counts,
+  the exact encoded byte total, reset behavior, and an unsuccessful anchored
+  query that is discarded without a save. Mobile regressions cover safe
+  optional metric handling and the anonymous successful observer summary.
+  An independent local SwiftPM run passed 119 tests.
+  A synthetic check submitted 5,000 archive saves and measured identical
+  1,274,744 encoded bytes before and after, with no additional submissions.
+  After a matching native release reaches devices, inspect successful observer
+  summaries and compare the observed counters and encoded bytes with future
+  reports. Do not join anonymous populations or infer causal relationships.
+  See the [anchor store](../packages/mobile/modules/health-kit/ios/HealthKitAnchorStore.swift),
+  [native bridge](../packages/mobile/modules/health-kit/ios/HealthKitModule.swift),
+  and [observer sync](../packages/mobile/lib/background-health-kit-sync.ts).

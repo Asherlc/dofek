@@ -247,7 +247,57 @@ describe("createTRPCClient", () => {
     vi.stubGlobal("window", { location: { pathname: "/dashboard" } });
     expect(headers({ opList: opList.slice(1) })).not.toHaveProperty("x-overview-screen");
     posthogOptedOut.mockReturnValueOnce(true);
-    expect(headers({ opList })).not.toHaveProperty("x-overview-screen");
+    const optedOutHeaders = headers({ opList });
+    expect(optedOutHeaders).not.toHaveProperty("x-overview-screen");
+    expect(optedOutHeaders).not.toHaveProperty("x-overview-demand");
+  });
+
+  it("classifies the visible Sleep findings pair with mixed demand", async () => {
+    vi.stubGlobal("window", { location: { pathname: "/sleep/" } });
+    vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => true });
+    const { createTRPCClient } = await import("./trpc.ts");
+    createTRPCClient();
+    const headers = readObjectProperty(httpBatchStreamLinkMock.mock.calls[0]?.[0], "headers");
+    if (!isFunction(headers)) throw new Error("Expected headers to be a function");
+    expect(
+      headers({
+        opList: [
+          { path: "insights.compute", context: { overviewDemand: "waiting" } },
+          { path: "insights.findings", context: { overviewDemand: "refresh" } },
+        ],
+      }),
+    ).toMatchObject({ "x-overview-screen": "sleep", "x-overview-demand": "--wr" });
+  });
+
+  it("encodes only dispatched local query context when focused and opted in", async () => {
+    vi.stubGlobal("window", { location: { pathname: "/dashboard" } });
+    vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => true });
+    const { createTRPCClient } = await import("./trpc.ts");
+    createTRPCClient();
+    const headers = readObjectProperty(httpBatchStreamLinkMock.mock.calls[0]?.[0], "headers");
+    if (!isFunction(headers)) throw new Error("Expected headers to be a function");
+    const trendsContext: Record<string, unknown> = { overviewDemand: "waiting" };
+    const opList = [
+      { path: "dailyMetrics.trends", context: trendsContext },
+      { path: "dailyMetrics.hrvBaseline", context: {} },
+      { path: "insights.compute", context: { overviewDemand: "refresh" } },
+    ];
+    expect(headers({ opList })).toMatchObject({
+      "x-overview-screen": "overview",
+      "x-overview-demand": "w-r-",
+    });
+    trendsContext.overviewDemand = "refresh";
+    expect(headers({ opList })).toHaveProperty("x-overview-demand", "r-r-");
+    vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => false });
+    expect(headers({ opList })).not.toHaveProperty("x-overview-demand");
+    vi.stubGlobal("document", { visibilityState: "hidden", hasFocus: () => true });
+    expect(headers({ opList })).toMatchObject({ "x-overview-screen": "hidden" });
+    expect(headers({ opList })).not.toHaveProperty("x-overview-demand");
+    posthogOptedOut.mockReturnValueOnce(true);
+    vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => true });
+    const optedOutHeaders = headers({ opList });
+    expect(optedOutHeaders).not.toHaveProperty("x-overview-screen");
+    expect(optedOutHeaders).not.toHaveProperty("x-overview-demand");
   });
 
   it("sends processing demand for visible standalone requests with capture enabled", async () => {

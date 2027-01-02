@@ -1,4 +1,6 @@
 import type { EventSubscription } from "expo";
+import { z } from "zod";
+import { captureException } from "../../lib/telemetry";
 import HealthKitModule from "./src/HealthKitModule";
 
 export interface HealthKitSample {
@@ -259,6 +261,27 @@ export async function setupBackgroundObservers(): Promise<boolean> {
 /** Complete specific HealthKit observer callbacks after their serialized sync settles. */
 export function completeObserverUpdates(updateIds: string[], succeeded: boolean): number {
   return HealthKitModule.completeObserverUpdates(updateIds, succeeded);
+}
+
+const AnchorSaveMetricsSchema = z.object({
+  anchorSaveCount: z.int().nonnegative(),
+  anchorDataBytes: z.int().nonnegative(),
+});
+
+export function takeAnchorSaveMetrics():
+  | { anchorSaveCount: number; anchorDataBytes: number }
+  | undefined {
+  try {
+    const result = AnchorSaveMetricsSchema.safeParse(HealthKitModule.takeAnchorSaveMetrics?.());
+    return result.success ? result.data : undefined;
+  } catch (_error) {
+    captureException(
+      new Error("Optional HealthKit anchor save metrics are unavailable"),
+      { anonymous: true, source: "health-kit-anchor-save-metrics" },
+      { reportToErrorTracking: false },
+    );
+    return undefined;
+  }
 }
 
 /** Tell native observers whether JavaScript is still processing a delivery.

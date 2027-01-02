@@ -20,16 +20,30 @@ type MockQueryResult<TData> = {
   error: Error | null;
   refetch?: () => Promise<unknown>;
 };
+type MockQueryOptions = {
+  trpc?: { context?: Record<string, unknown> };
+  refetchOnWindowFocus?: boolean;
+  refetchInterval?: unknown;
+  placeholderData?: unknown;
+};
 
 const mockTodayQueryDate = vi.hoisted(() => ({ current: "2026-05-27" }));
 const mockTrendsQuery = vi.hoisted(() =>
-  vi.fn<() => MockQueryResult<unknown>>(() => ({ data: undefined, isLoading: false, error: null })),
+  vi.fn<(input: unknown, options?: MockQueryOptions) => MockQueryResult<unknown>>(() => ({
+    data: undefined,
+    isLoading: false,
+    error: null,
+  })),
 );
 const mockHeartRateBaselineQuery = vi.hoisted(() =>
-  vi.fn<() => MockQueryResult<unknown>>(() => ({ data: undefined, isLoading: false, error: null })),
+  vi.fn<(input: unknown, options?: MockQueryOptions) => MockQueryResult<unknown>>(() => ({
+    data: undefined,
+    isLoading: false,
+    error: null,
+  })),
 );
 const mockInsightsQuery = vi.hoisted(() =>
-  vi.fn<() => MockQueryResult<unknown[]>>(() => ({
+  vi.fn<(input: unknown, options?: MockQueryOptions) => MockQueryResult<unknown[]>>(() => ({
     data: [],
     isLoading: false,
     isFetched: true,
@@ -37,7 +51,11 @@ const mockInsightsQuery = vi.hoisted(() =>
   })),
 );
 const mockFindingsQuery = vi.hoisted(() =>
-  vi.fn<() => MockQueryResult<unknown>>(() => ({ data: undefined, isLoading: false, error: null })),
+  vi.fn<(input: unknown, options?: MockQueryOptions) => MockQueryResult<unknown>>(() => ({
+    data: undefined,
+    isLoading: false,
+    error: null,
+  })),
 );
 
 const findings = insightsFindingsFixture;
@@ -243,6 +261,7 @@ describe("Dashboard", () => {
       expect.objectContaining({
         refetchOnWindowFocus: true,
         refetchInterval: expect.any(Function),
+        trpc: expect.objectContaining({ context: expect.any(Object) }),
       }),
     );
   });
@@ -467,12 +486,29 @@ describe("Dashboard", () => {
     render(<Dashboard />);
 
     const overviewRange = { days: 90, endDate: "2026-05-27" };
-    expect(mockTrendsQuery).toHaveBeenCalledWith({ ...overviewRange, includeSleepDuration: true });
-    expect(mockHeartRateBaselineQuery).toHaveBeenCalledWith(overviewRange);
+    expect(mockTrendsQuery).toHaveBeenCalledWith(
+      { ...overviewRange, includeSleepDuration: true },
+      expect.any(Object),
+    );
+    expect(mockHeartRateBaselineQuery).toHaveBeenCalledWith(overviewRange, expect.any(Object));
     expect(mockInsightsQuery).toHaveBeenCalledWith(
       overviewRange,
       expect.objectContaining({ refetchOnWindowFocus: true }),
     );
+    expect(mockFindingsQuery).toHaveBeenCalledWith(undefined, expect.any(Object));
+    const contexts = [
+      mockTrendsQuery.mock.calls.at(-1)?.[1]?.trpc?.context,
+      mockHeartRateBaselineQuery.mock.calls.at(-1)?.[1]?.trpc?.context,
+      mockInsightsQuery.mock.calls.at(-1)?.[1]?.trpc?.context,
+      mockFindingsQuery.mock.calls.at(-1)?.[1]?.trpc?.context,
+    ];
+    expect(contexts.map((context) => context?.overviewDemand)).toEqual([
+      "waiting",
+      "waiting",
+      "refresh",
+      "waiting",
+    ]);
+    expect(new Set(contexts).size).toBe(4);
     expect(mockDashboardEvidenceOverview).toHaveBeenCalledWith(
       expect.objectContaining({ days: 90, endDate: "2026-05-27" }),
     );
@@ -542,11 +578,15 @@ describe("Dashboard", () => {
 
     render(<Dashboard />);
 
-    expect(mockTrendsQuery).toHaveBeenCalledWith({
-      days: 90,
-      endDate: "2026-05-27",
-      includeSleepDuration: true,
-    });
+    expect(mockTrendsQuery).toHaveBeenCalledWith(
+      {
+        days: 90,
+        endDate: "2026-05-27",
+        includeSleepDuration: true,
+      },
+      expect.any(Object),
+    );
+    expect(mockTrendsQuery.mock.calls.at(-1)?.[1]?.trpc?.context?.overviewDemand).toBe("refresh");
     expect(mockHealthStatusBar).toHaveBeenLastCalledWith(
       expect.objectContaining({ metrics: [sleepDurationStatus] }),
     );

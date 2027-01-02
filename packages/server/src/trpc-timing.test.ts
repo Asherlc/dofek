@@ -27,7 +27,6 @@ describe("TrpcTiming", () => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
   });
-
   it.each(["waiting", "cached", "private-value"] as const)(
     "logs processing demand for %s",
     (header) => {
@@ -83,72 +82,73 @@ describe("TrpcTiming", () => {
       ]);
   });
 
-  const trainingScreenCases = [
-    ...(["training", "activity-detail", "hidden", "other"] as const),
-    undefined,
-    "unrecognized-string",
-  ] as const;
-  it.each(trainingScreenCases)("PMC chart timing with screen %s", async (trainingScreen) => {
-    vi.resetModules(); // Re-import to execute the module-level header allowlist for each mutation case.
-    const { TrpcTiming: RequestTiming } = await import("./trpc-timing.ts");
-    const timing = new RequestTiming(trainingScreen);
-    const state: ProcedureTiming = {
-      path: "pmc.chart",
-      startedAt: Date.now(),
-      isQuery: true,
-      timing,
-      pmcChart: {
-        parametersMs: 1,
-        countMs: 2,
-        activitiesMs: 3,
-        visibilityMs: 4,
-        powerMs: 5,
-        currentThresholdMs: 6,
-        buildMs: 7,
-      },
-    };
-    timing.procedureStarted(state);
-    timing.recordProcedure(state, true);
-    timing.finish(state.startedAt, 1000);
-    const requestRecord = vi.mocked(logger.info).mock.calls[0]?.[1];
-    if (trainingScreen && trainingScreen !== "unrecognized-string")
-      expect(requestRecord).toHaveProperty("trainingScreen", trainingScreen);
-    else expect(requestRecord).not.toHaveProperty("trainingScreen");
-    if (trainingScreen === "unrecognized-string")
-      expect(JSON.stringify(requestRecord)).not.toContain(trainingScreen);
-    expect(JSON.parse(String(requestRecord?.procedures))[0].pmcChart).toEqual(state.pmcChart);
+  const screens = ["training", "activity-detail", "hidden", "other"];
+  it.each([...screens, undefined, "unrecognized-string"])(
+    "PMC chart timing with screen %s",
+    async (trainingScreen) => {
+      vi.resetModules(); // Re-import to execute the module-level header allowlist for each mutation case.
+      const { TrpcTiming: RequestTiming } = await import("./trpc-timing.ts");
+      const timing = new RequestTiming(trainingScreen);
+      const state: ProcedureTiming = {
+        path: "pmc.chart",
+        startedAt: Date.now(),
+        isQuery: true,
+        timing,
+        pmcChart: {
+          parametersMs: 1,
+          countMs: 2,
+          activitiesMs: 3,
+          visibilityMs: 4,
+          powerMs: 5,
+          currentThresholdMs: 6,
+          buildMs: 7,
+        },
+      };
+      timing.procedureStarted(state);
+      timing.recordProcedure(state, true);
+      timing.finish(state.startedAt, 1000);
+      const requestRecord = vi.mocked(logger.info).mock.calls[0]?.[1];
+      if (trainingScreen && trainingScreen !== "unrecognized-string")
+        expect(requestRecord).toHaveProperty("trainingScreen", trainingScreen);
+      else expect(requestRecord).not.toHaveProperty("trainingScreen");
+      if (trainingScreen === "unrecognized-string")
+        expect(JSON.stringify(requestRecord)).not.toContain(trainingScreen);
+      expect(JSON.parse(String(requestRecord?.procedures))[0].pmcChart).toEqual(state.pmcChart);
+    },
+  );
+
+  it("serializes mixed Overview demand on its matching procedures", () => {
+    const paths = [
+      "dailyMetrics.trends",
+      "dailyMetrics.hrvBaseline",
+      "insights.compute",
+      "insights.findings",
+    ];
+    const timing = new TrpcTiming(
+      undefined,
+      { isBatchCall: true, accept: "application/jsonl", calls: paths.map((path) => ({ path })) },
+      { "x-overview-screen": "overview", "x-overview-demand": "w-rw" },
+    );
+    timing.finishContext();
+    for (const path of paths) {
+      const state = { path, startedAt: timing.contextStartedAt, isQuery: true };
+      timing.procedureStarted(state);
+      timing.recordProcedure(state, true);
+    }
+    timing.finish(timing.contextStartedAt, 200);
+    const record = vi.mocked(logger.info).mock.calls[0]?.[1];
+    expect(record?.overviewScreen).toBe("overview");
+    const procedures: { procedure: string; overviewDemand?: string }[] = JSON.parse(
+      String(record?.procedures),
+    );
+    expect(procedures.map((entry) => [entry.procedure, entry.overviewDemand])).toEqual([
+      ["dailyMetrics.trends", "waiting"],
+      ["dailyMetrics.hrvBaseline", undefined],
+      ["insights.compute", "refresh"],
+      ["insights.findings", "waiting"],
+    ]);
   });
 
-  const streamed = "application/jsonl",
-    duplicateScreen = ["overview", "hidden"];
-  const overviewPaths = ["dailyMetrics.trends", "dailyMetrics.hrvBaseline", "insights.compute"];
-  const noInsights = overviewPaths.slice(0, 2);
-  const noHrvBaseline = overviewPaths.filter((path) => path !== "dailyMetrics.hrvBaseline");
-  const siblings = Array.from({ length: 32 }, (_, index) => `sibling.${index}`);
-  it.each([
-    ["overview", streamed, [...siblings, ...overviewPaths], "overview"],
-    ["hidden", streamed, overviewPaths, "hidden"],
-    ["other", streamed, overviewPaths, "other"],
-    ["overview", null, overviewPaths, undefined],
-    ["overview", streamed, overviewPaths.slice(1), undefined],
-    ["overview", streamed, noInsights, undefined],
-    ["overview", streamed, noHrvBaseline, undefined],
-    ["untrusted-overview-value", streamed, overviewPaths, undefined],
-    ["overview,hidden", streamed, overviewPaths, undefined],
-    [duplicateScreen, streamed, overviewPaths, undefined],
-    [undefined, streamed, overviewPaths, undefined],
-  ] as const)("logs Overview screen %s for case %#", (screen, accept, paths, expected) => {
-    const calls = paths.map((path) => ({ path }));
-    const timing = new TrpcTiming(undefined, { isBatchCall: true, accept, calls }, screen);
-    timing.finishContext();
-    for (const path of paths)
-      timing.recordProcedure({ path, startedAt: timing.contextStartedAt, isQuery: true }, true);
-    timing.finish(timing.contextStartedAt, 200);
-    const [event, record] = vi.mocked(logger.info).mock.calls[0] ?? [];
-    expect(event).toBe("trpc.slow_request");
-    expect(record?.overviewScreen).toBe(expected);
-    if (screen === "untrusted-overview-value") expect(JSON.stringify(record)).not.toContain(screen);
-  });
   it("serializes numeric weekListV2 timing for a slow real calendar page", async () => {
     vi.useFakeTimers();
     const database = makeDatabase();
