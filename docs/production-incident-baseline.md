@@ -1,5 +1,22 @@
 # Production Incident Baseline
 
+## 2027-01-02 (UTC) — Web Overview wait classification remains unknown
+
+- **Symptoms and impact.** Jan 1 UTC samples show a findings plus compute
+  batch at 1,137 ms at 16:34:10 and a full Overview batch at 500 ms at 20:29:30.
+  User-visible blocking and impact were not established.
+- **Evidence and cause.** Neither sample carried an Overview screen
+  classification. The timings do not identify whether initial content waited,
+  which request was on the critical path, or what caused the elapsed time.
+- **Change and validation.** Added consent-gated client observer demand hints
+  and per-procedure slow-request attribution. Jan 2 telemetry is for
+  correlation only; no performance improvement is claimed.
+- **Follow-up and limits.** Compare multiple slow events with each procedure's
+  duration, demand state, resolver stages, and response tail. The dispatch
+  snapshot can show waiting or refresh state but cannot prove content blocking
+  or causality. See the [Axiom runbook](axiom-observability-runbook.md#slow-trpc-requests)
+  for signal semantics and next checks.
+
 ## 2027-01-01 (UTC) — streamed Overview request visibility
 
 - **Evidence and impact.** One streamed tRPC batch took 1,034 ms at 08:00:02 UTC.
@@ -16,6 +33,30 @@
   mitigation was applied.
 - **Follow-up.** After both the web client and server changes ship, inspect
   `overviewScreen` on the next matching slow request from the updated client.
+
+## 2027-01-01 (UTC) — Password reset email transport wait
+
+- **Evidence and impact.** At 18:26:00 UTC, one sanitized successful request
+  took 683 ms. Outbound time was 632 ms, TLS was 376 ms, and DNS was 48 ms
+  nested within TLS. The longest PostgreSQL span was about 16 ms and the database
+  band was under 100 ms. Service duration was at least 500 ms. The cause of the
+  long external handoff remains unresolved. Mobile login waits during that call.
+  To verify, follow the [Axiom query guidance](axiom-observability-runbook.md#queries)
+  for `dofek-web` in `dofek-traces` at 2027-01-01 18:26:00.559 UTC for the HTTP
+  span and its single Undici child, and `dofek-logs` for
+  `password_reset_service_timing` at 2027-01-01 18:26:01.241 UTC.
+  Existing spans did not expose observed socket reuse or time from request
+  headers being sent through response headers.
+- **Measurement.** Existing Brevo Undici spans now record only whether that
+  socket was previously observed and elapsed time from `undici:client:sendHeaders`
+  to response headers as `http.request.socket_reused` and
+  `http.request.write_to_response_headers_ms`. Undici documents the event in
+  its [DiagnosticsChannel reference](https://github.com/nodejs/undici/blob/main/docs/docs/api/DiagnosticsChannel.md).
+  The interval includes network and upload time and does not isolate provider
+  processing or establish a speedup. No email or authentication behavior changed.
+- **Validation and follow-up.** A serialized synthetic regression failed before
+  the hook was added and passed afterward. After release, inspect the two
+  fields on a matching outbound span; absence means unobserved, not zero.
 
 ## 2026-12-29 (UTC) — account-erasure integration coverage shard timeout
 
@@ -46563,19 +46604,39 @@ relation lock modes in [Explicit Locking](https://www.postgresql.org/docs/18/exp
   attachment do not establish warning causality, full-period accumulation
   bounds, physical writes, or user impact.
 
-## 2027-01-02 (UTC) — Web Overview wait classification remains unknown
+## 2027-01-02 (UTC) — DOFEK-MOBILE-2Q HealthKit anchor save measurement
 
-- **Symptoms and impact.** Jan 1 UTC samples show a findings plus compute
-  batch at 1,137 ms at 16:34:10 and a full Overview batch at 500 ms at 20:29:30.
-  User-visible blocking and impact were not established.
-- **Evidence and cause.** Neither sample carried an Overview screen
-  classification. The timings do not identify whether initial content waited,
-  which request was on the critical path, or what caused the elapsed time.
-- **Change and validation.** Added consent-gated client observer demand hints
-  and per-procedure slow-request attribution. Jan 2 telemetry is for
-  correlation only; no performance improvement is claimed.
-- **Follow-up and limits.** Compare multiple slow events with each procedure's
-  duration, demand state, resolver stages, and response tail. The dispatch
-  snapshot can show waiting or refresh state but cannot prove content blocking
-  or causality. See the [Axiom runbook](axiom-observability-runbook.md#slow-trpc-requests)
-  for signal semantics and next checks.
+- **Evidence and impact.** Sentry's Jan 1–2 08:00 UTC daily report
+  `1798835515` (`c44f3d95f`) reported 11,421,396,000 logical app bytes,
+  repeated on four summaries from one MetricKit payload. The period started
+  before this build shipped. The repeated total is not four independent totals and
+  does not provide stage shares or causal attribution. A zero-length unavailable
+  period was excluded. The last warning was Dec 31 on build `1798736817`,
+  source `a07591f21`, before #3990; no new recurrence was observed. The cause
+  remains unresolved and user impact is unknown. Aggregate Axiom counts in the
+  same clock window included 3,750 `completeAnchoredQuery`
+  log matches (including start and end records), 292 `Observer processing
+  complete` summaries, and 32 already-instrumented query-cache saves. The
+  counts are aggregate-only and were not joined across records.
+- **Measurement.** The shared HealthKit anchor store now counts completed
+  `UserDefaults` submissions and sums their encoded payload bytes in memory.
+  A native read takes and resets both counters atomically. The existing
+  successful observer completion summary reports these values when the native
+  method is available and the values pass numeric validation. The summary is
+  anonymous, retaining its duration and adding no per-save events or persisted
+  counters. Manual anchored queries share the store and are included. These
+  values are app-level submission counts and encoded payload bytes, not disk
+  writes, type-specific byte shares, or a cause for MetricKit activity.
+- **Validation and follow-up.** Swift regressions cover successful save counts,
+  the exact encoded byte total, reset behavior, and an unsuccessful anchored
+  query that is discarded without a save. Mobile regressions cover safe
+  optional metric handling and the anonymous successful observer summary.
+  An independent local SwiftPM run passed 119 tests.
+  A synthetic check submitted 5,000 archive saves and measured identical
+  1,274,744 encoded bytes before and after, with no additional submissions.
+  After a matching native release reaches devices, inspect successful observer
+  summaries and compare the observed counters and encoded bytes with future
+  reports. Do not join anonymous populations or infer causal relationships.
+  See the [anchor store](../packages/mobile/modules/health-kit/ios/HealthKitAnchorStore.swift),
+  [native bridge](../packages/mobile/modules/health-kit/ios/HealthKitModule.swift),
+  and [observer sync](../packages/mobile/lib/background-health-kit-sync.ts).
