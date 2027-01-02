@@ -359,4 +359,4 @@ jobs:
         if: failure()
         run: |
           echo "::error::App Review publisher failed. Inspect this job before retrying the release."
-          echo "App Review failed. Inspect the logs, then use **Re-run all jobs** for this Release attempt to recheck the TestFlight source before retrying App Review." >> "$GITHUB_STEP_SUMMARY"
+          echo "App Review failed. For a review creation timeout, verify the exact version, build, and submission state in App Store Connect before any rerun. Stop if uncertain. For other failures, inspect the logs, then use **Re-run all jobs** for this Release attempt to recheck the TestFlight source before retrying App Review." >> "$GITHUB_STEP_SUMMARY"

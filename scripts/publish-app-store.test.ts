@@ -392,6 +392,38 @@ describe("App Store publisher CLI", () => {
       submit: { status: 1, stderr: timeoutReviewSubmitFailure.stderr.replace(/\nHint:.*$/, "") },
     },
     {
+      name: "allowlisted stale review notice before timeout",
+      expected: "no review submission found",
+      response: { data: [] },
+      list: true,
+      submit: {
+        status: 1,
+        stderr:
+          "Skipped stale review submission synthetic-sub-123 because it is not exclusively usable for version new-version. Cancel it explicitly with `asc submit cancel --id synthetic-sub-123 --confirm` if you intend to replace it.\n" +
+          timeoutReviewSubmitFailure.stderr,
+      },
+    },
+    {
+      name: "arbitrary preceding error before timeout",
+      expected: "App Store Connect request failure, exit code 1",
+      list: false,
+      submit: {
+        status: 1,
+        stderr: `Error: private preceding error\n${timeoutReviewSubmitFailure.stderr}`,
+      },
+    },
+    {
+      name: "near-miss stale review notice before timeout",
+      expected: "App Store Connect request failure, exit code 1",
+      list: false,
+      submit: {
+        status: 1,
+        stderr:
+          "Skipped stale review submission synthetic-sub-123 because it is usable for version new-version. Cancel it explicitly with `asc submit cancel --id synthetic-sub-123 --confirm` if you intend to replace it.\n" +
+          timeoutReviewSubmitFailure.stderr,
+      },
+    },
+    {
       name: "unrelated READY_FOR_REVIEW",
       expected: "only unrelated review submissions observed",
       response: { data: [reviewRecord("READY_FOR_REVIEW", "different-version")] },
@@ -496,6 +528,24 @@ describe("App Store publisher CLI", () => {
       expected: "authentication or authorization failure, exit code 1",
       list: false,
       submit: { status: 1, stderr: "Error: unauthorized private-auth-marker" },
+    },
+    {
+      name: "forbidden authentication response",
+      expected: "authentication or authorization failure, exit code 1",
+      list: false,
+      submit: { status: 1, stderr: "Error: forbidden private-forbidden-marker" },
+    },
+    {
+      name: "HTTP 401 response",
+      expected: "authentication or authorization failure, exit code 1",
+      list: false,
+      submit: { status: 1, stderr: "Error: HTTP 401 private-401-marker" },
+    },
+    {
+      name: "HTTP status 403 response",
+      expected: "authentication or authorization failure, exit code 1",
+      list: false,
+      submit: { status: 1, stderr: "Error: HTTP status 403 private-403-marker" },
     },
     {
       name: "validation failure",

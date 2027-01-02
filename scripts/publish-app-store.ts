@@ -94,9 +94,10 @@ function spawnFailure(result: SpawnSyncReturns<string>): string {
 
 function reviewFailureCategory(diagnostic: string): string {
   if (
-    /unauthorized|unauthenticated|authentication failed|authorization failed|invalid credentials/i.test(
+    /\b(?:unauthorized|unauthenticated|forbidden|authentication failed|authorization failed|invalid credentials)\b/i.test(
       diagnostic,
-    )
+    ) ||
+    /\bHTTP\s+(?:status\s+)?(?:401|403)\b/i.test(diagnostic)
   ) {
     return "authentication or authorization failure";
   }
@@ -191,7 +192,12 @@ function submitForReview(review: string[], label: string, versionId: string): st
     if (response.success) return response.data.submissionId;
     throw new Error(`App Review submission failed for ${label} (invalid confirmation response)`);
   }
-  const diagnostic = normalizeDiagnostic(result.stderr);
+  const diagnostic = normalizeDiagnostic(
+    result.stderr?.replace(
+      /^(?:Skipped stale review submission [A-Za-z0-9-]+ because it is not exclusively usable for version [A-Za-z0-9-]+\. Cancel it explicitly with `asc submit cancel --id [A-Za-z0-9-]+ --confirm` if you intend to replace it\.\n)+/,
+      "",
+    ),
+  );
   if (
     result.status === 1 &&
     /^review submit: submit review: create review submission: request failed: Post "[^"\r\n]*\/reviewSubmissions": context deadline exceeded$/.test(
