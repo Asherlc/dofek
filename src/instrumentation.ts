@@ -1,3 +1,4 @@
+import { channel } from "node:diagnostics_channel";
 import { AxiomLogExporter } from "@dofek/telemetry";
 import { getNodeAutoInstrumentations } from "@opentelemetry/auto-instrumentations-node";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
@@ -18,6 +19,41 @@ import {
   POSTHOG_TRACES_URL,
 } from "./lib/posthog-config.ts";
 import { TELEMETRY_REDACTED_QUERY_PARAMS, telemetryHttpAttributes } from "./lib/telemetry-url.ts";
+
+const brevoRequestChannel = channel("undici:client:sendHeaders");
+const observedBrevoSockets = new WeakSet<object>();
+const brevoRequestTimings = new WeakMap<object, { socketReused: boolean; startedAt: number }>();
+let brevoRequestChannelSubscribed = false;
+
+function recordBrevoRequestStart(message: unknown): void {
+  if (
+    typeof message !== "object" ||
+    message === null ||
+    !("request" in message) ||
+    !("socket" in message)
+  )
+    return;
+  const { request, socket } = message;
+  if (
+    typeof request !== "object" ||
+    request === null ||
+    typeof socket !== "object" ||
+    socket === null
+  ) {
+    return;
+  }
+  if (!("origin" in request) || request.origin !== "https://api.brevo.com") return;
+
+  const socketReused = observedBrevoSockets.has(socket);
+  observedBrevoSockets.add(socket);
+  brevoRequestTimings.set(request, { socketReused, startedAt: performance.now() });
+}
+
+function enableBrevoRequestTiming(): void {
+  if (brevoRequestChannelSubscribed) return;
+  brevoRequestChannel.subscribe(recordBrevoRequestStart);
+  brevoRequestChannelSubscribed = true;
+}
 
 function isProductionDeployment(environment: string | undefined): boolean {
   return environment === "prod" || environment === "production";
@@ -128,6 +164,7 @@ export function startInstrumentation(
 
   if (hasTraceExport) {
     registerAiTelemetry();
+    enableBrevoRequestTiming();
   }
 
   const serviceName = env.OTEL_SERVICE_NAME ?? "dofek";
@@ -172,6 +209,16 @@ export function startInstrumentation(
               "@opentelemetry/instrumentation-undici": {
                 startSpanHook: (request) =>
                   telemetryHttpAttributes(`${request.origin}${request.path}`),
+                responseHook: (span, { request }) => {
+                  const timing = brevoRequestTimings.get(request);
+                  if (!timing) return;
+                  brevoRequestTimings.delete(request);
+                  span.setAttribute("http.request.socket_reused", timing.socketReused);
+                  span.setAttribute(
+                    "http.request.write_to_response_headers_ms",
+                    performance.now() - timing.startedAt,
+                  );
+                },
               },
             }),
           ]

@@ -46,6 +46,30 @@
   [web client](../packages/web/src/lib/trpc.ts), and
   [server timing](../packages/server/src/trpc-timing.ts).
 
+## 2027-01-01 (UTC) — Password reset email transport wait
+
+- **Evidence and impact.** At 18:26:00 UTC, one sanitized successful request
+  took 683 ms. Outbound time was 632 ms, TLS was 376 ms, and DNS was 48 ms
+  nested within TLS. The longest PostgreSQL span was about 16 ms and the database
+  band was under 100 ms. Service duration was at least 500 ms. The cause of the
+  long external handoff remains unresolved. Mobile login waits during that call.
+  To verify, follow the [Axiom query guidance](axiom-observability-runbook.md#queries)
+  for `dofek-web` in `dofek-traces` at 2027-01-01 18:26:00.559 UTC for the HTTP
+  span and its single Undici child, and `dofek-logs` for
+  `password_reset_service_timing` at 2027-01-01 18:26:01.241 UTC.
+  Existing spans did not expose observed socket reuse or time from request
+  headers being sent through response headers.
+- **Measurement.** Existing Brevo Undici spans now record only whether that
+  socket was previously observed and elapsed time from `undici:client:sendHeaders`
+  to response headers as `http.request.socket_reused` and
+  `http.request.write_to_response_headers_ms`. Undici documents the event in
+  its [DiagnosticsChannel reference](https://github.com/nodejs/undici/blob/main/docs/docs/api/DiagnosticsChannel.md).
+  The interval includes network and upload time and does not isolate provider
+  processing or establish a speedup. No email or authentication behavior changed.
+- **Validation and follow-up.** A serialized synthetic regression failed before
+  the hook was added and passed afterward. After release, inspect the two
+  fields on a matching outbound span; absence means unobserved, not zero.
+
 ## 2026-12-29 (UTC) — account-erasure integration coverage shard timeout
 
 - **Evidence and impact.** [GitHub Actions run 52616962088, job 162823277235](https://github.com/Asherlc/dofek/actions/runs/52616962088/job/162823277235)
