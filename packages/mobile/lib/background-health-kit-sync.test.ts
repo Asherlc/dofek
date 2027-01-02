@@ -5,6 +5,7 @@ vi.mock("expo-crypto", () => ({ randomUUID: () => "test-uuid" }));
 const mockSetupBackgroundObservers = vi.fn().mockResolvedValue(true);
 const mockAddSampleUpdateListener = vi.fn().mockReturnValue({ remove: vi.fn() });
 const mockCompleteObserverUpdates = vi.fn().mockReturnValue(0);
+const mockTakeAnchorSaveMetrics = vi.fn().mockReturnValue(undefined);
 const mockSetObserverSyncInProgress = vi.fn();
 const mockTeardownBackgroundObservers = vi.fn().mockReturnValue(0);
 const mockHasEverAuthorized = vi.fn().mockReturnValue(true);
@@ -33,6 +34,7 @@ vi.mock("../modules/health-kit", () => ({
   setupBackgroundObservers: (...args: unknown[]) => mockSetupBackgroundObservers(...args),
   addSampleUpdateListener: (...args: unknown[]) => mockAddSampleUpdateListener(...args),
   completeObserverUpdates: (...args: unknown[]) => mockCompleteObserverUpdates(...args),
+  takeAnchorSaveMetrics: (...args: unknown[]) => mockTakeAnchorSaveMetrics(...args),
   setObserverSyncInProgress: (...args: unknown[]) => mockSetObserverSyncInProgress(...args),
   teardownBackgroundObservers: (...args: unknown[]) => mockTeardownBackgroundObservers(...args),
   queryDailyStatistics: vi.fn().mockResolvedValue([]),
@@ -1103,12 +1105,18 @@ describe("initBackgroundHealthKitSync", () => {
 
   it("starts observer sync without waiting for a background timer (DOFEK-MOBILE-1C)", async () => {
     const client = createMockClient();
+    mockTakeAnchorSaveMetrics.mockReturnValueOnce({ anchorSaveCount: 3, anchorDataBytes: 512 });
     await initBackgroundHealthKitSync(client);
     await vi.waitFor(() => {
       expect(mockLoggerInfo).toHaveBeenCalledWith(
         "bg-healthkit-sync",
         "Observer processing complete",
-        expect.any(Object),
+        {
+          anonymous: true,
+          anchorSaveCount: 3,
+          anchorDataBytes: 512,
+          durationMs: expect.any(Number),
+        },
       );
     });
     const startingSyncCount = mockLoggerInfo.mock.calls.filter(

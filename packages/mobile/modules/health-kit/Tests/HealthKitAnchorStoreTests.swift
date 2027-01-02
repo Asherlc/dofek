@@ -21,6 +21,36 @@ final class HealthKitAnchorStoreTests: XCTestCase {
         super.tearDown()
     }
 
+    func testAnchorSaveMetricsCountSuccessfulSavesBytesAndResetAfterTake() throws {
+        let store = HealthKitAnchorStore(userDefaults: defaults)
+        try store.save(HKQueryAnchor(fromValue: 1), typeIdentifier: "type")
+        let firstData = try XCTUnwrap(defaults.data(forKey: HealthKitAnchorStore.key(for: "type")))
+        try store.save(HKQueryAnchor(fromValue: 2), typeIdentifier: "type")
+        let secondData = try XCTUnwrap(defaults.data(forKey: HealthKitAnchorStore.key(for: "type")))
+        let coordinator = HealthKitAnchoredQueryCoordinator(anchorStore: store)
+
+        let first = coordinator.takeSaveMetrics()
+        XCTAssertEqual(first.saveCount, 2)
+        XCTAssertEqual(first.dataBytes, firstData.count + secondData.count)
+        let reset = coordinator.takeSaveMetrics()
+        XCTAssertEqual(reset.saveCount, 0)
+        XCTAssertEqual(reset.dataBytes, 0)
+    }
+
+    func testUnsuccessfulAnchoredQueryDoesNotCountAsSave() async throws {
+        let store = HealthKitAnchorStore(userDefaults: defaults)
+        let coordinator = HealthKitAnchoredQueryCoordinator(anchorStore: store)
+        let pending = try await coordinator.run(typeIdentifier: "type", query: { _ in
+            (result: (), newAnchor: HKQueryAnchor(fromValue: 1))
+        })
+        let queryId = try XCTUnwrap(pending.queryId)
+        try coordinator.complete(typeIdentifier: "type", queryId: queryId, succeeded: false)
+
+        let metrics = coordinator.takeSaveMetrics()
+        XCTAssertEqual(metrics.saveCount, 0)
+        XCTAssertEqual(metrics.dataBytes, 0)
+    }
+
     func testCommittedQueryAnchorIsUsedByTheNextQuery() async throws {
         let firstAnchor = HKQueryAnchor(fromValue: 7)
         let coordinator = HealthKitAnchoredQueryCoordinator(
