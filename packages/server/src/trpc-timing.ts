@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { ServerResponse } from "node:http";
+import type { IncomingHttpHeaders, ServerResponse } from "node:http";
 import { performance as nodePerformance } from "node:perf_hooks";
 import { z } from "zod";
 import { billingBatchLabel } from "./billing-batch-timing.ts";
@@ -231,16 +231,16 @@ export class TrpcTiming {
   constructor(
     trainingScreen?: string,
     requestInfo?: OverviewProviderRequestInfo & { calls: readonly { path: string }[] },
-    overview?: { screen?: unknown; demands?: unknown },
+    overviewHeaders?: IncomingHttpHeaders,
   ) {
     this.#trainingScreen = trainingScreenSchema.safeParse(trainingScreen).data;
     this.#transportMode = projectOverviewProviderTransportMode(requestInfo);
     this.#overviewRequest =
-      overview?.screen === undefined
+      overviewHeaders?.["x-overview-screen"] === undefined
         ? {}
         : parseOverviewRequest(
-            overview.screen,
-            overview.demands,
+            overviewHeaders["x-overview-screen"],
+            overviewHeaders["x-overview-demand"],
             this.#transportMode === "streamed",
             requestInfo?.calls.map((call) => call.path) ?? [],
           );

@@ -127,7 +127,7 @@ describe("TrpcTiming", () => {
     const timing = new TrpcTiming(
       undefined,
       { isBatchCall: true, accept: "application/jsonl", calls: paths.map((path) => ({ path })) },
-      { screen: "overview", demands: "w-rw" },
+      { "x-overview-screen": "overview", "x-overview-demand": "w-rw" },
     );
     timing.finishContext();
     for (const path of paths) {
@@ -138,13 +138,15 @@ describe("TrpcTiming", () => {
     timing.finish(timing.contextStartedAt, 200);
     const record = vi.mocked(logger.info).mock.calls[0]?.[1];
     expect(record?.overviewScreen).toBe("overview");
-    expect(JSON.parse(String(record?.procedures))).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ procedure: "dailyMetrics.trends", overviewDemand: "waiting" }),
-        expect.objectContaining({ procedure: "insights.compute", overviewDemand: "refresh" }),
-        expect.objectContaining({ procedure: "insights.findings", overviewDemand: "waiting" }),
-      ]),
+    const procedures: { procedure: string; overviewDemand?: string }[] = JSON.parse(
+      String(record?.procedures),
     );
+    expect(procedures.map((entry) => [entry.procedure, entry.overviewDemand])).toEqual([
+      ["dailyMetrics.trends", "waiting"],
+      ["dailyMetrics.hrvBaseline", undefined],
+      ["insights.compute", "refresh"],
+      ["insights.findings", "waiting"],
+    ]);
   });
 
   it("serializes numeric weekListV2 timing for a slow real calendar page", async () => {

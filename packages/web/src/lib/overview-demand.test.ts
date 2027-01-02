@@ -9,20 +9,12 @@ describe("overview demand", () => {
     const observer = renderHook(({ hasData }) => useOverviewDemandContext(context, hasData), {
       initialProps: { hasData: false },
     });
-    expect(
-      overviewDemandHeader([{ path: "insights.compute", context }, { path: "insights.findings" }]),
-    ).toBe("--w-");
+    const operations = [{ path: "insights.compute", context }, { path: "insights.findings" }];
+    expect(overviewDemandHeader(operations)).toBe("--w-");
     observer.rerender({ hasData: true });
-    expect(
-      overviewDemandHeader([{ path: "insights.compute", context }, { path: "insights.findings" }]),
-    ).toBe("--r-");
-    expect(
-      overviewDemandHeader([{ path: "insights.compute" }, { path: "insights.findings" }]),
-    ).toBeUndefined();
+    expect(overviewDemandHeader(operations)).toBe("--r-");
     act(() => observer.unmount());
-    expect(
-      overviewDemandHeader([{ path: "insights.compute" }, { path: "insights.findings" }]),
-    ).toBeUndefined();
+    expect(overviewDemandHeader(operations)).toBeUndefined();
   });
 
   it("omits incomplete and duplicate procedure groups", () => {
@@ -30,10 +22,10 @@ describe("overview demand", () => {
     expect(
       overviewDemandHeader([
         { path: "insights.compute" },
-        { path: "insights.compute" },
-        { path: "insights.findings" },
+        { path: "insights.compute", context: { overviewDemand: "waiting" } },
+        { path: "insights.findings", context: { overviewDemand: "refresh" } },
       ]),
-    ).toBeUndefined();
+    ).toBe("---r");
   });
 
   it("reads demand only from operations in the dispatched batch", () => {

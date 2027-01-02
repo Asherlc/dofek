@@ -17,6 +17,7 @@ describe("parseOverviewRequest", () => {
     ["overview", false, overviewCalls, undefined],
     ["overview", true, ["dailyMetrics.trends", "dailyMetrics.hrvBaseline"], undefined],
     ["overview", true, ["dailyMetrics.trends", "insights.compute"], undefined],
+    [undefined, true, overviewCalls, undefined],
     ["untrusted-overview-value", true, overviewCalls, undefined],
     [["overview", "hidden"], true, overviewCalls, undefined],
     ["sleep", true, ["insights.compute", "insights.findings"], "sleep"],
@@ -47,14 +48,28 @@ describe("parseOverviewRequest", () => {
 
   it("omits demand for duplicate, missing, unknown, or non-streamed calls", () => {
     expect(
-      parseOverviewRequest("overview", "w---", true, [
+      parseOverviewRequest("overview", "wrwr", true, [
         "dailyMetrics.trends",
         "dailyMetrics.trends",
         "dailyMetrics.hrvBaseline",
         "insights.compute",
+        "insights.findings",
       ]),
-    ).toEqual({ screen: "overview" });
+    ).toEqual({
+      screen: "overview",
+      demands: new Map([
+        ["dailyMetrics.hrvBaseline", "refresh"],
+        ["insights.compute", "waiting"],
+        ["insights.findings", "refresh"],
+      ]),
+    });
     expect(parseOverviewRequest("overview", "wX-w", true, overviewCalls)).toEqual({
+      screen: "overview",
+    });
+    expect(parseOverviewRequest("overview", ["w-rw", "----"], true, overviewCalls)).toEqual({
+      screen: "overview",
+    });
+    expect(parseOverviewRequest("overview", undefined, true, overviewCalls)).toEqual({
       screen: "overview",
     });
     expect(parseOverviewRequest("overview", "trends:waiting", true, overviewCalls)).toEqual({
